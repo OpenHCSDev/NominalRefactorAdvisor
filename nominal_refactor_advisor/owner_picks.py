@@ -39,7 +39,6 @@ from pathlib import Path
 from nominal_refactor_advisor.class_overlap import ClassOverlapMetrics, ExtractMixin
 from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.models import (
-    ConsumerMethodPick,
     DeclaredBasePick,
     DeclaredBasePickMetrics,
     RefactorFinding,
