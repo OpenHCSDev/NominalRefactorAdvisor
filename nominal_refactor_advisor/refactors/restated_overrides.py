@@ -44,12 +44,15 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
 from nominal_refactor_advisor.refactor_concepts import RestatedOverrideConcept
 from nominal_refactor_advisor.refactors.class_creation import (
+    AnnotationNames,
     ClassCreationProof,
     CreationCode,
     CreationReads,
     MroWalk,
     OrderPreservingReads,
     Role,
+    namespace_feeds_get_type_hints_localns,
+    resolve_module_constant_str,
 )
 from nominal_refactor_advisor.refactors.class_overlap import (
     OverlapClass,
@@ -357,77 +360,6 @@ class NamespaceReads(ParsedModuleSetFact):
         return False
 
 
-@dataclass(frozen=True)
-class AnnotationNames(ParsedModuleSetFact):
-    """Every name an annotation in one state's modules spells, string annotations
-    included: the only names a namespace passed as `localns` to `get_type_hints`
-    can answer."""
-
-    names: frozenset[str]
-
-    @classmethod
-    def derive(cls, modules: ParsedModuleSet) -> AnnotationNames:
-        names: set[str] = set()
-        for module in modules:
-            index = module.syntax_index
-            for _idx, node in index.indexed_nodes_of_type(ast.AnnAssign):
-                if node.annotation is not None:
-                    names.update(cls.spelled(node.annotation))
-            for _idx, node in index.indexed_nodes_of_type(ast.arg):
-                if node.annotation is not None:
-                    names.update(cls.spelled(node.annotation))
-            for _idx, node in index.indexed_nodes_of_type(ast.FunctionDef):
-                if node.returns is not None:
-                    names.update(cls.spelled(node.returns))
-            for _idx, node in index.indexed_nodes_of_type(ast.AsyncFunctionDef):
-                if node.returns is not None:
-                    names.update(cls.spelled(node.returns))
-        return cls(frozenset(names))
-
-    @classmethod
-    def spelled(cls, annotation: ast.expr, *, allow_string_ref: bool = True) -> Iterator[str]:
-        match annotation:
-            case ast.Name(id=name):
-                yield name
-            case ast.Constant(value=str() as text) if allow_string_ref:
-                try:
-                    parsed = ast.parse(text, mode="eval").body
-                except SyntaxError:
-                    return
-                else:
-                    yield from cls.spelled(parsed, allow_string_ref=True)
-            case ast.Subscript(value=value, slice=slice_expr):
-                yield from cls.spelled(value, allow_string_ref=False)
-                is_literal = (
-                    (isinstance(value, ast.Name) and value.id == "Literal")
-                    or (isinstance(value, ast.Attribute) and value.attr == "Literal")
-                )
-                if is_literal:
-                    return
-                is_annotated = (
-                    (isinstance(value, ast.Name) and value.id == "Annotated")
-                    or (isinstance(value, ast.Attribute) and value.attr == "Annotated")
-                )
-                if is_annotated and isinstance(slice_expr, ast.Tuple) and slice_expr.elts:
-                    yield from cls.spelled(slice_expr.elts[0], allow_string_ref=True)
-                    for meta in slice_expr.elts[1:]:
-                        yield from cls.spelled(meta, allow_string_ref=False)
-                    return
-                yield from cls.spelled(slice_expr, allow_string_ref=True)
-            case ast.BinOp(op=ast.BitOr(), left=left, right=right):
-                yield from cls.spelled(left, allow_string_ref=allow_string_ref)
-                yield from cls.spelled(right, allow_string_ref=allow_string_ref)
-            case ast.Tuple(elts=elts) | ast.List(elts=elts):
-                for elt in elts:
-                    yield from cls.spelled(elt, allow_string_ref=allow_string_ref)
-            case _:
-                for child in ast.iter_child_nodes(annotation):
-                    if isinstance(child, ast.expr):
-                        yield from cls.spelled(child, allow_string_ref=False)
-                    elif isinstance(child, ast.keyword) and isinstance(child.value, ast.expr):
-                        yield from cls.spelled(child.value, allow_string_ref=False)
-
-
 ANNOTATION_SLOTS = frozenset({"__annotations__", "__annotate__"})
 
 
@@ -721,6 +653,9 @@ class NamespaceReaders(ClassAttributeReaders):
                 case ast.Name(id=name):
                     if self.local_text_avoids(module, read, name, deleted):
                         return True
+                    resolved_constant = resolve_module_constant_str(self.snapshot, module, name)
+                    if resolved_constant is not None and resolved_constant not in deleted:
+                        return True
                     annotated = self.own_annotations(indexed)
                     return (
                         annotated is not None
@@ -799,23 +734,10 @@ class NamespaceReaders(ClassAttributeReaders):
         merged through `dict(...)` and `|`, so it answers only names annotations
         spell: no deleted name is one of them."""
 
-        parents = module.syntax_index.parent_index
-        node: ast.AST = read
-        while True:
-            parent = parents.get(node)
-            match parent:
-                case ast.Call(func=ast.Name(id="dict"), args=[only], keywords=[]) if only is node:
-                    node = parent
-                case ast.BinOp(op=ast.BitOr()):
-                    node = parent
-                case ast.keyword(arg="localns"):
-                    call = parents.get(parent)
-                    match call:
-                        case ast.Call(func=ast.Name(id="get_type_hints") | ast.Attribute(attr="get_type_hints")):
-                            return deleted.isdisjoint(self.snapshot.module_set.fact(AnnotationNames).names)
-                    return False
-                case _:
-                    return False
+        return (
+            namespace_feeds_get_type_hints_localns(read, module.syntax_index.parent_index)
+            and deleted.isdisjoint(self.snapshot.module_set.fact(AnnotationNames).names)
+        )
 
     NON_STRING_BUILTINS: ClassVar[frozenset[str]] = frozenset(
         {"int", "float", "bool", "bytes", "None"}
@@ -996,13 +918,16 @@ class NamespaceReaders(ClassAttributeReaders):
     def deleted_are_non_types(
         self, indexed: CompactIndexedClass, deleted: frozenset[str]
     ) -> bool:
-        """Whether every member in `deleted` on `indexed` is a plain or standard-decorated
-        function/method/property (so never `isinstance(..., type)`)."""
+        """Whether every member in `deleted` on `indexed` is either a plain/standard-decorated
+        function/method/property or absent from a straight-line class body (e.g. a newly
+        hoisted step method name checked by `hoist_sibling_override_step`), so never
+        `isinstance(..., type)`."""
 
         node = self._class_node(indexed)
         if node is None or not deleted:
             return False
         matched: set[str] = set()
+        has_dynamic_body = False
         for statement in node.body:
             match statement:
                 case ast.FunctionDef(name=name, decorator_list=decorators) | ast.AsyncFunctionDef(
@@ -1027,7 +952,21 @@ class NamespaceReaders(ClassAttributeReaders):
                         return False
                 case ast.AnnAssign(target=ast.Name(id=name)) if name in deleted:
                     return False
-        return matched == deleted
+                case (
+                    ast.If()
+                    | ast.For()
+                    | ast.AsyncFor()
+                    | ast.While()
+                    | ast.With()
+                    | ast.AsyncWith()
+                    | ast.Try()
+                    | ast.TryStar()
+                    | ast.Match()
+                    | ast.Import()
+                    | ast.ImportFrom()
+                ):
+                    has_dynamic_body = True
+        return matched == deleted or not has_dynamic_body
 
     @staticmethod
     def _is_isinstance_type_check(expr: ast.expr, var_name: str) -> bool:

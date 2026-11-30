@@ -34,7 +34,12 @@ from importlib import import_module
 from metaclass_registry.core import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    AstParentIndex,
+    ParsedModule,
+    ParsedModuleSet,
+    ParsedModuleSetFact,
+)
 from nominal_refactor_advisor.class_index import (
     ClassMemberAnswersABC,
     CompactAnnotatedMethod,
@@ -58,6 +63,188 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
+
+
+@dataclass(frozen=True)
+class AnnotationNames(ParsedModuleSetFact):
+    """Every name an annotation in one state's modules spells, string annotations
+    included: the only names a namespace passed as `localns` to `get_type_hints`
+    can answer."""
+
+    names: frozenset[str]
+
+    @classmethod
+    def derive(cls, modules: ParsedModuleSet) -> AnnotationNames:
+        names: set[str] = set()
+        for module in modules:
+            index = module.syntax_index
+            for _idx, node in index.indexed_nodes_of_type(ast.AnnAssign):
+                if node.annotation is not None:
+                    names.update(cls.spelled(node.annotation))
+            for _idx, node in index.indexed_nodes_of_type(ast.arg):
+                if node.annotation is not None:
+                    names.update(cls.spelled(node.annotation))
+            for _idx, node in index.indexed_nodes_of_type(ast.FunctionDef):
+                if node.returns is not None:
+                    names.update(cls.spelled(node.returns))
+            for _idx, node in index.indexed_nodes_of_type(ast.AsyncFunctionDef):
+                if node.returns is not None:
+                    names.update(cls.spelled(node.returns))
+        return cls(frozenset(names))
+
+    @classmethod
+    def spelled(cls, annotation: ast.expr, *, allow_string_ref: bool = True) -> Iterator[str]:
+        match annotation:
+            case ast.Name(id=name):
+                yield name
+            case ast.Constant(value=str() as text) if allow_string_ref:
+                try:
+                    parsed = ast.parse(text, mode="eval").body
+                except SyntaxError:
+                    return
+                else:
+                    yield from cls.spelled(parsed, allow_string_ref=True)
+            case ast.Subscript(value=value, slice=slice_expr):
+                yield from cls.spelled(value, allow_string_ref=False)
+                is_literal = (
+                    (isinstance(value, ast.Name) and value.id == "Literal")
+                    or (isinstance(value, ast.Attribute) and value.attr == "Literal")
+                )
+                if is_literal:
+                    return
+                is_annotated = (
+                    (isinstance(value, ast.Name) and value.id == "Annotated")
+                    or (isinstance(value, ast.Attribute) and value.attr == "Annotated")
+                )
+                if is_annotated and isinstance(slice_expr, ast.Tuple) and slice_expr.elts:
+                    yield from cls.spelled(slice_expr.elts[0], allow_string_ref=True)
+                    for meta in slice_expr.elts[1:]:
+                        yield from cls.spelled(meta, allow_string_ref=False)
+                    return
+                yield from cls.spelled(slice_expr, allow_string_ref=True)
+            case ast.BinOp(op=ast.BitOr(), left=left, right=right):
+                yield from cls.spelled(left, allow_string_ref=allow_string_ref)
+                yield from cls.spelled(right, allow_string_ref=allow_string_ref)
+            case ast.Tuple(elts=elts) | ast.List(elts=elts):
+                for elt in elts:
+                    yield from cls.spelled(elt, allow_string_ref=allow_string_ref)
+            case _:
+                for child in ast.iter_child_nodes(annotation):
+                    if isinstance(child, ast.expr):
+                        yield from cls.spelled(child, allow_string_ref=False)
+                    elif isinstance(child, ast.keyword) and isinstance(child.value, ast.expr):
+                        yield from cls.spelled(child.value, allow_string_ref=False)
+
+
+def namespace_feeds_get_type_hints_localns(
+    node: ast.AST, parents: dict[ast.AST, ast.AST]
+) -> bool:
+    """Whether a class namespace expression only becomes `localns` of `get_type_hints`,
+    directly or merged through `dict(...)` and `|`."""
+
+    current: ast.AST = node
+    while True:
+        parent = parents.get(current)
+        match parent:
+            case ast.Call(func=ast.Name(id="dict"), args=[only], keywords=[]) if only is current:
+                current = parent
+            case ast.BinOp(op=ast.BitOr()):
+                current = parent
+            case ast.keyword(arg="localns"):
+                call = parents.get(parent)
+                match call:
+                    case ast.Call(func=ast.Name(id="get_type_hints") | ast.Attribute(attr="get_type_hints")):
+                        return True
+                return False
+            case _:
+                return False
+
+
+def single_assigned_module_constant_str(parsed: ParsedModule, attr_name: str) -> str | None:
+    """The string literal `attr_name` holds in `parsed` when bound once at module top
+    level and never rebound, deleted, or declared global."""
+
+    if any(
+        isinstance(node, ast.Global) and attr_name in node.names
+        for node in ast.walk(parsed.module)
+    ):
+        return None
+    found: str | None = None
+    for statement in parsed.module.body:
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=target)], value=ast.Constant(value=str() as text)) if (
+                target == attr_name
+            ):
+                if found is not None:
+                    return None
+                found = text
+            case ast.AnnAssign(target=ast.Name(id=target), value=ast.Constant(value=str() as text)) if (
+                target == attr_name
+            ):
+                if found is not None:
+                    return None
+                found = text
+            case _:
+                for child in ast.walk(statement):
+                    match child:
+                        case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == attr_name:
+                            if isinstance(
+                                statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                            ):
+                                break
+                            return None
+                        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(
+                            name=name
+                        ) if name == attr_name:
+                            return None
+                        case ast.alias(name=imported, asname=renamed) if (
+                            renamed or imported.partition(".")[0]
+                        ) == attr_name:
+                            return None
+    return found
+
+
+def resolve_module_constant_str(
+    snapshot: CodemodSourceSnapshot, module: ParsedModule, name: str
+) -> str | None:
+    """Resolve a module-level or top-level imported string constant in `module`."""
+
+    direct = single_assigned_module_constant_str(module, name)
+    if direct is not None:
+        return direct
+    imported_from: tuple[str, str] | None = None
+    for statement in module.module.body:
+        match statement:
+            case ast.ImportFrom(module=str() as mod_name, names=aliases, level=0):
+                for alias in aliases:
+                    bound = alias.asname or alias.name
+                    if bound == name:
+                        if imported_from is not None:
+                            return None
+                        imported_from = (mod_name, alias.name)
+            case _:
+                for child in ast.walk(statement):
+                    match child:
+                        case ast.Name(id=other, ctx=ast.Store() | ast.Del()) if other == name:
+                            if isinstance(
+                                statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                            ):
+                                break
+                            return None
+                        case ast.FunctionDef(name=other) | ast.AsyncFunctionDef(name=other) | ast.ClassDef(
+                            name=other
+                        ) if other == name:
+                            return None
+    if imported_from is None:
+        return None
+    target_mod, target_attr = imported_from
+    parsed = next(
+        (scanned for scanned in snapshot.parsed_modules if scanned.module_name == target_mod),
+        None,
+    ) or InstalledModule.parsed(target_mod)
+    if parsed is None:
+        return None
+    return single_assigned_module_constant_str(parsed, target_attr)
 
 
 HEADER_BASES = "__orig_bases__"
@@ -1947,6 +2134,11 @@ class CreationReads:
         return False
 
     def require_namespace(self, node: ast.AST, parent: ast.AST | None) -> None:
+        if (
+            namespace_feeds_get_type_hints_localns(node, self.parents)
+            and self.proof.moved.isdisjoint(self.proof.snapshot.module_set.fact(AnnotationNames).names)
+        ):
+            return
         match parent:
             case ast.Subscript(value=value, slice=key) if value is node and self.constant_key(key):
                 return
@@ -2090,7 +2282,14 @@ class CreationReads:
                 call = self.parents.get(parent)
                 if isinstance(call, ast.Call) and call.func is parent:
                     for code in self.called(call, attr):
-                        self.descend(code, {ClassCreationProof.first_parameter(code.node): NEW_CLASS}, call, 1)
+                        static = any(
+                            isinstance(decorator, ast.Name) and decorator.id == "staticmethod"
+                            for decorator in code.node.decorator_list
+                        )
+                        if static:
+                            self.descend(code, {}, call, 0)
+                        else:
+                            self.descend(code, {ClassCreationProof.first_parameter(code.node): NEW_CLASS}, call, 1)
                 return
             case ast.Return() | ast.Assign() | ast.Compare() | ast.AnnAssign():
                 return
