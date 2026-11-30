@@ -742,3 +742,29 @@ def test_cli_codemod_plan_execution_rewrites_test_imports_without_include_tests_
         text=True,
     )
     assert out.strip() == "(7, 14) 7"
+
+
+def test_a_submodule_import_names_the_operation_it_needs_not_an_import_from_its_owner(tmp_path: Path):
+    """`from pkg.sub import mod` already imports `mod` from its owner, the package
+    `pkg.sub`: asking for "import it from its owner first" asked for a change that
+    changes nothing. A cut moves declarations, so the module edge needs an operation."""
+
+    _write(
+        tmp_path,
+        {
+            "pkg/sub/__init__.py": "",
+            "pkg/sub/mod.py": "from pkg.reader import LIMIT\n\nVALUE = LIMIT + 1\n",
+            "pkg/reader.py": (
+                "LIMIT = 3\n\n\n"
+                "def load():\n"
+                "    from pkg.sub import mod\n\n"
+                "    return mod.VALUE\n"
+            ),
+        },
+    )
+    needs = [need for stays in HiddenImportCuts.of(_snapshot(tmp_path)).hubs()
+             if isinstance(stays, HubStays) for _refusal, need in stays.needs]
+    assert needs, "the hidden import closes a cycle"
+    assert all("import it from its owner first" not in str(need) for need in needs)
+    submodule = [need for need in needs if "imports the submodule `pkg.sub.mod` itself" in str(need)]
+    assert submodule and submodule[0].needs == (NeededInput.OPERATION,)

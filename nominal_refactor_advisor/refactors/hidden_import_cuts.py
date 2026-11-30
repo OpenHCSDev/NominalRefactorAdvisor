@@ -561,6 +561,12 @@ class HiddenImportCuts:
         )
         for name in names:
             owner = ImportedNameOwner.declaring_module(self.snapshot, hub, name)
+            if owner == f"{hub}.{name}":
+                raise NeedsInput(
+                    f"`from {hub} import {name}` imports the submodule `{owner}` itself, "
+                    "and a cut moves declarations, not modules",
+                    NeededInput.OPERATION,
+                )
             if owner != hub:
                 raise NeedsInput(
                     f"`{name}` is declared in `{owner}`, not `{hub}`: import it from its owner first",
