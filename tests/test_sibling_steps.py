@@ -1381,3 +1381,49 @@ def test_hoisting_step_expr_past_pure_prep_and_pure_builtins_rejects_impure_prep
     assert "not independent leading or trailing statements" in impure_eval.rejection_reason
 
 
+
+
+def test_hoist_sibling_override_step_preserves_concrete_base_without_literal_callers(
+    tmp_path: Path,
+) -> None:
+    """A concrete base instantiated dynamically (e.g. registry/codec) must keep its own
+    body in the default hook rather than having it replaced with raise NotImplementedError."""
+    _write(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/served.py": (
+                "from __future__ import annotations\n\n\n"
+                "class RequestBase:\n"
+                "    def select(self, ctx: object) -> str:\n"
+                "        return str(ctx)\n\n"
+                "    def result(self, ctx: object) -> str:\n"
+                "        seg = self.select(ctx)\n"
+                "        return f'base:{seg}'\n\n\n"
+                "class AnnotationsRequest(RequestBase):\n"
+                "    def result(self, ctx: object) -> str:\n"
+                "        seg = self.select(ctx)\n"
+                "        return f'ann:{seg}'\n\n\n"
+                "class CorrectionRequest(RequestBase):\n"
+                "    def result(self, ctx: object) -> str:\n"
+                "        seg = self.select(ctx)\n"
+                "        return f'corr:{seg}'\n"
+            ),
+        },
+    )
+    (finding,) = _findings(tmp_path)
+    snap = CodemodSourceSnapshot.from_modules(
+        parse_python_modules(
+            tmp_path,
+            use_parse_cache=False,
+            source_policy=PythonSourcePathPolicy(include_tests=False),
+        )
+    )
+    evaluation = SiblingOverrideStepDetector().evaluate_recipe_for_finding(finding, snap)
+    assert evaluation.recipe is not None
+    (op,) = evaluation.recipe.operations
+    edits = op.source_edits_from_snapshot(snap)
+    updated = "".join(line for edit in edits for line in edit.replacement_lines)
+    assert "raise NotImplementedError" not in updated
+    assert "base:{seg}" in updated
+    assert "def _result_step(self, ctx: object, seg)" in updated
