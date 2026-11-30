@@ -30,6 +30,13 @@ from typing import (
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.codemod_payload import (
+    CodemodPayloadRecord,
+    OptionalStringPayloadValueCodec,
+    RequiredIntegerPayloadValueCodec,
+    RequiredStringPayloadValueCodec,
+    codemod_payload_field,
+)
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord as SemanticRecord,
 )
@@ -796,13 +803,13 @@ class ConstructorOwnedMappingMetrics(MappingMetrics):
 
 
 @dataclass(frozen=True)
-class ConsumerMethodPick(SemanticRecord):
+class ConsumerMethodPick(CodemodPayloadRecord):
     """One embedded branch's chosen polymorphic method name and docstring."""
 
-    line: int
-    name: str
-    judgement: str
-    symbol: str | None = None
+    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    judgement: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    symbol: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
 
 
 @dataclass(frozen=True)
