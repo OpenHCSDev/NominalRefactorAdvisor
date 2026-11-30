@@ -918,12 +918,21 @@ class HiddenImportCutFindingRecipeSynthesizer(
                 )
             except NeedsInput as error:
                 return self.stopped_evaluation(error)
+            if candidate is not None and not candidate.accessed_members:
+                return self.stopped_evaluation(
+                    NeedsInput(
+                        f"{', '.join(f'`{r}`' for r in candidate.reader_modules)} "
+                        f"read{'s' if len(candidate.reader_modules) == 1 else ''} "
+                        f"`{candidate.owner_module}.{candidate.class_name}` only by name: move it "
+                        "below its readers or delete the dependency; a contract with no members "
+                        "would only rename the cycle",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                )
             if candidate is not None:
                 if picked is None:
                     members_note = (
                         f" (contract members: {', '.join(f'`{m}`' for m in candidate.accessed_members)})"
-                        if candidate.accessed_members
-                        else " (no attributes read)"
                     )
                     dest_note = (
                         f"in `{candidate.destination_module}`"
