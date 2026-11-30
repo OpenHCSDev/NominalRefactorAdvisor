@@ -3846,11 +3846,10 @@ class SiblingOverrideStepHoist:
         children: tuple[OverlapClass, ...],
         member_name: str,
     ) -> bool:
-        if not declaring.facts.abstract_method_names:
-            allowed_roles = frozenset((ClassReferenceRole.TYPE_TEST,))
-            for site in ClassReferenceSites(snapshot, frozenset((declaring.symbol,))).sites:
-                if not (site.is_base or site.is_annotation or site.role in allowed_roles):
-                    return True
+        if not cls._remains_abstract(
+            verdicts, verdicts.linearized(declaring.symbol), member_name
+        ):
+            return True
         class_index = verdicts.class_index
         overriding_symbols = frozenset(child.symbol for child in children)
         for desc_symbol in class_index.descendant_symbols(declaring.symbol):
