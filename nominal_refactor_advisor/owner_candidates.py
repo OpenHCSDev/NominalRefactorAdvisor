@@ -406,13 +406,6 @@ class OwnerPick(CodemodPayloadRecord):
     )
     """Per-branch method picks when one finding pushes multiple embedded branches."""
 
-
-@dataclass(frozen=True)
-class OwnerPicksFile(CodemodPayloadRecord):
-    """A `--codemod-owner-picks` file: `{"picks": [OwnerPick, ...]}`."""
-
-    picks: tuple[OwnerPick, ...] = codemod_payload_field(PayloadRecordArrayValueCodec(OwnerPick))
-
     def resolved(self, candidates: Sequence[OwnerCandidate]) -> OwnerPickResolution:
         """This pick against one finding's candidates: the one place a picks
         file's `owner` string is matched; everything after holds the object."""
@@ -478,6 +471,13 @@ class OwnerPicksFile(CodemodPayloadRecord):
                 hoisted_judgement=self.hoisted_judgement,
             ),
         )
+
+@dataclass(frozen=True)
+class OwnerPicksFile(CodemodPayloadRecord):
+    """A `--codemod-owner-picks` file: `{"picks": [OwnerPick, ...]}`."""
+
+    picks: tuple[OwnerPick, ...] = codemod_payload_field(PayloadRecordArrayValueCodec(OwnerPick))
+
 
 
 class OwnerPickResolution(ABC):
