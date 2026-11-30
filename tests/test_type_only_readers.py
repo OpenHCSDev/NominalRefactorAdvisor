@@ -403,7 +403,7 @@ def test_declare_contract_base_in_single_reader_with_method_property_and_datacla
     assert HiddenImportPlan.derive(parse_python_modules(tmp_path, use_parse_cache=False)).refused == ()
 
 
-def test_declare_contract_base_creates_new_module_for_multiple_readers_and_opaque_handle(
+def test_readers_passing_an_opaque_handle_get_no_empty_contract(
     tmp_path: Path,
 ):
     _write_files(
@@ -445,30 +445,17 @@ def test_declare_contract_base_creates_new_module_for_multiple_readers_and_opaqu
     expected = _run(tmp_path)
     assert expected.strip() == "a:b:ok"
 
-    evaluation, snapshot, _report = _apply_with_pick(
+    evaluation, _snapshot_after, _report = _apply_with_pick(
         tmp_path,
         owner="pkg.hub",
         name="HandleContract",
         judgement="Nominal contract for opaque handles.",
     )
-    assert evaluation.rejection_reason == ""
-    simulation = CodemodPlanSequence.from_operations(
-        evaluation.required_recipe.operations
-    ).simulate(snapshot)
-    assert simulation.is_clean
-    simulation.apply()
-
-    contract_path = tmp_path / "pkg/handle_contract.py"
-    assert contract_path.exists()
-    assert "class HandleContract(ABC):" in contract_path.read_text()
-    assert "from pkg.handle_contract import HandleContract" in (tmp_path / "pkg/hub.py").read_text()
-    assert "from pkg.handle_contract import HandleContract" in (tmp_path / "pkg/reader_a.py").read_text()
-    assert "from pkg.handle_contract import HandleContract" in (tmp_path / "pkg/reader_b.py").read_text()
-    assert _run(tmp_path) == expected
-    assert HiddenImportPlan.derive(parse_python_modules(tmp_path, use_parse_cache=False)).refused == ()
+    assert evaluation.needs == (NeededInput.SOURCE_CHANGE,)
+    assert "`pkg.reader_a`, `pkg.reader_b` read `pkg.hub.Handle` only by name" in evaluation.rejection_reason
 
 
-def test_declare_contract_base_refines_downstream_attribute_and_refuses_cyclic_or_enum(
+def test_a_relayed_hub_gets_no_stand_in_contract_and_enums_and_cycles_are_refused(
     tmp_path: Path,
 ):
     refine_root = tmp_path / "refine"
@@ -498,20 +485,14 @@ def test_declare_contract_base_refines_downstream_attribute_and_refuses_cyclic_o
     )
     expected = _run(refine_root)
     assert expected.strip() == "7"
-    evaluation, snapshot, _report = _apply_with_pick(
+    evaluation, _snapshot_after, _report = _apply_with_pick(
         refine_root,
         owner="pkg.hub",
         name="HubContract",
         judgement="Nominal contract for relayed Hub values.",
     )
-    assert evaluation.rejection_reason == ""
-    simulation = CodemodPlanSequence.from_operations(
-        evaluation.required_recipe.operations
-    ).simulate(snapshot)
-    assert simulation.is_clean
-    simulation.apply()
-    assert "def only(self) -> int:" in (refine_root / "pkg/reader.py").read_text()
-    assert _run(refine_root) == expected
+    assert evaluation.needs == (NeededInput.SOURCE_CHANGE,)
+    assert "`pkg.reader` reads `pkg.hub.Hub` only by name" in evaluation.rejection_reason
 
     enum_root = tmp_path / "enum_case"
     _write_files(
@@ -576,3 +557,36 @@ def test_declare_contract_base_refines_downstream_attribute_and_refuses_cyclic_o
     cyclic_eval, _ = _evaluation(cyclic_root)
     assert cyclic_eval.needs == (NeededInput.SOURCE_CHANGE,)
     assert "Sibling" in cyclic_eval.rejection_reason
+
+
+def test_a_reader_naming_a_class_only_by_name_gets_no_empty_contract(tmp_path: Path):
+    """A reader that reads no attribute of the hub's class asked NRA for an empty contract
+    base: a name tag on the cycle, one implementer, nothing for the checker to check
+    (agent-comms #5324, withdrawn). The repair is the declaration moved below its readers or
+    the dependency deleted, so the refusal says that, even when a pick names a base."""
+
+    _write_files(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/reader.py": (
+                "from __future__ import annotations\n\n"
+                "from typing import TYPE_CHECKING\n\n"
+                "if TYPE_CHECKING:\n"
+                "    from pkg.hub import Hub\n\n\n"
+                "def keep(hub: Hub) -> Hub:\n"
+                "    return hub\n"
+            ),
+            "pkg/hub.py": (
+                "from __future__ import annotations\n\n"
+                "from pkg.reader import keep\n\n\n"
+                "class Hub:\n"
+                "    def again(self) -> Hub:\n"
+                "        return keep(self)\n"
+            ),
+        },
+    )
+    evaluation, _snapshot_after, _report = _apply_with_pick(
+        tmp_path, owner="pkg.hub", name="HubContract", judgement="A hub, as its reader names it.")
+    operations = () if evaluation.rejection_reason else evaluation.required_recipe.operations
+    assert not any(type(operation).__name__ == "DeclareContractBaseOperation" for operation in operations)
