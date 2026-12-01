@@ -778,6 +778,19 @@ class PatternId(IntEnum):
             CapabilityTag.MRO_ORDERING,
         ),
     )
+    TEST_FAKE_STAND_IN = _pattern(
+        stable_id=66,
+        display_name="Test Fake Standing In for Production Object",
+        required_relation=(
+            "A SimpleNamespace, MagicMock, or test-local class is used where "
+            "the code expects a production type: passed to production code, as self "
+            "for a production method, or stored on a production object. The test "
+            "cannot reach states the production object would (Corollary 4.10)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     def __new__(
         cls,

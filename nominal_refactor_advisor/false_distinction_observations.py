@@ -1035,6 +1035,19 @@ class SiblingTestModules(ParsedModuleSetFact):
         )
 
     @classmethod
+    def repository_test(cls, parsed_module: ParsedModule) -> bool:
+        """Whether a module is a test of its repository: a test path below the
+        directory `repository` names, the classification `under` discovers tests
+        by. A helper package a test root imports (`tests/support`) is one, though
+        `holds`, reading the path from that root, does not see it."""
+
+        resolved = Path(parsed_module.resolved_file_path)
+        root, _pyproject = cls.repository(
+            Path(parsed_module.module_path_identity.declared_import_root), resolved
+        )
+        return PythonSourcePathPolicy.is_test_path(resolved.relative_to(root))
+
+    @classmethod
     def beside(
         cls,
         modules: ParsedModuleSet,
