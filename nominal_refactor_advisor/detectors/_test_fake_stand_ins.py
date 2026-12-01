@@ -27,6 +27,7 @@ import typing
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from functools import cached_property
 from types import SimpleNamespace
 from unittest.mock import (
@@ -37,6 +38,7 @@ from unittest.mock import (
     NonCallableMock,
 )
 
+from nominal_refactor_advisor.annotation_semantics import TYPING_MODULES
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.call_binding import (
     CompactCallArgument,
@@ -115,18 +117,37 @@ _RECORDING_MOCK_INTERFACE = frozenset(
 _CALLBACK_MOCK_KEYWORDS = frozenset({"return_value", "side_effect", "wraps", "name"})
 """Constructor keywords that configure a mock as something called, not something read."""
 
-_CALLABLE_ANNOTATIONS = frozenset(
-    f"{declared.__module__}.{declared.__qualname__}"
-    for declared in (typing.Callable, collections.abc.Callable)
-)
 _TYPE_CASTS = frozenset(
     f"{declared.__module__}.{declared.__qualname__}" for declared in (typing.cast,)
 )
 """Calls that return their last argument unchanged, only relabelled for a type checker."""
-_UNION_ANNOTATIONS = frozenset(
-    f"{declared.__module__}.{declared.__qualname__}"
-    for declared in (typing.Optional, typing.Union)
+
+
+_CALLABLE_ANNOTATIONS = frozenset(
+    f"{module}.Callable" for module in (*TYPING_MODULES, collections.abc.__name__)
 )
+"""`Callable` as each module exporting it spells it."""
+
+
+class UnionForm(Enum):
+    """A typing union subscript, by its name and whether it also admits `None`."""
+
+    OPTIONAL = ("Optional", True)
+    UNION = ("Union", False)
+
+    @property
+    def qualified_names(self) -> frozenset[str]:
+        return frozenset(f"{module}.{self.value[0]}" for module in TYPING_MODULES)
+
+    @property
+    def admits_none(self) -> bool:
+        return self.value[1]
+
+    @classmethod
+    def spelled(cls, qualified_name: str) -> UnionForm | None:
+        return next(
+            (form for form in cls if qualified_name in form.qualified_names), None
+        )
 
 
 @dataclass(frozen=True)
@@ -189,7 +210,7 @@ class _ProductionScope:
 
     def member(
         self, symbol: str, name: str
-    ) -> tuple[IndexedClass, ast.FunctionDef | ast.AsyncFunctionDef | None] | None:
+    ) -> tuple[IndexedClass, FunctionDefinition | None] | None:
         """The class along the inheritance of `symbol` that binds `name`, with its `def`."""
 
         for owner_symbol in (symbol, *self.index.ancestor_symbols(symbol)):
@@ -683,7 +704,8 @@ class _TestModuleFakeFlow:
                 isinstance(call, ast.Call)
                 and isinstance(call.func, ast.Attribute)
                 and call.func.attr == "__init__"
-                for call in ast.walk(initializers[-1])
+                for statement in initializers[-1].body
+                for call in ast.walk(statement)
             ):
                 continue
             yield FakeStandInCandidate(
@@ -723,12 +745,12 @@ class CallableAnnotation:
                 yield from self.members(left)
                 yield from self.members(right)
             case ast.Subscript(value=head, slice=inner) if (
-                self.names.qualified(head) in _UNION_ANNOTATIONS
-            ):
+                form := UnionForm.spelled(self.names.qualified(head))
+            ) is not None:
                 items = inner.elts if isinstance(inner, ast.Tuple) else (inner,)
                 for item in items:
                     yield from self.members(item)
-                if self.names.qualified(head).endswith("Optional"):
+                if form.admits_none:
                     yield None
             case _:
                 yield annotation

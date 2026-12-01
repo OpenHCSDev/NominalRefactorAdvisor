@@ -17,7 +17,8 @@ PRODUCTION = {
     "pyproject.toml": "[project]\nname = 'app'\n",
     "src/app/__init__.py": "",
     "src/app/window.py": (
-        "from collections.abc import Callable\n\n\n"
+        "from collections.abc import Callable\n"
+        "from typing import Optional\n\n\n"
         "class Window:\n"
         "    def __init__(self, owner, title: str = '') -> None:\n"
         "        self.owner = owner\n"
@@ -27,7 +28,9 @@ PRODUCTION = {
         "    def show(self, renderer) -> None:\n"
         "        renderer.paint(self)\n\n"
         "    def on_close(self, callback: Callable[[], None]) -> None:\n"
-        "        callback()\n\n\n"
+        "        callback()\n\n"
+        "    def on_open(self, callback: Optional[Callable[[], None]] = None) -> None:\n"
+        "        self.opened = callback\n\n\n"
         "def present(window, *, notify=None) -> None:\n"
         "    window.covers()\n\n\n"
         "class Closable:\n"
@@ -177,7 +180,11 @@ def test_local_records_callbacks_and_test_helpers_are_not_flagged(
         "    window.on_close(closed)\n"
         "    closed.assert_called_once_with()\n"
         "    notified = Mock(return_value=None)\n"
-        "    Window(None, title='t').show(SimpleNamespace(paint=notified))\n",
+        "    Window(None, title='t').show(SimpleNamespace(paint=notified))\n\n"
+        "    class Opener:\n"
+        "        def __call__(self) -> None:\n"
+        "            pass\n\n"
+        "    window.on_open(Opener())\n",
     )
     assert [line for line, _ in _flagged(findings)] == [16]
 
