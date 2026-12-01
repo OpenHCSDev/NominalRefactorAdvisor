@@ -1,0 +1,795 @@
+"""Detect test fakes standing in for production objects (PatternId 66).
+
+A fake is a `SimpleNamespace`, a `Mock` family instance, or an instance of a
+class a test declares with no production class among its ancestors. It stands
+in for a production object when the code that receives it is production code:
+
+(a) it is an argument of a call whose callee resolves, through the test
+    module's imports and the class index, to a function, constructor or method
+    declared in a scanned production module;
+(b) it is the receiver of `ProductionClass.method(fake)`;
+(c) it is assigned onto an attribute of a production object, class or module;
+(d) a test declares a subclass of a production class whose `__init__` never
+    runs the inherited one, so its instances are production-typed fakes.
+
+A fake reaches a site through the names it is bound to and the literals,
+lambdas and fakes that hold it, never through the result of another call. A
+`SimpleNamespace` that no production code receives is a local record and is
+not reported; neither is a recording mock the test only calls and asserts on,
+nor a fake bound to a parameter the production callee declares `Callable`.
+"""
+
+from __future__ import annotations
+
+import ast
+import collections.abc
+import typing
+from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from functools import cached_property
+from types import SimpleNamespace
+from unittest.mock import (
+    AsyncMock,
+    MagicMock,
+    Mock,
+    NonCallableMagicMock,
+    NonCallableMock,
+)
+
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.call_binding import (
+    CompactCallArgument,
+    CompactFunctionSignature,
+    CompactKeywordArgument,
+)
+from nominal_refactor_advisor.class_families.parsed_index import (
+    ClassFamilyIndex,
+    IndexedClass,
+    ModuleClassReferenceResolver,
+    build_class_family_index,
+)
+from nominal_refactor_advisor.class_identity_observations import QualifiedNames
+from nominal_refactor_advisor.class_index import ModuleTopLevelFunctions
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
+from nominal_refactor_advisor.detectors._base import (
+    CrossModuleCandidateDetector,
+    DetectorConfig,
+    finding_spec_template,
+)
+from nominal_refactor_advisor.false_distinction_observations import (
+    SiblingTestModules,
+)
+from nominal_refactor_advisor.foreign_family import (
+    AssignmentStatement,
+    ForeignFamily,
+    FunctionDefinition,
+)
+from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+
+
+class FakeConstructor(ForeignFamily):
+    """Library classes whose instances answer whatever attribute a test gives them."""
+
+    members = (
+        SimpleNamespace,
+        Mock,
+        MagicMock,
+        AsyncMock,
+        NonCallableMock,
+        NonCallableMagicMock,
+    )
+
+
+class RecordingMock(ForeignFamily):
+    """Mocks that record their calls, so a test can pass one as a callback and assert on it."""
+
+    members = (Mock, MagicMock, AsyncMock)
+
+
+class BuiltinCollection(ForeignFamily):
+    """Builtin collection constructors: what they are given, they hold."""
+
+    members = (tuple, list, set, frozenset, dict)
+
+
+class StaticMethodDecorator(ForeignFamily):
+    """A method decorator that binds no receiver."""
+
+    members = (staticmethod,)
+
+
+class ClassMethodDecorator(ForeignFamily):
+    """A method decorator that binds the class as receiver."""
+
+    members = (classmethod,)
+
+
+_RECORDING_MOCK_INTERFACE = frozenset(
+    name for name in dir(AsyncMock) if not name.startswith("_")
+)
+"""The attributes a recording mock answers itself; reading any other configures a stand-in."""
+
+_CALLBACK_MOCK_KEYWORDS = frozenset({"return_value", "side_effect", "wraps", "name"})
+"""Constructor keywords that configure a mock as something called, not something read."""
+
+_CALLABLE_ANNOTATIONS = frozenset(
+    f"{declared.__module__}.{declared.__qualname__}"
+    for declared in (typing.Callable, collections.abc.Callable)
+)
+_TYPE_CASTS = frozenset(
+    f"{declared.__module__}.{declared.__qualname__}" for declared in (typing.cast,)
+)
+"""Calls that return their last argument unchanged, only relabelled for a type checker."""
+_UNION_ANNOTATIONS = frozenset(
+    f"{declared.__module__}.{declared.__qualname__}"
+    for declared in (typing.Optional, typing.Union)
+)
+
+
+@dataclass(frozen=True)
+class FakeUse:
+    """One production site a fake reaches."""
+
+    line: int
+    role: str
+
+
+@dataclass(frozen=True)
+class FakeStandInCandidate:
+    """A fake built in a test, with the production sites it reaches."""
+
+    file_path: str
+    line: int
+    symbol: str
+    fake: str
+    uses: tuple[FakeUse, ...]
+
+
+@dataclass(frozen=True)
+class _ProductionCallee:
+    """A callee whose code is production code, with the signature it binds a call to."""
+
+    name: str
+    signature: CompactFunctionSignature | None
+    owner: ParsedModule
+    receiver_parameter: str | None = None
+
+
+@dataclass(frozen=True)
+class _ProductionScope:
+    """Which scanned modules are production code, and the class index over all of them."""
+
+    index: ClassFamilyIndex
+    modules_by_name: dict[str, ParsedModule]
+
+    @classmethod
+    def of(cls, modules: ParsedModuleSet) -> _ProductionScope:
+        return cls(
+            build_class_family_index(modules),
+            {
+                module.module_name: module
+                for module in modules
+                if not SiblingTestModules.repository_test(module)
+            },
+        )
+
+    def declares(self, symbol: str) -> bool:
+        record = self.index.classes_by_symbol.get(symbol)
+        return record is not None and record.module_name in self.modules_by_name
+
+    def typed(self, symbol: str) -> bool:
+        """Whether an instance of the class is a production object: the class or an ancestor is production."""
+
+        return self.declares(symbol) or any(
+            self.declares(ancestor) for ancestor in self.index.ancestor_symbols(symbol)
+        )
+
+    def member(
+        self, symbol: str, name: str
+    ) -> tuple[IndexedClass, ast.FunctionDef | ast.AsyncFunctionDef | None] | None:
+        """The class along the inheritance of `symbol` that binds `name`, with its `def`."""
+
+        for owner_symbol in (symbol, *self.index.ancestor_symbols(symbol)):
+            record = self.index.classes_by_symbol.get(owner_symbol)
+            if record is None or name not in record.member_binding_names:
+                continue
+            definitions = tuple(
+                definition
+                for definition in FunctionDefinition.within(record.node.body)
+                if definition.name == name
+            )
+            return record, (definitions[-1] if definitions else None)
+        return None
+
+    def initializer(self, symbol: str) -> str | None:
+        """The production class along the inheritance of `symbol` whose initializer a
+        subclass's `__init__` skips by not calling it: one that binds `__init__`, or a
+        dataclass that generates one."""
+
+        for owner_symbol in (symbol, *self.index.ancestor_symbols(symbol)):
+            record = self.index.classes_by_symbol.get(owner_symbol)
+            if record is None or record.module_name not in self.modules_by_name:
+                continue
+            if (
+                "__init__" in record.member_binding_names
+                or record.dataclass_declaration.generates_construction
+            ):
+                return record.qualname
+        return None
+
+    def function(self, qualified_name: str) -> _ProductionCallee | None:
+        """The production module-level function a qualified name names, through re-exports."""
+
+        for _hop in range(4):
+            module_name, _, name = qualified_name.rpartition(".")
+            module = self.modules_by_name.get(module_name)
+            if module is None:
+                return None
+            definition = module.fact(ModuleTopLevelFunctions).functions.get(name)
+            if definition is not None:
+                return _ProductionCallee(
+                    qualified_name,
+                    CompactFunctionSignature.from_arguments(definition.args),
+                    module,
+                )
+            reexported = module.fact(QualifiedNames).imports.get(name)
+            if reexported is None:
+                return None
+            qualified_name = reexported
+        return None
+
+
+@dataclass
+class _TestModuleFakeFlow:
+    """Where the fakes one test module builds reach production code."""
+
+    module: ParsedModule
+    scope: _ProductionScope
+    uses: dict[ast.Call, list[FakeUse]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+
+    @cached_property
+    def resolver(self) -> ModuleClassReferenceResolver:
+        return ModuleClassReferenceResolver(self.module, self.scope.index)
+
+    @property
+    def references(self) -> ClassSymbolResolutionAuthority:
+        return self.resolver.reference_resolution
+
+    @cached_property
+    def qualified_names(self) -> QualifiedNames:
+        return self.module.fact(QualifiedNames)
+
+    @cached_property
+    def node_indices(self) -> dict[ast.AST, int]:
+        return {
+            node: node_index
+            for node_index, node in enumerate(self.module.syntax_index.depth_first_nodes)
+        }
+
+    def owner_index(self, node: ast.AST) -> int:
+        """The class, function or module whose own variables `node` binds."""
+
+        index = self.module.syntax_index
+        return index.scopes[index.scope_ids[self.node_indices[node]]].owner_node_index
+
+    @cached_property
+    def bound_values(self) -> dict[tuple[int, str], tuple[ast.expr, ...]]:
+        values: dict[tuple[int, str], list[ast.expr]] = defaultdict(list)
+        for node in self.module.syntax_index.depth_first_nodes:
+            statement = AssignmentStatement.decoded(node)
+            if statement is None or statement.value is None:
+                continue
+            for target in statement.targets:
+                if isinstance(target, ast.Name):
+                    values[(self.owner_index(node), target.id)].append(statement.value)
+        return {key: tuple(items) for key, items in values.items()}
+
+    @cached_property
+    def bound_annotations(self) -> dict[tuple[int, str], ast.expr]:
+        annotations: dict[tuple[int, str], ast.expr] = {}
+        for node in self.module.syntax_index.depth_first_nodes:
+            match node:
+                case ast.arg(arg=name, annotation=ast.expr() as annotation):
+                    annotations[(self.owner_index(node), name)] = annotation
+                case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation):
+                    annotations[(self.owner_index(node), name)] = annotation
+        return annotations
+
+    @cached_property
+    def local_classes(self) -> dict[tuple[int, str], ast.ClassDef]:
+        return {
+            (self.owner_index(node), node.name): node
+            for node in self.module.syntax_index.depth_first_nodes
+            if isinstance(node, ast.ClassDef)
+        }
+
+    def binding_key(self, name: ast.Name) -> tuple[int, str] | None:
+        """The scope binding a read of `name`: its own, then each enclosing function's, then the module's."""
+
+        index = self.module.syntax_index
+        scope = index.scopes[index.scope_ids[self.node_indices[name]]]
+        for owner in dict.fromkeys(
+            (scope.owner_node_index, *reversed(scope.function_node_indices), 0)
+        ):
+            key = (owner, name.id)
+            if (
+                key in self.bound_values
+                or key in self.bound_annotations
+                or key in self.local_classes
+            ):
+                return key
+        return None
+
+    def class_symbol(self, reference: ast.expr) -> str | None:
+        symbol = self.references.symbol_for_node(reference)
+        if symbol in self.scope.index.classes_by_symbol:
+            return symbol
+        return None
+
+    def local_class(self, reference: ast.expr) -> ast.ClassDef | None:
+        match reference:
+            case ast.Name():
+                key = self.binding_key(reference)
+                return None if key is None else self.local_classes.get(key)
+        return None
+
+    def class_is_fake(self, reference: ast.expr) -> bool:
+        """A class a test declares with no production class among its ancestors."""
+
+        symbol = self.class_symbol(reference)
+        if symbol is not None:
+            return not self.scope.typed(symbol)
+        declaration = self.local_class(reference)
+        return declaration is not None and not any(
+            self.production_typed(base) for base in declaration.bases
+        )
+
+    def production_typed(self, reference: ast.expr) -> bool:
+        symbol = self.class_symbol(reference)
+        if symbol is not None:
+            return self.scope.typed(symbol)
+        declaration = self.local_class(reference)
+        return declaration is not None and any(
+            self.production_typed(base) for base in declaration.bases
+        )
+
+    @cached_property
+    def fake_constructions(self) -> frozenset[ast.Call]:
+        library_fakes = FakeConstructor.member_names()
+        return frozenset(
+            call
+            for _index, call in self.module.syntax_index.indexed_nodes_of_type(ast.Call)
+            if self.references.imported_name_for_node(call.func) in library_fakes
+            or self.class_is_fake(call.func)
+        )
+
+    def carried(
+        self,
+        expression: ast.AST,
+        visiting: frozenset[tuple[int, str]] = frozenset(),
+        *,
+        held: bool = False,
+    ) -> frozenset[ast.Call]:
+        """The fakes an expression's value is or holds. A fake built inline inside
+        another (`held`) is part of it; one bound to a name is its own object."""
+
+        match expression:
+            case ast.Call(args=args, keywords=keywords) if (
+                expression in self.fake_constructions
+            ):
+                inner = self._carried_all(
+                    (*args, *(keyword.value for keyword in keywords)), visiting, held=True
+                )
+                return inner if held else inner | {expression}
+            case ast.Call(func=func, args=[*_, value]) if (
+                self.references.imported_name_for_node(func) in _TYPE_CASTS
+            ):
+                return self.carried(value, visiting, held=held)
+            case ast.Call(func=func, args=args, keywords=keywords) if (
+                self.qualified_names.qualified(func) in BuiltinCollection.member_names()
+            ):
+                return self._carried_all(
+                    (*args, *(keyword.value for keyword in keywords)), visiting, held=held
+                )
+            case ast.Name(ctx=ast.Load()):
+                key = self.binding_key(expression)
+                if key is None or key in visiting:
+                    return frozenset()
+                return self._carried_all(
+                    self.bound_values.get(key, ()), visiting | {key}, held=False
+                )
+            case ast.Lambda(body=item) | ast.Starred(value=item) | ast.NamedExpr(
+                value=item
+            ) | ast.GeneratorExp(elt=item) | ast.ListComp(elt=item) | ast.SetComp(
+                elt=item
+            ) | ast.DictComp(value=item):
+                return self.carried(item, visiting, held=held)
+            case ast.Tuple(elts=items) | ast.List(elts=items) | ast.Set(
+                elts=items
+            ) | ast.Dict(values=items) | ast.BoolOp(values=items):
+                return self._carried_all(items, visiting, held=held)
+            case ast.IfExp(body=body, orelse=orelse):
+                return self._carried_all((body, orelse), visiting, held=held)
+        return frozenset()
+
+    def _carried_all(
+        self,
+        expressions: Sequence[ast.AST | None],
+        visiting: frozenset[tuple[int, str]],
+        *,
+        held: bool,
+    ) -> frozenset[ast.Call]:
+        return frozenset().union(
+            *(
+                self.carried(item, visiting, held=held)
+                for item in expressions
+                if item is not None
+            )
+        )
+
+    def instance_symbol(self, reference: ast.expr) -> str | None:
+        """The production-typed class an expression is an instance of: a construction
+        (`C(...)`, or `C.__new__(C)` skipping its initializer), or a local name bound
+        only to constructions of it or annotated with it."""
+
+        match reference:
+            case ast.Call(func=ast.Attribute(value=func, attr="__new__")) | ast.Call(
+                func=func
+            ):
+                symbol = self.class_symbol(func)
+                return symbol if symbol is not None and self.scope.typed(symbol) else None
+            case ast.Name():
+                pass
+            case _:
+                return None
+        key = self.binding_key(reference)
+        if key is None:
+            return None
+        annotation = self.bound_annotations.get(key)
+        if annotation is not None:
+            symbol = self.class_symbol(annotation)
+            return symbol if symbol is not None and self.scope.typed(symbol) else None
+        symbols = {
+            self.instance_symbol(value) if isinstance(value, ast.Call) else None
+            for value in self.bound_values.get(key, ())
+        }
+        match tuple(symbols):
+            case (str() as symbol,):
+                return symbol
+        return None
+
+    def production_module(self, reference: ast.expr) -> bool:
+        return self.references.imported_name_for_node(reference) in self.scope.modules_by_name
+
+    def callee(self, func: ast.expr) -> _ProductionCallee | None:
+        """The production code a call runs, resolved through imports and the class index."""
+
+        class_symbol = self.class_symbol(func)
+        if class_symbol is not None:
+            return self.constructor(class_symbol)
+        match func:
+            case ast.Attribute(value=owner, attr=name):
+                owner_class = self.class_symbol(owner)
+                if owner_class is not None:
+                    return self.method(owner_class, name, through_class=True)
+                instance_class = self.instance_symbol(owner)
+                if instance_class is not None:
+                    return self.method(instance_class, name, through_class=False)
+        qualified_name = self.references.imported_name_for_node(func)
+        if qualified_name is None:
+            return None
+        return self.scope.function(qualified_name)
+
+    def constructor(self, symbol: str) -> _ProductionCallee | None:
+        found = self.scope.member(symbol, "__init__")
+        if found is not None:
+            record, definition = found
+            if record.module_name not in self.scope.modules_by_name:
+                return None
+            return _ProductionCallee(
+                self.scope.index.classes_by_symbol[symbol].qualname,
+                None
+                if definition is None
+                else CompactFunctionSignature.from_arguments(
+                    definition.args
+                ).without_leading_parameters(1),
+                self.scope.modules_by_name[record.module_name],
+            )
+        if not self.scope.declares(symbol):
+            return None
+        record = self.scope.index.classes_by_symbol[symbol]
+        return _ProductionCallee(
+            record.qualname, None, self.scope.modules_by_name[record.module_name]
+        )
+
+    def method(
+        self, symbol: str, name: str, *, through_class: bool
+    ) -> _ProductionCallee | None:
+        found = self.scope.member(symbol, name)
+        if found is None:
+            return None
+        record, definition = found
+        owner = self.scope.modules_by_name.get(record.module_name)
+        if owner is None or definition is None:
+            return None
+        signature = CompactFunctionSignature.from_arguments(definition.args)
+        decorators = {
+            owner.fact(QualifiedNames).qualified(decorator)
+            for decorator in definition.decorator_list
+        }
+        label = f"{record.qualname}.{name}"
+        if decorators & StaticMethodDecorator.member_names():
+            return _ProductionCallee(label, signature, owner)
+        if decorators & ClassMethodDecorator.member_names() or not through_class:
+            return _ProductionCallee(label, signature.without_leading_parameters(1), owner)
+        receiver = signature.parameters[0].name if signature.parameters else None
+        return _ProductionCallee(label, signature, owner, receiver_parameter=receiver)
+
+    def record_call(self, call: ast.Call) -> None:
+        if call in self.fake_constructions:
+            return
+        callee = self.callee(call.func)
+        if callee is None:
+            return
+        for parameter, value in self.bound_arguments(call, callee):
+            fakes = self.carried(value)
+            if not fakes:
+                continue
+            if parameter is not None and self.declares_callable(callee, parameter):
+                continue
+            role = (
+                f"passed as self to `{callee.name}`"
+                if parameter is not None and parameter == callee.receiver_parameter
+                else f"passed as `{parameter}` to `{callee.name}`"
+                if parameter is not None
+                else f"passed to `{callee.name}`"
+            )
+            for fake in fakes:
+                self.uses[fake].append(FakeUse(call.lineno, role))
+
+    def bound_arguments(
+        self, call: ast.Call, callee: _ProductionCallee
+    ) -> Iterator[tuple[str | None, ast.expr]]:
+        """Each argument with the parameter the callee binds it to, when the binding is exact."""
+
+        arguments = (*call.args, *(keyword.value for keyword in call.keywords))
+        if callee.signature is None:
+            yield from ((None, argument) for argument in arguments)
+            return
+        binding = callee.signature.bind(
+            tuple(
+                CompactCallArgument(argument, isinstance(argument, ast.Starred))
+                for argument in call.args
+            ),
+            tuple(
+                CompactKeywordArgument(keyword.arg, keyword.value)
+                for keyword in call.keywords
+            ),
+        )
+        if not binding.is_exact:
+            yield from ((None, argument) for argument in arguments)
+            return
+        for parameter in callee.signature.parameters:
+            bound = binding.argument_for(parameter.name)
+            if bound is not None:
+                yield from ((parameter.name, value) for value in bound.values)
+
+    def declares_callable(self, callee: _ProductionCallee, parameter: str) -> bool:
+        assert callee.signature is not None
+        annotation = callee.signature.annotations_by_name.get(parameter)
+        if annotation is None:
+            return False
+        return CallableAnnotation(callee.owner.fact(QualifiedNames)).holds(
+            ast.parse(annotation, mode="eval").body
+        )
+
+    def record_attribute_store(self, statement: AssignmentStatement) -> None:
+        if statement.value is None:
+            return
+        for target in statement.targets:
+            match target:
+                case ast.Attribute(value=owner, attr=name):
+                    symbol = self.instance_symbol(owner) or self.class_symbol(owner)
+                    if (symbol is None or not self.scope.typed(symbol)) and not (
+                        self.production_module(owner)
+                    ):
+                        continue
+                    for fake in self.carried(statement.value):
+                        self.uses[fake].append(
+                            FakeUse(
+                                target.lineno,
+                                f"stored as `{name}` on production `{ast.unparse(owner)}`",
+                            )
+                        )
+
+    def is_callback_mock(self, call: ast.Call) -> bool:
+        """A recording mock the test only calls and asserts on: it stands in for a function."""
+
+        if self.references.imported_name_for_node(call.func) not in RecordingMock.member_names():
+            return False
+        keywords = {keyword.arg for keyword in call.keywords}
+        if call.args or not keywords <= _CALLBACK_MOCK_KEYWORDS:
+            return False
+        keys = self.names_bound_to(call)
+        reads = tuple(self.attribute_reads(keys))
+        if any(name not in _RECORDING_MOCK_INTERFACE for name in reads):
+            return False
+        return bool(keywords or reads)
+
+    def names_bound_to(self, call: ast.Call) -> frozenset[tuple[int, str]]:
+        return frozenset(
+            key for key, values in self.bound_values.items() if call in values
+        )
+
+    def attribute_reads(self, keys: frozenset[tuple[int, str]]) -> Iterator[str]:
+        if not keys:
+            return
+        index = self.module.syntax_index
+        for node_index, name in index.indexed_nodes_of_type(ast.Name):
+            if self.binding_key(name) not in keys:
+                continue
+            match index.parent_node(node_index):
+                case ast.Attribute(attr=attribute):
+                    yield attribute
+
+    def candidates(self) -> Iterator[FakeStandInCandidate]:
+        index = self.module.syntax_index
+        for node in index.depth_first_nodes:
+            if isinstance(node, ast.Call):
+                self.record_call(node)
+                continue
+            statement = AssignmentStatement.decoded(node)
+            if statement is not None:
+                self.record_attribute_store(statement)
+        for fake, uses in self.uses.items():
+            if self.is_callback_mock(fake):
+                continue
+            yield FakeStandInCandidate(
+                file_path=self.module.file_path,
+                line=fake.lineno,
+                symbol=index.lexical_symbol(self.node_indices[fake]),
+                fake=f"{ast.unparse(fake.func)}()",
+                uses=tuple(dict.fromkeys(uses)),
+            )
+        yield from self.uninitialized_subclasses()
+
+    def uninitialized_subclasses(self) -> Iterator[FakeStandInCandidate]:
+        """(d): test subclasses of production classes whose `__init__` never runs the inherited one."""
+
+        index = self.module.syntax_index
+        for node in self.local_classes.values():
+            skipped = next(
+                (
+                    initialized
+                    for base in node.bases
+                    if (symbol := self.class_symbol(base)) is not None
+                    and (initialized := self.scope.initializer(symbol)) is not None
+                ),
+                None,
+            )
+            if skipped is None:
+                continue
+            initializers = tuple(
+                definition
+                for definition in FunctionDefinition.within(node.body)
+                if definition.name == "__init__"
+            )
+            if not initializers or any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "__init__"
+                for call in ast.walk(initializers[-1])
+            ):
+                continue
+            yield FakeStandInCandidate(
+                file_path=self.module.file_path,
+                line=node.lineno,
+                symbol=index.lexical_symbol(self.node_indices[node]),
+                fake=f"class {node.name}({', '.join(map(ast.unparse, node.bases))})",
+                uses=(
+                    FakeUse(
+                        initializers[-1].lineno,
+                        f"its `__init__` skips `{skipped}.__init__`",
+                    ),
+                ),
+            )
+
+
+@dataclass(frozen=True)
+class CallableAnnotation:
+    """Whether an annotation, read in its own module, declares a callable (optionally `None`)."""
+
+    names: QualifiedNames
+
+    def holds(self, annotation: ast.expr) -> bool:
+        members = tuple(self.members(annotation))
+        return any(member is not None for member in members) and all(
+            member is None or self.names.qualified(member) in _CALLABLE_ANNOTATIONS
+            for member in members
+        )
+
+    def members(self, annotation: ast.expr) -> Iterator[ast.expr | None]:
+        match annotation:
+            case ast.Constant(value=str() as text):
+                yield from self.members(ast.parse(text, mode="eval").body)
+            case ast.Constant(value=None):
+                yield None
+            case ast.BinOp(left=left, op=ast.BitOr(), right=right):
+                yield from self.members(left)
+                yield from self.members(right)
+            case ast.Subscript(value=head, slice=inner) if (
+                self.names.qualified(head) in _UNION_ANNOTATIONS
+            ):
+                items = inner.elts if isinstance(inner, ast.Tuple) else (inner,)
+                for item in items:
+                    yield from self.members(item)
+                if self.names.qualified(head).endswith("Optional"):
+                    yield None
+            case _:
+                yield annotation
+
+
+class FakeStandInDetector(CrossModuleCandidateDetector[FakeStandInCandidate]):
+    """A fake object standing in for a production object in a test."""
+
+    finding_spec = finding_spec_template(
+        PatternId.TEST_FAKE_STAND_IN,
+        "Test fake standing in for a production object",
+        "A SimpleNamespace, MagicMock, or Mock is used where the code expects a "
+        "production type. The test cannot reach states the production object "
+        "would, and changes to the production type leave the test green on "
+        "unreachable state (Corollary 4.10: passing runs cannot reveal shape).",
+        "AST pattern: fake constructor call passed to, used as self for, or "
+        "stored on a production function, method, or object",
+        "a fake constructor in a test file passed to or used as a production object",
+        (CapabilityTag.PROVENANCE,),
+        (ObservationTag.PARTIAL_VIEW,),
+    )
+
+    def _candidate_items(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+    ) -> Sequence[FakeStandInCandidate]:
+        del config
+        scope = _ProductionScope.of(modules)
+        candidates = tuple(
+            candidate
+            for module in modules
+            if module.module_name not in scope.modules_by_name
+            for candidate in _TestModuleFakeFlow(module, scope).candidates()
+        )
+        return tuple(
+            sorted(candidates, key=lambda item: (item.file_path, item.line, item.fake))
+        )
+
+    def _finding_for_candidate(
+        self, candidate: FakeStandInCandidate
+    ) -> RefactorFinding:
+        first = candidate.uses[0]
+        extra = (
+            f" (+{len(candidate.uses) - 1} more site(s))" if len(candidate.uses) > 1 else ""
+        )
+        return self.build_finding(
+            f"`{candidate.fake}` in `{candidate.symbol}` stands in for a production "
+            f"object: {first.role}{extra}; build the production object instead.",
+            (
+                SourceLocation(candidate.file_path, candidate.line, candidate.symbol),
+                *(
+                    SourceLocation(candidate.file_path, use.line, use.role)
+                    for use in candidate.uses[:5]
+                ),
+            ),
+        )
+
+
+__all__ = (
+    "FakeStandInCandidate",
+    "FakeStandInDetector",
+    "FakeUse",
+)
