@@ -15,6 +15,8 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.roster_to_capability_mixin import (
+    DottedClassRosterFindingRecipeSynthesizer,
+    DottedClassRosterMetrics,
     extract_dotted_class_rosters,
     minimal_sound_ancestor_cover,
     module_compares_roster_against_dotted_names,
@@ -37,10 +39,12 @@ class DottedClassRosterCandidate:
     common_family_symbol: str | None
     minimal_cover_symbols: tuple[str, ...]
     compared_with_dotted_name: bool
+    mixin_file_path: str
 
 
 class DottedClassRosterDetector(
-    CrossModuleCandidateDetector[DottedClassRosterCandidate]
+    CrossModuleCandidateDetector[DottedClassRosterCandidate],
+    DottedClassRosterFindingRecipeSynthesizer,
 ):
     """Detect `frozenset`/`set`/`tuple`/`list` literals of dotted class-path strings (MEMB-2)."""
 
@@ -89,6 +93,12 @@ class DottedClassRosterDetector(
                     frozenset(resolved),
                     family_root=common_family,
                 )
+                mixin_file_path = (
+                    index.classes_by_symbol[common_family].file_path
+                    if common_family is not None
+                    and common_family in index.classes_by_symbol
+                    else roster.file_path
+                )
                 candidates.append(
                     DottedClassRosterCandidate(
                         file_path=roster.file_path,
@@ -101,6 +111,7 @@ class DottedClassRosterDetector(
                         common_family_symbol=common_family,
                         minimal_cover_symbols=cover,
                         compared_with_dotted_name=compared,
+                        mixin_file_path=mixin_file_path,
                     )
                 )
         return tuple(
@@ -130,6 +141,12 @@ class DottedClassRosterDetector(
             f"classes with {len(candidate.minimal_cover_symbols)} base declaration(s) "
             "via `roster_to_capability_mixin`.",
             (SourceLocation(candidate.file_path, candidate.line, candidate.qualname),),
+            metrics=DottedClassRosterMetrics(
+                roster_qualname=candidate.qualname,
+                common_family_symbol=candidate.common_family_symbol,
+                minimal_cover_symbols=candidate.minimal_cover_symbols,
+                mixin_file_path=candidate.mixin_file_path,
+            ),
         )
 
 

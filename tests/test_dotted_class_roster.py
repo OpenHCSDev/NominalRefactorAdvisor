@@ -3,6 +3,7 @@ ancestor cover computation, and `RosterToCapabilityMixinOperation`."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -23,8 +24,11 @@ from nominal_refactor_advisor.detectors._dotted_class_roster import (
     DottedClassRosterDetector,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.owner_picks import OwnerPicks
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactor_concepts import DottedClassRosterConcept
 from nominal_refactor_advisor.refactors.roster_to_capability_mixin import (
+    DottedClassRosterFindingRecipeSynthesizer,
     RosterToCapabilityMixinOperation,
     minimal_sound_ancestor_cover,
 )
@@ -315,3 +319,65 @@ def test_roster_to_capability_mixin_places_mixin_above_same_file_cover_class(
     assert live_probe_src.index("class HeldOutEvalOnlyTaskKind:") < live_probe_src.index(
         "class GradedLadderProbe("
     )
+
+
+def test_dotted_class_roster_synthesis_requests_owner_pick_then_executes(
+    tmp_path: Path,
+) -> None:
+    assert issubclass(DottedClassRosterDetector, DottedClassRosterFindingRecipeSynthesizer)
+    assert issubclass(DottedClassRosterDetector, DottedClassRosterConcept)
+
+    _sample_tree(tmp_path)
+    modules = parse_python_modules(tmp_path, use_parse_cache=False)
+    detector = DottedClassRosterDetector()
+    findings = detector.detect(modules, DetectorConfig())
+    assert len(findings) == 1
+    finding = findings[0]
+
+    with ScanCache.scope():
+        snapshot = CodemodSourceSnapshot.from_modules(modules, findings)
+        plan_without_pick = snapshot.plan_from_findings(
+            findings, detector_ids=("dotted_class_roster",)
+        )
+        assert len(plan_without_pick.document.recipes) == 0
+        assert len(plan_without_pick.records) == 1
+        assert plan_without_pick.records[0].needs == (NeededInput.OWNER_PICK,)
+        assert 'owner: "TaskKind"' in (plan_without_pick.records[0].reason or "")
+
+        picks_path = tmp_path / "picks.json"
+        picks_path.write_text(
+            json.dumps(
+                {
+                    "picks": [
+                        {
+                            "finding": finding.stable_id,
+                            "owner": "TaskKind",
+                            "because": "held-out capability belongs on TaskKind's family",
+                            "name": "HeldOutEvalOnlyTaskKind",
+                            "judgement": "TaskKind excluded from training.",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        picked_findings, report = OwnerPicks.read(picks_path).applied(findings)
+        assert report.unmatched == ()
+        assert report.outcomes[0].outcome == "picked"
+
+        plan = snapshot.plan_from_findings(
+            picked_findings, detector_ids=("dotted_class_roster",)
+        )
+        assert len(plan.document.recipes) == 1
+        recipe = plan.document.recipes[0]
+        simulation = recipe.simulate(snapshot)
+        rewritten = simulation.simulation.rewritten_sources
+        env_path = (tmp_path / "practice/env.py").as_posix()
+        guard_path = (tmp_path / "train_offbox/guard.py").as_posix()
+        assert "class HeldOutEvalOnlyTaskKind:" in rewritten[env_path]
+        assert "_HELDOUT_EVAL_ONLY_KINDS" not in rewritten[guard_path]
+        assert "issubclass(" in rewritten[guard_path]
+
+        after_snapshot = snapshot.with_virtual_sources(rewritten)
+        assert detector.detect(after_snapshot.parsed_modules, DetectorConfig()) == []
+

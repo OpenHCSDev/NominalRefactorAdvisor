@@ -44,17 +44,32 @@ from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReproofDiagnostic,
 )
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_runtime import (
+    CodemodSourceSnapshot,
+    FindingRecipeEvaluation,
+    RefactorRecipe,
+)
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.models import (
+    DeclaredBasePickMetrics,
+    RefactorFinding,
+    SourceLocation,
+)
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactor_concepts import DottedClassRosterConcept
 from nominal_refactor_advisor.refactors.class_family_collection import (
     ClassFamilyCollectionFactory,
+)
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
 )
 
 
@@ -915,7 +930,88 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         return replacements
 
 
+@dataclass(frozen=True)
+class DottedClassRosterMetrics(DeclaredBasePickMetrics):
+    """One dotted class-name string roster with its minimal sound ancestor cover."""
+
+    roster_qualname: str
+    common_family_symbol: str | None
+    minimal_cover_symbols: tuple[str, ...]
+    mixin_file_path: str
+
+    def base_pick_owner_name(
+        self, authority_evidence: SourceLocation | None
+    ) -> str | None:
+        del authority_evidence
+        if self.common_family_symbol is not None:
+            return self.common_family_symbol.rpartition(".")[2]
+        return self.roster_qualname
+
+    def base_pick_owner_label(self) -> str:
+        return "common family" if self.common_family_symbol is not None else "dotted class roster"
+
+
+class DottedClassRosterFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    DottedClassRosterConcept,
+):
+    """Synthesize a `RosterToCapabilityMixinOperation` once a picker names the mixin."""
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "replacing a dotted class roster needs source context and its roster location"
+            )
+        metrics = finding.metrics
+        if not isinstance(metrics, DottedClassRosterMetrics):
+            return self.rejected_evaluation(
+                "finding carries no dotted class roster metrics"
+            )
+        pick = metrics.picked_base
+        if pick is None:
+            owner_name = metrics.base_pick_owner_name(finding.authority_evidence)
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"`{metrics.roster_qualname}` needs a capability mixin pick: supply "
+                    f'`owner: "{owner_name}"`, `name` (mixin class name), and `judgement` '
+                    f"(one-line docstring) in `--codemod-owner-picks` to cover "
+                    f"{len(metrics.minimal_cover_symbols)} minimal ancestor(s)",
+                    NeededInput.OWNER_PICK,
+                )
+            )
+        operation = RosterToCapabilityMixinOperation(
+            target=SourceRewriteTarget(
+                file_path=evidence.file_path,
+                qualname=evidence.symbol,
+            ),
+            mixin_file_path=metrics.mixin_file_path,
+            mixin_name=pick.name,
+            docstring=pick.judgement,
+        )
+        try:
+            operation.source_edits(context)
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Replaces `{metrics.roster_qualname}` with capability mixin "
+                    f"`{pick.name}` on its {len(metrics.minimal_cover_symbols)} minimal cover class(es)."
+                ),
+            ).with_operation(operation)
+        )
+
+
 __all__ = (
+    "DottedClassRosterFindingRecipeSynthesizer",
+    "DottedClassRosterMetrics",
     "IndexedClassGraph",
     "ModuleDottedRoster",
     "RosterToCapabilityMixinOperation",

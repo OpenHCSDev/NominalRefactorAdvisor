@@ -205,6 +205,10 @@ class OwnStateBranchAnswerConcept(ClassFamilyAuthorityConcept):
     """Split a frozen record's derived bool state into a subtype and push consumer branches onto it."""
 
 
+class DottedClassRosterConcept(ClassFamilyAuthorityConcept):
+    """Replace a dotted class-name string roster with a nominal capability mixin."""
+
+
 class ForeignAdapterBindChainConcept(ClassFamilyAuthorityConcept):
     """Fold per-class bindings of foreign nodes into one declared adapter family."""
 
