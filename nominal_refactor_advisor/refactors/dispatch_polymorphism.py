@@ -10,6 +10,7 @@ from abc import (
 from collections.abc import (
     Iterable,
     Mapping,
+    Sequence,
 )
 from dataclasses import dataclass
 from functools import cached_property
@@ -281,7 +282,7 @@ def _definitely_bound_names_in_order(
 def _has_control_escape(statements: Iterable[ast.stmt]) -> bool:
     return any(
         isinstance(node, (ast.Return, ast.Break, ast.Continue, ast.Yield, ast.YieldFrom))
-        for node in walk_function_body_nodes(statements)
+        for node in walk_function_body_nodes(list(statements))
     )
 
 
@@ -501,6 +502,35 @@ class AssigningDispatchExtraction(DispatchPolymorphismExtraction, ABC):
 
 
 @dataclass(frozen=True)
+class YieldDispatchExtraction(DispatchPolymorphismExtraction):
+    """Generator dispatch where arms yield values and the host delegates via `yield from`."""
+
+    def dispatch_call_lines(
+        self,
+        *,
+        case_type_binding: str,
+        base_name: str,
+        axis_source: str,
+        method_name: str,
+        call_arguments: str,
+    ) -> tuple[str, ...]:
+        if self.fallback_statements:
+            fallback_lines = _unparsed_lines(self.fallback_statements)
+            return (
+                f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
+                f"if {case_type_binding} is None:",
+                *(f"    {line}" for line in fallback_lines),
+                "else:",
+                f"    yield from {case_type_binding}().{method_name}({call_arguments})",
+            )
+        return (
+            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
+            f"if {case_type_binding} is not None:",
+            f"    yield from {case_type_binding}().{method_name}({call_arguments})",
+        )
+
+
+@dataclass(frozen=True)
 class GuardedAssigningDispatchExtraction(AssigningDispatchExtraction):
     """Assigning dispatch with no fallback, updating already-bound targets on hit."""
 
@@ -683,6 +713,22 @@ class _DispatchExtractor:
         ):
             return None
         dispatch_body = scope.statements[dispatch_index:]
+        if self.has_yield:
+            if not scope.allows_terminal:
+                return None
+            for yield_extractor in (
+                self._terminal_yield_branch_extraction,
+                self._terminal_yield_match_extraction,
+            ):
+                extraction = yield_extractor(
+                    dispatch_body,
+                    prefix_bound_order,
+                    prefix_definitely_bound,
+                    prefix_all_bound,
+                )
+                if extraction is not None:
+                    return extraction
+            return None
         if scope.allows_terminal:
             for extractor in (
                 self._terminal_branch_extraction,
@@ -756,12 +802,19 @@ class _DispatchExtractor:
         return False
 
     @property
+    def has_yield(self) -> bool:
+        return any(
+            isinstance(node, (ast.Yield, ast.YieldFrom))
+            for node in walk_function_body_nodes(self.node.body)
+        )
+
+    @property
     def unsupported_signature(self) -> bool:
         return bool(
             self.node.args.vararg
             or self.node.args.kwarg
             or any(
-                isinstance(node, (ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal))
+                isinstance(node, (ast.Global, ast.Nonlocal))
                 for node in walk_function_body_nodes(self.node.body)
             )
         )
@@ -1008,6 +1061,111 @@ class _DispatchExtractor:
             outside_loads,
         )
 
+    @staticmethod
+    def _is_valid_generator_arm(statements: Sequence[ast.stmt]) -> bool:
+        if not statements:
+            return False
+        has_yield = False
+        for node in walk_function_body_nodes(list(statements)):
+            if isinstance(node, (ast.Yield, ast.YieldFrom)):
+                has_yield = True
+            elif isinstance(node, ast.Return) and node.value is not None:
+                return False
+        if has_yield:
+            return True
+        return isinstance(statements[-1], ast.Raise)
+
+    def _terminal_yield_branch_extraction(
+        self,
+        body: tuple[ast.stmt, ...],
+        prefix_bound_order: tuple[str, ...],
+        prefix_definitely_bound: frozenset[str],
+        prefix_all_bound: frozenset[str],
+    ) -> DispatchPolymorphismExtraction | None:
+        if len(body) != 1 or not isinstance(body[0], ast.If):
+            return None
+        dispatch_stmt = body[0]
+        arms: list[DispatchPolymorphismArm] = []
+        current = dispatch_stmt
+        fallback: tuple[ast.stmt, ...] = ()
+        while True:
+            literals = self.test_literals(current.test)
+            if (
+                not literals
+                or not self._is_valid_generator_arm(current.body)
+                or not self.preserves_bindings(
+                    current.body, prefix_definitely_bound, prefix_all_bound
+                )
+            ):
+                return None
+            arms.append(DispatchPolymorphismArm(literals, tuple(current.body)))
+            if len(current.orelse) == 1 and isinstance(current.orelse[0], ast.If):
+                current = current.orelse[0]
+                continue
+            fallback = tuple(current.orelse)
+            break
+        if fallback and (
+            self.selects_axis_within(fallback)
+            or not self.preserves_bindings(
+                fallback, prefix_definitely_bound, prefix_all_bound
+            )
+        ):
+            return None
+        return YieldDispatchExtraction(
+            arms=tuple(arms),
+            fallback_statements=fallback,
+            replaced_statements=(dispatch_stmt,),
+            captured_locals=self._captured_locals_for(arms, prefix_bound_order),
+        )
+
+    def _terminal_yield_match_extraction(
+        self,
+        body: tuple[ast.stmt, ...],
+        prefix_bound_order: tuple[str, ...],
+        prefix_definitely_bound: frozenset[str],
+        prefix_all_bound: frozenset[str],
+    ) -> DispatchPolymorphismExtraction | None:
+        if len(body) != 1 or not isinstance(body[0], ast.Match):
+            return None
+        match_node = body[0]
+        if not self.axis.selects(match_node.subject):
+            return None
+        arms: list[DispatchPolymorphismArm] = []
+        fallback: tuple[ast.stmt, ...] = ()
+        for index, match_case in enumerate(match_node.cases):
+            if match_guards(match_case):
+                return None
+            if self.is_default_match_pattern(match_case.pattern):
+                if index != len(match_node.cases) - 1:
+                    return None
+                fallback = tuple(match_case.body)
+                continue
+            literals = self.pattern_literals(match_case.pattern)
+            if (
+                not literals
+                or not self._is_valid_generator_arm(match_case.body)
+                or not self.preserves_bindings(
+                    match_case.body, prefix_definitely_bound, prefix_all_bound
+                )
+            ):
+                return None
+            arms.append(DispatchPolymorphismArm(literals, tuple(match_case.body)))
+        if not arms:
+            return None
+        if fallback and (
+            self.selects_axis_within(fallback)
+            or not self.preserves_bindings(
+                fallback, prefix_definitely_bound, prefix_all_bound
+            )
+        ):
+            return None
+        return YieldDispatchExtraction(
+            arms=tuple(arms),
+            fallback_statements=fallback,
+            replaced_statements=(match_node,),
+            captured_locals=self._captured_locals_for(arms, prefix_bound_order),
+        )
+
     def _finalize_non_terminal_extraction(
         self,
         arms: tuple[DispatchPolymorphismArm, ...],
@@ -1057,33 +1215,54 @@ class _DispatchExtractor:
                 replaced_statements=(dispatch_stmt,),
                 captured_locals=captured_locals,
             )
+        already_bound = frozenset(self.parameter_names) | prefix_definitely_bound
+        required_in_every_arm = escaped - already_bound
+        for arm in arms:
+            if any(
+                isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Del)
+                and node.id in escaped
+                for node in walk_function_body_nodes(list(arm.statements))
+            ):
+                return None
+            if not required_in_every_arm <= frozenset(
+                _definitely_bound_names_in_order(arm.statements)
+            ):
+                return None
         first_arm_order = _definitely_bound_names_in_order(arms[0].statements)
-        if not escaped <= frozenset(first_arm_order):
-            return None
-        assigned_names = tuple(name for name in first_arm_order if name in escaped)
-        if any(
-            not escaped <= frozenset(_definitely_bound_names_in_order(arm.statements))
-            for arm in arms[1:]
-        ):
-            return None
+        assigned_names = tuple(
+            dict.fromkeys(
+                (
+                    *(name for name in first_arm_order if name in escaped),
+                    *(name for name in prefix_bound_order if name in escaped),
+                    *(name for name in self.parameter_names if name in escaped),
+                )
+            )
+        )
+        captured_with_escaped = tuple(
+            name
+            for name in prefix_bound_order
+            if name in captured_locals or name in escaped
+        )
         if fallback:
-            if not escaped <= frozenset(_definitely_bound_names_in_order(fallback)):
+            if not required_in_every_arm <= frozenset(
+                _definitely_bound_names_in_order(fallback)
+            ):
                 return None
             return FallbackAssigningDispatchExtraction(
                 arms=arms,
                 fallback_statements=fallback,
                 replaced_statements=(dispatch_stmt,),
-                captured_locals=captured_locals,
+                captured_locals=captured_with_escaped,
                 assigned_names=assigned_names,
             )
-        already_bound = frozenset(self.parameter_names) | prefix_definitely_bound
-        if not escaped <= already_bound:
+        if required_in_every_arm:
             return None
         return GuardedAssigningDispatchExtraction(
             arms=arms,
             fallback_statements=(),
             replaced_statements=(dispatch_stmt,),
-            captured_locals=captured_locals,
+            captured_locals=captured_with_escaped,
             assigned_names=assigned_names,
         )
 

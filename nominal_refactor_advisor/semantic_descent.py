@@ -5736,7 +5736,129 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
             ):
                 record_indexed(node_index, call, call.func.value, call.args[0])
 
+        for enclosing_function, reads_by_subject in reads_by_function.items():
+            cls._augment_with_local_flow_and_kwargs(enclosing_function, reads_by_subject)
+
         return reads_by_function
+
+    @classmethod
+    def _augment_with_local_flow_and_kwargs(
+        cls,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+        reads_by_subject: dict[
+            str, list[tuple[ast.AST, str, set[MappingReadArgument]]]
+        ],
+    ) -> None:
+        """Propagate constructor argument targets through single-assignment locals and `cls(**subject)`."""
+
+        nested_scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        store_counts: dict[str, int] = {}
+        rhs_by_var: dict[str, ast.expr] = {}
+        starstar_calls: dict[str, set[tuple[str, ...]]] = {}
+
+        def _count_and_collect(node: ast.AST) -> None:
+            if isinstance(node, nested_scopes):
+                return
+            match node:
+                case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
+                    store_counts[name] = store_counts.get(name, 0) + 1
+                case ast.Assign(targets=[ast.Name(id=name)], value=rhs):
+                    rhs_by_var[name] = rhs
+                case ast.AnnAssign(target=ast.Name(id=name), value=rhs) if rhs is not None:
+                    rhs_by_var[name] = rhs
+                case ast.Assign(
+                    targets=[ast.Tuple(elts=lhs) | ast.List(elts=lhs)],
+                    value=ast.Tuple(elts=rhs) | ast.List(elts=rhs),
+                ) if len(lhs) == len(rhs) and all(isinstance(elt, ast.Name) for elt in lhs):
+                    for target_elt, rhs_elt in zip(lhs, rhs):
+                        assert isinstance(target_elt, ast.Name)
+                        rhs_by_var[target_elt.id] = rhs_elt
+                case ast.Call(func=callee, keywords=keywords):
+                    parts = ExpressionReference.decoded(callee).attribute_chain
+                    if parts:
+                        for kw in keywords:
+                            if kw.arg is None:
+                                starstar_calls.setdefault(ast.unparse(kw.value), set()).add(parts)
+            for child in ast.iter_child_nodes(node):
+                _count_and_collect(child)
+
+        for stmt in function.body:
+            _count_and_collect(stmt)
+
+        single_defs: dict[str, ast.expr] = {
+            name: rhs
+            for name, rhs in rhs_by_var.items()
+            if store_counts.get(name, 0) == 1
+        }
+        var_call_templates: dict[str, set[MappingReadArgument]] = {}
+        var_depends_on: dict[str, set[str]] = {}
+        read_node_to_vars: dict[int, set[str]] = {}
+
+        if single_defs:
+            all_read_ids = {
+                id(read_node)
+                for read_list in reads_by_subject.values()
+                for read_node, _, _ in read_list
+            }
+
+            def _scan_rhs(var_name: str, expr: ast.AST) -> None:
+                if isinstance(expr, nested_scopes):
+                    return
+                if id(expr) in all_read_ids:
+                    read_node_to_vars.setdefault(id(expr), set()).add(var_name)
+                if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load) and expr.id in single_defs:
+                    var_depends_on.setdefault(var_name, set()).add(expr.id)
+                for child in ast.iter_child_nodes(expr):
+                    _scan_rhs(var_name, child)
+
+            for var_name, rhs in single_defs.items():
+                _scan_rhs(var_name, rhs)
+
+            parents: list[ast.AST] = []
+
+            def _scan_loads(node: ast.AST) -> None:
+                if isinstance(node, nested_scopes):
+                    return
+                parents.append(node)
+                try:
+                    if (
+                        isinstance(node, ast.Name)
+                        and isinstance(node.ctx, ast.Load)
+                        and node.id in single_defs
+                    ):
+                        args = cls._constructions_for_ancestors(parents, "")
+                        if args:
+                            var_call_templates.setdefault(node.id, set()).update(args)
+                    for child in ast.iter_child_nodes(node):
+                        _scan_loads(child)
+                finally:
+                    parents.pop()
+
+            for stmt in function.body:
+                _scan_loads(stmt)
+
+            changed = True
+            while changed:
+                changed = False
+                for consumer_var, dep_vars in var_depends_on.items():
+                    consumer_templates = var_call_templates.get(consumer_var)
+                    if not consumer_templates:
+                        continue
+                    for dep_var in dep_vars:
+                        dep_bucket = var_call_templates.setdefault(dep_var, set())
+                        before = len(dep_bucket)
+                        dep_bucket.update(consumer_templates)
+                        if len(dep_bucket) > before:
+                            changed = True
+
+        for subject, read_list in reads_by_subject.items():
+            kw_parts = starstar_calls.get(subject, ())
+            for read_node, key, constructions in read_list:
+                for parts in kw_parts:
+                    constructions.add(KeywordMappingReadArgument(parts, key, key))
+                for var_name in read_node_to_vars.get(id(read_node), ()):
+                    for template in var_call_templates.get(var_name, ()):
+                        constructions.add(replace(template, key=key))
 
     def _record(self, node: ast.AST, subject: ast.AST, key_node: ast.AST) -> None:
         if (
@@ -6003,10 +6125,13 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
                             | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node)
                         )
                     assert body_bound_names is not None
+                    targets_by_key: dict[str, set[MappingReadArgument]] = {}
+                    for _, read_key, targets in reads:
+                        targets_by_key.setdefault(read_key, set()).update(targets)
                     common_references = set.intersection(
                         *(
-                            {argument.reference_parts for argument in targets}
-                            for _, _, targets in reads
+                            {argument.reference_parts for argument in key_targets}
+                            for key_targets in targets_by_key.values()
                         )
                     )
                     classmethod_receiver = (
