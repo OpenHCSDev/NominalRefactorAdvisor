@@ -69,6 +69,7 @@ from nominal_refactor_advisor.models import (
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import SiblingOverrideConcept
+from nominal_refactor_advisor.registration_facets import _direct_class_assignments
 from nominal_refactor_advisor.class_creation_store import (
     ABSTRACT_HOOKS_META,
     AUTO_REGISTER_META,
@@ -1868,6 +1869,62 @@ def _module_top_level_bound_names(module: ast.Module) -> frozenset[str]:
     return frozenset(names)
 
 
+def _autoregister_skips_unkeyed_intermediate(
+    snapshot: CodemodSourceSnapshot,
+    parent: OverlapClass,
+    order: tuple[str, ...],
+) -> bool:
+    """Whether `parent`'s `AutoRegisterMeta` family skips a subclass with no key."""
+
+    index = snapshot.class_overlap_verdicts.class_index
+    skip_if_no_key: bool | None = None
+    registry_key: str | None = None
+    for symbol in order:
+        if index.class_for(symbol) is None:
+            continue
+        ancestor = (
+            parent
+            if symbol == parent.symbol
+            else OverlapClass.for_symbol(snapshot, symbol)
+        )
+        if any(keyword.arg == "registry_config" for keyword in ancestor.node.keywords):
+            return False
+        assignments = _direct_class_assignments(ancestor.node)
+        if (
+            "__key_extractor__" in assignments
+            or "__registry_config__" in assignments
+            or "__registry_family__" in assignments
+        ):
+            return False
+        if skip_if_no_key is None and "__skip_if_no_key__" in assignments:
+            match assignments["__skip_if_no_key__"]:
+                case ast.Constant(value=bool() as flag):
+                    skip_if_no_key = flag
+                case _:
+                    return False
+        if registry_key is None and "__registry_key__" in assignments:
+            match assignments["__registry_key__"]:
+                case ast.Constant(value=str() as attr_name):
+                    registry_key = attr_name
+                case _:
+                    return False
+    if skip_if_no_key is not True or registry_key is None:
+        return False
+    for symbol in order:
+        if index.class_for(symbol) is None:
+            continue
+        ancestor = (
+            parent
+            if symbol == parent.symbol
+            else OverlapClass.for_symbol(snapshot, symbol)
+        )
+        assignments = _direct_class_assignments(ancestor.node)
+        if registry_key in assignments:
+            value = assignments[registry_key]
+            return isinstance(value, ast.Constant) and value.value is None
+    return True
+
+
 def _creation_keywords_for_intermediate(
     snapshot: CodemodSourceSnapshot, parent: OverlapClass
 ) -> tuple[str, ...]:
@@ -1902,6 +1959,8 @@ def _creation_keywords_for_intermediate(
             meta.rsplit(".", 1)[-1] == "AutoRegisterMeta"
             for meta in indexed.metaclass_names
         ):
+            if _autoregister_skips_unkeyed_intermediate(snapshot, parent, order):
+                return ()
             raise NeedsInput(
                 f"`{parent.qualname}` uses `AutoRegisterMeta` and declares no `None` "
                 "creation keyword that keeps an unnamed intermediate out of the registry",

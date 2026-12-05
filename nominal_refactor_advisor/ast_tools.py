@@ -654,7 +654,7 @@ def structural_ast_hash(
             )
             return
         if isinstance(value, str):
-            update_bytes(b"s", value.encode("utf-8"))
+            update_bytes(b"s", value.encode("utf-8", errors="surrogatepass"))
             return
         if isinstance(value, bytes):
             update_bytes(b"y", value)

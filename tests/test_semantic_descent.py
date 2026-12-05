@@ -3047,7 +3047,7 @@ def test_dataclass_payload_operation_rejects_authority_schema_drift(
 
     with pytest.raises(
         CodemodOperationPreflightError,
-        match="exactly one exhaustive return-dict",
+        match="exactly one exhaustive dict projection",
     ):
         operation.source_edits(changed_snapshot)
 
@@ -3082,7 +3082,7 @@ def test_dataclass_payload_operation_rejects_ambiguous_return_projections(
 
     with pytest.raises(
         CodemodOperationPreflightError,
-        match="exhaustive return-dict.*found 2",
+        match="exhaustive dict projection.*found 2",
     ):
         operation.source_edits(snapshot)
 
@@ -3114,7 +3114,7 @@ def test_dataclass_payload_operation_ignores_nested_function_returns(
 
     with pytest.raises(
         CodemodOperationPreflightError,
-        match="exhaustive return-dict.*found 0",
+        match="exhaustive dict projection.*found 0",
     ):
         operation.source_edits(snapshot)
 
@@ -3732,7 +3732,15 @@ def test_dataclass_payload_recipe_requires_one_exhaustive_direct_field_run(
             "    confidence: str\n    category: str\n",
             1,
         ),
-        "transformed": source.replace(
+        "all_transformed": source.replace(
+            "action.kind,",
+            "action.kind.upper(),",
+        )
+        .replace(
+            "action.description,",
+            "action.description.upper(),",
+        )
+        .replace(
             "action.confidence,",
             "action.confidence.upper(),",
         ),

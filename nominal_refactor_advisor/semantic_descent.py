@@ -356,6 +356,7 @@ class PresentationProjectionPolicy(Flag):
     FUNCTION_LOCAL_STRING_EVIDENCE = auto()
     STRUCTURED_KEY_SOURCE = auto()
     LOW_COVERAGE_AUTHORITY_AFFINITY = auto()
+    CROSS_FILE_PAIR_AFFINITY = auto()
     BRANCH_LIKE = auto()
 
 
@@ -370,7 +371,8 @@ class PresentationProjectionKind(StrEnum):
     COLLECTION_LITERAL = (
         "collection_literal",
         "collection literal",
-        PresentationProjectionPolicy.FUNCTION_LOCAL_STRING_EVIDENCE,
+        PresentationProjectionPolicy.FUNCTION_LOCAL_STRING_EVIDENCE
+        | PresentationProjectionPolicy.CROSS_FILE_PAIR_AFFINITY,
     )
     DETECTOR_FINDING = (
         "detector_finding",
@@ -385,7 +387,8 @@ class PresentationProjectionKind(StrEnum):
     MAPPING_LITERAL = (
         "mapping_literal",
         "mapping literal",
-        PresentationProjectionPolicy.STRUCTURED_KEY_SOURCE,
+        PresentationProjectionPolicy.STRUCTURED_KEY_SOURCE
+        | PresentationProjectionPolicy.CROSS_FILE_PAIR_AFFINITY,
     )
     BRANCH_LITERAL = (
         "branch_literal",
@@ -424,6 +427,10 @@ class PresentationProjectionKind(StrEnum):
         return (
             PresentationProjectionPolicy.LOW_COVERAGE_AUTHORITY_AFFINITY in self._policy
         )
+
+    @property
+    def cross_file_pair_affinity_required(self) -> bool:
+        return PresentationProjectionPolicy.CROSS_FILE_PAIR_AFFINITY in self._policy
 
     def admits_function_local_tokens(self, *, has_string_literal: bool) -> bool:
         """Apply the member-owned evidence rule for function-local values."""
@@ -2148,6 +2155,8 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
             return False
         if candidate.projection.is_public_export_contract:
             return False
+        if len(candidate.match.tokens) < 2:
+            return False
         if self.call_projection_is_inadmissible(context, candidate):
             return False
         matched_tokens = frozenset(candidate.match.tokens)
@@ -2159,26 +2168,34 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
         all_matched_dict_keys = bool(matched_proj_tokens) and all(
             token.role.is_dict_key for token in matched_proj_tokens
         )
+        has_class_ref = context.projection_semantics.has_matched_class_reference(
+            candidate.projection,
+            candidate.matched_facts,
+        )
+        has_affinity = context.projection_semantics.has_authority_affinity(
+            candidate.projection,
+            candidate.authority,
+        )
+        has_qualified = (
+            context.projection_semantics.has_qualified_authority_reference(
+                candidate.projection,
+                candidate.authority,
+            )
+        )
+        if (
+            candidate.projection.kind.cross_file_pair_affinity_required
+            and candidate.projection.location.file_path
+            != candidate.authority.location.file_path
+            and candidate.match.fact_count <= 2
+            and not (has_class_ref or has_qualified or has_affinity)
+        ):
+            return False
         if (
             candidate.projection.kind.has_structured_key_source(
                 has_key_value_pairs=True
             )
             or all_matched_dict_keys
         ):
-            has_class_ref = context.projection_semantics.has_matched_class_reference(
-                candidate.projection,
-                candidate.matched_facts,
-            )
-            has_affinity = context.projection_semantics.has_authority_affinity(
-                candidate.projection,
-                candidate.authority,
-            )
-            has_qualified = (
-                context.projection_semantics.has_qualified_authority_reference(
-                    candidate.projection,
-                    candidate.authority,
-                )
-            )
             if not (has_class_ref or has_qualified):
                 if (
                     not has_affinity
@@ -2195,23 +2212,14 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
             context.fact_specificity.matched_facts_are_reused_roles(
                 candidate.matched_facts
             )
-            and not context.projection_semantics.has_authority_affinity(
-                candidate.projection,
-                candidate.authority,
-            )
-            and not context.projection_semantics.has_qualified_authority_reference(
-                candidate.projection,
-                candidate.authority,
-            )
+            and not has_affinity
+            and not has_qualified
         ):
             return False
         return not (
             candidate.projection.kind.low_coverage_authority_affinity_required
             and candidate.match.fact_count <= 2
-            and not context.projection_semantics.has_authority_affinity(
-                candidate.projection,
-                candidate.authority,
-            )
+            and not has_affinity
         )
 
     def classify_admissible(
