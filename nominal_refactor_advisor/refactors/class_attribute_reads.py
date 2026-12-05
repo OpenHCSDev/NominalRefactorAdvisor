@@ -4,7 +4,8 @@ across the scanned repository and installed ancestor packages."""
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
+import builtins
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
 
@@ -14,6 +15,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSetFact,
 )
 from nominal_refactor_advisor.class_index import CompactIndexedClass
+from nominal_refactor_advisor.class_mro import NativeMroBase
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -140,6 +142,7 @@ class ClassAttributeReaders:
             family = (
                 self.annotated_family(module, read, receiver)
                 or self.subclass_family(module, read, receiver)
+                or self.guarded_subclass_family(module, read, receiver)
                 or self.classmethod_receiver_family(module, read, receiver)
             )
             mro_family = (
@@ -189,10 +192,20 @@ class ClassAttributeReaders:
     def family_holds(self, family: str, indexed: CompactIndexedClass) -> bool:
         """Whether a value of `type[family]`, `family` or a subclass, can be
         `indexed`: only when `indexed` subclasses `family`, read from its order; a
-        family outside the scan or an order that needs input may hold it."""
+        family with no known declaration or an order that needs input may hold it."""
 
         verdicts = self.snapshot.class_overlap_verdicts
-        if verdicts.class_index.class_for(family) is None:
+        known = (
+            verdicts.ancestor(family) is not None
+            or NativeMroBase.for_qualified_name(family) is not None
+            or (
+                family.startswith("builtins.")
+                and isinstance(
+                    getattr(builtins, family.removeprefix("builtins."), None), type
+                )
+            )
+        )
+        if not known:
             return True
         try:
             return family in verdicts.linearized(indexed.symbol)
@@ -276,7 +289,7 @@ class ClassAttributeReaders:
     @staticmethod
     def _in_own_function_scope(
         scope: ast.FunctionDef | ast.AsyncFunctionDef,
-        parents: dict[ast.AST, ast.AST],
+        parents: Mapping[ast.AST, ast.AST],
         node: ast.AST,
     ) -> bool:
         current = parents.get(node)
@@ -294,7 +307,7 @@ class ClassAttributeReaders:
 
     @staticmethod
     def _is_comprehension_shadowed(
-        parents: dict[ast.AST, ast.AST],
+        parents: Mapping[ast.AST, ast.AST],
         node: ast.AST,
         scope: ast.AST,
         name: str,
@@ -627,6 +640,102 @@ class ClassAttributeReaders:
         ):
             return None
         return family
+
+    @staticmethod
+    def _stmts_always_exit(body: list[ast.stmt]) -> bool:
+        for stmt in body:
+            if isinstance(stmt, (ast.Return, ast.Raise)):
+                return True
+            if isinstance(stmt, ast.If) and stmt.orelse:
+                if ClassAttributeReaders._stmts_always_exit(
+                    stmt.body
+                ) and ClassAttributeReaders._stmts_always_exit(stmt.orelse):
+                    return True
+        return False
+
+    def _issubclass_guard_target(
+        self, module: ParsedModule, test: ast.expr, receiver_name: str
+    ) -> str | None:
+        match test:
+            case ast.Call(
+                func=ast.Name(id="issubclass"),
+                args=[ast.Name(id=tested), guard_expr],
+                keywords=[],
+            ) if tested == receiver_name:
+                return self.named(module, guard_expr)
+            case ast.BoolOp(op=ast.And(), values=values):
+                for value in values:
+                    found = self._issubclass_guard_target(module, value, receiver_name)
+                    if found is not None:
+                        return found
+        return None
+
+    def guarded_subclass_family(
+        self, module: ParsedModule, read: ast.expr, receiver: ast.expr
+    ) -> str | None:
+        """The class `C` when the read is dominated by an `issubclass(receiver, C)`
+        check: either inside `if issubclass(receiver, C):` or after an early-exit
+        `if not issubclass(receiver, C): return/raise` in the same function."""
+
+        if not isinstance(receiver, ast.Name):
+            return None
+        scope = self._enclosing_function(module, read)
+        if scope is None:
+            return None
+        parents = module.syntax_index.parent_index
+        if self._is_comprehension_shadowed(parents, read, scope, receiver.id):
+            return None
+        if any(
+            isinstance(other, ast.Name)
+            and other.id == receiver.id
+            and isinstance(other.ctx, (ast.Store, ast.Del))
+            and self._in_own_function_scope(scope, parents, other)
+            for other in ast.walk(scope)
+        ):
+            return None
+        cursor: ast.AST = read
+        parent = parents.get(cursor)
+        while parent is not None and parent is not scope:
+            if isinstance(parent, ast.If):
+                if cursor in parent.body:
+                    found = self._issubclass_guard_target(
+                        module, parent.test, receiver.id
+                    )
+                    if found is not None:
+                        return found
+            for attr_name in ("body", "orelse", "finalbody"):
+                stmts = getattr(parent, attr_name, None)
+                if isinstance(stmts, list) and cursor in stmts:
+                    idx = stmts.index(cursor)
+                    for prior in stmts[:idx]:
+                        match prior:
+                            case ast.If(
+                                test=ast.UnaryOp(op=ast.Not(), operand=inner),
+                                body=if_body,
+                                orelse=[],
+                            ) if self._stmts_always_exit(if_body):
+                                found = self._issubclass_guard_target(
+                                    module, inner, receiver.id
+                                )
+                                if found is not None:
+                                    return found
+            cursor = parent
+            parent = parents.get(cursor)
+        if isinstance(cursor, ast.stmt) and cursor in scope.body:
+            idx = scope.body.index(cursor)
+            for prior in scope.body[:idx]:
+                match prior:
+                    case ast.If(
+                        test=ast.UnaryOp(op=ast.Not(), operand=inner),
+                        body=if_body,
+                        orelse=[],
+                    ) if self._stmts_always_exit(if_body):
+                        found = self._issubclass_guard_target(
+                            module, inner, receiver.id
+                        )
+                        if found is not None:
+                            return found
+        return None
 
     def named(self, module: ParsedModule, node: ast.expr) -> str | None:
         """The class or function a name or attribute chain spells in `module`: an

@@ -11,6 +11,7 @@ and deletes (or, when non-branching data reads remain, constantizes) the derived
 from __future__ import annotations
 
 import ast
+import builtins
 import copy
 import keyword as keyword_module
 from abc import ABC, abstractmethod
@@ -127,12 +128,27 @@ class _FieldDefault(ABC):
         raise NotImplementedError
 
     def require_factory_compatible(
-        self, record_qualname: str, field_name: str, factory_name: str
+        self,
+        record_qualname: str,
+        field_name: str,
+        factory_name: str,
+        record_file_path: str,
+        record_bound_names: frozenset[str],
     ) -> None:
-        del record_qualname, field_name, factory_name
+        del record_qualname, field_name, factory_name, record_file_path, record_bound_names
 
     def render_default_suffix(self) -> str:
         return ""
+
+    def render_param(self, name: str, ann_src: str) -> str:
+        return f"{name}: {ann_src}{self.render_default_suffix()}"
+
+    def render_factory_prelude(self, name: str) -> tuple[str, ...]:
+        del name
+        return ()
+
+    def needs_missing_imports(self) -> bool:
+        return False
 
 
 @dataclass(frozen=True)
@@ -168,6 +184,9 @@ class _ExprFieldDefault(_FieldDefault):
 class _FactoryFieldDefault(_FieldDefault):
     """Field declaring `field(default_factory=...)`."""
 
+    factory: ast.expr
+    declaring_file_path: str
+
     def bind_missing(
         self, field_name: str, file_path: str, line: int
     ) -> ast.expr | None:
@@ -175,12 +194,43 @@ class _FactoryFieldDefault(_FieldDefault):
         return None
 
     def require_factory_compatible(
-        self, record_qualname: str, field_name: str, factory_name: str
+        self,
+        record_qualname: str,
+        field_name: str,
+        factory_name: str,
+        record_file_path: str,
+        record_bound_names: frozenset[str],
     ) -> None:
-        raise NeedsInput(
-            f"field `{field_name}` on `{record_qualname}` uses `default_factory`; cannot synthesize `{factory_name}`",
-            NeededInput.PROOF,
+        if self.declaring_file_path == record_file_path:
+            return
+        builtin_names = frozenset(vars(builtins))
+        missing = sorted(
+            node.id
+            for node in ast.walk(self.factory)
+            if isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id not in record_bound_names
+            and node.id not in builtin_names
         )
+        if missing:
+            raise NeedsInput(
+                f"field `{field_name}` on `{record_qualname}` uses `default_factory` referencing "
+                f"{', '.join(f'`{name}`' for name in missing)} not bound in `{record_file_path}`; "
+                f"cannot synthesize `{factory_name}`",
+                NeededInput.PROOF,
+            )
+
+    def render_param(self, name: str, ann_src: str) -> str:
+        return f"{name}: {ann_src} | _MISSING_TYPE = MISSING"
+
+    def render_factory_prelude(self, name: str) -> tuple[str, ...]:
+        return (
+            f"    if isinstance({name}, _MISSING_TYPE):",
+            f"        {name} = {ast.unparse(self.factory)}()",
+        )
+
+    def needs_missing_imports(self) -> bool:
+        return True
 
 
 @dataclass(frozen=True)
@@ -344,7 +394,10 @@ def _extract_dataclass_fields(
                         elif kw.name == "default":
                             field_default = _ExprFieldDefault(kw.value)
                         elif kw.name == "default_factory":
-                            field_default = _FactoryFieldDefault()
+                            field_default = _FactoryFieldDefault(
+                                factory=kw.value,
+                                declaring_file_path=cls_target.file_path,
+                            )
                 else:
                     field_default = _ExprFieldDefault(raw_value)
             if not init_enabled:
@@ -1640,9 +1693,16 @@ class OwnStateBranchAnswerProof:
                     f"`{record_target.qualname}` already binds `{factory_name}`",
                     NeededInput.OWNER_PICK,
                 )
+            record_module_bound = _module_top_level_bound_names(
+                snapshot.parsed_module_for_source_path(record_target.file_path).module
+            )
             for spec in fields:
                 spec.default.require_factory_compatible(
-                    record_target.qualname, spec.name, factory_name
+                    record_target.qualname,
+                    spec.name,
+                    factory_name,
+                    record_target.file_path,
+                    record_module_bound,
                 )
 
         # Verify cycle-free cross-module imports for any statically-True external constructor call.
@@ -1732,13 +1792,15 @@ class OwnStateBranchAnswerProof:
         pos_parts: list[str] = ["cls"]
         kw_parts: list[str] = []
         fwd_parts: list[str] = []
+        prelude_lines: list[str] = []
         for spec in self.fields:
             ann_src = ast.unparse(spec.annotation)
-            part = f"{spec.name}: {ann_src}{spec.default.render_default_suffix()}"
+            part = spec.default.render_param(spec.name, ann_src)
             if spec.kw_only:
                 kw_parts.append(part)
             else:
                 pos_parts.append(part)
+            prelude_lines.extend(spec.default.render_factory_prelude(spec.name))
             fwd_parts.append(f"{spec.name}={spec.name}")
         if kw_parts:
             sig = ", ".join((*pos_parts, "*", *kw_parts))
@@ -1751,9 +1813,11 @@ class OwnStateBranchAnswerProof:
         )
         fwd = ", ".join(fwd_parts)
         pred_src = ast.unparse(self.rewritten_predicate)
+        prelude = ("\n".join(prelude_lines) + "\n") if prelude_lines else ""
         return (
             "@classmethod\n"
             f"def {self.factory_name}({sig}) -> {ret_type}:\n"
+            f"{prelude}"
             f"    return (\n"
             f"        {self.subtype_name}({fwd})\n"
             f"        if {pred_src}\n"
@@ -1858,6 +1922,21 @@ class OwnStateBranchAnswerProof:
                     ),
                 )
             )
+            if any(spec.default.needs_missing_imports() for spec in self.fields):
+                record_bound = _module_top_level_bound_names(record_module.module)
+                needed_dc = tuple(
+                    name
+                    for name in ("MISSING", "_MISSING_TYPE")
+                    if name not in record_bound
+                )
+                if needed_dc:
+                    extra_edits.append(
+                        ModuleImportMutation.from_source(
+                            file_path=self.record_target.file_path,
+                            import_source=f"from dataclasses import {', '.join(needed_dc)}",
+                            rationale=rationale,
+                        )
+                    )
         if self.base_owner_symbol == self.record_symbol:
             record_methods_to_append.extend(base_methods_to_append)
             ancestor_methods_to_append: list[tuple[str, str]] = []

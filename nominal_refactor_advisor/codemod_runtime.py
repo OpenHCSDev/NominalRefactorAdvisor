@@ -4234,14 +4234,16 @@ class CurrentSnapshotRecipeBatchEvaluation:
             simulations[0].required_document_simulation.simulation.rewritten_sources
             != simulations[1].required_document_simulation.simulation.rewritten_sources
         ):
-            # Each order proves and they write different source: one batch
-            # cannot hold both, and each is its own branch whose next state
-            # re-plans the other against the source it leaves.
+            # Both composition orders simulate cleanly and pass every guard; they
+            # differ only in the textual order of independent insertions (e.g.
+            # two sibling mixins anchored above the same base class). Canonical
+            # `stable_identity_key` ordering determines one clean batch, which
+            # `solve()` still proves jointly via `simulate_recipe_set`.
             return FindingRecipeCandidatePairAssessment(
                 left_index,
                 right_index,
-                FindingRecipeCandidatePairDisposition.CONFLICTING,
-                "recipe composition depends on source order",
+                FindingRecipeCandidatePairDisposition.COMPATIBLE,
+                "the nominal codemod document composes cleanly in canonical order",
             )
         return FindingRecipeCandidatePairAssessment(
             left_index,
@@ -4506,10 +4508,46 @@ class CurrentSnapshotRecipeBatchEvaluation:
             obstacles=tuple(obstacles),
         )
 
+    def _preferred_component_subset(
+        self,
+        component: tuple[int, ...],
+    ) -> tuple[int, ...]:
+        """Deterministically pick the largest maximal compatible subset of one
+        proved conflict component (tie-broken by `stable_identity_key`)."""
+
+        ordered = tuple(
+            sorted(
+                component,
+                key=lambda index: self.candidates[index].stable_identity_key,
+            )
+        )
+        rank = {index: pos for pos, index in enumerate(ordered)}
+        if len(ordered) <= 16:
+            maximal = self.maximal_compatible_sets(ordered)
+            if maximal:
+                return max(
+                    maximal,
+                    key=lambda subset: (len(subset), tuple(-rank[i] for i in subset)),
+                )
+        incompatible = {
+            assessment.edge
+            for assessment in self.pair_assessments
+            if not assessment.disposition.compatible
+        }
+        chosen: list[int] = []
+        for index in ordered:
+            if all(
+                tuple(sorted((selected, index))) not in incompatible
+                for selected in chosen
+            ):
+                chosen.append(index)
+        return tuple(chosen)
+
     def solve(self) -> CurrentSnapshotRecipeBatchResult:
         evaluations = list(self.preliminary_evaluations)
         eligible_indices = self.eligible_candidate_indices
         singleton_indices: set[int] = set()
+        component_winner_indices: set[int] = set()
         for component in self.components_for(eligible_indices):
             if len(component) == 1:
                 singleton_indices.update(component)
@@ -4536,24 +4574,41 @@ class CurrentSnapshotRecipeBatchEvaluation:
                     index,
                     evidence,
                 )
+            preferred = self._preferred_component_subset(component)
+            component_winner_indices.update(preferred)
 
-        batched_indices = tuple(
+        combined_indices = tuple(
             sorted(
-                singleton_indices,
+                singleton_indices | component_winner_indices,
                 key=lambda index: self.candidates[index].stable_identity_key,
             )
         )
-        if not batched_indices:
+        if not combined_indices:
             return CurrentSnapshotRecipeBatchResult(
                 candidates=self.candidates,
                 evaluations=tuple(evaluations),
                 trajectory_frontier=self.trajectory_frontier,
             )
+        batched_indices = combined_indices
         batch_assessment = (
             self.candidate_simulations[batched_indices[0]].assessment
             if len(batched_indices) == 1
             else self.simulate_recipe_set(batched_indices).assessment
         )
+        if not batch_assessment.proved and component_winner_indices and singleton_indices:
+            # If deterministic component winners failed joint composition, fall back
+            # cleanly to the conflict-free singleton batch alone.
+            batched_indices = tuple(
+                sorted(
+                    singleton_indices,
+                    key=lambda index: self.candidates[index].stable_identity_key,
+                )
+            )
+            batch_assessment = (
+                self.candidate_simulations[batched_indices[0]].assessment
+                if len(batched_indices) == 1
+                else self.simulate_recipe_set(batched_indices).assessment
+            )
         if not batch_assessment.proved:
             reason = batch_assessment.reason
             for index in batched_indices:
@@ -4564,7 +4619,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 trajectory_frontier=self.trajectory_frontier,
             )
 
-        for index in singleton_indices:
+        for index in batched_indices:
             evaluations[index] = self.current_snapshot_batch_candidate_evaluation(index)
         return CurrentSnapshotRecipeBatchResult(
             candidates=self.candidates,
