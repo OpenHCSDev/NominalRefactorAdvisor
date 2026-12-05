@@ -6587,8 +6587,7 @@ def _compact_class_references(
         positional, unpacked = (
             (
                 len(parent.args),
-                any(isinstance(argument, ast.Starred) for argument in parent.args)
-                or bool(CallKeywords.of(parent.keywords).splats),
+                any(isinstance(argument, ast.Starred) for argument in parent.args),
             )
             if role is ClassReferenceRole.CONSTRUCTION and isinstance(parent, ast.Call)
             else (0, False)

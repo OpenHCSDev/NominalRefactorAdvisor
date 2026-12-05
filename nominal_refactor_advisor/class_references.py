@@ -165,7 +165,8 @@ class CompactClassReference(NamedTuple):
     itself (empty); `reference_parts` the full name or attribute chain read.
     For a call, `positional_arguments` is the most positional arguments any
     call in the consumer passes and `unpacked_arguments` whether one unpacks
-    `*args` or `**kwargs`, which hides how it binds fields.
+    `*args`, which hides how it binds fields by position. `**kwargs` binds by
+    keyword name and does not depend on field order.
     """
 
     consumer: str
