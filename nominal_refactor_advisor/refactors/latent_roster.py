@@ -15,10 +15,12 @@ from abc import ABC
 from dataclasses import dataclass
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_tools import statements_without_docstring
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
 )
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordValueCodec,
@@ -90,39 +92,65 @@ def concrete_descendants_of(
     )
 
 
+def _single_return_roster_value(
+    fn: ast.FunctionDef,
+) -> ast.expr | None:
+    """Return the single returned expression of a pure roster getter function/method."""
+
+    body = statements_without_docstring(fn.body)
+    match body:
+        case [ast.Return(value=ast.expr() as value)]:
+            return value
+    return None
+
+
+def _match_roster_statement(
+    stmt: ast.stmt,
+    expected_name: str,
+    roster_line: int,
+) -> tuple[ast.Assign | ast.AnnAssign | ast.FunctionDef, ast.expr] | None:
+    if stmt.lineno != roster_line:
+        return None
+    match stmt:
+        case ast.Assign(targets=[ast.Name(id=name)], value=value) if name == expected_name:
+            return stmt, value
+        case ast.AnnAssign(
+            target=ast.Name(id=name), value=ast.expr() as value
+        ) if name == expected_name:
+            return stmt, value
+        case ast.FunctionDef(name=name) if name == expected_name:
+            returned = _single_return_roster_value(stmt)
+            if returned is not None:
+                return stmt, returned
+    return None
+
+
 def _find_roster_assignment(
     module: ast.Module,
     roster_name: str,
     roster_line: int,
-) -> tuple[ast.Assign | ast.AnnAssign, ast.expr] | None:
-    """Locate the module-level or class-level assignment binding `roster_name` at `roster_line`."""
+) -> tuple[ast.Assign | ast.AnnAssign | ast.FunctionDef, ast.expr] | None:
+    """Locate the module- or class-level assignment or single-return getter for `roster_name`."""
 
     if "." in roster_name:
         class_name, attr_name = roster_name.rsplit(".", 1)
         for stmt in module.body:
             if isinstance(stmt, ast.ClassDef) and stmt.name == class_name:
                 for body_stmt in stmt.body:
-                    if body_stmt.lineno != roster_line:
-                        continue
-                    match body_stmt:
-                        case ast.Assign(targets=[ast.Name(id=name)], value=value) if name == attr_name:
-                            return body_stmt, value
-                        case ast.AnnAssign(
-                            target=ast.Name(id=name), value=ast.expr() as value
-                        ) if name == attr_name:
-                            return body_stmt, value
+                    matched = _match_roster_statement(body_stmt, attr_name, roster_line)
+                    if matched is not None:
+                        return matched
         return None
 
     for stmt in module.body:
-        if stmt.lineno != roster_line:
-            continue
-        match stmt:
-            case ast.Assign(targets=[ast.Name(id=name)], value=value) if name == roster_name:
-                return stmt, value
-            case ast.AnnAssign(
-                target=ast.Name(id=name), value=ast.expr() as value
-            ) if name == roster_name:
-                return stmt, value
+        matched = _match_roster_statement(stmt, roster_name, roster_line)
+        if matched is not None:
+            return matched
+        if isinstance(stmt, ast.ClassDef):
+            for body_stmt in stmt.body:
+                matched = _match_roster_statement(body_stmt, roster_name, roster_line)
+                if matched is not None:
+                    return matched
     return None
 
 
@@ -226,7 +254,7 @@ class LatentRosterDerivationProof:
                 f"roster assignment `{roster_name}` at {roster_file_path}:{roster_line} was not found",
                 NeededInput.PROOF,
             )
-        _stmt, value_node = found
+        roster_stmt, value_node = found
         extracted = _extract_container_elements(value_node)
         if extracted is None:
             if isinstance(value_node, ast.Dict):
@@ -340,6 +368,14 @@ class LatentRosterDerivationProof:
 
         # Determine native derivation call from `base`'s registration authority.
         base_ref = base.qualname
+        if (
+            isinstance(roster_stmt, ast.FunctionDef)
+            and base_ref in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(roster_stmt)
+        ):
+            raise NeedsInput(
+                f"`{roster_name}` shadows `{base_ref}` with a parameter name",
+                NeededInput.SOURCE_CHANGE,
+            )
         if _has_declared_family_authority(class_index, base_indexed):
             replacement_expr = _wrap_for_container(
                 f"{base_ref}.members_with({base_ref})",

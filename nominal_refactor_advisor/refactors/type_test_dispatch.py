@@ -71,12 +71,14 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceLineSpan,
     SourceSpanDeletion,
     SourceTextGeometry,
+    SourceTextSpan,
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.codemod_spacing import (
     SourceInsertionBoundary,
     SourceInsertionLayer,
 )
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.declared_receivers import (
     DeclaredClassObject,
     DeclaredInstance,
@@ -423,6 +425,14 @@ class TypeTestArm:
     embeds_default: bool = False
     falls_through_to_default: bool = False
 
+    def is_exact_base_arm(self) -> bool:
+        return self.exact and not self.falls_through_to_default and not self.embeds_default
+
+    def is_plain_tautological_arm(self) -> bool:
+        if self.exact or self.embeds_default or self.falls_through_to_default:
+            return False
+        return self.alias is None and len(self.tested_exprs) == 1
+
 
 @dataclass(frozen=True)
 class DispatchSite(ABC):
@@ -497,6 +507,13 @@ class DispatchSite(ABC):
         ]
         return not _expr_occurs_in_nodes(subject_dump, body_nodes)
 
+    def tautological_unwrap_edit(
+        self, geometry: SourceTextGeometry
+    ) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
+        """Return `(start, end, replacement, obsolete_nodes)` unwrapping a proved-always-true test."""
+        del geometry
+        return None
+
     def with_assigning_target(
         self,
         target_name: str,
@@ -511,6 +528,16 @@ class DispatchSite(ABC):
         return None
 
 
+class _GuardedNoTautologicalUnwrap:
+    """Mixin for dispatch sites carrying an extra guard or loop control that blocks direct unwrapping."""
+
+    def tautological_unwrap_edit(
+        self, geometry: SourceTextGeometry
+    ) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
+        del geometry
+        return None
+
+
 @dataclass(frozen=True)
 class TernaryDispatchSite(DispatchSite):
     """`a if isinstance(x, Sub) else b` replaced inline by `x.method(...)`."""
@@ -519,6 +546,25 @@ class TernaryDispatchSite(DispatchSite):
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         return geometry.required_node_offsets(self.node)
+
+    def tautological_unwrap_edit(
+        self, geometry: SourceTextGeometry
+    ) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
+        if len(self.arms) != 1:
+            return None
+        branch_expr = (
+            self.node.orelse
+            if isinstance(self.node.test, ast.UnaryOp)
+            and isinstance(self.node.test.op, ast.Not)
+            else self.node.body
+        )
+        segment = geometry.segment_for_node(branch_expr)
+        if segment is None:
+            return None
+        start, end = geometry.required_node_offsets(self.node)
+        if SourceTextSpan(start, end).contains_comment(geometry.source):
+            return None
+        return start, end, segment, (self.node,)
 
     def render_in_place_default(
         self, default_body: tuple[ast.stmt, ...], line_indent: str = ""
@@ -531,8 +577,8 @@ class TernaryDispatchSite(DispatchSite):
 
 
 @dataclass(frozen=True)
-class PrefixGuardedAndTernaryDispatchSite(TernaryDispatchSite):
-    """`A if PREFIX and [not] TEST else B` replaced by `x.method(...) if PREFIX else B`."""
+class PrefixGuardedTernaryDispatchSite(_GuardedNoTautologicalUnwrap, TernaryDispatchSite):
+    """Ternary type test preceded by a short-circuiting boolean prefix guard."""
 
     guard_expr: ast.expr
     short_circuit_expr: ast.expr
@@ -540,6 +586,11 @@ class PrefixGuardedAndTernaryDispatchSite(TernaryDispatchSite):
     @property
     def covers_whole_expression(self) -> bool:
         return False
+
+
+@dataclass(frozen=True)
+class PrefixGuardedAndTernaryDispatchSite(PrefixGuardedTernaryDispatchSite):
+    """`A if PREFIX and [not] TEST else B` replaced by `x.method(...) if PREFIX else B`."""
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
@@ -550,15 +601,8 @@ class PrefixGuardedAndTernaryDispatchSite(TernaryDispatchSite):
 
 
 @dataclass(frozen=True)
-class PrefixGuardedOrTernaryDispatchSite(TernaryDispatchSite):
+class PrefixGuardedOrTernaryDispatchSite(PrefixGuardedTernaryDispatchSite):
     """`A if PREFIX or [not] TEST else B` replaced by `A if PREFIX else x.method(...)`."""
-
-    guard_expr: ast.expr
-    short_circuit_expr: ast.expr
-
-    @property
-    def covers_whole_expression(self) -> bool:
-        return False
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
@@ -719,6 +763,55 @@ class StatementDispatchSite(DispatchSite):
         _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
         return start, end
 
+    def tautological_unwrap_edit(
+        self, geometry: SourceTextGeometry
+    ) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
+        if len(self.arms) != 1 or not self.replaced_nodes:
+            return None
+        first_stmt = self.replaced_nodes[0]
+        if not isinstance(first_stmt, ast.If):
+            return None
+        arm_body = self.arms[0].body
+        if not arm_body:
+            return None
+        is_negated = isinstance(first_stmt.test, ast.UnaryOp) and isinstance(
+            first_stmt.test.op, ast.Not
+        )
+        if (
+            is_negated
+            and not first_stmt.orelse
+            and len(self.replaced_nodes) == 1 + len(arm_body)
+        ):
+            guard_start, _ = geometry.required_node_offsets(first_stmt)
+            next_start, _ = geometry.required_node_offsets(self.replaced_nodes[1])
+            guard_line_start = geometry.source.rfind("\n", 0, guard_start) + 1
+            next_line_start = geometry.source.rfind("\n", 0, next_start) + 1
+            if (
+                guard_line_start >= next_line_start
+                or SourceTextSpan(guard_line_start, next_line_start).contains_comment(
+                    geometry.source
+                )
+            ):
+                return None
+            return guard_line_start, next_line_start, "", (first_stmt,)
+        if (
+            not is_negated
+            and len(self.replaced_nodes) == 1
+            and len(first_stmt.body) == len(arm_body)
+        ):
+            start, end = geometry.required_node_offsets(first_stmt)
+            if SourceTextSpan(start, end).contains_comment(geometry.source):
+                return None
+            line_start = geometry.source.rfind("\n", 0, start) + 1
+            line_indent = geometry.source[line_start:start]
+            if not line_indent.isspace() and line_indent:
+                return None
+            rendered = self.render_in_place_default(tuple(first_stmt.body), line_indent)
+            if rendered is None:
+                return None
+            return start, end, rendered, (first_stmt,)
+        return None
+
     def render_in_place_default(
         self, default_body: tuple[ast.stmt, ...], line_indent: str = ""
     ) -> str | None:
@@ -765,7 +858,7 @@ class StatementDispatchSite(DispatchSite):
 
 
 @dataclass(frozen=True)
-class AssigningStatementDispatchSite(StatementDispatchSite):
+class AssigningStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
     """Type-test branch computing or updating one local, replaced by `target = x.method(...)`."""
 
     target_name: str
@@ -850,7 +943,7 @@ class ReturningStatementDispatchSite(StatementDispatchSite):
 
 
 @dataclass(frozen=True)
-class PrefixGuardedStatementDispatchSite(StatementDispatchSite):
+class PrefixGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
     """Void `if PREFIX and isinstance(x, Sub): body` replaced by `if PREFIX:\\n    x.method(...)`."""
 
     guard_expr: ast.expr
@@ -881,7 +974,7 @@ class PrefixGuardedStatementDispatchSite(StatementDispatchSite):
 
 
 @dataclass(frozen=True)
-class PrefixGuardedAndReturningDispatchSite(StatementDispatchSite):
+class PrefixGuardedAndReturningDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
     """Returning `if PREFIX and [not] TEST [and SUFFIX]: return ...` with a trivial pure
     fallback return replaced by `if PREFIX:\\n    return x.method(...)\\n<fallback>`."""
 
@@ -930,7 +1023,7 @@ def _render_indented_statements(
 
 
 @dataclass(frozen=True)
-class PrefixGuardedOrDispatchSite(StatementDispatchSite):
+class PrefixGuardedOrDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
     """`if PREFIX or not isinstance(x, Sub): early_exit` + tail/else replaced by
     `if PREFIX:\\n    <early_exit>\\n[return ]x.method(...)`."""
 
@@ -974,7 +1067,7 @@ class PrefixGuardedOrDispatchSite(StatementDispatchSite):
 
 
 @dataclass(frozen=True)
-class OrElseGuardedStatementDispatchSite(StatementDispatchSite):
+class OrElseGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
     """Void `if PREFIX or TEST: body` replaced by `if PREFIX:\\n    body\\nelse:\\n    x.method(...)`."""
 
     guard_expr: ast.expr
@@ -1005,7 +1098,7 @@ class OrElseGuardedStatementDispatchSite(StatementDispatchSite):
 
 
 @dataclass(frozen=True)
-class LoopBoolReturnDispatchSite(StatementDispatchSite):
+class LoopBoolReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
     """Type-test or answer dispatch whose every early return yields one pure expression,
     replaced by `if x.method(...):\\n    return <expr>` (default `True`)."""
 
@@ -1043,7 +1136,7 @@ class LoopBoolReturnDispatchSite(StatementDispatchSite):
 
 
 @dataclass(frozen=True)
-class LoopNonNoneReturnDispatchSite(StatementDispatchSite):
+class LoopNonNoneReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
     """Loop body type-test dispatch whose every early return is proved non-`None`,
     replaced by `if (_found := x.method(...)) is not None:\\n    return _found`."""
 
@@ -6092,9 +6185,30 @@ class PrecedenceOverridePlan:
 
 @dataclass(frozen=True)
 class _MroDispatchPlan:
-    super_safe_arms: frozenset[int]
+    super_safe_arms: frozenset[int] = frozenset()
     base_reorders: tuple[BaseReorderPlan, ...] = ()
     precedence_overrides: tuple[PrecedenceOverridePlan, ...] = ()
+    exact_base_arm_idx: int | None = None
+    default_override_targets: tuple[ResolvedClassTarget, ...] = ()
+
+    def base_body_for(
+        self,
+        arms: Sequence[ResolvedTargetArm],
+        default_body: tuple[ast.stmt, ...],
+    ) -> tuple[ast.stmt, ...]:
+        if self.exact_base_arm_idx is not None:
+            return arms[self.exact_base_arm_idx].body
+        return default_body
+
+    def arm_override_targets(
+        self,
+        arm_idx: int,
+        arm: ResolvedTargetArm,
+        base: ResolvedClassTarget,
+    ) -> tuple[ResolvedClassTarget, ...]:
+        if arm_idx != self.exact_base_arm_idx:
+            return arm.targets
+        return tuple(target_cls for target_cls in arm.targets if target_cls != base)
 
 
 def _has_nonempty_slots(
@@ -6552,8 +6666,15 @@ class NewDispatchMethod(DispatchMethodTarget):
         parsed_source = snapshot.parsed_module_for_source_path(proof.source_path)
         all_destinations = (
             proof.base,
-            *(target_cls for arm in proof.arms for target_cls in arm.targets),
-            *(po.target for po in proof.precedence_overrides),
+            *(
+                target_cls
+                for arm_idx, arm in enumerate(proof.arms)
+                for target_cls in proof.mro_plan.arm_override_targets(
+                    arm_idx, arm, proof.base
+                )
+            ),
+            *proof.mro_plan.default_override_targets,
+            *(po.target for po in proof.mro_plan.precedence_overrides),
         )
         method_annotations = ResolvedMethodAnnotations.for_push(
             snapshot,
@@ -6570,11 +6691,12 @@ class NewDispatchMethod(DispatchMethodTarget):
             rationale=rationale,
         )
         param_annotations = method_annotations.param_map
+        base_body = proof.mro_plan.base_body_for(proof.arms, proof.default_body)
         base_method = _render_method(
             proof.site.kind,
             self.method_name,
             param_names,
-            proof.default_body,
+            base_body,
             is_async=proof.is_async,
             docstring=self._docstring,
             param_annotations=param_annotations,
@@ -6590,7 +6712,12 @@ class NewDispatchMethod(DispatchMethodTarget):
                 rationale=rationale,
             )
         ]
-        for resolved_arm in proof.arms:
+        for arm_idx, resolved_arm in enumerate(proof.arms):
+            arm_targets = proof.mro_plan.arm_override_targets(
+                arm_idx, resolved_arm, proof.base
+            )
+            if not arm_targets:
+                continue
             arm_method = _render_method(
                 proof.site.kind,
                 self.method_name,
@@ -6600,7 +6727,7 @@ class NewDispatchMethod(DispatchMethodTarget):
                 param_annotations=param_annotations,
                 return_annotation=method_annotations.return_annotation,
             )
-            for target_cls in resolved_arm.targets:
+            for target_cls in arm_targets:
                 member_edits.extend(
                     _class_append_edits(
                         target_cls.file_path,
@@ -6611,7 +6738,28 @@ class NewDispatchMethod(DispatchMethodTarget):
                         rationale=rationale,
                     )
                 )
-        for reorder in proof.base_reorders:
+        if proof.mro_plan.default_override_targets:
+            default_override_method = _render_method(
+                proof.site.kind,
+                self.method_name,
+                param_names,
+                proof.default_body,
+                is_async=proof.is_async,
+                param_annotations=param_annotations,
+                return_annotation=method_annotations.return_annotation,
+            )
+            for target_cls in proof.mro_plan.default_override_targets:
+                member_edits.extend(
+                    _class_append_edits(
+                        target_cls.file_path,
+                        geometry(target_cls.file_path),  # type: ignore[operator]
+                        target_cls.node,
+                        default_override_method,
+                        member_names=(self.method_name,),
+                        rationale=rationale,
+                    )
+                )
+        for reorder in proof.mro_plan.base_reorders:
             header = ClassHeaderSpanSourceAuthority(
                 node=reorder.target.node,
                 source=snapshot.sources_by_file_path[reorder.target.file_path],
@@ -6627,7 +6775,7 @@ class NewDispatchMethod(DispatchMethodTarget):
                 )
             )
         precedence_imports: list[NominalSourceEdit] = []
-        for po in proof.precedence_overrides:
+        for po in proof.mro_plan.precedence_overrides:
             po_stmt = _super_precedence_statement(
                 po.winner_target.qualname,
                 proof.site.kind.receiver,
@@ -6667,13 +6815,15 @@ class NewDispatchMethod(DispatchMethodTarget):
                 parsed_source,
                 proof.test_line,
                 proof.base,
-                proof.default_body,
+                base_body,
                 local_exclusions,
                 rationale,
             ),
         ]
-        for resolved_arm in proof.arms:
-            for target_cls in resolved_arm.targets:
+        for arm_idx, resolved_arm in enumerate(proof.arms):
+            for target_cls in proof.mro_plan.arm_override_targets(
+                arm_idx, resolved_arm, proof.base
+            ):
                 extra_edits.extend(
                     _cross_module_imports_for_body(
                         snapshot,
@@ -6685,29 +6835,56 @@ class NewDispatchMethod(DispatchMethodTarget):
                         rationale,
                     )
                 )
+        for target_cls in proof.mro_plan.default_override_targets:
+            extra_edits.extend(
+                _cross_module_imports_for_body(
+                    snapshot,
+                    parsed_source,
+                    proof.test_line,
+                    target_cls,
+                    proof.default_body,
+                    local_exclusions,
+                    rationale,
+                )
+            )
         retained_in_source: set[str] = set()
         if any(dest.file_path == proof.source_path for dest in all_destinations):
             retained_in_source.update(
                 _names_loaded_in(method_annotations.annotation_nodes())
             )
-        for po in proof.precedence_overrides:
+        for po in proof.mro_plan.precedence_overrides:
             if po.target.file_path == proof.source_path:
                 retained_in_source.add(po.winner_target.qualname)
         if proof.base.file_path == proof.source_path:
-            retained_in_source.update(_names_loaded_in(proof.default_body))
-        for resolved_arm in proof.arms:
+            retained_in_source.update(_names_loaded_in(base_body))
+        for arm_idx, resolved_arm in enumerate(proof.arms):
             if any(
                 target_cls.file_path == proof.source_path
-                for target_cls in resolved_arm.targets
+                for target_cls in proof.mro_plan.arm_override_targets(
+                    arm_idx, resolved_arm, proof.base
+                )
             ):
                 retained_in_source.update(_names_loaded_in(resolved_arm.body))
+        if any(
+            target_cls.file_path == proof.source_path
+            for target_cls in proof.mro_plan.default_override_targets
+        ):
+            retained_in_source.update(_names_loaded_in(proof.default_body))
         return tuple(extra_edits), frozenset(retained_in_source)
 
     def rationale(self, proof: TypeTestDispatchProof) -> str:
         targets = ", ".join(
             f"`{cls.qualname}`"
-            for arm in proof.arms
-            for cls in arm.targets
+            for cls in (
+                *(
+                    cls
+                    for arm_idx, arm in enumerate(proof.arms)
+                    for cls in proof.mro_plan.arm_override_targets(
+                        arm_idx, arm, proof.base
+                    )
+                ),
+                *proof.mro_plan.default_override_targets,
+            )
         )
         if not targets:
             return (
@@ -6746,7 +6923,7 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
         parsed_source = snapshot.parsed_module_for_source_path(proof.source_path)
         override_destinations = (
             *(target_cls for arm in proof.arms for target_cls in arm.targets),
-            *(po.target for po in proof.precedence_overrides),
+            *(po.target for po in proof.mro_plan.precedence_overrides),
         )
         all_sig_params = _function_signature_param_names(proof.function.args)
         sig_captured = tuple(
@@ -6791,7 +6968,7 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
                         rationale=rationale,
                     )
                 )
-        for reorder in proof.base_reorders:
+        for reorder in proof.mro_plan.base_reorders:
             header = ClassHeaderSpanSourceAuthority(
                 node=reorder.target.node,
                 source=snapshot.sources_by_file_path[reorder.target.file_path],
@@ -6808,7 +6985,7 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
             )
         precedence_imports: list[NominalSourceEdit] = []
         fwd_args, fwd_keywords = _forward_call_arguments(proof.function.args)
-        for po in proof.precedence_overrides:
+        for po in proof.mro_plan.precedence_overrides:
             po_call: ast.expr = ast.Call(
                 func=ast.Attribute(
                     value=ast.Call(
@@ -6877,7 +7054,7 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
                         rationale,
                     )
                 )
-        for po in proof.precedence_overrides:
+        for po in proof.mro_plan.precedence_overrides:
             if default_expr_stmts:
                 extra_edits.extend(
                     _cross_module_imports_for_body(
@@ -6895,7 +7072,7 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
             retained_in_source.update(
                 _names_loaded_in(method_annotations.annotation_nodes())
             )
-        for po in proof.precedence_overrides:
+        for po in proof.mro_plan.precedence_overrides:
             if po.target.file_path == proof.source_path:
                 retained_in_source.add(po.winner_target.qualname)
         for resolved_arm in proof.arms:
@@ -7055,8 +7232,7 @@ class TypeTestDispatchProof:
     matching_existing_methods: tuple[str, ...] = ()
     enclosure: FunctionEnclosure = ModuleEnclosure()
     outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
-    base_reorders: tuple[BaseReorderPlan, ...] = ()
-    precedence_overrides: tuple[PrecedenceOverridePlan, ...] = ()
+    mro_plan: _MroDispatchPlan = field(default_factory=_MroDispatchPlan)
 
     @property
     def method_name(self) -> str:
@@ -7281,6 +7457,10 @@ class TypeTestDispatchProof:
 
         receiver = site.kind.receiver
         enclosing_locals = enclosure.enclosing_local_names()
+        if site.test_nodes:
+            enclosing_locals = enclosing_locals | _enclosing_comprehension_locals(
+                site.test_nodes[0], function, parents
+            )
         raw_bodies: tuple[tuple[ast.stmt, ...], ...] = (
             (site.arms[0].body,)
             if folds_onto_base
@@ -7495,17 +7675,20 @@ class TypeTestDispatchProof:
                 (receiver, *(arg.param_name for arg in captured_args))
             )
             rationale_probe = f"Push `{method_name}` onto `{base.qualname}`."
+            base_probe_body = mro_plan.base_body_for(rewritten_arms, rewritten_default)
             _cross_module_imports_for_body(
                 snapshot,
                 parsed_module,
                 test_line,
                 base,
-                rewritten_default,
+                base_probe_body,
                 local_exclusions,
                 rationale_probe,
             )
-            for resolved_arm in rewritten_arms:
-                for target_cls in resolved_arm.targets:
+            for arm_idx, resolved_arm in enumerate(rewritten_arms):
+                for target_cls in mro_plan.arm_override_targets(
+                    arm_idx, resolved_arm, base
+                ):
                     _cross_module_imports_for_body(
                         snapshot,
                         parsed_module,
@@ -7515,6 +7698,16 @@ class TypeTestDispatchProof:
                         local_exclusions,
                         rationale_probe,
                     )
+            for target_cls in mro_plan.default_override_targets:
+                _cross_module_imports_for_body(
+                    snapshot,
+                    parsed_module,
+                    test_line,
+                    target_cls,
+                    rewritten_default,
+                    local_exclusions,
+                    rationale_probe,
+                )
             method_target = NewDispatchMethod(
                 method_name=method_name,
                 _docstring=docstring.strip() if docstring else None,
@@ -7535,8 +7728,7 @@ class TypeTestDispatchProof:
             matching_existing_methods=matching_existing,
             enclosure=enclosure,
             outer_receiver_aliases=outer_receiver_aliases,
-            base_reorders=mro_plan.base_reorders,
-            precedence_overrides=mro_plan.precedence_overrides,
+            mro_plan=mro_plan,
         )
 
     @staticmethod
@@ -7680,10 +7872,21 @@ class TypeTestDispatchProof:
         allow_existing_base_binding: bool = False,
     ) -> _MroDispatchPlan:
         classes_by_symbol = snapshot.required_class_family_index.classes_by_symbol
-        owner_arm: dict[str, int | None] = {base_symbol: None}
+        exact_base_arm_idx: int | None = None
+        if not allow_existing_base_binding:
+            base_arm_indices = [
+                arm_idx
+                for arm_idx, symbols_for_arm in enumerate(resolved_arm_symbols)
+                if base_symbol in symbols_for_arm
+            ]
+            if len(base_arm_indices) == 1 and arms[base_arm_indices[0]].is_exact_base_arm():
+                exact_base_arm_idx = base_arm_indices[0]
+        owner_arm: dict[str, int | None] = {base_symbol: exact_base_arm_idx}
         arm_targets: list[tuple[str, ResolvedClassTarget]] = []
         for arm_idx, symbols_for_arm in enumerate(resolved_arm_symbols):
             for sym in symbols_for_arm:
+                if sym == base_symbol and arm_idx == exact_base_arm_idx:
+                    continue
                 if sym in owner_arm:
                     raise NeedsInput(
                         f"`{classes_by_symbol[sym].qualname}` is tested in conflicting arms",
@@ -7713,6 +7916,39 @@ class TypeTestDispatchProof:
                 if matched:
                     return arm_idx
             return None
+
+        default_override_targets: list[tuple[str, ResolvedClassTarget]] = []
+        if exact_base_arm_idx is not None:
+            default_member_decls: dict[str, tuple[CompactIndexedClass, ...]] = {}
+            for symbol in sorted(subject_family):
+                mro = authority.resolve(symbol).mro_type
+                if mro is None:
+                    raise NeedsInput(
+                        f"`{symbol}` has an open MRO, so dispatch of `{method_name}` cannot be proved",
+                        NeededInput.PROOF,
+                    )
+                order = tuple(decl.symbol for decl in mro.declarations)
+                if expected_arm_for(symbol, order) is None:
+                    default_member_decls[symbol] = mro.declarations
+            default_member_set = frozenset(default_member_decls)
+            for symbol in sorted(default_member_decls):
+                decls = default_member_decls[symbol]
+                if any(d.symbol in default_member_set for d in decls[1:]):
+                    continue
+                if symbol in owner_arm:
+                    raise NeedsInput(
+                        f"`{classes_by_symbol[symbol].qualname}` is tested in conflicting arms",
+                        NeededInput.PROOF,
+                    )
+                target_cls = ResolvedClassTarget.from_rewrite_target(
+                    snapshot,
+                    SourceRewriteTarget(
+                        file_path=classes_by_symbol[symbol].file_path,
+                        qualname=classes_by_symbol[symbol].qualname,
+                    ),
+                )
+                default_override_targets.append((symbol, target_cls))
+                owner_arm[symbol] = None
 
         def evaluate_family(
             active_authority: ClassMroAuthority,
@@ -8014,6 +8250,12 @@ class TypeTestDispatchProof:
                             f"along mixin `{target_cls.qualname}`'s hierarchy",
                             NeededInput.OWNER_PICK,
                         )
+        for _sym, target_cls in default_override_targets:
+            if method_name in target_cls.bound_names:
+                raise NeedsInput(
+                    f"`{target_cls.qualname}` already binds `{method_name}`",
+                    NeededInput.OWNER_PICK,
+                )
         for po in precedence_overrides:
             if method_name in po.target.bound_names:
                 raise NeedsInput(
@@ -8024,6 +8266,7 @@ class TypeTestDispatchProof:
         added_override_symbols = frozenset(
             (
                 *(sym for sym, _target in arm_targets),
+                *(sym for sym, _target in default_override_targets),
                 *(po.symbol for po in precedence_overrides),
             )
         )
@@ -8096,6 +8339,10 @@ class TypeTestDispatchProof:
             super_safe_arms=frozenset(arm_has_member - super_unsafe_arms),
             base_reorders=tuple(base_reorders),
             precedence_overrides=tuple(precedence_overrides),
+            exact_base_arm_idx=exact_base_arm_idx,
+            default_override_targets=tuple(
+                target_cls for _sym, target_cls in default_override_targets
+            ),
         )
 
     def edits(
@@ -8167,6 +8414,220 @@ class TypeTestDispatchProof:
 
     def rationale(self) -> str:
         return self.method_target.rationale(self)
+
+
+def _enclosing_comprehension_locals(
+    node: ast.AST,
+    function: FunctionNode,
+    parents: AstParentIndex,
+) -> frozenset[str]:
+    """Target names bound by comprehensions enclosing `node` inside `function`."""
+
+    names: set[str] = set()
+    cur = parents.get(node)
+    while cur is not None and cur is not function:
+        match cur:
+            case (
+                ast.ListComp(generators=gens)
+                | ast.SetComp(generators=gens)
+                | ast.DictComp(generators=gens)
+                | ast.GeneratorExp(generators=gens)
+            ):
+                for gen in gens:
+                    for child in ast.walk(gen.target):
+                        if isinstance(child, ast.Name):
+                            names.add(child.id)
+        cur = parents.get(cur)
+    return frozenset(names)
+
+
+@dataclass(frozen=True)
+class TautologicalTypeTestProof:
+    """A single-arm non-exact type test proved unconditionally true on every member of its subject family."""
+
+    source_path: str
+    function_name: str
+    tested_qualname: str
+    replace_start: int
+    replace_end: int
+    replacement_text: str
+    obsolete_nodes: tuple[ast.AST, ...]
+
+    @classmethod
+    def proved(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        target: SourceRewriteTarget,
+        test_line: int,
+        *,
+        required_tested_symbols: Sequence[str] = (),
+    ) -> TautologicalTypeTestProof:
+        source_path, enclosure, function = TypeTestDispatchProof.locate_function(
+            snapshot, target, test_line=test_line
+        )
+        preferred_tested_names = frozenset(
+            symbol.rsplit(".", 1)[-1] for symbol in required_tested_symbols
+        )
+        site = find_dispatch_site(
+            function, test_line, preferred_tested_names=preferred_tested_names
+        )
+        if site is None or len(site.arms) != 1:
+            raise NeedsInput(
+                f"type test at {source_path}:{test_line} is not a tautological guard",
+                NeededInput.PROOF,
+            )
+        arm = site.arms[0]
+        if not arm.is_plain_tautological_arm() or not _is_pure_subject(site.subject):
+            raise NeedsInput(
+                f"type test at {source_path}:{test_line} is not a tautological guard",
+                NeededInput.PROOF,
+            )
+        if (
+            isinstance(site.subject, ast.Name)
+            and site.subject.id in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function)
+        ):
+            raise NeedsInput(
+                f"`{site.subject.id}` is a function parameter; defensive runtime guards on parameters are retained",
+                NeededInput.PROOF,
+            )
+        parsed_module = snapshot.parsed_module_for_source_path(source_path)
+        parents = parsed_module.fact(ModuleNodeIndex).parents
+        index = snapshot.required_class_family_index
+        classes_by_symbol = index.classes_by_symbol
+        resolver = AnsweredMethod(
+            snapshot, SharedAncestorBaseSelection().resolver_class(snapshot), function
+        )
+        tested_symbol = resolver.class_symbol(
+            source_path,
+            arm.tested_exprs[0],
+            cast(dict[ast.AST, ast.AST], parents),
+        )
+        if tested_symbol is None or tested_symbol not in classes_by_symbol:
+            raise NeedsInput(
+                f"`{ast.unparse(arm.tested_exprs[0])}` is not a class declared in the scan",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if required_tested_symbols and not frozenset(required_tested_symbols).issubset(
+            (tested_symbol,)
+        ):
+            raise NeedsInput(
+                f"type test at {source_path}:{test_line} does not match required tested class",
+                NeededInput.PROOF,
+            )
+        subject_roots = _resolve_subject_roots(
+            snapshot, resolver, enclosure, function, site, parents, source_path
+        )
+        subject_family = frozenset().union(
+            *(
+                frozenset.intersection(
+                    *(
+                        frozenset((symbol, *index.descendant_symbols(symbol)))
+                        for symbol in branch
+                    )
+                )
+                for branch in subject_roots
+            )
+        )
+        if not subject_family or not all(
+            tested_symbol in (member, *index.ancestor_symbols(member))
+            for member in subject_family
+        ):
+            raise NeedsInput(
+                f"`{ast.unparse(site.subject)}` is not proved to inhabit `{classes_by_symbol[tested_symbol].qualname}`",
+                NeededInput.PROOF,
+            )
+        geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
+        unwrap = site.tautological_unwrap_edit(geometry)
+        if unwrap is None:
+            raise NeedsInput(
+                f"tautological type test at {source_path}:{test_line} cannot be unwrapped cleanly",
+                NeededInput.PROOF,
+            )
+        replace_start, replace_end, replacement_text, obsolete_nodes = unwrap
+        return cls(
+            source_path=source_path,
+            function_name=function.name,
+            tested_qualname=classes_by_symbol[tested_symbol].qualname,
+            replace_start=replace_start,
+            replace_end=replace_end,
+            replacement_text=replacement_text,
+            obsolete_nodes=obsolete_nodes,
+        )
+
+    @classmethod
+    def try_proved(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        target: SourceRewriteTarget,
+        test_line: int,
+        *,
+        required_tested_symbols: Sequence[str] = (),
+    ) -> TautologicalTypeTestProof | None:
+        try:
+            return cls.proved(
+                snapshot,
+                target,
+                test_line,
+                required_tested_symbols=required_tested_symbols,
+            )
+        except ValueError:
+            return None
+
+    def edits(
+        self, snapshot: CodemodSourceSnapshot, rationale: str
+    ) -> tuple[NominalSourceEdit, ...]:
+        geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
+        span_edit = geometry.nominal_edit(
+            file_path=self.source_path,
+            replacements=(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=self.replace_start,
+                    end_offset=self.replace_end,
+                    replacement_source=self.replacement_text,
+                ),
+            ),
+            rationale=rationale,
+        )
+        retained = (
+            frozenset(_names_loaded_in_source(self.replacement_text))
+            if self.replacement_text
+            else frozenset()
+        )
+        import_edits = obsolete_import_edits(
+            snapshot,
+            self.source_path,
+            self.obsolete_nodes,
+            rationale,
+            retained_names=retained,
+        )
+        return (span_edit, *import_edits)
+
+    def rationale(self) -> str:
+        return (
+            f"Removes the tautological `{self.tested_qualname}` type test in "
+            f"`{self.function_name}` because its subject is already proved to inherit `{self.tested_qualname}`."
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class EliminateTautologicalTypeTestOperation(RepositorySourceReprovedOperation):
+    """Remove a type test proved unconditionally true on its scanned subject family."""
+
+    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+
+    def __post_init__(self) -> None:
+        if self.test_line < 1:
+            raise ValueError("test_line must be a positive line number")
+
+    def source_edits_from_snapshot(
+        self, snapshot: CodemodSourceSnapshot
+    ) -> tuple[NominalSourceEdit, ...]:
+        proof = TautologicalTypeTestProof.proved(
+            snapshot,
+            self.target,
+            self.test_line,
+        )
+        return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -8252,6 +8713,25 @@ class OwnTypeTestFindingRecipeSynthesizer(
                     NeededInput.SOURCE_CHANGE,
                 )
             )
+        tautological = TautologicalTypeTestProof.try_proved(
+            snapshot,
+            target,
+            primary.line,
+            required_tested_symbols=required_tested_symbols,
+        )
+        if tautological is not None:
+            taut_operation = EliminateTautologicalTypeTestOperation(
+                target=target,
+                test_line=primary.line,
+            )
+            try:
+                taut_recipe = RefactorRecipe(
+                    recipe_id=f"{finding.stable_id}-{taut_operation.operation_key()}",
+                    reason=tautological.rationale(),
+                ).with_proved_operation(taut_operation, context)
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            return self.executable_evaluation(taut_recipe)
         if pick is not None:
             method_name = pick.name
             docstring: str | None = pick.judgement
@@ -8326,6 +8806,7 @@ __all__ = (
     "ClassDispatchKind",
     "DispatchKind",
     "DispatchSite",
+    "EliminateTautologicalTypeTestOperation",
     "InstanceDispatchKind",
     "OwnTypeTestFindingRecipeSynthesizer",
     "ParsedTypeTest",
@@ -8333,6 +8814,7 @@ __all__ = (
     "ResolvedTargetArm",
     "ReturningStatementDispatchSite",
     "StatementDispatchSite",
+    "TautologicalTypeTestProof",
     "TernaryDispatchSite",
     "TypeTestArm",
     "TypeTestDispatchProof",

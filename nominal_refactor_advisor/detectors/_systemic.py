@@ -43,6 +43,9 @@ from nominal_refactor_advisor.refactors.candidate_collector import (
     DeclarativeDetectorClassFindingRecipeSynthesizer,
     DirectBuildFindingRendererFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactors.collection_projection_property import (
+    CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.refactors.finding_recipes import (
     CasesFindingRecipeSynthesizer,
 )
@@ -1019,6 +1022,13 @@ def _collection_projection_property_family_candidates(
     )
 
 
+class CollectionProjectionPropertyFamilyDetectorBase(
+    CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
+    ModuleCollectorCandidateDetector[CollectionProjectionPropertyFamilyCandidate],
+):
+    """Detector base pairing collection-projection detection with descriptor derivation."""
+
+
 declare_candidate_rule_detector(
     CollectionProjectionPropertyFamilyCandidate,
     high_confidence_certified_spec(
@@ -1049,6 +1059,7 @@ declare_candidate_rule_detector(
         mapping_name=f"{candidate.class_name}.{candidate.collection_name}",
         field_names=candidate.projected_attribute_names,
     ),
+    detector_base=CollectionProjectionPropertyFamilyDetectorBase,
     candidate_collector=_collection_projection_property_family_candidates,
 )
 

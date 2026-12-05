@@ -540,6 +540,20 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                 namespaces.append(
                     TypedReceiver(module, namespace, subscript, where, None)
                 )
+        builtins_aliases: set[str] = {"builtins"}
+        operator_aliases: set[str] = {"operator"}
+        alias_targets: dict[str, set[str]] = {
+            "builtins": builtins_aliases,
+            "operator": operator_aliases,
+        }
+        for statement in module.module.body:
+            if isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    target_aliases = alias_targets.get(alias.name)
+                    if target_aliases is not None:
+                        target_aliases.add(
+                            ImportBoundNameProjection(statement).alias_bound_name(alias)
+                        )
         for _index, call in syntax_index.indexed_nodes_of_type(ast.Call):
             namespace = _namespace_lookup(call)
             if namespace is not None:
@@ -548,15 +562,21 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                     return cls(where, (), ())
                 namespaces.append(TypedReceiver(module, namespace, call, where, None))
                 continue
-            names = AttributeLookup.name_arguments(call)
+            callee_name = AttributeLookup.module_lookup_callee(
+                call.func,
+                builtins_aliases=frozenset(builtins_aliases),
+                operator_aliases=frozenset(operator_aliases),
+            )
+            if callee_name is None:
+                continue
+            names = AttributeLookup.name_arguments_for_callee(call, callee_name)
             if not names or all(isinstance(name, ast.Constant) for name in names):
                 continue
             where = f"{module.file_path}:{call.lineno}"
             if node_index is None:
                 node_index = module.fact(ModuleNodeIndex)
             closed_names = _closed_literal_attr_names(names, node_index.parents)
-            callee_name = AttributeLookup.callee_name(call.func)
-            if callee_name is not None and callee_name in AttributeLookup.NAME_LOOKUPS:
+            if callee_name in AttributeLookup.NAME_LOOKUPS:
                 parent = node_index.parents.get(call)
                 if (
                     isinstance(parent, ast.Call)
@@ -1075,10 +1095,29 @@ class AttributeLookup:
         return None
 
     @classmethod
-    def name_arguments(cls, call: ast.Call) -> list[ast.expr]:
-        """The arguments a lookup reads as attribute names; none for any other call."""
+    def module_lookup_callee(
+        cls,
+        func: ast.expr,
+        *,
+        builtins_aliases: frozenset[str] = frozenset({"builtins"}),
+        operator_aliases: frozenset[str] = frozenset({"operator"}),
+    ) -> str | None:
+        """Return the lookup name when `func` calls `builtins`/`operator` directly, not a method like `self.getattr`."""
 
-        callee = cls.callee_name(call.func)
+        match func:
+            case ast.Name(id=name) if name in cls.LOOKUPS:
+                return name
+            case ast.Attribute(value=ast.Name(id=owner), attr=name) if (
+                (name in cls.OBJECT_LOOKUPS and owner in builtins_aliases)
+                or (name in cls.NAME_LOOKUPS and owner in operator_aliases)
+            ):
+                return name
+        return None
+
+    @classmethod
+    def name_arguments_for_callee(cls, call: ast.Call, callee: str | None) -> list[ast.expr]:
+        """The arguments a lookup reads as attribute names for an already-classified callee."""
+
         if callee in cls.OBJECT_LOOKUPS:
             return call.args[1:2]
         if callee == "methodcaller":
@@ -1086,6 +1125,12 @@ class AttributeLookup:
         if callee in cls.NAME_LOOKUPS:
             return list(call.args)
         return []
+
+    @classmethod
+    def name_arguments(cls, call: ast.Call) -> list[ast.expr]:
+        """The arguments a lookup reads as attribute names; none for any other call."""
+
+        return cls.name_arguments_for_callee(call, cls.module_lookup_callee(call.func))
 
 
 def _namespace_lookup(node: ast.AST) -> ast.expr | None:

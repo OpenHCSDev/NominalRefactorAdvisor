@@ -44,6 +44,10 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.lexical_bindings import (
+    LEXICAL_SCOPE_BINDING_AUTHORITY,
+    ScopeBindingCollector,
+)
 from nominal_refactor_advisor.models import RefactorFinding, ZeroOneTupleMetrics
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -1000,6 +1004,111 @@ def _call_compatible_with_hierarchy(
     return any(_call_compatible_with_function(call, member.function) for member in members)
 
 
+def _dotted_expr_parts(expression: ast.AST) -> tuple[str, ...] | None:
+    parts: list[str] = []
+    current: ast.AST = expression
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if not isinstance(current, ast.Name):
+        return None
+    parts.append(current.id)
+    parts.reverse()
+    return tuple(parts)
+
+
+def _import_binding_qualified_name(binding_node: ast.AST, bound_name: str) -> str | None:
+    if isinstance(binding_node, ast.Import):
+        for alias in binding_node.names:
+            local = alias.asname or alias.name.split(".", 1)[0]
+            if local == bound_name:
+                return alias.name if alias.asname else alias.name.split(".", 1)[0]
+    if isinstance(binding_node, ast.ImportFrom) and binding_node.level == 0 and binding_node.module:
+        for alias in binding_node.names:
+            if alias.name == "*":
+                continue
+            local = alias.asname or alias.name
+            if local == bound_name:
+                return f"{binding_node.module}.{alias.name}"
+    return None
+
+
+def _local_import_or_shadow_status(
+    root_name: str,
+    expression: ast.AST,
+    parents: AstParentIndex,
+) -> tuple[bool, str | None]:
+    """Return `(is_bound_locally, imported_qualified_name_if_unambiguous_import)`."""
+
+    node = parents.get(expression)
+    while node is not None:
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
+                if root_name in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node):
+                    return True, None
+                body = node.body if isinstance(node.body, list) else [node.body]
+                collector = ScopeBindingCollector()
+                for statement in body:
+                    collector.visit(statement)
+                nodes = collector.binding_nodes.get(root_name)
+                if nodes:
+                    resolved = {
+                        _import_binding_qualified_name(binding, root_name)
+                        for binding in nodes
+                    }
+                    if len(resolved) == 1:
+                        only = next(iter(resolved))
+                        if only is not None:
+                            return True, only
+                    return True, None
+            case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+                collector = ScopeBindingCollector()
+                for generator in node.generators:
+                    collector.visit(generator.target)
+                if root_name in collector.binding_nodes:
+                    return True, None
+            case ast.ClassDef():
+                collector = ScopeBindingCollector()
+                for statement in node.body:
+                    collector.visit(statement)
+                if root_name in collector.binding_nodes:
+                    return True, None
+        node = parents.get(node)
+    return False, None
+
+
+def _resolved_non_reaching_receiver(
+    expression: ast.AST,
+    parents: AstParentIndex,
+    witness: object,
+    reaching_symbols: frozenset[str],
+    classes: Mapping[str, object],
+    scanned_module_names: frozenset[str],
+    scanned_top_level_packages: frozenset[str],
+) -> bool:
+    """Whether `expression` provably resolves to a known non-reaching class, module, or external import."""
+
+    parts = _dotted_expr_parts(expression)
+    if parts is None:
+        return False
+    is_local, local_import_base = _local_import_or_shadow_status(parts[0], expression, parents)
+    if is_local:
+        if local_import_base is None:
+            return False
+        qualified = ".".join((local_import_base, *parts[1:]))
+    elif witness is not None:
+        qualified = witness.qualified_name  # type: ignore[attr-defined]
+    else:
+        return False
+    if qualified in reaching_symbols:
+        return False
+    return (
+        qualified in classes
+        or qualified in scanned_module_names
+        or qualified.split(".", 1)[0] not in scanned_top_level_packages
+    )
+
+
 def _collect_closed_consumers(
     snapshot: CodemodSourceSnapshot,
     source_path: str,
@@ -1072,6 +1181,10 @@ def _collect_closed_consumers(
     index = snapshot.compact_class_index
     classes = index.classes_by_symbol
     reaching_symbols = hierarchy.reaching_symbols
+    scanned_module_names = frozenset(m.module_name for m in snapshot.parsed_modules)
+    scanned_top_level_packages = frozenset(
+        m.module_name.split(".", 1)[0] for m in snapshot.parsed_modules
+    )
     owner_qualname = classes[owner_symbol].qualname
     reaching_files = frozenset(
         (
@@ -1128,6 +1241,16 @@ def _collect_closed_consumers(
             )
             if witness is not None and witness.qualified_name in reaching_symbols:
                 definite_hits.append((mod, node_index, node, parent_call))
+                continue
+            if _resolved_non_reaching_receiver(
+                node.value,
+                node_index.parents,
+                witness,
+                reaching_symbols,
+                classes,
+                scanned_module_names,
+                scanned_top_level_packages,
+            ):
                 continue
             if parent_call is not None and not _call_compatible_with_hierarchy(
                 parent_call, hierarchy.members
