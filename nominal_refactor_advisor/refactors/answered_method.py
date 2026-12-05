@@ -12,8 +12,11 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
-from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
+from nominal_refactor_advisor.lexical_bindings import (
+    ImportBoundNameProjection,
+    LEXICAL_SCOPE_BINDING_AUTHORITY,
+    ScopeBindingCollector,
+)
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
@@ -337,6 +340,52 @@ class AnsweredMethod:
 
         raise ValueError(f"{receiver.where} reaches {self.name!r} through super()")
 
+    @cached_property
+    def _mutated_attribute_names(self) -> frozenset[str]:
+        return frozenset().union(
+            *(
+                parsed.fact(_ModuleMutatedAttributesFact).names
+                for parsed in self.snapshot.parsed_modules
+            )
+        )
+
+    def _receiver_is_bound_once(self, parsed: ParsedModule, read: ast.Name) -> bool:
+        index = parsed.fact(ModuleNodeIndex)
+        if index.bound_once(read):
+            return True
+        name = read.id
+        if (
+            name not in parsed.fact(_ModuleSingleBoundNamesFact).names
+            or name in self._mutated_attribute_names
+        ):
+            return False
+        node: ast.AST | None = index.parents.get(read)
+        while node is not None and not isinstance(node, ast.Module):
+            match node:
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
+                    if name in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node):
+                        return False
+                    body = node.body if isinstance(node.body, list) else [node.body]
+                    collector = ScopeBindingCollector()
+                    for statement in body:
+                        collector.visit(statement)
+                    if name in collector.binding_nodes:
+                        return False
+                case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+                    collector = ScopeBindingCollector()
+                    for generator in node.generators:
+                        collector.visit(generator.target)
+                    if name in collector.binding_nodes:
+                        return False
+                case ast.ClassDef():
+                    collector = ScopeBindingCollector()
+                    for statement in node.body:
+                        collector.visit(statement)
+                    if name in collector.binding_nodes:
+                        return False
+            node = index.parents.get(node)
+        return True
+
     def reaching(
         self,
         receivers: Sequence[TypedReceiver],
@@ -369,9 +418,9 @@ class AnsweredMethod:
             owner = ProbeOwnerResolver.of(receiver.parsed).owner(receiver.expression).resolved(typing)
             spans = owner.type_checker_spans()
             if spans:
-                if isinstance(receiver.expression, ast.Name) and not receiver.parsed.fact(
-                    ModuleNodeIndex
-                ).bound_once(receiver.expression):
+                if isinstance(receiver.expression, ast.Name) and not self._receiver_is_bound_once(
+                    receiver.parsed, receiver.expression
+                ):
                     raise NeedsInput(
                         f"{receiver.where} reads `{receiver.expression.id}`, which its scope binds "
                         "more than once, so no one type holds every value it has",
@@ -394,9 +443,9 @@ class AnsweredMethod:
                     # it (a superclass, MI sibling with a common subclass, Protocol, or
                     # union). Ask the type checker in case flow-sensitive narrowing
                     # (`isinstance(...)`) narrows this site into or out of `self.family`.
-                    if isinstance(receiver.expression, ast.Name) and not receiver.parsed.fact(
-                        ModuleNodeIndex
-                    ).bound_once(receiver.expression):
+                    if isinstance(receiver.expression, ast.Name) and not self._receiver_is_bound_once(
+                        receiver.parsed, receiver.expression
+                    ):
                         raise NeedsInput(
                             f"{receiver.where} reads `{receiver.expression.id}`, which its scope binds "
                             "more than once, so no one type holds every value it has",
@@ -490,6 +539,18 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             where = f"{module.file_path}:{call.lineno}"
             callee_name = AttributeLookup.callee_name(call.func)
             if callee_name is not None and callee_name in AttributeLookup.NAME_LOOKUPS:
+                if node_index is None:
+                    node_index = module.fact(ModuleNodeIndex)
+                parent = node_index.parents.get(call)
+                if (
+                    isinstance(parent, ast.Call)
+                    and parent.func is call
+                    and len(parent.args) == 1
+                    and not isinstance(parent.args[0], ast.Starred)
+                    and not parent.keywords
+                ):
+                    receivers.append(TypedReceiver(module, parent.args[0], parent, where, None))
+                    continue
                 return cls(where, (), ())
             if node_index is None:
                 node_index = module.fact(ModuleNodeIndex)
@@ -498,6 +559,50 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             ):
                 receivers.append(TypedReceiver(module, receiver, call, where, None))
         return cls(None, tuple(namespaces), tuple(receivers))
+
+
+@dataclass(frozen=True)
+class _ModuleSingleBoundNamesFact(ParsedModuleFact):
+    """Module-level names bound once in top-level statements and never declared `global`."""
+
+    names: frozenset[str]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleSingleBoundNamesFact:
+        collector = ScopeBindingCollector()
+        for statement in module.module.body:
+            collector.visit(statement)
+        globals_written = frozenset(
+            name
+            for node in ast.walk(module.module)
+            if isinstance(node, ast.Global)
+            for name in node.names
+        )
+        return cls(
+            frozenset(
+                name
+                for name, bindings in collector.binding_nodes.items()
+                if len(bindings) == 1 and name not in globals_written
+            )
+        )
+
+
+@dataclass(frozen=True)
+class _ModuleMutatedAttributesFact(ParsedModuleFact):
+    """Attribute names assigned or deleted anywhere in one module."""
+
+    names: frozenset[str]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleMutatedAttributesFact:
+        return cls(
+            frozenset(
+                node.attr
+                for node in ast.walk(module.module)
+                if isinstance(node, ast.Attribute)
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+            )
+        )
 
 
 @dataclass(frozen=True)

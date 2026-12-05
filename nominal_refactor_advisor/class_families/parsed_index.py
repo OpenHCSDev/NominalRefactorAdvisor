@@ -97,6 +97,7 @@ class IndexedClass(ClassDeclaration, ClassNamespaceDeclaration):
             registry_facts=ClassRegistryFacts.of_class(node, module_binding_snapshot, parsed_module),
             dataclass_declaration=_dataclass_declaration(
                 module_binding_snapshot,
+                parsed_module.module_name,
                 qualname,
                 node,
             ),

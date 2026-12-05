@@ -183,6 +183,7 @@ from nominal_refactor_advisor.export_tools import PYTHON_PUBLIC_EXPORT_ASSIGNMEN
 from nominal_refactor_advisor.lexical_bindings import (
     ImportBoundNameProjection,
     LEXICAL_SCOPE_BINDING_AUTHORITY,
+    ScopeBindingCollector,
 )
 from nominal_refactor_advisor.native_declarations import (
     DataclassRuntimeDeclaration as DataclassRuntimeDeclaration,
@@ -1036,23 +1037,29 @@ class CompactDataclassFieldRole(StrEnum):
         module_binding_snapshot: ModuleNominalBindingSnapshot,
         class_aliases: dict[str, str],
         preceding_class_bound_names: frozenset[str],
+        module_name: str = "",
     ) -> CompactFieldDeclarationCall | None:
         """The call or reference a member's value makes, kept for the repository to judge."""
 
         value = statement.value
         if self is not CompactDataclassFieldRole.DECLARED_BY_CALL or value is None:
             return None
-        callee = _class_scope_qualified_import_name(
+        if isinstance(value, ast.Call):
+            callee = _class_scope_qualified_import_name(
+                module_binding_snapshot,
+                class_aliases,
+                value.func,
+                preceding_class_bound_names,
+            )
+            return None if callee is None else CompactFieldDeclarationCall.of_call(callee, value)
+        callee = _class_scope_qualified_reference_or_local_name(
             module_binding_snapshot,
             class_aliases,
-            value.func if isinstance(value, ast.Call) else value,
+            value,
             preceding_class_bound_names,
+            module_name,
         )
-        if callee is None:
-            return None
-        if isinstance(value, ast.Call):
-            return CompactFieldDeclarationCall.of_call(callee, value)
-        return CompactFieldDeclarationCall.of_reference(callee)
+        return None if callee is None else CompactFieldDeclarationCall.of_reference(callee)
 
     def binding_of_later_fields(
         self, binding: DataclassInitBinding
@@ -1829,6 +1836,7 @@ class CompactModuleClassHeader(CompactModuleIdentity):
     star_import_origins: tuple[CompactModuleStarImportOrigin, ...]
     classes: tuple[CompactIndexedClass, ...]
     field_declaration_wrappers: tuple[CompactFieldDeclarationWrapper, ...] = ()
+    field_declaration_constants: tuple[CompactFieldDeclarationConstant, ...] = ()
     type_checking_import_aliases: tuple[tuple[str, str], ...] = ()
 
     @cached_property
@@ -1878,6 +1886,9 @@ class CompactModuleClassHeader(CompactModuleIdentity):
                 include_body_facets=include_body_facets,
             ),
             field_declaration_wrappers=module_field_declaration_wrappers(
+                parsed_module, binding_snapshots[None]
+            ),
+            field_declaration_constants=module_field_declaration_constants(
                 parsed_module, binding_snapshots[None]
             ),
             type_checking_import_aliases=tuple(
@@ -3044,7 +3055,17 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             for projection in changed_projs
             for wrapper in projection.field_declaration_wrappers
         )
-        if old_wrappers != new_wrappers:
+        old_constants = tuple(
+            constant
+            for projection in (*old_changed, *removed_projs)
+            for constant in projection.field_declaration_constants
+        )
+        new_constants = tuple(
+            constant
+            for projection in changed_projs
+            for constant in projection.field_declaration_constants
+        )
+        if old_wrappers != new_wrappers or old_constants != new_constants:
             built = CompactClassFamilyIndexBuilder(proj_tuple).build()
             _remember_compact_class_family_index(proj_tuple, built)
             return built
@@ -5446,7 +5467,7 @@ def _compact_class_binding_facets(
             for decorator in node.decorator_list
         ),
         dataclass_declaration=(
-            _dataclass_declaration(module_binding_snapshot, qualname, node)
+            _dataclass_declaration(module_binding_snapshot, module_name, qualname, node)
             if include_body_facets
             else NoDataclassDeclaration()
         ),
@@ -5907,7 +5928,12 @@ def _try_incremental_field_declaration_settlement(
     changed_module_names: set[str] = set()
     for projection, old_projection in changed:
         changed_module_names.add(projection.module_name)
-        if projection.field_declaration_wrappers != old_projection.field_declaration_wrappers:
+        if (
+            projection.field_declaration_wrappers
+            != old_projection.field_declaration_wrappers
+            or projection.field_declaration_constants
+            != old_projection.field_declaration_constants
+        ):
             return None
         mod_touched = projection.module_name in touched_modules
         if mod_touched and projection.import_aliases != old_projection.import_aliases:
@@ -6228,6 +6254,7 @@ class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProje
             star_import_origins=declarations.star_import_origins,
             classes=declarations.classes,
             field_declaration_wrappers=declarations.field_declaration_wrappers,
+            field_declaration_constants=declarations.field_declaration_constants,
             type_checking_import_aliases=declarations.type_checking_import_aliases,
             top_level_definitions=tuple(
                 (node.name, node.lineno)
@@ -6788,11 +6815,38 @@ def _class_scope_qualified_import_name(
     return ".".join((root_binding.qualified_name, *parts[1:]))
 
 
+def _class_scope_qualified_reference_or_local_name(
+    module_binding_snapshot: ModuleNominalBindingSnapshot,
+    class_aliases: dict[str, str],
+    reference: ast.AST,
+    preceding_class_bound_names: frozenset[str],
+    module_name: str,
+) -> str | None:
+    qualified = _class_scope_qualified_import_name(
+        module_binding_snapshot,
+        class_aliases,
+        reference,
+        preceding_class_bound_names,
+    )
+    if qualified is not None:
+        return qualified
+    if (
+        module_name
+        and isinstance(reference, ast.Name)
+        and reference.id not in class_aliases
+        and reference.id not in preceding_class_bound_names
+        and reference.id in module_binding_snapshot.unresolved_bound_names
+    ):
+        return f"{module_name}.{reference.id}"
+    return None
+
+
 def _dataclass_field_role(
     module_binding_snapshot: ModuleNominalBindingSnapshot,
     class_aliases: dict[str, str],
     statement: ast.AnnAssign,
     preceding_class_bound_names: frozenset[str],
+    module_name: str = "",
 ) -> CompactDataclassFieldRole:
     annotation_root = _dataclass_role_reference(statement.annotation)
     qualified_annotation = (
@@ -6844,7 +6898,10 @@ def _dataclass_field_role(
         return CompactDataclassFieldRole.UNRESOLVED
     return StatementValue.of(statement).answer(
         DataclassFieldDefaultRole(
-            module_binding_snapshot, class_aliases, preceding_class_bound_names
+            module_binding_snapshot,
+            class_aliases,
+            preceding_class_bound_names,
+            module_name,
         )
     )
 
@@ -6856,6 +6913,7 @@ class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole
     module_binding_snapshot: ModuleNominalBindingSnapshot
     class_aliases: dict[str, str]
     preceding_class_bound_names: frozenset[str]
+    module_name: str = ""
 
     def bare(self, value: NoStatementValue) -> CompactDataclassFieldRole:
         return CompactDataclassFieldRole.STORED_INIT
@@ -6867,14 +6925,15 @@ class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole
         ):
             return CompactDataclassFieldRole.STORED_INIT
         if isinstance(value, ast.Name | ast.Attribute):
-            # A bare reference: the repository judges whether it names a class.
+            # A bare reference: the repository judges whether it names a class or constant.
             return (
                 CompactDataclassFieldRole.UNRESOLVED
-                if _class_scope_qualified_import_name(
+                if _class_scope_qualified_reference_or_local_name(
                     self.module_binding_snapshot,
                     self.class_aliases,
                     value,
                     self.preceding_class_bound_names,
+                    self.module_name,
                 )
                 is None
                 else CompactDataclassFieldRole.DECLARED_BY_CALL
@@ -7294,6 +7353,55 @@ def module_field_declaration_wrappers(
     )
 
 
+class CompactFieldDeclarationConstant(NamedTuple):
+    """A single-bound module constant initialized by one direct call."""
+
+    qualified_name: str
+    value_call: CompactFieldDeclarationCall
+
+
+def module_field_declaration_constants(
+    parsed_module: ParsedModule,
+    snapshot: ModuleNominalBindingSnapshot,
+) -> tuple[CompactFieldDeclarationConstant, ...]:
+    """Top-level constants bound once in the module to one direct call."""
+
+    collector = ScopeBindingCollector()
+    for statement in parsed_module.module.body:
+        collector.visit(statement)
+    global_names = frozenset(
+        name
+        for node in ast.walk(parsed_module.module)
+        if isinstance(node, ast.Global)
+        for name in node.names
+    )
+    fold = _FieldDeclarationFold(snapshot, frozenset())
+    constants: list[CompactFieldDeclarationConstant] = []
+    for statement in parsed_module.module.body:
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value):
+                pass
+            case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value):
+                pass
+            case _:
+                continue
+        if (
+            name in global_names
+            or len(collector.binding_nodes.get(name, ())) != 1
+        ):
+            continue
+        value_call = fold.returned_call(value)
+        if value_call is None:
+            continue
+        constants.append(
+            CompactFieldDeclarationConstant(
+                qualified_name=f"{parsed_module.module_name}.{name}",
+                value_call=value_call,
+            )
+        )
+    return tuple(constants)
+
+
 @dataclass(frozen=True)
 class FieldDeclarationIndex:
     """Which callees declare a dataclass field, across one repository.
@@ -7306,6 +7414,7 @@ class FieldDeclarationIndex:
 
     wrappers: Mapping[str, CompactFieldDeclarationWrapper]
     _projections: tuple[CompactModuleClassHeader, ...]
+    constants: Mapping[str, CompactFieldDeclarationCall] = field(default_factory=dict)
     built: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
     """`builds_own_instance`, remembered per class symbol."""
     kept_metaclasses: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
@@ -7335,6 +7444,11 @@ class FieldDeclarationIndex:
                 for wrapper in projection.field_declaration_wrappers
             },
             projections,
+            constants={
+                constant.qualified_name: constant.value_call
+                for projection in projections
+                for constant in projection.field_declaration_constants
+            },
         )
 
     def named_class(self, qualified_name: str) -> CompactIndexedClass | None:
@@ -7460,6 +7574,10 @@ class FieldDeclarationIndex:
             # A class object is an instance of its metaclass, a `type`, which
             # `Field`'s instance layout cannot share: it is never a `Field`.
             return CompactDataclassFieldRole.STORED_INIT
+        if not call.called and (bound_call := self.constants.get(call.callee)) is not None:
+            bound_named = self.named_class(bound_call.callee)
+            if bound_named is not None and self.builds_own_instance(bound_named):
+                return CompactDataclassFieldRole.STORED_INIT
         return CompactDataclassFieldRole.UNRESOLVED
 
     def supplies(self, call: CompactFieldDeclarationCall, parameter: str) -> bool:
@@ -7537,6 +7655,7 @@ def _dataclass_fields(
     module_binding_snapshot: ModuleNominalBindingSnapshot,
     node: ast.ClassDef,
     class_binding: DataclassInitBinding,
+    module_name: str = "",
 ) -> tuple[CompactDataclassFieldDeclaration, ...]:
     fields: list[CompactDataclassFieldDeclaration] = []
     preceding_bound_names: set[str] = set()
@@ -7551,6 +7670,7 @@ def _dataclass_fields(
                 class_aliases,
                 statement,
                 frozenset(preceding_bound_names),
+                module_name,
             )
             fields.append(
                 CompactDataclassFieldDeclaration(
@@ -7570,6 +7690,7 @@ def _dataclass_fields(
                         module_binding_snapshot,
                         class_aliases,
                         frozenset(preceding_bound_names),
+                        module_name,
                     ),
                 )
             )
@@ -7677,6 +7798,7 @@ def _dynamic_dataclass_schema_lines(node: ast.ClassDef) -> tuple[int, ...]:
 
 def _dataclass_declaration(
     module_binding_snapshot: ModuleNominalBindingSnapshot,
+    module_name: str,
     qualname: str,
     node: ast.ClassDef,
 ) -> CompactDataclassFacet:
@@ -7722,6 +7844,7 @@ def _dataclass_declaration(
             decorator.keywords if isinstance(decorator, ast.Call) else (),
             DataclassInitBinding.POSITIONAL,
         ),
+        module_name,
     )
     failures: list[CompactProductDeclarationFailure] = []
     if not dataclass_decorator_indexes:

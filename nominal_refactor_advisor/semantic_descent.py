@@ -357,6 +357,7 @@ class PresentationProjectionPolicy(Flag):
     STRUCTURED_KEY_SOURCE = auto()
     LOW_COVERAGE_AUTHORITY_AFFINITY = auto()
     CROSS_FILE_PAIR_AFFINITY = auto()
+    LOW_PRECISION_CROSS_FILE_FILTER = auto()
     BRANCH_LIKE = auto()
 
 
@@ -366,13 +367,15 @@ class PresentationProjectionKind(StrEnum):
     CALL_LITERAL = (
         "call_literal",
         "call projection",
-        PresentationProjectionPolicy.CLASS_FAMILY_CALL,
+        PresentationProjectionPolicy.CLASS_FAMILY_CALL
+        | PresentationProjectionPolicy.CROSS_FILE_PAIR_AFFINITY,
     )
     COLLECTION_LITERAL = (
         "collection_literal",
         "collection literal",
         PresentationProjectionPolicy.FUNCTION_LOCAL_STRING_EVIDENCE
-        | PresentationProjectionPolicy.CROSS_FILE_PAIR_AFFINITY,
+        | PresentationProjectionPolicy.CROSS_FILE_PAIR_AFFINITY
+        | PresentationProjectionPolicy.LOW_PRECISION_CROSS_FILE_FILTER,
     )
     DETECTOR_FINDING = (
         "detector_finding",
@@ -431,6 +434,13 @@ class PresentationProjectionKind(StrEnum):
     @property
     def cross_file_pair_affinity_required(self) -> bool:
         return PresentationProjectionPolicy.CROSS_FILE_PAIR_AFFINITY in self._policy
+
+    @property
+    def low_precision_cross_file_filter_applies(self) -> bool:
+        return (
+            PresentationProjectionPolicy.LOW_PRECISION_CROSS_FILE_FILTER
+            in self._policy
+        )
 
     def admits_function_local_tokens(self, *, has_string_literal: bool) -> bool:
         """Apply the member-owned evidence rule for function-local values."""
@@ -2182,14 +2192,49 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
                 candidate.authority,
             )
         )
-        if (
-            candidate.projection.kind.cross_file_pair_affinity_required
-            and candidate.projection.location.file_path
-            != candidate.authority.location.file_path
-            and candidate.match.fact_count <= 2
-            and not (has_class_ref or has_qualified or has_affinity)
+        if len(candidate.match.tokens) < candidate.match.fact_count and not (
+            has_class_ref or has_qualified
         ):
             return False
+        cross_file = (
+            candidate.projection.location.file_path
+            != candidate.authority.location.file_path
+        )
+        non_call_target_tokens = frozenset(
+            token.value
+            for token in candidate.projection.tokens
+            if token.role is not PresentationTokenRole.CALL_TARGET
+        )
+        exact_full_call_mirror = (
+            candidate.projection.kind is PresentationProjectionKind.CALL_LITERAL
+            and candidate.match.coverage_ratio == 1.0
+            and matched_tokens == non_call_target_tokens
+        )
+        if (
+            candidate.projection.kind.cross_file_pair_affinity_required
+            and cross_file
+            and candidate.match.fact_count <= 2
+            and not (
+                has_class_ref
+                or has_qualified
+                or has_affinity
+                or exact_full_call_mirror
+            )
+        ):
+            return False
+        if (
+            candidate.projection.kind.low_precision_cross_file_filter_applies
+            and cross_file
+            and not (has_class_ref or has_qualified or has_affinity)
+        ):
+            unique_proj_tokens = frozenset(
+                token.value for token in candidate.projection.tokens
+            )
+            if (
+                len(unique_proj_tokens) >= 20
+                and len(matched_tokens) * 4 < len(unique_proj_tokens)
+            ):
+                return False
         if (
             candidate.projection.kind.has_structured_key_source(
                 has_key_value_pairs=True

@@ -1277,7 +1277,13 @@ class ClassOverlapVerdicts(DeclaredC3):
         new_wrappers = tuple(
             w for p in changed_projs for w in p.field_declaration_wrappers
         )
-        if old_wrappers != new_wrappers:
+        old_constants = tuple(
+            c for p in (*old_changed, *removed_projs) for c in p.field_declaration_constants
+        )
+        new_constants = tuple(
+            c for p in changed_projs for c in p.field_declaration_constants
+        )
+        if old_wrappers != new_wrappers or old_constants != new_constants:
             return None
         if not changed_projs and not removed_projs:
             index.__dict__["holders"] = base_verdicts.bodies.holders
