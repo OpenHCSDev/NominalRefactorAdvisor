@@ -63,6 +63,7 @@ from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheck
 from nominal_refactor_advisor.refactors.projection_descent import TypedMirror
 from nominal_refactor_advisor.refactor_concepts import (
     ClassFamilyAuthorityConcept,
+    DomainDesignSourceChangeConcept,
     RefactorConcept,
 )
 from nominal_refactor_advisor.semantic_descent import (
@@ -728,6 +729,28 @@ class CasesFindingRecipeSynthesizer(
         "Members become subclasses and each branch on them becomes one "
         "override per class it decides."
     )
+
+
+class SourceDesignLeadRecipeSynthesizer(
+    FindingRecipeSynthesizer,
+    DomainDesignSourceChangeConcept,
+):
+    """Classify open domain-design and boundary leads as needing source changes."""
+
+    source_change_reason: ClassVar[str] = (
+        "this finding requires a domain-level source design change before mechanical refactoring"
+    )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        del finding, context
+        return self.rejected_evaluation(
+            self.source_change_reason,
+            (NeededInput.SOURCE_CHANGE,),
+        )
 
 
 class SemanticMirrorFindingRecipeEvaluator(

@@ -287,6 +287,21 @@ def _has_control_escape(statements: Iterable[ast.stmt]) -> bool:
     )
 
 
+def _conditional_expr_assignment(
+    statement: ast.stmt,
+) -> tuple[str, ast.IfExp] | None:
+    match statement:
+        case ast.Assign(targets=[ast.Name(id=target_name)], value=ast.IfExp() as expr):
+            return target_name, expr
+        case ast.AnnAssign(
+            target=ast.Name(id=target_name),
+            annotation=annotation,
+            value=ast.IfExp() as expr,
+        ):
+            return f"{target_name}: {ast.unparse(annotation)}", expr
+    return None
+
+
 @dataclass(frozen=True)
 class DispatchAxis:
     """Bound-name-rooted chain of plain attribute loads that selects a dispatch case."""
@@ -518,6 +533,31 @@ class GuardedTerminalDispatchExtraction(DispatchPolymorphismExtraction):
         if self.fallback_statements:
             lines.extend(_unparsed_lines(self.fallback_statements))
         return tuple(lines)
+
+
+@dataclass(frozen=True)
+class ConditionalExprDispatchExtraction(DispatchPolymorphismExtraction):
+    """Single-name assignment from a nested conditional-expression literal dispatch."""
+
+    target_lhs: str
+    fallback_source: str
+
+    def dispatch_call_lines(
+        self,
+        *,
+        case_type_binding: str,
+        base_name: str,
+        axis_source: str,
+        method_name: str,
+        call_arguments: str,
+    ) -> tuple[str, ...]:
+        return (
+            f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
+            (
+                f"{self.target_lhs} = {self.fallback_source} if {case_type_binding} is None "
+                f"else {case_type_binding}().{method_name}({call_arguments})"
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -771,6 +811,9 @@ class _DispatchExtractor:
                 statement.subject
             ):
                 return index
+            conditional = _conditional_expr_assignment(statement)
+            if conditional is not None and self.test_literals(conditional[1].test):
+                return index
         return None
 
     def _extract_from_scope(
@@ -840,6 +883,7 @@ class _DispatchExtractor:
         for non_terminal_extractor in (
             self._non_terminal_branch_extraction,
             self._non_terminal_match_extraction,
+            self._non_terminal_conditional_expr_extraction,
         ):
             extraction = non_terminal_extractor(
                 dispatch_body,
@@ -1161,6 +1205,64 @@ class _DispatchExtractor:
             prefix_definitely_bound,
             prefix_all_bound,
             outside_loads,
+        )
+
+    def _non_terminal_conditional_expr_extraction(
+        self,
+        body: tuple[ast.stmt, ...],
+        prefix_bound_order: tuple[str, ...],
+        prefix_definitely_bound: frozenset[str],
+        prefix_all_bound: frozenset[str],
+        outside_loads: frozenset[str],
+    ) -> DispatchPolymorphismExtraction | None:
+        del outside_loads
+        if not body:
+            return None
+        parsed = _conditional_expr_assignment(body[0])
+        if parsed is None:
+            return None
+        target_lhs, current_expr = parsed
+        arms: list[DispatchPolymorphismArm] = []
+        expr: ast.expr = current_expr
+        while isinstance(expr, ast.IfExp):
+            literals = self.test_literals(expr.test)
+            if not literals:
+                return None
+            if any(
+                isinstance(
+                    child,
+                    (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await),
+                )
+                for child in ast.walk(expr.body)
+            ):
+                return None
+            arm_stmt = ast.Return(value=expr.body)
+            if not self.preserves_bindings(
+                (arm_stmt,), prefix_definitely_bound, prefix_all_bound
+            ) or self.selects_axis_within((arm_stmt,)):
+                return None
+            arms.append(DispatchPolymorphismArm(literals, (arm_stmt,)))
+            expr = expr.orelse
+        if any(
+            isinstance(
+                child,
+                (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await),
+            )
+            for child in ast.walk(expr)
+        ):
+            return None
+        if self.selects_axis_within((ast.Expr(value=expr),)) or self.selects_axis_within(
+            body[1:]
+        ):
+            return None
+        arm_tuple = tuple(arms)
+        return ConditionalExprDispatchExtraction(
+            arms=arm_tuple,
+            fallback_statements=(),
+            replaced_statements=(body[0],),
+            captured_locals=self._captured_locals_for(arm_tuple, prefix_bound_order),
+            target_lhs=target_lhs,
+            fallback_source=ast.unparse(expr),
         )
 
     def _non_terminal_match_extraction(

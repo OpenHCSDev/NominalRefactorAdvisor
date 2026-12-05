@@ -8,6 +8,9 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.models import ProbeCountMetrics, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    SourceDesignLeadRecipeSynthesizer,
+)
 from nominal_refactor_advisor.record_checks import DeclaredAttributeContractResolver
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_descent import CompactSemanticModuleProjection
@@ -36,8 +39,16 @@ def _base_redundant_type_checks_slot() -> list[
     return [None]
 
 
-class RedundantTypeCheckDetector(SemanticProjectionDetector):
+class RedundantTypeCheckDetector(
+    SemanticProjectionDetector,
+    SourceDesignLeadRecipeSynthesizer,
+):
     """Source-backed leads for rechecking an already declared attribute type."""
+
+    source_change_reason = (
+        "verify whether this check enforces a runtime boundary contract or "
+        "remove the redundant guard in source"
+    )
 
     finding_spec = high_confidence_spec(
         PatternId.NOMINAL_BOUNDARY,
