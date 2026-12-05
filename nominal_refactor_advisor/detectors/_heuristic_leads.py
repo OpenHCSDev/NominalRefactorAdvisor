@@ -58,8 +58,16 @@ T = TypeVar("T")
 DIVERGENCE_LISTING_LIMIT = 8
 
 
-class LongConditionFactoringLeadDetector(PerModuleIssueDetector):
+class LongConditionFactoringLeadDetector(
+    PerModuleIssueDetector,
+    SourceDesignLeadRecipeSynthesizer,
+):
     """Expose original decision terms, never classify a long test as debt by length."""
+
+    source_change_reason = (
+        "trace each boolean term to its owner and fold into a named method or "
+        "rule family while preserving short-circuit order and effects"
+    )
 
     finding_spec = finding_spec_template(
         PatternId.SOURCE_BACKED_CONDITION_LEAD,
