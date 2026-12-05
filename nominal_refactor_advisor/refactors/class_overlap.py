@@ -5232,7 +5232,15 @@ class ClassOverlapFindingRecipeSynthesizer(
                 if existing is None or not composers:
                     raise NeedsInput("the picked owner left the source", NeededInput.OWNER_PICK)
                 if not missing:
-                    raise NeedsInput(f"`{owner.symbol}` already declares the whole block", NeededInput.OWNER_PICK)
+                    return (
+                        ComposeExistingClassesOperation(
+                            target=source_rewrite_target(composers[0]),
+                            owners=(source_rewrite_target(existing),),
+                            composers=tuple(
+                                source_rewrite_target(item) for item in composers[1:]
+                            ),
+                        ),
+                    )
                 return (
                     ExtendOwnerOperation(
                         target=source_rewrite_target(existing),

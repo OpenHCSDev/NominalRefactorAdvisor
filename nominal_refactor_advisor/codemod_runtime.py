@@ -2938,27 +2938,135 @@ class ActionFrontierBucket(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
+class ActionFrontierCluster(DataclassJsonReport):
+    """One impact-ranked cluster of findings (direct plus covered blast radius)."""
+
+    bucket: str
+    detector_id: str
+    direct_count: int
+    covered_count: int
+    total_count: int
+    share_of_total_pct: float
+    sample_finding_ids: tuple[str, ...] = ()
+    sample_reason: str = ""
+
+
+@dataclass(frozen=True)
 class SynthesisActionFrontier(DataclassJsonReport):
-    """Owner-grouped execution frontier so agents act immediately instead of deferring."""
+    """Impact-ranked execution frontier so agents attack the biggest clusters instead of salami-slicing."""
 
     ready_to_apply_count: int
     owner_picks_count: int
     nra_backlog_count: int
     source_overhaul_count: int
+    total_findings: int = 0
+    covered_by_candidate_count: int = 0
+    ready_share_pct: float = 0.0
+    top_clusters: tuple[ActionFrontierCluster, ...] = ()
     buckets: tuple[ActionFrontierBucket, ...] = ()
     next_steps: tuple[str, ...] = ()
+
+    @staticmethod
+    def _is_tiny_wave(
+        ready_total: int,
+        total_findings: int,
+        ready_share_pct: float,
+        largest_non_ready_count: int,
+    ) -> bool:
+        """Whether ready_to_apply is a tiny sliver beside a much larger unblocked cluster."""
+
+        if ready_total <= 0 or total_findings < 20 or ready_share_pct >= 5.0:
+            return False
+        return largest_non_ready_count >= max(10, 3 * ready_total)
 
     @classmethod
     def from_report(
         cls,
         report: FindingRecipeSynthesisReport,
     ) -> SynthesisActionFrontier:
+        total_findings = len(report.records)
         finding_ids_by_need: dict[NeededInput, list[str]] = {
             need: [] for need in NeededInput
         }
+        record_by_id = {record.finding_id: record for record in report.records}
+        direct_ids: dict[tuple[str, str], list[str]] = {}
+        sample_reason: dict[tuple[str, str], str] = {}
+        covered_counts: Counter[tuple[str, str]] = Counter()
+        covered_total = 0
+        ready_covered = 0
+
+        def _record_bucket(record: FindingRecipeSynthesisRecord) -> str:
+            if record.status.candidate:
+                return "ready_to_apply"
+            if record.needs:
+                return record.needs[0].bucket
+            return "other"
+
         for record in report.records:
             for need in record.needs:
                 finding_ids_by_need[need].append(record.finding_id)
+            if record.status.covered:
+                covered_total += 1
+                carrier: FindingRecipeSynthesisRecord | None = None
+                for token in record.reason.replace("(", " ").replace(")", " ").split():
+                    if token in record_by_id:
+                        carrier = record_by_id[token]
+                        break
+                if carrier is not None:
+                    key = (_record_bucket(carrier), carrier.detector_id)
+                    if carrier.status.candidate:
+                        ready_covered += 1
+                else:
+                    key = ("ready_to_apply", record.detector_id)
+                    ready_covered += 1
+                covered_counts[key] += 1
+                continue
+            key = (_record_bucket(record), record.detector_id)
+            direct_ids.setdefault(key, []).append(record.finding_id)
+            if key not in sample_reason and record.reason:
+                sample_reason[key] = record.reason[:180]
+
+        all_keys = set(direct_ids) | set(covered_counts)
+        clusters = sorted(
+            (
+                ActionFrontierCluster(
+                    bucket=bucket,
+                    detector_id=detector_id,
+                    direct_count=len(direct_ids.get((bucket, detector_id), ())),
+                    covered_count=covered_counts.get((bucket, detector_id), 0),
+                    total_count=(
+                        len(direct_ids.get((bucket, detector_id), ()))
+                        + covered_counts.get((bucket, detector_id), 0)
+                    ),
+                    share_of_total_pct=(
+                        round(
+                            100.0
+                            * (
+                                len(direct_ids.get((bucket, detector_id), ()))
+                                + covered_counts.get((bucket, detector_id), 0)
+                            )
+                            / total_findings,
+                            1,
+                        )
+                        if total_findings
+                        else 0.0
+                    ),
+                    sample_finding_ids=tuple(
+                        direct_ids.get((bucket, detector_id), ())[:5]
+                    ),
+                    sample_reason=sample_reason.get((bucket, detector_id), ""),
+                )
+                for bucket, detector_id in all_keys
+            ),
+            key=lambda cluster: (
+                -cluster.total_count,
+                -cluster.direct_count,
+                cluster.detector_id,
+                cluster.bucket,
+            ),
+        )
+        top_clusters = tuple(clusters[:12])
+
         buckets = tuple(
             ActionFrontierBucket(
                 kind=need,
@@ -2971,24 +3079,71 @@ class SynthesisActionFrontier(DataclassJsonReport):
         bucket_totals: Counter[str] = Counter()
         for bucket in buckets:
             bucket_totals[bucket.bucket] += bucket.count
+
+        ready_total = report.candidate_count + ready_covered
+        ready_share_pct = (
+            round(100.0 * ready_total / total_findings, 1) if total_findings else 0.0
+        )
+        largest_non_ready = next(
+            (cluster for cluster in top_clusters if cluster.bucket != "ready_to_apply"),
+            None,
+        )
+
         steps: list[str] = []
         step_num = 1
-        if report.candidate_count:
+        if largest_non_ready is not None and cls._is_tiny_wave(
+            ready_total,
+            total_findings,
+            ready_share_pct,
+            largest_non_ready.total_count,
+        ):
             steps.append(
-                f"{step_num}. APPLY NOW ({report.candidate_count} proved recipe(s)): "
-                "re-run with --codemod-apply to land the clean batch in one "
-                "transaction; do not hand-edit these sites."
+                f"{step_num}. DO NOT SHIP A TINY WAVE: ready_to_apply removes only "
+                f"{ready_total}/{total_findings} ({ready_share_pct}%) findings, while "
+                f"`{largest_non_ready.detector_id}` ({largest_non_ready.bucket}) holds "
+                f"{largest_non_ready.total_count}/{total_findings} "
+                f"({largest_non_ready.share_of_total_pct}%: "
+                f"{largest_non_ready.direct_count} direct + "
+                f"{largest_non_ready.covered_count} covered). Unblock the top clusters "
+                "first so one wave moves the objective count meaningfully."
             )
             step_num += 1
-        bucket_order = ("owner_picks", "nra_backlog", "source_overhaul")
+        elif ready_total > 0:
+            covered_note = f" + {ready_covered} covered" if ready_covered else ""
+            steps.append(
+                f"{step_num}. APPLY NOW ({ready_total}/{total_findings}, "
+                f"{ready_share_pct}% — {report.candidate_count} carrier recipe(s)"
+                f"{covered_note}): re-run with --codemod-apply to land the clean batch "
+                "in one transaction; do not hand-edit these sites."
+            )
+            step_num += 1
+        if top_clusters:
+            summary = "; ".join(
+                f"{cluster.detector_id} [{cluster.bucket}]: "
+                f"{cluster.total_count}/{total_findings} ({cluster.share_of_total_pct}%"
+                + (
+                    f", {cluster.direct_count} direct + {cluster.covered_count} covered"
+                    if cluster.covered_count
+                    else ""
+                )
+                + ")"
+                for cluster in top_clusters[:6]
+            )
+            steps.append(f"{step_num}. TOP CLUSTERS BY TOTAL IMPACT: {summary}.")
+            step_num += 1
         ordered_buckets = sorted(
             buckets,
-            key=lambda b: bucket_order.index(b.bucket),
+            key=lambda b: (-b.count, b.kind.value),
         )
         for bucket in ordered_buckets:
+            pct = (
+                round(100.0 * bucket.count / total_findings, 1)
+                if total_findings
+                else 0.0
+            )
             steps.append(
-                f"{step_num}. {bucket.kind.value.upper()} ({bucket.count}, "
-                f"owner: {bucket.supplied_by}): {bucket.action}"
+                f"{step_num}. {bucket.kind.value.upper()} ({bucket.count}/{total_findings}, "
+                f"{pct}%, owner: {bucket.supplied_by}): {bucket.action}"
             )
             step_num += 1
         return cls(
@@ -2996,6 +3151,10 @@ class SynthesisActionFrontier(DataclassJsonReport):
             owner_picks_count=bucket_totals["owner_picks"],
             nra_backlog_count=bucket_totals["nra_backlog"],
             source_overhaul_count=bucket_totals["source_overhaul"],
+            total_findings=total_findings,
+            covered_by_candidate_count=covered_total,
+            ready_share_pct=ready_share_pct,
+            top_clusters=top_clusters,
             buckets=buckets,
             next_steps=tuple(steps),
         )

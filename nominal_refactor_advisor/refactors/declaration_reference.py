@@ -18,6 +18,7 @@ from nominal_refactor_advisor.class_identity_observations import (
     IdentityPositions,
     LookupSpelling,
     IdentitySpelling,
+    MemberSpelling,
     ModuleSpelling,
     NameImport,
     TypeSpelling,
@@ -384,7 +385,8 @@ class ReferenceNamedClassOperation(DeclarationReferenceOperation, ABC):
                 position.rewrite(detail, identities, path).rewritable(
                     DeclaredInterpreter.of(Path(path))
                 )
-                and position.rewrite_kind.tag in self.position_tags
+                and position.rewrite_kind_for(detail, identities, path).tag
+                in self.position_tags
             ):
                 continue
             named = self.named(detail, identities, path)
@@ -525,6 +527,26 @@ class ReferenceLookedUpMemberOperation(ReferenceNamedClassOperation):
         return parsed.syntax_index.parent_by_node[node]
 
 
+@dataclass(frozen=True, kw_only=True)
+class ReferenceMemberSpellingOperation(ReferenceNamedClassOperation):
+    """Write a family member's spelling literal compared or matched in code as `MemberClass.attribute`.
+
+    The literal matches one scanned class whose attribute is proved to equal the
+    literal at runtime (explicit class constant, stored `__init_subclass__`
+    keyword, or declared `DerivedSpelling` rule), and the comparison is not the
+    class's own attribute tested against its literal. The class is bound via
+    `DeclaredIdentities.class_import` without shadowing or closing an import cycle.
+    """
+
+    position_tags: ClassVar[frozenset[str]] = frozenset((MemberSpelling.tag,))
+    default_rationale: ClassVar[str] = (
+        "Reference the declaring class's spelling attribute instead of restating the string literal."
+    )
+
+    def named(self, detail, identities, path):
+        return identities.member_spelling_reference(detail, path)
+
+
 class DeclarationReferenceFindingRecipeSynthesizer(
     FindingRecipeSynthesizer, DeclarationReferenceConcept, ABC
 ):
@@ -543,6 +565,7 @@ class DeclarationReferenceFindingRecipeSynthesizer(
         ReferenceClassNameOperation,
         ReferenceEnumMemberOperation,
         ReferenceLookedUpMemberOperation,
+        ReferenceMemberSpellingOperation,
     )
 
     @classmethod

@@ -1103,7 +1103,11 @@ class BlockOwnerQuestion:
         counts: dict[str, int] = {}
         for name in self.block:
             for symbol in self.holders_of(name) - family:
-                if self.descendants_of(symbol):
+                if (
+                    self.descendants_of(symbol)
+                    and (indexed := self.class_for(symbol)) is not None
+                    and not indexed.declared_identity_reasons
+                ):
                     counts[symbol] = counts.get(symbol, 0) + 1
         chosen = sorted(counts, key=lambda symbol: (-counts[symbol], symbol))
         for symbol in chosen[: self.EXISTING_CLASS_LIMIT]:
@@ -1189,7 +1193,11 @@ class BlockOwnerQuestion:
         owned: dict[str, frozenset[str]] = {}
         for name in self.block:
             for symbol in self.own_holders_of(name) - family:
-                if self.descendants_of(symbol) and self.class_for(symbol) is not None:
+                if (
+                    self.descendants_of(symbol)
+                    and (indexed := self.class_for(symbol)) is not None
+                    and not indexed.declared_identity_reasons
+                ):
                     owned[symbol] = owned.get(symbol, frozenset()) | {name}
         block = frozenset(self.block)
         members = sorted(symbol for symbol, names in owned.items() if names != block)
