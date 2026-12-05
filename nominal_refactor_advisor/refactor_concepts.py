@@ -213,6 +213,10 @@ class LatentImplementationRosterConcept(ClassFamilyAuthorityConcept):
     """Derive a manual class-family roster directly from its family registry authority."""
 
 
+class CollectionProjectionPropertyFamilyConcept(NominalBoundaryConcept):
+    """Replace repeated collection-attribute projection properties with one reusable descriptor."""
+
+
 class NamedAttributeConcept(NominalBoundaryConcept):
     """Replace provably-present literal getattr calls with direct attribute access."""
 
