@@ -16,6 +16,7 @@ from nominal_refactor_advisor.codemod_paths import (
     SourcePathCandidateSet,
     SourcePathResolutionAuthority,
 )
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import (
     python_module_name_is_importable,
 )
@@ -359,17 +360,19 @@ class SourceModuleImportGraph:
             and imported_file is not None
             and importing_file.module_name == imported_file.module_name
         ):
-            raise ValueError(
+            raise NeedsInput(
                 f"Importing {imported_name!r} from {imported_file_path!r} into itself "
-                f"would create a self-import cycle"
+                f"would create a self-import cycle",
+                NeededInput.SOURCE_CHANGE,
             )
         if self.import_would_create_cycle(
             importing_file_path=importing_file_path,
             imported_file_path=imported_file_path,
         ):
-            raise ValueError(
+            raise NeedsInput(
                 f"Importing {imported_name!r} from {imported_file_path!r} into "
-                f"{importing_file_path!r} would create a module cycle"
+                f"{importing_file_path!r} would create a module cycle",
+                NeededInput.SOURCE_CHANGE,
             )
         module_reference = self.import_module_reference(
             importing_file_path=importing_file_path,

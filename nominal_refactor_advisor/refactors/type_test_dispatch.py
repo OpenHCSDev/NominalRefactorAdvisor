@@ -5015,6 +5015,16 @@ def _cross_module_imports_for_body(
             and node.id not in excluded
         }
     )
+    dest_end_line = (
+        max(
+            (
+                stmt.end_lineno if stmt.end_lineno is not None else stmt.lineno
+                for stmt in dest_module.module.body
+            ),
+            default=destination.node.lineno,
+        )
+        + 1
+    )
     for name in names:
         reference = ast.Name(id=name, ctx=ast.Load())
         expected = bindings.reference_or_builtin_witness_at(
@@ -5029,7 +5039,7 @@ def _cross_module_imports_for_body(
                 NeededInput.SOURCE_CHANGE,
             )
         actual = bindings.reference_or_builtin_witness_at(
-            dest_module, reference, line=destination.node.lineno
+            dest_module, reference, line=dest_end_line
         )
         if actual is not None:
             if actual.qualified_name != expected.qualified_name:

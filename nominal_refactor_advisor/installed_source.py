@@ -18,6 +18,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     SourceModule,
 )
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_identity import (
     PACKAGE_INIT_FILE_NAME,
@@ -50,28 +51,56 @@ class InstalledModule:
     _family_cache_dir: ClassVar[ContextVar[Path | None]] = ContextVar(
         "installed_module_family_cache_dir", default=None
     )
+    _repo_root: ClassVar[ContextVar[Path | None]] = ContextVar(
+        "installed_module_repo_root", default=None
+    )
+
+    @classmethod
+    def current_repo_root(cls) -> Path | None:
+        return cls._repo_root.get()
 
     @classmethod
     @contextmanager
-    def cached_in(cls, family_cache_dir: Path | None) -> Iterator[None]:
+    def cached_in(
+        cls,
+        family_cache_dir: Path | None,
+        *,
+        repo_root: Path | None = None,
+    ) -> Iterator[None]:
         """Keep installed modules' collected families in this cache while a scan runs."""
 
-        token = cls._family_cache_dir.set(family_cache_dir)
+        cache_token = cls._family_cache_dir.set(family_cache_dir)
+        root_token = cls._repo_root.set(repo_root)
         try:
             yield
         finally:
-            cls._family_cache_dir.reset(token)
+            cls._repo_root.reset(root_token)
+            cls._family_cache_dir.reset(cache_token)
 
     @classmethod
     @contextmanager
-    def cached_if_unset(cls, family_cache_dir: Path | None) -> Iterator[None]:
-        """Use `family_cache_dir` for installed modules when no outer scope already set one."""
+    def cached_if_unset(
+        cls,
+        family_cache_dir: Path | None,
+        *,
+        repo_root: Path | None = None,
+    ) -> Iterator[None]:
+        """Use `family_cache_dir` (and `repo_root`) for external modules when unset."""
 
-        if cls._family_cache_dir.get() is not None or family_cache_dir is None:
+        set_cache = cls._family_cache_dir.get() is None and family_cache_dir is not None
+        set_root = cls._repo_root.get() is None and repo_root is not None
+        if not set_cache and not set_root:
             yield
             return
-        with cls.cached_in(family_cache_dir):
+        cache_token = cls._family_cache_dir.set(family_cache_dir) if set_cache else None
+        root_token = cls._repo_root.set(repo_root) if set_root else None
+        try:
             yield
+        finally:
+            if root_token is not None:
+                cls._repo_root.reset(root_token)
+            if cache_token is not None:
+                cls._family_cache_dir.reset(cache_token)
 
     @staticmethod
     def _loaded_module_source_path(module_name: str) -> Path | None:
@@ -92,12 +121,18 @@ class InstalledModule:
         return None
 
     @staticmethod
-    def source_path(module_name: str) -> Path | None:
-        """The file a module name selects: the top package through `PathFinder`, each
-        submodule under its package's directories. A `.py` file, or the `.pyi` stub of
-        a module that has no `.py`."""
+    def source_path(module_name: str, repo_root: Path | None = None) -> Path | None:
+        """The file a module name selects: a sibling package inside the enclosing
+        repository root (for non-stdlib names), or the top package through
+        `PathFinder`, each submodule under its package's directories. A `.py`
+        file, or the `.pyi` stub of a module that has no `.py`."""
 
         top, *rest = module_name.split(".")
+        effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
+        if effective_root is not None and top not in sys.stdlib_module_names:
+            sibling = DeclaredRoot.module_file(effective_root, module_name)
+            if sibling is not None:
+                return sibling
         spec = PathFinder.find_spec(top)
         if spec is None or spec.origin is None and not spec.submodule_search_locations:
             return InstalledModule._loaded_module_source_path(module_name)
@@ -127,11 +162,11 @@ class InstalledModule:
         return found
 
     @staticmethod
-    def stub_path(module_name: str) -> Path | None:
+    def stub_path(module_name: str, repo_root: Path | None = None) -> Path | None:
         """The stub beside a module's `.py` source; None for a module that has no
         `.py` (its stub is its source) or no stub."""
 
-        path = InstalledModule.source_path(module_name)
+        path = InstalledModule.source_path(module_name, repo_root=repo_root)
         if path is None or path.suffix == STUB_SUFFIX:
             return None
         stub = path.with_suffix(STUB_SUFFIX)
@@ -139,21 +174,38 @@ class InstalledModule:
 
     @staticmethod
     @cache
-    def located_source(module_name: str, stub: bool = False) -> tuple[Path, str] | None:
-        """The installed file and its text, or None when it has none: the module's
-        source, or with `stub` the stub beside its `.py`."""
-
-        path = InstalledModule.stub_path(module_name) if stub else InstalledModule.source_path(module_name)
+    def _located_source(
+        module_name: str, stub: bool, repo_root: Path | None
+    ) -> tuple[Path, str] | None:
+        path = (
+            InstalledModule.stub_path(module_name, repo_root=repo_root)
+            if stub
+            else InstalledModule.source_path(module_name, repo_root=repo_root)
+        )
         return None if path is None else (path, path.read_text())
+
+    @staticmethod
+    def located_source(
+        module_name: str, stub: bool = False, repo_root: Path | None = None
+    ) -> tuple[Path, str] | None:
+        """The installed or sibling-repo file and its text, or None when it has none."""
+
+        effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
+        return InstalledModule._located_source(module_name, stub, effective_root)
 
     @classmethod
     def family_items(
-        cls, module_name: str, family: type[CollectedFamily[ItemT]], stub: bool = False
+        cls,
+        module_name: str,
+        family: type[CollectedFamily[ItemT]],
+        stub: bool = False,
+        repo_root: Path | None = None,
     ) -> tuple[ItemT, ...] | None:
         """One family's items for the module: the scan's family cache holds them,
         or they are collected from the parsed source and stored there."""
 
-        located = cls.located_source(module_name, stub)
+        effective_root = repo_root if repo_root is not None else cls._repo_root.get()
+        located = cls.located_source(module_name, stub, repo_root=effective_root)
         if located is None:
             return None
         path, source = located
@@ -166,7 +218,7 @@ class InstalledModule:
         cached = context.load_items(family)
         if cached is not None:
             return cached
-        parsed = cls.parsed(module_name, stub)
+        parsed = cls.parsed(module_name, stub, repo_root=effective_root)
         if parsed is None:
             return None
         items = tuple(family.collect(parsed))
@@ -175,10 +227,10 @@ class InstalledModule:
 
     @staticmethod
     @cache
-    def parsed(module_name: str, stub: bool = False) -> ParsedModule | None:
-        """The module parsed from its installed source, or None when it has none."""
-
-        located = InstalledModule.located_source(module_name, stub)
+    def _parsed(
+        module_name: str, stub: bool, repo_root: Path | None
+    ) -> ParsedModule | None:
+        located = InstalledModule._located_source(module_name, stub, repo_root)
         if located is None:
             return None
         path, source = located
@@ -190,3 +242,12 @@ class InstalledModule:
             PythonModulePathIdentity(path=path, import_name=module_name),
             source,
         ).parsed_module(module)
+
+    @staticmethod
+    def parsed(
+        module_name: str, stub: bool = False, repo_root: Path | None = None
+    ) -> ParsedModule | None:
+        """The module parsed from its installed or sibling-repo source, or None."""
+
+        effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
+        return InstalledModule._parsed(module_name, stub, effective_root)

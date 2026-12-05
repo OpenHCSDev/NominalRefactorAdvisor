@@ -51,6 +51,7 @@ from nominal_refactor_advisor.detectors._systemic import (
     unique_direct_enum_classes,
 )
 from nominal_refactor_advisor.declared_family import ForeignAdapter
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.foreign_family import ForeignFamily
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
@@ -1219,7 +1220,10 @@ def build_member_awareness_census(
         parse_cache_dir=cache_dir,
         use_parse_cache=use_parse_cache,
     )
-    with InstalledModule.cached_if_unset(cache_paths.collected_family_cache_dir):
+    with InstalledModule.cached_if_unset(
+        cache_paths.collected_family_cache_dir,
+        repo_root=DeclaredRoot.enclosing_repo_root(root),
+    ):
         corpus = CensusCorpus(
             tuple(
                 parse_python_modules(

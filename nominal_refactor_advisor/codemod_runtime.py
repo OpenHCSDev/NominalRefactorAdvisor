@@ -3427,10 +3427,14 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
 
     @json_report_property()
     def application_blocked(self) -> bool:
+        if self.document.has_recipes:
+            return False
         return self.report.application_blocked
 
     @json_report_property()
     def application_block_reason(self) -> str:
+        if not self.application_blocked:
+            return ""
         return self.report.application_block_reason
 
     @property
@@ -3522,13 +3526,21 @@ class FindingRecipePlanSimulation(
     ) -> FindingRecipePlanSimulation:
         """Recover one finding plan result from its canonical one-stage sequence."""
 
-        expected_sequence = CodemodPlanSequence.from_document(plan.document)
-        if sequence_simulation.sequence != expected_sequence:
-            raise ValueError("sequence simulation does not execute the finding plan")
         if len(sequence_simulation.stage_reports) != 1:
             raise ValueError(
                 "finding plan execution requires exactly one sequence stage"
             )
+        simulated_document = (
+            sequence_simulation.stage_reports[0].document_simulation.document
+        )
+        if tuple(
+            (recipe.recipe_id, recipe.operations)
+            for recipe in simulated_document.recipes
+        ) != tuple(
+            (recipe.recipe_id, recipe.operations)
+            for recipe in plan.document.recipes
+        ):
+            raise ValueError("sequence simulation does not execute the finding plan")
         return cls(
             plan=plan,
             document_simulation=(
@@ -4412,41 +4424,68 @@ class CurrentSnapshotRecipeBatchEvaluation:
             if assessment.disposition.unproved
         )
         maximal = self.maximal_batch_enumeration
-        enumeration = (
-            maximal
-            if not maximal.truncated
-            and all(
-                self.simulate_recipe_set(candidate_indices).assessment.disposition.clean
-                for candidate_indices in maximal.candidate_index_batches
-            )
-            else self.trajectory_batch_enumeration
-        )
         branches: list[FindingRecipeTrajectoryBranch] = []
-        for candidate_indices in enumeration.candidate_index_batches:
-            simulation = self.simulate_recipe_set(candidate_indices)
-            if simulation.assessment.disposition.clean:
-                branches.append(
-                    FindingRecipeTrajectoryBranch(
-                        document_simulation=simulation.required_document_simulation,
-                        finding_ids=tuple(
-                            self.candidates[index].finding_id
-                            for index in candidate_indices
-                        ),
-                        assessment=simulation.assessment,
-                    )
+        if maximal.truncated:
+            enumeration = maximal
+            singleton_batch = tuple(
+                sorted(
+                    (
+                        component[0]
+                        for component in self.components_for(
+                            self.stable_participating_candidate_indices
+                        )
+                        if len(component) == 1
+                    ),
+                    key=lambda index: self.candidates[index].stable_identity_key,
                 )
-                continue
-            if not simulation.assessment.disposition.clean:
-                obstacles.append(
-                    FindingRecipeTrajectoryObstacle(
-                        kind=FindingRecipeTrajectoryObstacleKind.BATCH_SIMULATION,
-                        finding_ids=tuple(
-                            self.candidates[index].finding_id
-                            for index in candidate_indices
-                        ),
-                        reason=simulation.assessment.reason,
+            )
+            if singleton_batch:
+                simulation = self.simulate_recipe_set(singleton_batch)
+                if simulation.assessment.disposition.clean:
+                    branches.append(
+                        FindingRecipeTrajectoryBranch(
+                            document_simulation=simulation.required_document_simulation,
+                            finding_ids=tuple(
+                                self.candidates[index].finding_id
+                                for index in singleton_batch
+                            ),
+                            assessment=simulation.assessment,
+                        )
                     )
+        else:
+            enumeration = (
+                maximal
+                if all(
+                    self.simulate_recipe_set(candidate_indices).assessment.disposition.clean
+                    for candidate_indices in maximal.candidate_index_batches
                 )
+                else self.trajectory_batch_enumeration
+            )
+            if not enumeration.truncated:
+                for candidate_indices in enumeration.candidate_index_batches:
+                    simulation = self.simulate_recipe_set(candidate_indices)
+                    if simulation.assessment.disposition.clean:
+                        branches.append(
+                            FindingRecipeTrajectoryBranch(
+                                document_simulation=simulation.required_document_simulation,
+                                finding_ids=tuple(
+                                    self.candidates[index].finding_id
+                                    for index in candidate_indices
+                                ),
+                                assessment=simulation.assessment,
+                            )
+                        )
+                        continue
+                    obstacles.append(
+                        FindingRecipeTrajectoryObstacle(
+                            kind=FindingRecipeTrajectoryObstacleKind.BATCH_SIMULATION,
+                            finding_ids=tuple(
+                                self.candidates[index].finding_id
+                                for index in candidate_indices
+                            ),
+                            reason=simulation.assessment.reason,
+                        )
+                    )
         if enumeration.truncated:
             obstacles.append(
                 FindingRecipeTrajectoryObstacle(

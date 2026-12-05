@@ -351,7 +351,7 @@ class HoldSourceOwner(CopySourceOwner):
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
         base = super().default_pick(finding_id, used_names)
         short = self.symbol.rpartition(".")[2]
-        field_name = _unique_snake(short, used_names)
+        field_name = _unique_snake(_snake_name(short, "carrier"), used_names)
         return replace(base, name=field_name)
 
 

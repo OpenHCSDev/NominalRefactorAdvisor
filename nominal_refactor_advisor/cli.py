@@ -80,6 +80,7 @@ from nominal_refactor_advisor.ast_tools import (
     parse_python_module_roots,
     python_source_paths_for_roots,
 )
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.cache_paths import (
     ParseCacheDirectory,
@@ -3616,18 +3617,7 @@ class CodemodSynthesisExecutionCliCommand(
         names: set[str] = set()
         for module in self.modules:
             for stmt in module.module.body:
-                if isinstance(stmt, ast.ClassDef):
-                    names.add(stmt.name)
-                    for member in stmt.body:
-                        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                            names.add(member.name)
-                        elif isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name):
-                            names.add(member.target.id)
-                        elif isinstance(member, ast.Assign):
-                            for target in member.targets:
-                                if isinstance(target, ast.Name):
-                                    names.add(target.id)
-                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                     names.add(stmt.name)
         return names
 
@@ -3810,7 +3800,7 @@ class CodemodSynthesisExecution(
         synthesis_report = self.finding_plan.report
         if (
             self.execution_request.mode.applies_changes
-            and synthesis_report.application_blocked
+            and self.finding_plan.application_blocked
         ):
             return self._emit_application_blocked(synthesis_report)
         if self.plan_out is not None:
@@ -4625,7 +4615,10 @@ def _main_without_deadline(invocation: CliArguments) -> int:
         parser,
         projection_requested=args.codemod_project_findings,
     )
-    with InstalledModule.cached_in(invocation.installed_family_cache_dir):
+    with InstalledModule.cached_in(
+        invocation.installed_family_cache_dir,
+        repo_root=DeclaredRoot.enclosing_repo_root(invocation.cache_root),
+    ):
         if selected_command_type is not None:
             selected_command_type.require_execution_mode(
                 parser,
