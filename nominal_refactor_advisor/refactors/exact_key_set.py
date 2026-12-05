@@ -213,7 +213,7 @@ def _string_constants(elts: Sequence[ast.expr]) -> frozenset[str] | None:
     return unique
 
 
-def _matching_dataclass_authorities(
+def matching_dataclass_authorities(
     snapshot: CodemodSourceSnapshot,
     class_index: CompactClassFamilyIndex,
     key_set: frozenset[str],
@@ -248,7 +248,7 @@ def _matching_dataclass_authorities(
     return tuple(sorted(matches, key=lambda c: c.symbol))
 
 
-def _matching_declared_family_authorities(
+def matching_declared_family_authorities(
     snapshot: CodemodSourceSnapshot,
     class_index: CompactClassFamilyIndex,
     key_set: frozenset[str],
@@ -283,7 +283,7 @@ def _matching_declared_family_authorities(
     return tuple(sorted(matches, key=lambda c: c.symbol))
 
 
-def _import_edit_for_symbol(
+def import_edit_for_symbol(
     snapshot: CodemodSourceSnapshot,
     consumer_file_path: str,
     owner: CompactIndexedClass,
@@ -321,7 +321,7 @@ def _import_edit_for_symbol(
     )
 
 
-def _import_dataclasses_edit(
+def import_dataclasses_edit(
     snapshot: CodemodSourceSnapshot,
     consumer_file_path: str,
     rationale: str,
@@ -417,8 +417,8 @@ class ExactKeySetDerivationProof:
                     NeededInput.SOURCE_CHANGE,
                 )
 
-        dc_matches = _matching_dataclass_authorities(snapshot, class_index, key_set)
-        df_matches = _matching_declared_family_authorities(snapshot, class_index, key_set)
+        dc_matches = matching_dataclass_authorities(snapshot, class_index, key_set)
+        df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
         if owner_indexed in df_matches:
             authority_kind = "declared_family"
             replacement_expr = (
@@ -430,7 +430,7 @@ class ExactKeySetDerivationProof:
                 f"Derive exact key set from `DeclaredFamily` `{owner_indexed.qualname}` "
                 f"via `{replacement_expr}`."
             )
-            import_edits = _import_edit_for_symbol(
+            import_edits = import_edit_for_symbol(
                 snapshot, site_file_path, owner_indexed, rationale
             )
         elif owner_indexed in dc_matches:
@@ -448,8 +448,8 @@ class ExactKeySetDerivationProof:
                 f"via `{replacement_expr}`."
             )
             import_edits = (
-                *_import_dataclasses_edit(snapshot, site_file_path, rationale),
-                *_import_edit_for_symbol(snapshot, site_file_path, owner_indexed, rationale),
+                *import_dataclasses_edit(snapshot, site_file_path, rationale),
+                *import_edit_for_symbol(snapshot, site_file_path, owner_indexed, rationale),
             )
         else:
             raise NeedsInput(
@@ -572,8 +572,8 @@ class ExactKeySetFindingRecipeSynthesizer(
             )
         _lit_node, _container_kind, key_set = extracted
         class_index = snapshot.overlap_class_index
-        df_matches = _matching_declared_family_authorities(snapshot, class_index, key_set)
-        dc_matches = _matching_dataclass_authorities(snapshot, class_index, key_set)
+        df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
+        dc_matches = matching_dataclass_authorities(snapshot, class_index, key_set)
         candidates = df_matches if len(df_matches) == 1 else (
             dc_matches if len(dc_matches) == 1 and not df_matches else ()
         )
@@ -618,4 +618,8 @@ __all__ = (
     "DeriveExactKeySetOperation",
     "ExactKeySetDerivationProof",
     "ExactKeySetFindingRecipeSynthesizer",
+    "import_dataclasses_edit",
+    "import_edit_for_symbol",
+    "matching_dataclass_authorities",
+    "matching_declared_family_authorities",
 )

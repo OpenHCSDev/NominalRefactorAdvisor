@@ -221,6 +221,14 @@ class ExactKeySetConcept(NominalBoundaryConcept):
     """Derive a literal key-set comparison directly from its owning dataclass or DeclaredFamily."""
 
 
+class RepeatedLiteralRosterConcept(NominalBoundaryConcept):
+    """Derive or hoist an immutable repeated string literal roster into one declaration."""
+
+
+class RepeatedModuleExpressionConcept(NominalBoundaryConcept):
+    """Reuse one declared module-level constant in place of a repeated composite module expression."""
+
+
 class ForeignAdapterBindChainConcept(ClassFamilyAuthorityConcept):
     """Fold per-class bindings of foreign nodes into one declared adapter family."""
 
