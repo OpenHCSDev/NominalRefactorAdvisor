@@ -2385,16 +2385,34 @@ class LatentRosterObservation:
 
     @staticmethod
     def names_from(node: ast.AST) -> tuple[str, ...]:
+        if isinstance(node, ast.Call):
+            match node:
+                case ast.Call(
+                    func=ast.Name(id="frozenset" | "set" | "tuple" | "list"),
+                    args=[inner],
+                    keywords=[],
+                ):
+                    node = inner
+                case _:
+                    return ()
         if not isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return ()
+        if not node.elts:
             return ()
         member_names: set[str] = set()
         for element in node.elts:
             if isinstance(element, ast.Constant) and isinstance(element.value, str):
                 member_names.add(element.value)
                 continue
-            reference = element.func if isinstance(element, ast.Call) else element
-            if (member_name := _terminal_reference_name(reference)) is not None:
-                member_names.add(member_name)
+            if isinstance(element, ast.Call):
+                if element.args or element.keywords:
+                    return ()
+                reference: ast.AST = element.func
+            else:
+                reference = element
+            if (member_name := _terminal_reference_name(reference)) is None:
+                return ()
+            member_names.add(member_name)
         return sorted_tuple(member_names)
 
     @classmethod
@@ -6728,6 +6746,13 @@ def _compact_script_scope(source: EmbeddedSource) -> CompactScriptScope:
 def _is_abstract_class(
     node: ast.ClassDef, module_binding_snapshot: ModuleNominalBindingSnapshot
 ) -> bool:
+    if any(
+        kw.arg == "declared_name"
+        and isinstance(kw.value, ast.Constant)
+        and kw.value.value is None
+        for kw in node.keywords
+    ):
+        return True
     if {"ABC", "ABCMeta"} & {
         terminal_name
         for base in node.bases

@@ -6409,6 +6409,7 @@ class LatentImplementationRosterCandidate(ClassLineWitnessCandidate):
     match: LatentRosterMatch
     concrete_class_names: tuple[str, ...]
     key_attr_name: str | None
+    base_location: SourceLocation | None = None
 
 
 @dataclass(frozen=True)
