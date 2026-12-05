@@ -41,6 +41,7 @@ from nominal_refactor_advisor.models import (
     SourceLocation,
 )
 from nominal_refactor_advisor.registry_identity import mro_registry_value
+from nominal_refactor_advisor.semantic_descent import PresentationProjectionKind
 from nominal_refactor_advisor.semantic_match import loaded_concrete_nominal_descendants
 from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
@@ -494,6 +495,19 @@ class MappingSemanticMirrorRecipeStrategy(SemanticMirrorFindingRecipeStrategy):
                 evaluation_declaration_type=type(self),
                 obstacles=proof_obstacles,
                 needs=(NeededInput.PROOF,),
+            )
+        if finding.relation_context.startswith(
+            f"{PresentationProjectionKind.MAPPING_READ.value} "
+        ):
+            return RejectedRecipeEvaluation(
+                reason=(
+                    f"the mapping read `{finding.metrics.plan_mapping_name}` reads raw "
+                    f"mapping keys for `{finding.metrics.plan_source_name}`: decode the "
+                    "mapping into that nominal authority at the boundary before reading "
+                    "its fields"
+                ),
+                evaluation_declaration_type=type(self),
+                needs=(NeededInput.SOURCE_CHANGE,),
             )
         return RejectedRecipeEvaluation(
             reason=(

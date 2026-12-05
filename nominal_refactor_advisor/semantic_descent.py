@@ -8197,6 +8197,12 @@ class PresentationAuthorityConstructionCollector:
     def argument_field_name(node: ast.AST) -> str | None:
         if isinstance(node, ast.Name):
             return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        if isinstance(node, ast.Call):
+            chain = ExpressionReference.decoded(node.func).attribute_chain
+            if chain:
+                return chain[-1]
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
