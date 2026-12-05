@@ -83,6 +83,11 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     SemanticMirrorFindingRecipeEvaluator,
     TypedMirrorFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactors.latent_roster import (
+    LatentImplementationRosterFindingRecipeSynthesizer,
+    concrete_descendants_of,
+    is_effectively_abstract_class,
+)
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.installed_owners import RegistrationOwners
 from nominal_refactor_advisor.owner_candidates import OwnerCandidate, ranked
@@ -1969,6 +1974,7 @@ class ManualConcreteSubclassRosterDetector(
 
 
 class LatentImplementationRosterDetector(
+    LatentImplementationRosterFindingRecipeSynthesizer,
     _CompactConcreteFamilyDetectorBase[LatentImplementationRosterCandidate],
 ):
     compact_report_context_promotion_predicate = staticmethod(_target_has_latent_roster)
@@ -2011,6 +2017,11 @@ class LatentImplementationRosterDetector(
             if match.projection_policy_hint is not None
             else ""
         )
+        evidence_items: list[SourceLocation] = [
+            cast(SourceLocation, roster_candidate.evidence)
+        ]
+        if roster_candidate.base_location is not None:
+            evidence_items.append(roster_candidate.base_location)
         return self.build_finding(
             (
                 f"`{roster.roster_name}` is a `{roster.roster_kind}` roster "
@@ -2019,7 +2030,7 @@ class LatentImplementationRosterDetector(
                 f"implementations {roster_candidate.concrete_class_names}; derive it from registry key `{key_attr}`"
                 f"{projection_suffix}."
             ),
-            (roster_candidate.evidence,),
+            tuple(evidence_items),
             metrics=RegistrationMetrics.from_class_names(
                 registration_site_count=len(roster_candidate.concrete_class_names),
                 registry_name=roster.roster_name,
@@ -2041,12 +2052,7 @@ def _compact_concrete_descendants(
     class_index: CompactClassFamilyIndex,
     indexed_class: CompactIndexedClass,
 ) -> tuple[CompactIndexedClass, ...]:
-    return tuple(
-        descendant
-        for symbol in class_index.descendant_symbols(indexed_class.symbol)
-        if (descendant := class_index.class_for(symbol)) is not None
-        if not descendant.is_abstract
-    )
+    return concrete_descendants_of(class_index, indexed_class)
 
 
 def _compact_manual_concrete_subclass_roster_candidates(
@@ -2177,10 +2183,11 @@ def _latent_roster_candidates_for_root(
     rosters_by_first_member: dict[str, list[tuple[int, LatentRosterObservation]]],
     empty_rosters: list[tuple[int, LatentRosterObservation]],
 ) -> tuple[tuple[LatentImplementationRosterCandidate, ...], frozenset[str] | None]:
-    if not indexed_class.is_abstract or _compact_family_has_registration_authority(
-        class_index, indexed_class
-    ):
+    if not is_effectively_abstract_class(class_index, indexed_class):
         return (), None
+    has_registration_authority = _compact_family_has_registration_authority(
+        class_index, indexed_class
+    )
     descendants = _compact_concrete_descendants(class_index, indexed_class)
     if len(descendants) < min_descendants:
         return (), None
@@ -2223,6 +2230,9 @@ def _latent_roster_candidates_for_root(
         matched_rosters.sort(key=lambda pair: pair[0])
     emitted: list[LatentImplementationRosterCandidate] = []
     display_name = _compact_class_display_name(indexed_class, class_index)
+    base_location = SourceLocation(
+        indexed_class.file_path, indexed_class.line, indexed_class.qualname
+    )
     for _, roster in matched_rosters:
         key_attr_name: str | None = None
         match = roster.match(concrete_class_names) or roster.match(
@@ -2237,6 +2247,8 @@ def _latent_roster_candidates_for_root(
                 key_attr_name, match = key_match
         if match is None:
             continue
+        if has_registration_authority and match.coverage_ratio < 1.0:
+            continue
         emitted.append(
             LatentImplementationRosterCandidate(
                 file_path=roster.file_path,
@@ -2246,9 +2258,31 @@ def _latent_roster_candidates_for_root(
                 match=match,
                 concrete_class_names=concrete_class_names,
                 key_attr_name=key_attr_name,
+                base_location=base_location,
             )
         )
     return tuple(emitted), authority_names
+
+
+def _most_specific_latent_roster_candidates(
+    candidates: Sequence[LatentImplementationRosterCandidate],
+) -> tuple[LatentImplementationRosterCandidate, ...]:
+    """Keep only the most specific matched base class(es) for each source roster."""
+
+    by_roster: dict[
+        tuple[str, int, str, str], list[LatentImplementationRosterCandidate]
+    ] = defaultdict(list)
+    for candidate in candidates:
+        roster = candidate.roster
+        key = (roster.file_path, roster.line, roster.roster_name, roster.projection_role)
+        by_roster[key].append(candidate)
+    kept: list[LatentImplementationRosterCandidate] = []
+    for group in by_roster.values():
+        min_size = min(len(item.concrete_class_names) for item in group)
+        kept.extend(
+            item for item in group if len(item.concrete_class_names) == min_size
+        )
+    return tuple(kept)
 
 
 def _compact_latent_implementation_roster_candidates(
@@ -2360,10 +2394,12 @@ def _compact_latent_implementation_roster_candidates(
                             candidates_by_root[sym] = cands
                         else:
                             candidates_by_root.pop(sym, None)
-                return tuple(
-                    cand
-                    for sym in sorted(candidates_by_root)
-                    for cand in candidates_by_root[sym]
+                return _most_specific_latent_roster_candidates(
+                    tuple(
+                        cand
+                        for sym in sorted(candidates_by_root)
+                        for cand in candidates_by_root[sym]
+                    )
                 )
 
     rosters_by_first_member, empty_rosters = _latent_rosters_indexed(
@@ -2387,7 +2423,7 @@ def _compact_latent_implementation_roster_candidates(
         if cands:
             candidates_by_root_full[indexed_class.symbol] = cands
             all_candidates.extend(cands)
-    result = tuple(all_candidates)
+    result = _most_specific_latent_roster_candidates(all_candidates)
     if ScanCache.active() is not None and len(cur_projs) >= 20:
         slots = _base_latent_roster_slots()
         if min_descendants not in slots:

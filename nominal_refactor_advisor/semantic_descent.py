@@ -502,6 +502,12 @@ class PresentationTokenRole(StrEnum):
     CONDITION = "condition"
     MATCH_CASE = "match_case"
 
+    @property
+    def is_dict_key(self) -> bool:
+        """Whether this token appears as a dictionary key literal."""
+
+        return self is PresentationTokenRole.DICT_KEY
+
 
 class DescentStatus(StrEnum):
     """Whether a presentation descends to its semantic authority."""
@@ -514,7 +520,7 @@ class DescentStatus(StrEnum):
 class SemanticDescentGraphCacheSchema:
     """Nominal schema identity for persisted semantic-descent graph entries."""
 
-    version: int = 13
+    version: int = 14
     digest_size: int = 16
 
 
@@ -2144,6 +2150,47 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
             return False
         if self.call_projection_is_inadmissible(context, candidate):
             return False
+        matched_tokens = frozenset(candidate.match.tokens)
+        matched_proj_tokens = tuple(
+            token
+            for token in candidate.projection.tokens
+            if token.value in matched_tokens
+        )
+        all_matched_dict_keys = bool(matched_proj_tokens) and all(
+            token.role.is_dict_key for token in matched_proj_tokens
+        )
+        if (
+            candidate.projection.kind.has_structured_key_source(
+                has_key_value_pairs=True
+            )
+            or all_matched_dict_keys
+        ):
+            has_class_ref = context.projection_semantics.has_matched_class_reference(
+                candidate.projection,
+                candidate.matched_facts,
+            )
+            has_affinity = context.projection_semantics.has_authority_affinity(
+                candidate.projection,
+                candidate.authority,
+            )
+            has_qualified = (
+                context.projection_semantics.has_qualified_authority_reference(
+                    candidate.projection,
+                    candidate.authority,
+                )
+            )
+            if not (has_class_ref or has_qualified):
+                if (
+                    not has_affinity
+                    and candidate.match.coverage_ratio < 1.0
+                    and candidate.match.fact_count <= 2
+                ):
+                    return False
+                if context.dataclass_descent.matched_tokens_belong_to_co_located_dataclass_schema(
+                    candidate.authority,
+                    matched_tokens,
+                ):
+                    return False
         if (
             context.fact_specificity.matched_facts_are_reused_roles(
                 candidate.matched_facts
@@ -6915,6 +6962,39 @@ class DataclassProjectionDescentAuthority:
             authority.authority_id: authority
             for authority in self.dataclass_authorities
         }
+
+    @cached_property
+    def dataclass_authorities_by_file_path(
+        self,
+    ) -> dict[str, tuple[SemanticAuthority, ...]]:
+        grouped: dict[str, list[SemanticAuthority]] = {}
+        for authority in self.dataclass_authorities:
+            grouped.setdefault(authority.location.file_path, []).append(authority)
+        return {file_path: tuple(items) for file_path, items in grouped.items()}
+
+    def matched_tokens_belong_to_co_located_dataclass_schema(
+        self,
+        authority: SemanticAuthority,
+        matched_tokens: frozenset[str],
+    ) -> bool:
+        """Whether a dataclass schema in the same module as `authority` declares every
+        token in `matched_tokens` as a field, marking a plain mapping literal with those
+        keys as a wire/record literal rather than a mirror of a class-family registry."""
+
+        if not matched_tokens:
+            return False
+        co_located = self.dataclass_authorities_by_file_path.get(
+            authority.location.file_path, ()
+        )
+        if not co_located:
+            return False
+        normalized_matched = frozenset(
+            NormalizeNameProjection.normalize(token) for token in matched_tokens
+        )
+        return any(
+            normalized_matched <= self.fact_tokens_for_authority(dc_authority.authority_id)
+            for dc_authority in co_located
+        )
 
     @cached_property
     def dataclass_fact_tokens_by_authority_id(

@@ -209,6 +209,10 @@ class SemanticOverlapMethodConcept(ClassFamilyAuthorityConcept):
     """Hoist identical sibling method skeletons onto their common base with ClassVar residue."""
 
 
+class LatentImplementationRosterConcept(ClassFamilyAuthorityConcept):
+    """Derive a manual class-family roster directly from its family registry authority."""
+
+
 class ForeignAdapterBindChainConcept(ClassFamilyAuthorityConcept):
     """Fold per-class bindings of foreign nodes into one declared adapter family."""
 

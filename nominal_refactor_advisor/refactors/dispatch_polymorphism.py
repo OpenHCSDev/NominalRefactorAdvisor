@@ -1508,9 +1508,10 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
             and any(member is node for member in statement.body)
         )
         if len(owners) != 1:
-            raise ValueError(
+            raise NeedsInput(
                 f"method target {target_digest.qualname!r} is not declared directly "
-                "on a top-level module class"
+                "on a top-level module class",
+                NeededInput.SOURCE_CHANGE,
             )
         identifiers = cls.identifiers(node)
         mangled = sorted_tuple(
@@ -1519,9 +1520,10 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
             if identifier.startswith("__") and not identifier.endswith("__")
         )
         if mangled:
-            raise ValueError(
+            raise NeedsInput(
                 f"method target {target_digest.qualname!r} uses class-mangled names "
-                f"{mangled!r}, which change meaning outside the class body"
+                f"{mangled!r}, which change meaning outside the class body",
+                NeededInput.SOURCE_CHANGE,
             )
         return cls(node, owners[0])
 
@@ -2082,11 +2084,21 @@ class LiteralDispatchFindingRecipeSynthesizer(
             context.source_index.target_by_id[target_id] for target_id in target_ids
         )
         if len(targets) > 1:
+            subject_parts = action_key.subject_name.split(".")
+            subject_leaf = subject_parts[-1]
+            subject_part_set = frozenset(subject_parts)
             exact = tuple(
                 candidate
                 for candidate in targets
                 if candidate.qualname == action_key.subject_name
                 or candidate.qualname.replace(".<locals>.", ".") == action_key.subject_name
+                or (
+                    candidate.qualname.endswith(f".{subject_leaf}")
+                    and frozenset(
+                        candidate.qualname.replace(".<locals>.", ".").split(".")
+                    )
+                    == subject_part_set
+                )
             )
             if len(exact) == 1:
                 targets = exact
