@@ -149,6 +149,24 @@ def _literal_strings(node: ast.expr) -> tuple[str, ...] | None:
     return None
 
 
+def _inside_assert(index: ModuleSyntaxIndex, node_index: int) -> bool:
+    """Whether `node_index` lies inside an `assert` statement within its function."""
+
+    nodes = index.depth_first_nodes
+    parent_indices = index.parent_indices
+    current = parent_indices[node_index]
+    while current >= 0:
+        parent = nodes[current]
+        if isinstance(parent, ast.Assert):
+            return True
+        if isinstance(
+            parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
+        ):
+            return False
+        current = parent_indices[current]
+    return False
+
+
 class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """One subject compared against several string literals inside one function."""
 
@@ -165,6 +183,8 @@ class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
             *index.indexed_nodes_of_type(ast.Compare),
             *index.indexed_nodes_of_type(ast.Match),
         ):
+            if isinstance(node, ast.Compare) and _inside_assert(index, node_index):
+                continue
             function = index.scopes[
                 index.scope_ids[node_index]
             ].executable_function_index

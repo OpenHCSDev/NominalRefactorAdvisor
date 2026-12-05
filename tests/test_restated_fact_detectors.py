@@ -178,7 +178,7 @@ def test_attribute_access_by_literal_name_or_with_default_is_a_finding(tmp_path:
     )
     assert finding.pattern_id is PatternId.ATTRIBUTE_ACCESS_BY_NAME
     assert _lines([finding]) == [5, 6, 7, 8, 9]
-    assert "No codemod operation performs this factoring yet" in finding.summary
+    assert "DirectAttributeAccessOperation" in finding.summary
 
 
 def test_dynamic_names_without_a_default_and_plain_reads_are_not_findings(
