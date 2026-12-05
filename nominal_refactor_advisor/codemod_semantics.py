@@ -262,6 +262,10 @@ class FindingRecipeSynthesisStatus(StrEnum):
     def unsupported(self) -> bool:
         return self._disposition is FindingRecipeSynthesisDisposition.UNSUPPORTED
 
+    @property
+    def covered(self) -> bool:
+        return self._disposition is FindingRecipeSynthesisDisposition.UNCOUNTED
+
 
 class CodemodPreflightStatus(StrEnum):
     """Machine-readable codemod preflight outcome."""

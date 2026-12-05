@@ -24,6 +24,7 @@ from nominal_refactor_advisor.refactors.declaration_reference import (
     ReferenceEnumMemberOperation,
     ReferenceImportedModuleOperation,
     ReferenceLookedUpMemberOperation,
+    ReferenceMemberSpellingOperation,
     UnquoteResolvedTypeNamesOperation,
 )
 from nominal_refactor_advisor.models import (
@@ -153,6 +154,7 @@ class RestatedIdentityDetector(
             ReferenceClassNameOperation,
             ReferenceEnumMemberOperation,
             ReferenceLookedUpMemberOperation,
+            ReferenceMemberSpellingOperation,
         ),
     )
     finding_spec = restated.spec(

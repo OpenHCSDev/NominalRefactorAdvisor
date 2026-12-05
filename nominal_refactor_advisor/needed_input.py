@@ -45,9 +45,9 @@ class NeededInput(StrEnum):
         "NRA: missing or overly narrow proof",
         "nra_backlog",
         (
-            "Widen NRA's proof or precondition using this site as its fixture, "
-            "then apply across the repository in one batch; do not hand-edit "
-            "around NRA."
+            "Batch the largest high-impact clusters (check top_clusters for direct + "
+            "covered blast radius) when widening NRA proofs so one overhaul removes "
+            "major finding clusters in one apply; never salami-slice tiny waves."
         ),
     )
     OPERATION = (
@@ -55,9 +55,9 @@ class NeededInput(StrEnum):
         "NRA: missing codemod operation",
         "nra_backlog",
         (
-            "Implement or wire the missing codemod operation in NRA using this "
-            "site as its fixture, then apply across the repository in one batch; "
-            "do not hand-edit around NRA."
+            "Implement the missing codemod operations for the highest-impact "
+            "clusters first (check top_clusters for direct + covered blast radius), "
+            "then apply across the repository in one batch; never salami-slice tiny waves."
         ),
     )
     UNTYPED = (

@@ -53,6 +53,7 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.class_creation_store import (
     ABC_META,
     ABSTRACT_HOOKS_META,
+    AUTO_REGISTER_PROTOCOL_NAMES,
     MODELLED_METACLASSES,
     REGISTRY_NAMES,
     unwrap_cast,
@@ -611,7 +612,15 @@ class ClassCreationProof:
 
     def require_unchanged(self) -> None:
         reserved = sorted(self.moved & REGISTRY_NAMES)
-        if reserved:
+        autoregister_protocol_only = (
+            any(
+                indexed.declares_autoregister_meta
+                for indexed in (self.composer, *self.ancestry)
+            )
+            and "__registry__" not in self.moved
+            and frozenset(reserved) <= AUTO_REGISTER_PROTOCOL_NAMES
+        )
+        if reserved and not autoregister_protocol_only:
             raise NeedsInput(
                 f"`{self.owner_name}` would take {reserved}, which `{self.composer.qualname}`'s "
                 "creation reads to register it",

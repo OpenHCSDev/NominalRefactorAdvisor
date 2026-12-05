@@ -68,6 +68,18 @@ REGISTRY_NAMES = frozenset(
 )
 """The names a modelled metaclass reads from a class being created."""
 
+AUTO_REGISTER_PROTOCOL_NAMES = frozenset(
+    (
+        "__key_extractor__",
+        "__registry_key__",
+        "__registry_name__",
+        "__secondary_registries__",
+        "__skip_if_no_key__",
+    )
+)
+"""Registry-protocol attributes `AutoRegisterMeta._auto_configure_registry` reads
+through the MRO from an inherited mixin that does not own `__registry__`."""
+
 
 def _functions(statements: list[ast.stmt]) -> dict[str, FunctionNode]:
     return {
@@ -519,6 +531,7 @@ def _bindings(
 
 __all__ = (
     "AUTO_REGISTER_META",
+    "AUTO_REGISTER_PROTOCOL_NAMES",
     "MODELLED_BINDINGS",
     "MODELLED_METACLASSES",
     "NO_BINDINGS",

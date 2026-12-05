@@ -1406,6 +1406,23 @@ class CompactIndexedClass(CompactClassHeader):
         )
 
     @property
+    def declared_identity_reasons(self) -> tuple[str, ...]:
+        """Every way class creation itself makes this class an identity."""
+
+        reasons = list(self.enum_declaration.identity_reasons)
+        if self.class_keyword_names:
+            reasons.append(
+                f"class keywords {', '.join(self.class_keyword_names)} run at creation"
+            )
+        if self.metaclass_names:
+            reasons.append(
+                f"metaclass {', '.join(self.metaclass_names)} runs at creation"
+            )
+        if self.declares_autoregister_meta or self.is_registration_authority:
+            reasons.append("it registers its subclasses")
+        return tuple(reasons)
+
+    @property
     def declares_keyed_base(self) -> bool:
         """Whether a base names a key type (`Family[Key]`): a registry family's key, once the index resolves the base."""
 

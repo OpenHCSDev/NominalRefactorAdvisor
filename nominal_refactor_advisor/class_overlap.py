@@ -951,23 +951,6 @@ def _literal_tags(
     return tuple(tags)
 
 
-def _declared_identity_reasons(indexed_class: CompactIndexedClass) -> tuple[str, ...]:
-    """Every way class creation itself makes this class an identity."""
-
-    reasons = list(indexed_class.enum_declaration.identity_reasons)
-    if indexed_class.class_keyword_names:
-        reasons.append(
-            f"class keywords {', '.join(indexed_class.class_keyword_names)} run at creation"
-        )
-    if indexed_class.metaclass_names:
-        reasons.append(
-            f"metaclass {', '.join(indexed_class.metaclass_names)} runs at creation"
-        )
-    if indexed_class.declares_autoregister_meta or indexed_class.is_registration_authority:
-        reasons.append("it registers its subclasses")
-    return tuple(reasons)
-
-
 @dataclass(frozen=True)
 class ClassOverlapCandidate(ScoredByReceipts):
     """One verdict: which class owns the block, which restates it, the move, the receipts."""
@@ -2882,7 +2865,7 @@ class ClassOverlapVerdicts(DeclaredC3):
             for candidate in (candidates or set()) - excluded
             if (indexed := self.class_index.class_for(candidate)) is not None
             and self.class_index.children_by_symbol.get(candidate)
-            and not _declared_identity_reasons(indexed)
+            and not indexed.declared_identity_reasons
         )
         return self.class_index.class_for(options[0][1]) if options else None
 
@@ -3174,20 +3157,29 @@ class ClassOverlapVerdicts(DeclaredC3):
         if not differences:
             differences.append("class creation")
         if (
-            all(d.startswith("class keywords") for d in differences)
+            all(d.startswith(("class keywords", "metaclass")) for d in differences)
             and (
                 move is ExtractMixin
                 or (
                     move is ComposeExisting
-                    and not (first.class_keyword_names and second.class_keyword_names)
+                    and (
+                        (
+                            owner is not None
+                            and not owner.metaclass_names
+                            and not owner.class_keyword_names
+                        )
+                        if any(d.startswith("metaclass") for d in differences)
+                        else not (first.class_keyword_names and second.class_keyword_names)
+                    )
                 )
             )
         ):
             return (
                 Receipt(
                     OverlapReceiptKind.SAME_CONSTRUCTION,
-                    "class keywords differ, but the owner gets none: a composer keeps "
-                    "its own, and what its creation reads is proved at the move",
+                    "class creation keywords or metaclass differ, but the gained base "
+                    "has none: each composer keeps its own, and what its creation "
+                    "reads is proved at the move",
                     (_location(first), _location(second)),
                 ),
             )
@@ -3238,11 +3230,28 @@ class ClassOverlapVerdicts(DeclaredC3):
         self, base: CompactIndexedClass, composer: CompactIndexedClass, block: Sequence[str]
     ) -> bool:
         """Composing `base` builds `composer` as before: both are created alike, or
-        they differ only in a dataclass declaration a plain fieldless base leaves alone."""
+        a plain base with no metaclass/class keywords leaves the composer's creation
+        and (when fieldless) dataclass construction alone."""
 
-        return _construction(base) == _construction(composer) or (
-            _construction(base)[1:] == _construction(composer)[1:]
-            and self.takes_no_field(base, block, composer)
+        if _construction(base) == _construction(composer):
+            return True
+        plain_type = not base.metaclass_names and not base.class_keyword_names
+        same_decorators = (
+            base.class_decorators_are_promotion_safe
+            == composer.class_decorators_are_promotion_safe
+        )
+        same_meta_and_kw = (
+            base.metaclass_names == composer.metaclass_names
+            and base.class_keyword_names == composer.class_keyword_names
+        )
+        same_dataclass = (
+            base.dataclass_declaration.runtime_declaration
+            == composer.dataclass_declaration.runtime_declaration
+        )
+        return (
+            same_decorators
+            and (same_meta_and_kw or plain_type)
+            and (same_dataclass or self.takes_no_field(base, block, composer))
         )
 
     def _has_external_ancestor(self, symbol: str) -> bool:
@@ -3510,7 +3519,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                         tuple(use.location for use in identity_uses[:4]),
                     )
                 )
-            if reasons := _declared_identity_reasons(indexed_class):
+            if reasons := indexed_class.declared_identity_reasons:
                 receipts.append(
                     Receipt(
                         OverlapReceiptKind.IDENTITY_DECLARED,
