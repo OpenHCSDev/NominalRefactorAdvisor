@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import dataclasses
 import difflib
 import inspect
 import keyword as keyword_module
@@ -979,6 +980,13 @@ class KeywordBinders:
     DEPTH: ClassVar[int] = 4
     SUPER: ClassVar[str] = f"{builtins.__name__}.{super.__name__}"
     """`super(C, obj)` reads `C`'s MRO to look names up; it never calls `C`."""
+    DATACLASS_READERS: ClassVar[frozenset[str]] = frozenset(
+        (
+            f"{dataclasses.__name__}.{dataclasses.fields.__name__}",
+            f"{dataclasses.__name__}.{dataclasses.is_dataclass.__name__}",
+        )
+    )
+    """Stdlib dataclass introspection functions that inspect `C` without constructing it."""
 
     @staticmethod
     def receiving_call(site: ClassReferenceSite) -> tuple[ast.Call, ast.expr] | None:
@@ -1017,6 +1025,14 @@ class KeywordBinders:
         if witness is None:
             return False
         if witness.qualified_name == self.SUPER and call.args[:1] == [argument]:
+            return True
+        if witness.qualified_name in self.DATACLASS_READERS and (
+            call.args[:1] == [argument]
+            or any(
+                kw.arg == "class_or_instance" and kw.value is argument
+                for kw in call.keywords
+            )
+        ):
             return True
         if self.declared_binder(module, call.func, witness.qualified_name):
             return True
@@ -3461,8 +3477,6 @@ class PositionalConstruction:
         call = self.call
         if any(isinstance(argument, ast.Starred) for argument in call.args):
             raise NeedsInput(f"{self.location} unpacks `*` arguments", NeededInput.PROOF)
-        if CallKeywords.of(call.keywords).splats:
-            raise NeedsInput(f"{self.location} unpacks `**` arguments", NeededInput.PROOF)
         if len(call.args) > len(self.parameter_names):
             raise NeedsInput(
                 f"{self.location} passes {len(call.args)} positional argument(s); "
@@ -4218,10 +4232,11 @@ def require_owner_candidate(
                     return verdict, owner
     if refused is not None:
         raise refused
-    raise ValueError(
+    raise NeedsInput(
         f"The current source offers no extract-mixin {owner_kind.__name__} "
         f"`{'+'.join(subject)}` for "
-        f"`{anchor_symbol}` over {sorted(wanted)}"
+        f"`{anchor_symbol}` over {sorted(wanted)}",
+        NeededInput.PROOF,
     )
 
 

@@ -516,7 +516,8 @@ class ExactMethodRoleFindingRecipeSynthesizer(
         del finding, context
         return self.rejected_evaluation(
             "Exact-method role factoring requires an explicit semantic authority "
-            "name; author factor_exact_method_role against any evidence method"
+            "name; author factor_exact_method_role against any evidence method",
+            (NeededInput.OWNER_PICK,),
         )
 
 

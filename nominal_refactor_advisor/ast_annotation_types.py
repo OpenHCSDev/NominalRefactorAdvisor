@@ -517,11 +517,12 @@ class AstAnnotationResolver:
                 and stmt.returns is not None
             ):
                 return self._resolve_annotation(stmt.returns, idx, cls_stack)
-        # Check `self.<attr>: T = ...` in `__init__`
+        # Check `self.<attr>: T = ...` and `self.<attr> = <expr>` in `__init__` / `__post_init__`
+        assigned_types: list[InferredReceiverType | None] = []
         for stmt in cls_node.body:
             if (
                 isinstance(stmt, ast.FunctionDef)
-                and stmt.name == "__init__"
+                and stmt.name in ("__init__", "__post_init__")
                 and stmt.args.args
             ):
                 self_name = stmt.args.args[0].arg
@@ -536,6 +537,30 @@ class AstAnnotationResolver:
                         return self._resolve_annotation(
                             inner.annotation, idx, cls_stack
                         )
+                    if isinstance(inner, ast.Assign):
+                        for target in inner.targets:
+                            if (
+                                isinstance(target, ast.Attribute)
+                                and isinstance(target.value, ast.Name)
+                                and target.value.id == self_name
+                                and target.attr == attr
+                            ):
+                                assigned_types.append(
+                                    self._resolve_expr(
+                                        inner.value, idx, cls_stack, (stmt,), 1
+                                    )
+                                )
+        if assigned_types and all(
+            item is not None and item.instances and len(item.classes) == 1
+            for item in assigned_types
+        ):
+            first = assigned_types[0]
+            assert first is not None
+            if all(
+                item is not None and item.classes == first.classes
+                for item in assigned_types
+            ):
+                return first
         # Walk direct bases
         for base in cls_node.bases:
             dotted = _dotted_name(base)

@@ -17,6 +17,7 @@ import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
@@ -50,6 +51,8 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
+from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.models import (
     OwnStateBranchAnswerMetrics,
     RefactorFinding,
@@ -58,6 +61,7 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import ReceiverSpan, ReceiverType
 from nominal_refactor_advisor.refactor_concepts import OwnStateBranchAnswerConcept
+from nominal_refactor_advisor.refactors.class_creation import installed_class_node
 from nominal_refactor_advisor.refactors.class_overlap import (
     obsolete_import_edits,
     source_rewrite_target,
@@ -314,39 +318,62 @@ def _extract_dataclass_fields(
         if sym in _NON_DATACLASS_BASE_SYMBOLS:
             continue
         indexed = classes.get(sym)
-        if indexed is None:
-            raise NeedsInput(
-                f"ancestor `{sym}` of `{record_symbol}` is outside the scanned repository",
-                NeededInput.PROOF,
+        if indexed is not None:
+            cls_target = ResolvedClassTarget.from_rewrite_target(
+                snapshot,
+                SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname),
             )
-        cls_target = ResolvedClassTarget.from_rewrite_target(
-            snapshot,
-            SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname),
-        )
-        parsed = snapshot.parsed_module_for_source_path(indexed.file_path)
+            cls_node = cls_target.node
+            cls_qualname = cls_target.qualname
+            cls_file_path = cls_target.file_path
+            parsed = snapshot.parsed_module_for_source_path(indexed.file_path)
+        else:
+            external = verdicts.ancestor(sym)
+            if external is None:
+                raise NeedsInput(
+                    f"ancestor `{sym}` of `{record_symbol}` is outside the scanned repository",
+                    NeededInput.PROOF,
+                )
+            repo_root = DeclaredRoot.enclosing_repo_root(Path(external.file_path))
+            ext_parsed = InstalledModule.parsed(
+                external.module_name, repo_root=repo_root
+            )
+            if ext_parsed is None:
+                raise NeedsInput(
+                    f"ancestor `{sym}` of `{record_symbol}` is outside the scanned repository",
+                    NeededInput.PROOF,
+                )
+            cls_node = installed_class_node(external, repo_root=repo_root)
+            cls_qualname = external.qualname
+            cls_file_path = external.file_path
+            parsed = ext_parsed
         bindings = ModuleNominalBindingAuthority(parsed).snapshot_before(
-            cls_target.node.lineno
+            cls_node.lineno
         )
-        for stmt in cls_target.node.body:
+        for stmt in cls_node.body:
             match stmt:
                 case ast.FunctionDef(name="__init__" | "__new__") | ast.AsyncFunctionDef(
                     name="__init__" | "__new__"
                 ):
                     raise NeedsInput(
-                        f"`{cls_target.qualname}` declares custom `{stmt.name}`; cannot synthesize subtype factory",
+                        f"`{cls_qualname}` declares custom `{stmt.name}`; cannot synthesize subtype factory",
                         NeededInput.PROOF,
                     )
-        dc_info = _find_frozen_dataclass_decorator(cls_target.node, bindings)
+        dc_info = _find_frozen_dataclass_decorator(cls_node, bindings)
         if sym == record_symbol:
             if dc_info is None:
                 raise NeedsInput(
-                    f"`{cls_target.qualname}` is not a `@dataclass(frozen=True)`",
+                    f"`{cls_qualname}` is not a `@dataclass(frozen=True)`",
                     NeededInput.PROOF,
                 )
             record_decorator = dc_info[0]
+        elif dc_info is None and not cls_node.decorator_list:
+            # An undecorated ancestor is never a dataclass, so Python's
+            # `dataclasses` never reads its annotated attributes as `__init__` fields.
+            continue
         class_kw_only = dc_info[1] if dc_info is not None else False
         after_kw_only_sentinel = False
-        for stmt in cls_target.node.body:
+        for stmt in cls_node.body:
             if not isinstance(stmt, ast.AnnAssign) or not isinstance(
                 stmt.target, ast.Name
             ):
@@ -358,7 +385,7 @@ def _extract_dataclass_fields(
                 continue
             if dc_info is None:
                 raise NeedsInput(
-                    f"non-dataclass ancestor `{cls_target.qualname}` declares annotated attribute `{stmt.target.id}`",
+                    f"non-dataclass ancestor `{cls_qualname}` declares annotated attribute `{stmt.target.id}`",
                     NeededInput.PROOF,
                 )
             field_name = stmt.target.id
@@ -383,7 +410,7 @@ def _extract_dataclass_fields(
                 if is_dc_field and isinstance(raw_value, ast.Call):
                     if CallKeywords.of(raw_value.keywords).splats or raw_value.args:
                         raise NeedsInput(
-                            f"field `{field_name}` on `{cls_target.qualname}` uses complex `field(...)` arguments",
+                            f"field `{field_name}` on `{cls_qualname}` uses complex `field(...)` arguments",
                             NeededInput.PROOF,
                         )
                     for kw in CallKeywords.of(raw_value.keywords).named:
@@ -396,7 +423,7 @@ def _extract_dataclass_fields(
                         elif kw.name == "default_factory":
                             field_default = _FactoryFieldDefault(
                                 factory=kw.value,
-                                declaring_file_path=cls_target.file_path,
+                                declaring_file_path=cls_file_path,
                             )
                 else:
                     field_default = _ExprFieldDefault(raw_value)

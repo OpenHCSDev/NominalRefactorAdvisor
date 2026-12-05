@@ -1304,6 +1304,8 @@ class CompactClassHeader(ClassDeclaration):
     product_base_bindings_are_exact: bool = False
     is_final: bool = False
     mro_bases_are_static: bool = False
+    mro_bases_are_named_or_subscripted: bool = False
+    subscripted_base_positions: tuple[int, ...] = ()
     star_resolution: CompactStarResolvedFacets | None = field(default=None, kw_only=True)
     """The facts past the module's star imports, when it has any; the index
     settles them once the repository's exports are known."""
@@ -5627,6 +5629,20 @@ def _compact_indexed_classes(
             mro_bases_are_static=all(
                 isinstance(base, ast.Name | ast.Attribute) for base in node.bases
             ),
+            mro_bases_are_named_or_subscripted=all(
+                isinstance(base, ast.Name | ast.Attribute)
+                or (
+                    isinstance(base, ast.Subscript)
+                    and isinstance(base.value, ast.Name | ast.Attribute)
+                )
+                for base in node.bases
+            ),
+            subscripted_base_positions=tuple(
+                pos
+                for pos, base in enumerate(node.bases)
+                if isinstance(base, ast.Subscript)
+                and isinstance(base.value, ast.Name | ast.Attribute)
+            ),
             direct_base_count=sum(
                 ClassSymbolResolutionAuthority.establishes_nominal_family(
                     declared_base_name
@@ -6819,7 +6835,9 @@ class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole
 
     def supplied(self, supplied: SuppliedValue) -> CompactDataclassFieldRole:
         value = supplied.value
-        if _is_literal_default(value):
+        if _is_literal_default(value) or isinstance(
+            value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr)
+        ):
             return CompactDataclassFieldRole.STORED_INIT
         if isinstance(value, ast.Name | ast.Attribute):
             # A bare reference: the repository judges whether it names a class.

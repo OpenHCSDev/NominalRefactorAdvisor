@@ -27,6 +27,7 @@ import types
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
+from pathlib import Path
 from abc import ABC, abstractmethod
 from typing import ClassVar, NoReturn
 from importlib import import_module
@@ -60,6 +61,7 @@ from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
@@ -413,10 +415,20 @@ def declared_names(statement: ast.stmt) -> frozenset[str]:
     return frozenset()
 
 
-def installed_class_node(indexed: CompactIndexedClass) -> ast.ClassDef:
-    """A class an installed module declares, from that module's parsed source."""
+def installed_class_node(
+    indexed: CompactIndexedClass,
+    *,
+    repo_root: Path | None = None,
+) -> ast.ClassDef:
+    """A class an installed or sibling-repo module declares, from its parsed source."""
 
-    parsed = InstalledModule.parsed(indexed.module_name)
+    parsed = InstalledModule.parsed(indexed.module_name, repo_root=repo_root)
+    if parsed is None and repo_root is None:
+        inferred_root = DeclaredRoot.enclosing_repo_root(Path(indexed.file_path))
+        if inferred_root is not None:
+            parsed = InstalledModule.parsed(
+                indexed.module_name, repo_root=inferred_root
+            )
     body: list[ast.stmt] = [] if parsed is None else parsed.module.body
     node: ast.ClassDef | None = None
     for name in indexed.qualname.split("."):
