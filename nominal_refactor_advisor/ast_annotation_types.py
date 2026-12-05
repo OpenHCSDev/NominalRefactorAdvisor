@@ -621,6 +621,165 @@ class AstAnnotationResolver:
                         return found[0], (), found[1].returns
         return None
 
+    def _find_method(
+        self,
+        class_symbol: str,
+        method_name: str,
+        anchor_file_path: str,
+        visited: set[str] | None = None,
+    ) -> tuple[_AstModuleIndex, tuple[ast.ClassDef, ...], ast.FunctionDef | ast.AsyncFunctionDef] | None:
+        seen = visited if visited is not None else set()
+        if class_symbol in seen:
+            return None
+        seen.add(class_symbol)
+        found = self._find_class(class_symbol, anchor_file_path)
+        if found is None:
+            return None
+        idx, cls_node = found
+        for stmt in cls_node.body:
+            if (
+                isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and stmt.name == method_name
+            ):
+                return idx, (cls_node,), stmt
+        for base in cls_node.bases:
+            dotted = _dotted_name(base)
+            if dotted is None:
+                continue
+            base_sym = self._resolve_dotted_symbol(dotted, idx, ())
+            if base_sym is not None:
+                inherited = self._find_method(
+                    base_sym, method_name, anchor_file_path, seen
+                )
+                if inherited is not None:
+                    return inherited
+        return None
+
+    @classmethod
+    def _body_always_exits(cls, body: list[ast.stmt]) -> bool:
+        for stmt in body:
+            if isinstance(stmt, (ast.Return, ast.Raise)):
+                return True
+            if isinstance(stmt, ast.If):
+                if stmt.orelse and cls._body_always_exits(stmt.body) and cls._body_always_exits(stmt.orelse):
+                    return True
+            if isinstance(stmt, ast.Try):
+                if cls._body_always_exits(stmt.finalbody):
+                    return True
+                if stmt.handlers and cls._body_always_exits(stmt.body) and all(
+                    cls._body_always_exits(handler.body) for handler in stmt.handlers
+                ):
+                    return True
+        return False
+
+    def _infer_function_body_return(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        fn_idx: _AstModuleIndex,
+        fn_cls_stack: tuple[ast.ClassDef, ...],
+        depth: int,
+        *,
+        called_class_symbol: str | None = None,
+    ) -> InferredReceiverType | None:
+        if depth > 6 or not self._body_always_exits(fn.body):
+            return None
+        returns: list[ast.Return] = []
+        stack: list[ast.AST] = list(fn.body)
+        while stack:
+            node = stack.pop()
+            if isinstance(
+                node,
+                (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+            ):
+                continue
+            if isinstance(node, (ast.Yield, ast.YieldFrom)):
+                return None
+            if isinstance(node, ast.Return):
+                returns.append(node)
+                continue
+            stack.extend(ast.iter_child_nodes(node))
+        if not returns:
+            return None
+        cls_param_name: str | None = None
+        if called_class_symbol is not None and _is_classmethod(fn):
+            positional = (*fn.args.posonlyargs, *fn.args.args)
+            if positional:
+                cls_param_name = positional[0].arg
+        resolved_type: InferredReceiverType | None = None
+        for ret in returns:
+            if ret.value is None:
+                return None
+            candidate: InferredReceiverType | None
+            if (
+                cls_param_name is not None
+                and called_class_symbol is not None
+                and isinstance(ret.value, ast.Call)
+                and isinstance(ret.value.func, ast.Name)
+                and ret.value.func.id == cls_param_name
+            ):
+                candidate = InferredReceiverType(
+                    spelled=called_class_symbol,
+                    classes=(called_class_symbol,),
+                    instances=True,
+                    families=(),
+                )
+            else:
+                candidate = self._resolve_expr(
+                    ret.value, fn_idx, fn_cls_stack, (fn,), depth + 1
+                )
+            if (
+                candidate is None
+                or not candidate.instances
+                or len(candidate.classes) != 1
+            ):
+                return None
+            if resolved_type is None:
+                resolved_type = candidate
+            elif resolved_type.classes != candidate.classes:
+                return None
+        return resolved_type
+
+    def _resolve_unannotated_call_return(
+        self,
+        call: ast.Call,
+        idx: _AstModuleIndex,
+        cls_stack: tuple[ast.ClassDef, ...],
+        fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...],
+        depth: int,
+    ) -> InferredReceiverType | None:
+        if isinstance(call.func, ast.Name):
+            fname = call.func.id
+            if fname in idx.functions:
+                fn = idx.functions[fname]
+                if fn.returns is None:
+                    return self._infer_function_body_return(fn, idx, (), depth + 1)
+            if fname in idx.imports:
+                found = self._find_function(idx.imports[fname], idx.file_path)
+                if found is not None and found[1].returns is None:
+                    return self._infer_function_body_return(
+                        found[1], found[0], (), depth + 1
+                    )
+            return None
+        if isinstance(call.func, ast.Attribute):
+            receiver = self._resolve_expr(
+                call.func.value, idx, cls_stack, fn_stack, depth + 1
+            )
+            if receiver is not None and len(receiver.classes) == 1:
+                class_symbol = receiver.classes[0]
+                found_method = self._find_method(
+                    class_symbol, call.func.attr, idx.file_path
+                )
+                if found_method is not None and found_method[2].returns is None:
+                    m_idx, m_cls_stack, m_fn = found_method
+                    return self._infer_function_body_return(
+                        m_fn,
+                        m_idx,
+                        m_cls_stack,
+                        depth + 1,
+                        called_class_symbol=class_symbol if receiver.families else None,
+                    )
+        return None
+
     def _resolve_unpacked_element(
         self,
         rhs: ast.expr,
@@ -806,7 +965,9 @@ class AstAnnotationResolver:
             if ret is not None:
                 ret_idx, ret_cls_stack, ret_ann = ret
                 return self._resolve_annotation(ret_ann, ret_idx, ret_cls_stack)
-            return None
+            return self._resolve_unannotated_call_return(
+                expr, idx, cls_stack, fn_stack, depth
+            )
         if isinstance(expr, ast.Attribute):
             if isinstance(expr.value, ast.Name) and expr.value.id in idx.imports:
                 target = f"{idx.imports[expr.value.id]}.{expr.attr}"

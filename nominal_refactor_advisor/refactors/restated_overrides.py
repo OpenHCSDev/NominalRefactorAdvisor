@@ -664,45 +664,145 @@ class NamespaceReaders(ClassAttributeReaders):
                     )
             return False
 
-        match parent:
-            case ast.Subscript(value=value, slice=key) if value is read:
-                return other(key)
-            case ast.Compare(left=key, ops=[ast.In() | ast.NotIn()], comparators=[value]) if value is read:
-                return other(key)
-            case ast.Attribute(value=value, attr="get") if value is read:
-                return isinstance(around, ast.Call) and around.func is parent and bool(around.args) and other(
-                    around.args[0]
-                )
-            case ast.Match(subject=value, cases=cases) if value is read:
-                def mapping_case_asks_other(pattern: ast.pattern) -> bool:
-                    match pattern:
-                        case ast.MatchAs(pattern=None, name=None):
-                            return True
-                        case ast.MatchMapping(keys=keys, rest=None):
-                            return all(other(key) for key in keys)
-                        case ast.MatchOr(patterns=alts):
-                            return all(mapping_case_asks_other(alt) for alt in alts)
-                    return False
+        def expr_asks_other(
+            expr_node: ast.AST,
+            expr_parent: ast.AST | None,
+            expr_around: ast.AST | None,
+        ) -> bool:
+            match expr_parent:
+                case ast.Subscript(value=value, slice=key) if value is expr_node:
+                    return other(key)
+                case ast.Compare(
+                    left=key, ops=[ast.In() | ast.NotIn()], comparators=[value]
+                ) if value is expr_node:
+                    return other(key)
+                case ast.Attribute(value=value, attr="get") if value is expr_node:
+                    return (
+                        isinstance(expr_around, ast.Call)
+                        and expr_around.func is expr_parent
+                        and bool(expr_around.args)
+                        and other(expr_around.args[0])
+                    )
+                case ast.Match(subject=value, cases=cases) if value is expr_node:
+                    def mapping_case_asks_other(pattern: ast.pattern) -> bool:
+                        match pattern:
+                            case ast.MatchAs(pattern=None, name=None):
+                                return True
+                            case ast.MatchMapping(keys=keys, rest=None):
+                                return all(other(key) for key in keys)
+                            case ast.MatchOr(patterns=alts):
+                                return all(mapping_case_asks_other(alt) for alt in alts)
+                        return False
 
-                return bool(cases) and all(
-                    mapping_case_asks_other(case.pattern) for case in cases
-                )
-            case ast.comprehension(iter=iterated, target=ast.Name(id=element), ifs=[]) if iterated is read:
-                # `"k" in {name for c in order for name in vars(c)}`: the names are
-                # collected only to ask whether one constant is among them.
-                match around:
-                    case ast.SetComp(elt=ast.Name(id=kept)) | ast.ListComp(elt=ast.Name(id=kept)) | ast.GeneratorExp(
-                        elt=ast.Name(id=kept)
-                    ) if kept == element:
-                        return any(
-                            isinstance(node, ast.Compare)
-                            and len(node.ops) == 1
-                            and isinstance(node.ops[0], (ast.In, ast.NotIn))
-                            and node.comparators[0] is around
-                            and other(node.left)
-                            for node in ast.walk(module.module)
-                        )
-        return False
+                    return bool(cases) and all(
+                        mapping_case_asks_other(case.pattern) for case in cases
+                    )
+                case ast.comprehension(
+                    iter=iterated, target=ast.Name(id=element), ifs=[]
+                ) if iterated is expr_node:
+                    # `"k" in {name for c in order for name in vars(c)}`: the names are
+                    # collected only to ask whether one constant is among them.
+                    match expr_around:
+                        case (
+                            ast.SetComp(elt=ast.Name(id=kept))
+                            | ast.ListComp(elt=ast.Name(id=kept))
+                            | ast.GeneratorExp(elt=ast.Name(id=kept))
+                        ) if kept == element:
+                            return any(
+                                isinstance(node, ast.Compare)
+                                and len(node.ops) == 1
+                                and isinstance(node.ops[0], (ast.In, ast.NotIn))
+                                and node.comparators[0] is expr_around
+                                and other(node.left)
+                                for node in ast.walk(module.module)
+                            )
+            return False
+
+        if expr_asks_other(read, parent, around):
+            return True
+
+        # Local variable binding inside a function (`ns = vars(x)`): if every load
+        # of `ns` (and any local alias `ns2 = ns`) only queries keys disjoint from
+        # `deleted`, and nothing captures or exports it, deleting `deleted` cannot
+        # change what the read observes.
+        assigned_var: str | None = None
+        match parent:
+            case ast.Assign(targets=[ast.Name(id=var_name)], value=value) if value is read:
+                assigned_var = var_name
+            case ast.AnnAssign(target=ast.Name(id=var_name), value=value) if value is read:
+                assigned_var = var_name
+        if assigned_var is None or parent is None:
+            return False
+
+        parent_index = module.syntax_index.parent_index
+        cursor: ast.AST | None = parent
+        enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        while cursor is not None:
+            if isinstance(cursor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                enclosing_fn = cursor
+                break
+            if isinstance(cursor, (ast.ClassDef, ast.Module)):
+                return False
+            cursor = parent_index.get(cursor)
+        if enclosing_fn is None:
+            return False
+
+        def local_nodes_and_nested_scopes(
+            fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        ) -> tuple[list[ast.AST], list[ast.AST]]:
+            own_nodes: list[ast.AST] = []
+            nested_scopes: list[ast.AST] = []
+            stack: list[ast.AST] = list(fn.body)
+            while stack:
+                node = stack.pop()
+                if isinstance(
+                    node,
+                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                ):
+                    nested_scopes.append(node)
+                    continue
+                own_nodes.append(node)
+                stack.extend(ast.iter_child_nodes(node))
+            return own_nodes, nested_scopes
+
+        own_nodes, nested_scopes = local_nodes_and_nested_scopes(enclosing_fn)
+        forbidden_names: set[str] = set()
+        for node in own_nodes:
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                forbidden_names.update(node.names)
+        for nested in nested_scopes:
+            for inner in ast.walk(nested):
+                if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load):
+                    forbidden_names.add(inner.id)
+
+        worklist = [assigned_var]
+        checked: set[str] = set()
+        while worklist:
+            var = worklist.pop()
+            if var in checked:
+                continue
+            if var in forbidden_names:
+                return False
+            checked.add(var)
+            for node in own_nodes:
+                if not (
+                    isinstance(node, ast.Name)
+                    and node.id == var
+                    and isinstance(node.ctx, ast.Load)
+                ):
+                    continue
+                use_parent = parent_index.get(node)
+                use_around = parent_index.get(use_parent) if use_parent is not None else None
+                if expr_asks_other(node, use_parent, use_around):
+                    continue
+                match use_parent:
+                    case ast.Assign(targets=[ast.Name(id=alias)], value=v) if v is node:
+                        worklist.append(alias)
+                    case ast.AnnAssign(target=ast.Name(id=alias), value=v) if v is node:
+                        worklist.append(alias)
+                    case _:
+                        return False
+        return True
 
     def own_annotations(self, indexed: CompactIndexedClass) -> frozenset[str] | None:
         """The names `indexed`'s own body annotates, or None when the body also

@@ -4405,8 +4405,14 @@ class OptionalAstFieldDecoderFindingRecipeSynthesizer(
                     for name in decoder.field_names()
                 }
             )
+            missing_fields = sorted(probed_fields - set(registered))
+            if not missing_fields and refusals:
+                return self.rejected_evaluation(
+                    "; ".join(refusals),
+                    NeededInput.distinct(needs) if needs else (NeededInput.SOURCE_CHANGE,),
+                )
             return self.rejected_evaluation(
-                f"needs a decoder for fields {', '.join(sorted(probed_fields)) or 'none'}; "
+                f"needs a decoder for fields {', '.join(missing_fields or sorted(probed_fields)) or 'none'}; "
                 f"registered decoders cover {', '.join(registered)}"
                 + (f" ({'; '.join(refusals)})" if refusals else ""),
                 NeededInput.distinct(needs) if refusals else (NeededInput.OPERATION,),

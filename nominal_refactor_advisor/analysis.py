@@ -53,6 +53,7 @@ from nominal_refactor_advisor.analysis_cache import (
 )
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.collection_algebra import DeferredBatchSequence
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -5060,7 +5061,9 @@ def analyze_path(
         parse_cache_dir=cache_dir,
         use_parse_cache=use_parse_cache,
     ).collected_family_cache_dir
-    with InstalledModule.cached_if_unset(family_cache_dir):
+    with InstalledModule.cached_if_unset(
+        family_cache_dir, repo_root=DeclaredRoot.enclosing_repo_root(root)
+    ):
         return (
             FastCachedPathAnalysisAuthority(request)
             .result()
@@ -5099,7 +5102,10 @@ def analyze_paths(
         parse_cache_dir=cache_dir,
         use_parse_cache=use_parse_cache,
     ).collected_family_cache_dir
-    with InstalledModule.cached_if_unset(family_cache_dir):
+    with InstalledModule.cached_if_unset(
+        family_cache_dir,
+        repo_root=DeclaredRoot.enclosing_repo_root(roots[0]) if roots else None,
+    ):
         return (
             FastCachedPathAnalysisAuthority(request)
             .result()

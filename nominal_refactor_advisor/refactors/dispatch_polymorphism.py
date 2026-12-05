@@ -1511,13 +1511,6 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
                 f"method target {target_digest.qualname!r} is not declared directly "
                 "on a top-level module class"
             )
-        if node.decorator_list and not cls._all_safe_descriptor_decorators(
-            node.decorator_list, module
-        ):
-            raise ValueError(
-                f"method target {target_digest.qualname!r} is decorated; only plain "
-                "or standard descriptor methods lift into a module strategy family"
-            )
         identifiers = cls.identifiers(node)
         mangled = sorted_tuple(
             identifier
