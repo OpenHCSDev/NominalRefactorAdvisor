@@ -1043,6 +1043,28 @@ class BlockOwnerQuestion:
                     (symbol, *others),
                 ),
             ]
+            composer_constructed = {
+                composer: locations
+                for composer in self._composers()
+                if (locations := self.positional_constructions_of(composer))
+            }
+            composer_positional = tuple(
+                location
+                for locations in composer_constructed.values()
+                for location in locations
+            )
+            if composer_positional:
+                receipts.append(
+                    KeywordCuredReceipt(
+                        OwnerReceiptKind.POSITIONAL_CONSTRUCTION,
+                        f"{len(composer_positional)} construction(s) of a composer "
+                        "bind fields by position; folding into the shared base "
+                        "would shift them",
+                        composer_positional[:4],
+                        count=len(composer_positional),
+                        constructed=tuple(composer_constructed),
+                    )
+                )
             if others:
                 receipts.append(
                     Receipt(
