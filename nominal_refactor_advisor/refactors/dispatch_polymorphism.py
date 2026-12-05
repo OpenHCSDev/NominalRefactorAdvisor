@@ -2081,6 +2081,15 @@ class LiteralDispatchFindingRecipeSynthesizer(
         targets = tuple(
             context.source_index.target_by_id[target_id] for target_id in target_ids
         )
+        if len(targets) > 1:
+            exact = tuple(
+                candidate
+                for candidate in targets
+                if candidate.qualname == action_key.subject_name
+                or candidate.qualname.replace(".<locals>.", ".") == action_key.subject_name
+            )
+            if len(exact) == 1:
+                targets = exact
         if len(targets) != 1:
             raise NeedsInput(
                 f"{len(targets)} function or method targets matched dispatch action "

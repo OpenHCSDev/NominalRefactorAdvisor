@@ -577,6 +577,7 @@ class NamespaceReaders(ClassAttributeReaders):
             for module, read, parent, around in self.snapshot.module_set.fact(NamespaceReads).reads
             if self.reaches(module, read, indexed)
             and not self.asks_another_key(module, read, parent, around, indexed, deleted)
+            and not self.checks_mro_membership_only(module, read, parent, around, indexed, deleted)
             and not self.resolves_annotations_only(module, read, deleted)
             and not self.values_filtered_to_types(module, read, parent, around, indexed, deleted)
             and not self.asserts_type_hints_only(module, read, parent, around)
@@ -653,6 +654,8 @@ class NamespaceReaders(ClassAttributeReaders):
                 case ast.Name(id=name):
                     if self.local_text_avoids(module, read, name, deleted):
                         return True
+                    if self.private_param_avoids(module, read, name, deleted):
+                        return True
                     resolved_constant = resolve_module_constant_str(self.snapshot, module, name)
                     if resolved_constant is not None and resolved_constant not in deleted:
                         return True
@@ -721,21 +724,35 @@ class NamespaceReaders(ClassAttributeReaders):
         if expr_asks_other(read, parent, around):
             return True
 
-        # Local variable binding inside a function (`ns = vars(x)`): if every load
-        # of `ns` (and any local alias `ns2 = ns`) only queries keys disjoint from
-        # `deleted`, and nothing captures or exports it, deleting `deleted` cannot
-        # change what the read observes.
+        # Local variable binding inside a function (`ns = vars(x)` or
+        # `ns = vars(x) if cond else {}`): if every load of `ns` (and any local
+        # alias `ns2 = ns`) only queries keys disjoint from `deleted`, and nothing
+        # captures or exports it, deleting `deleted` cannot change what the read
+        # observes.
         assigned_var: str | None = None
+        binding_stmt: ast.AST | None = None
         match parent:
             case ast.Assign(targets=[ast.Name(id=var_name)], value=value) if value is read:
                 assigned_var = var_name
+                binding_stmt = parent
             case ast.AnnAssign(target=ast.Name(id=var_name), value=value) if value is read:
                 assigned_var = var_name
-        if assigned_var is None or parent is None:
+                binding_stmt = parent
+            case ast.IfExp(body=branch_body, orelse=branch_else) if (
+                branch_body is read or branch_else is read
+            ):
+                match around:
+                    case ast.Assign(targets=[ast.Name(id=var_name)], value=value) if value is parent:
+                        assigned_var = var_name
+                        binding_stmt = around
+                    case ast.AnnAssign(target=ast.Name(id=var_name), value=value) if value is parent:
+                        assigned_var = var_name
+                        binding_stmt = around
+        if assigned_var is None or binding_stmt is None:
             return False
 
         parent_index = module.syntax_index.parent_index
-        cursor: ast.AST | None = parent
+        cursor: ast.AST | None = binding_stmt
         enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         while cursor is not None:
             if isinstance(cursor, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1244,6 +1261,74 @@ class NamespaceReaders(ClassAttributeReaders):
                     return False, False
         return True, saw_assert
 
+    def checks_mro_membership_only(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        parent: ast.AST | None,
+        around: ast.AST | None,
+        indexed: CompactIndexedClass,
+        deleted: frozenset[str],
+    ) -> bool:
+        """`any(k in base.__dict__ for base in X.__mro__)` tests membership across the
+        whole MRO. When every deleted member is already bound by a strict ancestor of
+        `indexed`, any MRO containing `indexed` also contains that ancestor, so the
+        membership result is identical before and after deletion."""
+
+        if not deleted:
+            return False
+        match parent, around:
+            case (
+                ast.Compare(ops=[ast.In()], comparators=[target]),
+                ast.GeneratorExp(
+                    elt=elt,
+                    generators=[
+                        ast.comprehension(
+                            target=ast.Name(id=loop_var),
+                            iter=ast.Attribute(attr="__mro__"),
+                            ifs=[],
+                            is_async=0,
+                        )
+                    ],
+                ),
+            ) if target is read and elt is parent:
+                pass
+            case _:
+                return False
+        receivers = NamespaceReads.receiver(read)
+        if not (
+            len(receivers) == 1
+            and isinstance(receivers[0], ast.Name)
+            and receivers[0].id == loop_var
+        ):
+            return False
+        call = module.syntax_index.parent_index.get(around)
+        match call:
+            case ast.Call(
+                func=ast.Name(id="any"),
+                args=[arg],
+                keywords=[],
+            ) if arg is around:
+                pass
+            case _:
+                return False
+        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+            module, call.func, line=call.lineno
+        )
+        if witness is not None and witness.qualified_name != "builtins.any":
+            return False
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        classes = class_index.classes_by_symbol
+        ancestors = class_index.ancestor_symbols(indexed.symbol)
+        return all(
+            any(
+                name in classes[anc].member_binding_names
+                for anc in ancestors
+                if anc in classes
+            )
+            for name in deleted
+        )
+
     def asserts_type_hints_only(
         self,
         module: ParsedModule,
@@ -1315,6 +1400,158 @@ class NamespaceReaders(ClassAttributeReaders):
             case ast.Assign(targets=[target], value=value) if target is stores[0]:
                 return self.text_avoids(value, deleted)
         return False
+
+    def private_param_avoids(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        name: str,
+        deleted: frozenset[str],
+    ) -> bool:
+        """The key is an unmutated parameter of a top-level private helper
+        (`def _helper(..., attr: str)`), never referenced outside `module`, never
+        escaped or dynamically looked up by name, and every direct call passes a
+        string expression disjoint from `deleted`."""
+
+        parents = module.syntax_index.parent_index
+        scope: ast.AST | None = parents.get(read)
+        while scope is not None and not isinstance(
+            scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        ):
+            if isinstance(
+                scope, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+            ) and any(
+                isinstance(bound, ast.Name) and bound.id == name
+                for generator in scope.generators
+                for bound in ast.walk(generator.target)
+            ):
+                return False
+            scope = parents.get(scope)
+        if (
+            not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
+            or parents.get(scope) is not module.module
+            or not scope.name.startswith("_")
+            or scope.name.startswith("__")
+            or scope.decorator_list
+            or scope.args.vararg is not None
+            or scope.args.kwarg is not None
+        ):
+            return False
+
+        positional = (*scope.args.posonlyargs, *scope.args.args)
+        pos_index: int | None = next(
+            (idx for idx, arg in enumerate(positional) if arg.arg == name), None
+        )
+        kw_index: int | None = next(
+            (idx for idx, arg in enumerate(scope.args.kwonlyargs) if arg.arg == name), None
+        )
+        accepts_keyword = (
+            kw_index is not None
+            or any(arg.arg == name for arg in scope.args.args)
+        )
+        if pos_index is None and kw_index is None:
+            return False
+
+        default_expr: ast.expr | None = None
+        if pos_index is not None:
+            default_offset = len(positional) - len(scope.args.defaults)
+            if pos_index >= default_offset:
+                default_expr = scope.args.defaults[pos_index - default_offset]
+        elif kw_index is not None:
+            default_expr = scope.args.kw_defaults[kw_index]
+
+        for node in ast.walk(scope):
+            if node is scope:
+                continue
+            match node:
+                case ast.Name(id=ident, ctx=ast.Store() | ast.Del()) if ident == name:
+                    return False
+                case ast.Global(names=names) | ast.Nonlocal(names=names) if name in names:
+                    return False
+                case (
+                    ast.ExceptHandler(name=bound)
+                    | ast.MatchAs(name=bound)
+                    | ast.MatchStar(name=bound)
+                    | ast.MatchMapping(rest=bound)
+                    | ast.FunctionDef(name=bound)
+                    | ast.AsyncFunctionDef(name=bound)
+                    | ast.ClassDef(name=bound)
+                ) if bound == name:
+                    return False
+                case ast.alias(name=alias_name, asname=asname) if (
+                    (asname or alias_name.split(".", 1)[0]) == name
+                ):
+                    return False
+
+        helper_name = scope.name
+        for other in self.snapshot.parsed_modules:
+            if other.file_path == module.file_path:
+                continue
+            if helper_name not in other.source:
+                continue
+            for node in ast.walk(other.module):
+                match node:
+                    case ast.Name(id=ident) if ident == helper_name:
+                        return False
+                    case ast.Attribute(attr=attr) if attr == helper_name:
+                        return False
+                    case ast.alias(name=alias_name, asname=asname) if (
+                        alias_name == helper_name or asname == helper_name
+                    ):
+                        return False
+                    case ast.Constant(value=val) if val == helper_name:
+                        return False
+
+        def arg_avoids(expr: ast.expr) -> bool:
+            if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+                return expr.value not in deleted
+            return self.text_avoids(expr, deleted)
+
+        for node in ast.walk(module.module):
+            if node is scope:
+                continue
+            match node:
+                case ast.Attribute(attr=attr) if attr == helper_name:
+                    return False
+                case ast.Constant(value=val) if val == helper_name:
+                    return False
+                case (
+                    ast.FunctionDef(name=bound)
+                    | ast.AsyncFunctionDef(name=bound)
+                    | ast.ClassDef(name=bound)
+                    | ast.ExceptHandler(name=bound)
+                    | ast.MatchAs(name=bound)
+                    | ast.MatchStar(name=bound)
+                    | ast.MatchMapping(rest=bound)
+                ) if bound == helper_name:
+                    return False
+                case ast.alias(name=alias_name, asname=asname) if (
+                    (asname or alias_name.split(".", 1)[0]) == helper_name
+                ):
+                    return False
+                case ast.Name(id=ident, ctx=ast.Store() | ast.Del()) if ident == helper_name:
+                    return False
+                case ast.Name(id=ident, ctx=ast.Load()) if ident == helper_name:
+                    call = parents.get(node)
+                    if not isinstance(call, ast.Call) or call.func is not node:
+                        return False
+                    if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+                        kw.arg is None for kw in call.keywords
+                    ):
+                        return False
+                    passed: ast.expr | None = None
+                    if pos_index is not None and pos_index < len(call.args):
+                        passed = call.args[pos_index]
+                    elif accepts_keyword:
+                        for kw in call.keywords:
+                            if kw.arg == name:
+                                passed = kw.value
+                                break
+                    if passed is None:
+                        passed = default_expr
+                    if passed is None or not arg_avoids(passed):
+                        return False
+        return True
 
     @staticmethod
     def text_avoids(value: ast.expr, deleted: frozenset[str]) -> bool:

@@ -413,6 +413,65 @@ class VoidThreadedSite(ThreadedAbsenceBranchSite):
 
 
 @dataclass(frozen=True)
+class ElifThreadedSite(ThreadedAbsenceBranchSite):
+    """`elif` branch rewritten to `else:\\n    <inner replacement>` so mutual exclusion holds."""
+
+    inner: ThreadedAbsenceBranchSite
+
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        return self.inner.replaced_offsets(geometry)
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        body_indent = f"{line_indent}    "
+        inner_rendered = self.inner.render_call_replacement(call_expr, body_indent)
+        return f"else:\n{body_indent}{inner_rendered}"
+
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return self.inner.replaced_ast_nodes()
+
+    @property
+    def checks_local_store_escapes(self) -> bool:
+        return self.inner.checks_local_store_escapes
+
+    @property
+    def propagates_function_return_type(self) -> bool:
+        return self.inner.propagates_function_return_type
+
+    @property
+    def is_void_method(self) -> bool:
+        return self.inner.is_void_method
+
+    @property
+    def reassigned_target(self) -> str | None:
+        return self.inner.reassigned_target
+
+    def with_assigning_target(
+        self,
+        target_name: str,
+        absent_body: tuple[ast.stmt, ...],
+        held_body: tuple[ast.stmt, ...],
+        *,
+        reassigned_target: str | None = None,
+    ) -> ThreadedAbsenceBranchSite | None:
+        promoted = self.inner.with_assigning_target(
+            target_name,
+            absent_body,
+            held_body,
+            reassigned_target=reassigned_target,
+        )
+        if promoted is None:
+            return None
+        return ElifThreadedSite(
+            param_name=promoted.param_name,
+            probe_node=promoted.probe_node,
+            absent_body=promoted.absent_body,
+            held_body=promoted.held_body,
+            is_whole_function=False,
+            inner=promoted,
+        )
+
+
+@dataclass(frozen=True)
 class AssigningThreadedSite(ThreadedAbsenceBranchSite):
     """Branch computing or updating one local, replaced by `target = param.method(...)`."""
 
@@ -1334,7 +1393,16 @@ def find_threaded_absence_site(
     """Locate a pushable `if`, `IfExp`, or compound `BoolOp` branching on `param_name is [not] None`."""
 
     body = _body_without_docstring(function)
-    for container, index, stmt, in_loop_body in _statement_list_children(body):
+    children = _statement_list_children(body)
+    elif_if_ids: frozenset[int] = frozenset(
+        id(stmt.orelse[0])
+        for _c, _i, stmt, _l in children
+        if isinstance(stmt, ast.If)
+        and len(stmt.orelse) == 1
+        and isinstance(stmt.orelse[0], ast.If)
+        and stmt.orelse[0].col_offset == stmt.col_offset
+    )
+    for container, index, stmt, in_loop_body in children:
         if isinstance(stmt, ast.If):
             extracted = _extract_threaded_if_site(
                 container,
@@ -1346,6 +1414,17 @@ def find_threaded_absence_site(
                 in_loop_body=in_loop_body,
             )
             if extracted is not None:
+                if id(stmt) in elif_if_ids:
+                    if extracted.replaced_ast_nodes() == (stmt,):
+                        return ElifThreadedSite(
+                            param_name=extracted.param_name,
+                            probe_node=extracted.probe_node,
+                            absent_body=extracted.absent_body,
+                            held_body=extracted.held_body,
+                            is_whole_function=False,
+                            inner=extracted,
+                        )
+                    continue
                 return extracted
         if isinstance(stmt, ast.Return):
             for ret_val in optional_values(stmt):

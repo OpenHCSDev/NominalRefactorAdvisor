@@ -1774,6 +1774,28 @@ class OwnStateBranchAnswerProof:
                 )
             )
 
+        spans_by_file: dict[str, list[tuple[int, int, str]]] = {}
+        for proved_consumer in proved_consumers:
+            consumer_geometry = SourceTextGeometry(
+                snapshot.sources_by_file_path[proved_consumer.source_path]
+            )
+            rep_start, rep_end = proved_consumer.branch_site.dispatch.replaced_offsets(
+                consumer_geometry
+            )
+            for prev_start, prev_end, prev_name in spans_by_file.get(
+                proved_consumer.source_path, ()
+            ):
+                if rep_start < prev_end and prev_start < rep_end:
+                    raise NeedsInput(
+                        f"consumers `{prev_name}` and `{proved_consumer.method_name}` of "
+                        f"`{record_target.qualname}.{member_name}` overlap the same source span "
+                        f"in {proved_consumer.source_path}",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+            spans_by_file.setdefault(proved_consumer.source_path, []).append(
+                (rep_start, rep_end, proved_consumer.method_name)
+            )
+
         consumed_ids = frozenset().union(
             *(c.consumed_attribute_ids(member_name) for c in proved_consumers)
         )
@@ -2182,7 +2204,8 @@ class OwnStateBranchAnswerFindingRecipeSynthesizer(
                 embedded_indices.append(idx)
                 consumer_entries.append((consumer_target, consumer.line, None, None))
 
-        if len(embedded_indices) > 1:
+        needs_method_name = bool(embedded_indices)
+        if pick is None or (needs_method_name and not pick.hoisted_name):
             probe_consumers = tuple(
                 ConstantAnswerPushConsumer(
                     target=c_target,
@@ -2203,36 +2226,14 @@ class OwnStateBranchAnswerFindingRecipeSynthesizer(
                 )
             except ValueError as error:
                 return self.stopped_evaluation(error)
-            return self.stopped_evaluation(
-                NeedsInput(
-                    f"`{metrics.record_qualname}.{metrics.member_name}` has {len(embedded_indices)} "
-                    "embedded branch consumers; supply per-consumer method names via JSON replay",
-                    NeededInput.OWNER_PICK,
+            if len(embedded_indices) > 1:
+                return self.stopped_evaluation(
+                    NeedsInput(
+                        f"`{metrics.record_qualname}.{metrics.member_name}` has {len(embedded_indices)} "
+                        "embedded branch consumers; supply per-consumer method names via JSON replay",
+                        NeededInput.OWNER_PICK,
+                    )
                 )
-            )
-
-        needs_method_name = len(embedded_indices) == 1
-        if pick is None or (needs_method_name and not pick.hoisted_name):
-            probe_consumers = tuple(
-                ConstantAnswerPushConsumer(
-                    target=c_target,
-                    test_line=c_line,
-                    method_name=c_name or "__nra_own_state_method",
-                    docstring=c_doc,
-                )
-                for c_target, c_line, c_name, c_doc in consumer_entries
-            )
-            try:
-                OwnStateBranchAnswerProof.proved(
-                    snapshot,
-                    record_target,
-                    metrics.member_name,
-                    "__NraOwnStateSubtype",
-                    "Nominal state subtype.",
-                    probe_consumers,
-                )
-            except ValueError as error:
-                return self.stopped_evaluation(error)
             method_hint = (
                 " and `hoisted_name` (pushed method name)"
                 if needs_method_name
@@ -2247,11 +2248,33 @@ class OwnStateBranchAnswerFindingRecipeSynthesizer(
                 )
             )
 
+        used_method_names: set[str] = set(record_indexed.member_binding_names)
+        for desc_symbol in snapshot.overlap_class_index.descendant_symbols(metrics.record_symbol):
+            desc = classes.get(desc_symbol)
+            if desc is not None:
+                used_method_names.update(desc.member_binding_names)
+        for _t, _l, c_name, _d in consumer_entries:
+            if c_name is not None:
+                used_method_names.add(c_name)
+
+        def _allocate_embedded_name(base_name: str) -> str:
+            candidate = base_name
+            suffix = 2
+            while candidate in used_method_names:
+                candidate = f"{base_name}_{suffix}"
+                suffix += 1
+            used_method_names.add(candidate)
+            return candidate
+
         resolved_consumers = tuple(
             ConstantAnswerPushConsumer(
                 target=c_target,
                 test_line=c_line,
-                method_name=c_name or (pick.hoisted_name or ""),
+                method_name=(
+                    c_name
+                    if c_name is not None
+                    else _allocate_embedded_name(pick.hoisted_name or "")
+                ),
                 docstring=c_doc if c_name is not None else pick.hoisted_judgement,
             )
             for c_target, c_line, c_name, c_doc in consumer_entries

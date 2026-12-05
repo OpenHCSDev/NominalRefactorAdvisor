@@ -633,6 +633,82 @@ class BoolOpSuffixDispatchSite(BooleanPredicateDispatchSite):
 
 
 @dataclass(frozen=True)
+class ElifDispatchSite(DispatchSite):
+    """`elif` branch rewritten to `else:\\n    <inner replacement>` so mutual exclusion holds."""
+
+    inner: DispatchSite
+
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        return self.inner.replaced_offsets(geometry)
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        body_indent = f"{line_indent}    "
+        inner_rendered = self.inner.render_call_replacement(call_expr, body_indent)
+        return f"else:\n{body_indent}{inner_rendered}"
+
+    def render_in_place_default(
+        self, default_body: tuple[ast.stmt, ...], line_indent: str = ""
+    ) -> str | None:
+        body_indent = f"{line_indent}    "
+        inner_rendered = self.inner.render_in_place_default(default_body, body_indent)
+        if inner_rendered is None:
+            return None
+        return f"else:\n{body_indent}{inner_rendered}"
+
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return self.inner.replaced_ast_nodes()
+
+    def has_single_evaluation_subject(self) -> bool:
+        return self.inner.has_single_evaluation_subject()
+
+    @property
+    def checks_local_store_escapes(self) -> bool:
+        return self.inner.checks_local_store_escapes
+
+    @property
+    def propagates_function_return_type(self) -> bool:
+        return self.inner.propagates_function_return_type
+
+    @property
+    def is_void_method(self) -> bool:
+        return self.inner.is_void_method
+
+    @property
+    def returns_constant_bool(self) -> bool:
+        return self.inner.returns_constant_bool
+
+    @property
+    def reassigned_target(self) -> str | None:
+        return self.inner.reassigned_target
+
+    def with_assigning_target(
+        self,
+        target_name: str,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+        *,
+        reassigned_target: str | None = None,
+    ) -> DispatchSite | None:
+        promoted = self.inner.with_assigning_target(
+            target_name,
+            arms,
+            default_body,
+            reassigned_target=reassigned_target,
+        )
+        if promoted is None:
+            return None
+        return ElifDispatchSite(
+            subject=promoted.subject,
+            kind=promoted.kind,
+            arms=promoted.arms,
+            default_body=promoted.default_body,
+            is_whole_function=False,
+            test_nodes=promoted.test_nodes,
+            inner=promoted,
+        )
+
+
+@dataclass(frozen=True)
 class StatementDispatchSite(DispatchSite):
     """`if/elif/else`, early-return `if`, or `match` replaced by a statement call."""
 
@@ -4131,13 +4207,22 @@ def _find_dispatch_site_pass(
 ) -> DispatchSite | None:
     body = _body_without_docstring(function)
     used_local_names = _function_local_names(function)
+    children = _statement_list_children_with_fallthrough(body)
+    elif_if_ids: frozenset[int] = frozenset(
+        id(stmt.orelse[0])
+        for _c, _i, stmt, _l, _f in children
+        if isinstance(stmt, ast.If)
+        and len(stmt.orelse) == 1
+        and isinstance(stmt.orelse[0], ast.If)
+        and stmt.orelse[0].col_offset == stmt.col_offset
+    )
     for (
         container,
         index,
         stmt,
         in_loop_body,
         fallthrough_returns,
-    ) in _statement_list_children_with_fallthrough(body):
+    ) in children:
         if isinstance(stmt, ast.If) and (
             _node_covers_line(stmt.test, test_line)
             or (
@@ -4157,6 +4242,18 @@ def _find_dispatch_site_pass(
                 used_local_names=used_local_names,
             )
             if extracted is not None and extracted.has_single_evaluation_subject():
+                if id(stmt) in elif_if_ids:
+                    if extracted.replaced_ast_nodes() == (stmt,):
+                        return ElifDispatchSite(
+                            subject=extracted.subject,
+                            kind=extracted.kind,
+                            arms=extracted.arms,
+                            default_body=extracted.default_body,
+                            is_whole_function=False,
+                            test_nodes=extracted.test_nodes,
+                            inner=extracted,
+                        )
+                    continue
                 return extracted
         if isinstance(stmt, ast.Match) and (
             stmt.lineno == test_line
@@ -4291,19 +4388,78 @@ def find_dispatch_site(
     return _find_dispatch_site_pass(function, test_line, frozenset())
 
 
+def _function_declared_outer_scope_names(
+    function: FunctionNode,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Return `(global_names, nonlocal_names)` declared directly in `function`'s own scope."""
+
+    global_names: set[str] = set()
+    nonlocal_names: set[str] = set()
+    stack: list[ast.AST] = list(function.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        match node:
+            case ast.Global(names=names):
+                global_names.update(names)
+            case ast.Nonlocal(names=names):
+                nonlocal_names.update(names)
+            case _:
+                stack.extend(ast.iter_child_nodes(node))
+    return frozenset(global_names), frozenset(nonlocal_names)
+
+
+def _body_mutated_names(body: Sequence[ast.stmt]) -> frozenset[str]:
+    """Names bound, augmented, or deleted directly in `body` (without crossing nested scopes)."""
+
+    names: set[str] = set()
+    stack: list[ast.AST] = list(body)
+    while stack:
+        node = stack.pop()
+        match node:
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(
+                name=name
+            ):
+                names.add(name)
+                continue
+            case ast.Lambda():
+                continue
+            case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+                for child in ast.walk(node):
+                    if isinstance(child, ast.NamedExpr) and isinstance(child.target, ast.Name):
+                        names.add(child.target.id)
+                continue
+            case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
+                names.add(name)
+            case ast.AugAssign(target=ast.Name(id=name)):
+                names.add(name)
+            case ast.ExceptHandler(name=str() as name):
+                names.add(name)
+            case (
+                ast.MatchAs(name=str() as name)
+                | ast.MatchStar(name=str() as name)
+                | ast.MatchMapping(rest=str() as name)
+            ):
+                names.add(name)
+            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+                for alias in aliases:
+                    bound = alias.asname or alias.name.partition(".")[0]
+                    if bound != "*":
+                        names.add(bound)
+            case ast.TypeAlias(name=ast.Name(id=name)):
+                names.add(name)
+        stack.extend(ast.iter_child_nodes(node))
+    return frozenset(names)
+
+
 def _function_local_names(function: FunctionNode) -> frozenset[str]:
+    global_names, _nonlocal_names = _function_declared_outer_scope_names(function)
     names: set[str] = {
         arg.arg for arg in ast.walk(function.args) if isinstance(arg, ast.arg)
     }
-    for stmt in function.body:
-        for node in ast.walk(stmt):
-            match node:
-                case ast.Name(id=name, ctx=ast.Store()):
-                    names.add(name)
-                case ast.ExceptHandler(name=str() as name):
-                    names.add(name)
-                case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name):
-                    names.add(name)
+    names.update(_body_mutated_names(function.body))
+    names.difference_update(global_names)
     return frozenset(names)
 
 
@@ -4419,6 +4575,8 @@ def _analyze_arm_bodies(
     """Validate purity of rewritten bodies and return `(captured_args, is_async)`."""
 
     fn_locals = _function_local_names(function) | enclosing_locals
+    global_names, nonlocal_names = _function_declared_outer_scope_names(function)
+    declared_outer_scope = global_names | nonlocal_names
     receiver = site.kind.receiver
     alias_to_source = {
         item.param_name: item.source_name for item in outer_receiver_aliases
@@ -4429,6 +4587,14 @@ def _analyze_arm_bodies(
 
     reassigned = site.reassigned_target
     for body in rewritten_bodies:
+        if declared_outer_scope:
+            rebound_outer = sorted(declared_outer_scope & _body_mutated_names(body))
+            if rebound_outer:
+                raise NeedsInput(
+                    f"`{function.name}` rebinds `global`/`nonlocal` "
+                    f"{', '.join(rebound_outer)} inside a pushed arm",
+                    NeededInput.SOURCE_CHANGE,
+                )
         local_stores: set[str] = set(_body_bound_names(body))
         if reassigned is not None:
             local_stores.discard(reassigned)
@@ -4950,6 +5116,35 @@ def _body_bound_names(body: Sequence[ast.stmt]) -> frozenset[str]:
     return frozenset(bound)
 
 
+def _module_binds_top_level(module: ast.Module, attr_name: str) -> bool:
+    """Whether `attr_name` is directly bound at top level of `module`."""
+
+    for stmt in module.body:
+        match stmt:
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(
+                name=name
+            ) if name == attr_name:
+                return True
+            case ast.Assign(targets=targets):
+                for target in targets:
+                    if any(
+                        isinstance(node, ast.Name) and node.id == attr_name
+                        for node in ast.walk(target)
+                    ):
+                        return True
+            case ast.AnnAssign(target=ast.Name(id=name)) if name == attr_name:
+                return True
+            case ast.TypeAlias(name=ast.Name(id=name)) if name == attr_name:
+                return True
+            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+                if any(
+                    (alias.asname or alias.name.partition(".")[0]) == attr_name
+                    for alias in aliases
+                ):
+                    return True
+    return False
+
+
 def _import_source_for_binding(
     snapshot: CodemodSourceSnapshot,
     source_module: ParsedModule,
@@ -4981,6 +5176,20 @@ def _import_source_for_binding(
             imported_name=target.qualname,
             bound_name=name,
         )
+    module_name, sep, attr_name = expected.qualified_name.rpartition(".")
+    if sep and module_name in scanned_module_names and attr_name.isidentifier():
+        imported_file = import_graph.unique_source_file_for_module_name(module_name)
+        if imported_file is not None:
+            imported_parsed = snapshot.parsed_module_for_source_path(
+                imported_file.file_path
+            )
+            if _module_binds_top_level(imported_parsed.module, attr_name):
+                return import_graph.required_import_source(
+                    importing_file_path=destination_file_path,
+                    imported_file_path=imported_file.file_path,
+                    imported_name=attr_name,
+                    bound_name=name,
+                )
     return _external_import_source_for_name(
         source_module.module, name, scanned_module_names
     )
@@ -5048,6 +5257,13 @@ def _cross_module_imports_for_body(
                     f"not `{expected.qualified_name}`",
                     NeededInput.SOURCE_CHANGE,
                 )
+            continue
+        dest_module_name = import_graph.module_name_for_file_path(destination.file_path)
+        if (
+            dest_module_name is not None
+            and expected.qualified_name == f"{dest_module_name}.{name}"
+            and _module_binds_top_level(dest_module.module, name)
+        ):
             continue
         import_source = _import_source_for_binding(
             snapshot,

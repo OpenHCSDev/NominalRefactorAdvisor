@@ -19,6 +19,9 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     ExactLeafMethodAncestorPromotionFindingRecipeSynthesizer,
     ExactMethodRoleFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactors.semantic_overlap_method import (
+    SemanticOverlapMethodFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.exact_method_authority import (
     ExactLeafMethodAncestorPromotionComponent,
     ExactMethodRoleComponent,
@@ -209,6 +212,13 @@ class _CompactExactLeafMethodAncestorPromotionDetectorBase(
     """Compose closed-leaf detection with its executable promotion refactor."""
 
 
+class _CompactSemanticOverlapMethodDetectorBase(
+    SemanticOverlapMethodFindingRecipeSynthesizer,
+    _CompactMethodFamilyDetectorBase[SemanticOverlapMethodCandidate],
+):
+    """Compose semantic-overlap method detection with its constant-residue ClassVar hoisting refactor."""
+
+
 declare_candidate_rule_detector(
     ExactMethodRoleComponent,
     high_confidence_spec(
@@ -330,7 +340,7 @@ declare_candidate_rule_detector(
         ),
     ),
     detector_name="SemanticOverlapMethodDetector",
-    detector_base=_CompactMethodFamilyDetectorBase,
+    detector_base=_CompactSemanticOverlapMethodDetectorBase,
 )
 
 
