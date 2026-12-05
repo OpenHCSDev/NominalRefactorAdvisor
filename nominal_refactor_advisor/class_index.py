@@ -3416,15 +3416,17 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             )
         for declaration in mro.declarations:
             if "__new__" in declaration.member_binding_names:
-                raise ValueError(
-                    f"`{declaration.symbol}` defines `__new__`, which sees the arguments as passed"
+                raise NeedsInput(
+                    f"`{declaration.symbol}` defines `__new__`, which sees the arguments as passed",
+                    NeededInput.PROOF,
                 )
         for entry in mro.__mro__:
             if not isinstance(entry, DeclarationMroType):
                 continue
             if "__init__" in entry.declaration.member_binding_names:
-                raise ValueError(
-                    f"`{entry.declaration.symbol}` defines the `__init__` `{symbol}` runs"
+                raise NeedsInput(
+                    f"`{entry.declaration.symbol}` defines the `__init__` `{symbol}` runs",
+                    NeededInput.PROOF,
                 )
             facet = entry.declaration.dataclass_declaration
             if facet.generates_construction and not any(

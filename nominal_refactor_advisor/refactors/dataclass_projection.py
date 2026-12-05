@@ -385,6 +385,20 @@ class DataclassInstanceFieldProjection:
         authority: DataclassPayloadAuthorityTarget,
         field_values: tuple[ReturnFieldValue, ...],
     ) -> DataclassInstanceFieldProjection | None:
+        resolved = cls.from_field_values_with_overrides(authority, field_values)
+        if resolved is None:
+            return None
+        projection, override_values = resolved
+        if override_values:
+            return None
+        return projection
+
+    @classmethod
+    def from_field_values_with_overrides(
+        cls,
+        authority: DataclassPayloadAuthorityTarget,
+        field_values: tuple[ReturnFieldValue, ...],
+    ) -> tuple[DataclassInstanceFieldProjection, tuple[ReturnFieldValue, ...]] | None:
         if (
             not field_values
             or tuple(field.field_name for field in field_values)
@@ -392,22 +406,26 @@ class DataclassInstanceFieldProjection:
         ):
             return None
         owner_nodes: list[ast.expr] = []
+        override_values: list[ReturnFieldValue] = []
         for field_value in field_values:
             value_node = field_value.value_node
             if (
-                not isinstance(value_node, ast.Attribute)
-                or value_node.attr != field_value.field_name
-                or not cls.is_stable_owner_path(value_node.value)
+                isinstance(value_node, ast.Attribute)
+                and value_node.attr == field_value.field_name
+                and cls.is_stable_owner_path(value_node.value)
             ):
-                return None
-            owner_nodes.append(value_node.value)
+                owner_nodes.append(value_node.value)
+            else:
+                override_values.append(field_value)
+        if not owner_nodes:
+            return None
         owner_identity = ast.dump(owner_nodes[0], include_attributes=False)
         if any(
             ast.dump(owner_node, include_attributes=False) != owner_identity
             for owner_node in owner_nodes[1:]
         ):
             return None
-        return cls(owner_node=owner_nodes[0])
+        return cls(owner_node=owner_nodes[0]), tuple(override_values)
 
     @classmethod
     def is_stable_owner_path(cls, node: ast.expr) -> bool:
@@ -626,6 +644,7 @@ class DataclassInstanceFieldRunProjection:
     first_key_node: ast.expr
     last_value_node: ast.expr
     dict_node: ast.Dict
+    override_entries: tuple[tuple[ast.expr, ast.expr], ...] = ()
     comprehension_prefix: ClassVar[str] = "**"
 
     def replacement_span(self, geometry: SourceTextGeometry) -> SourceTextSpan | None:
@@ -641,14 +660,18 @@ class DataclassInstanceFieldRunProjection:
         authority: DataclassPayloadAuthorityTarget,
         projection: DictProjectionTarget,
     ) -> DataclassInstanceFieldRunProjection | None:
-        instance = DataclassInstanceFieldProjection.from_field_values(
+        resolved = DataclassInstanceFieldProjection.from_field_values_with_overrides(
             authority,
             projection.field_values,
         )
-        if instance is None:
+        if resolved is None:
             return None
+        instance, override_values = resolved
         selected_value_ids = frozenset(
             id(field.value_node) for field in projection.field_values
+        )
+        override_value_ids = frozenset(
+            id(field.value_node) for field in override_values
         )
         matched_indices = tuple(
             index
@@ -662,9 +685,19 @@ class DataclassInstanceFieldRunProjection:
         first_key_node = projection.dict_node.keys[matched_indices[0]]
         if not isinstance(first_key_node, ast.expr):
             return None
+        override_entries: list[tuple[ast.expr, ast.expr]] = []
+        for index in matched_indices:
+            value_node = projection.dict_node.values[index]
+            if id(value_node) not in override_value_ids:
+                continue
+            key_node = projection.dict_node.keys[index]
+            if not isinstance(key_node, ast.expr):
+                return None
+            override_entries.append((key_node, value_node))
         projection_type = (
             WholeDataclassPayloadProjection
-            if len(projection.field_values) == len(projection.dict_node.values)
+            if not override_entries
+            and len(projection.field_values) == len(projection.dict_node.values)
             else cls
         )
         return projection_type(
@@ -672,6 +705,7 @@ class DataclassInstanceFieldRunProjection:
             first_key_node=first_key_node,
             last_value_node=projection.dict_node.values[matched_indices[-1]],
             dict_node=projection.dict_node,
+            override_entries=tuple(override_entries),
         )
 
 

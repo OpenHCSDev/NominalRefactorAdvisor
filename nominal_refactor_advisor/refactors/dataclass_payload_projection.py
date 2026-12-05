@@ -184,6 +184,17 @@ class DataclassPayloadProjectionDerivation(
             f"{continuation_indentation})\n"
             f"{indentation}}}"
         )
+        if field_run.override_entries:
+            override_lines: list[str] = []
+            for key_node, value_node in field_run.override_entries:
+                key_source = geometry.segment_for_node(key_node)
+                value_source = geometry.segment_for_node(value_node)
+                if key_source is None or value_source is None:
+                    return None
+                override_lines.append(f"{indentation}{key_source}: {value_source}")
+            replacement_source = (
+                f"{replacement_source},\n" + ",\n".join(override_lines)
+            )
         return replacement_span.replacement(source, replacement_source)
 
 
@@ -237,8 +248,8 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
             )
         return (
             "dataclass payload projection requires one contiguous, exhaustive, "
-            "declaration-ordered run of direct field reads from a nominally typed "
-            "authority instance"
+            "declaration-ordered run with at least one direct field read from a "
+            "nominally typed authority instance"
         )
 
     def projection_shape_is_applicable(
