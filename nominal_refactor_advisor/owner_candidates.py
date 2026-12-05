@@ -47,6 +47,14 @@ from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_index import CompactIndexedClass, DataclassFrozenness
+from nominal_refactor_advisor.codemod_payload import (
+    CodemodPayloadRecord,
+    EmptyDefaultStringPayloadValueCodec,
+    OptionalStringPayloadValueCodec,
+    PayloadRecordArrayValueCodec,
+    RequiredStringPayloadValueCodec,
+    codemod_payload_field,
+)
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord,
     json_report_field,
@@ -467,22 +475,27 @@ class OwnerPickOutcome(SemanticRecord):
 
 
 @dataclass(frozen=True)
-class OwnerPick(SemanticRecord):
+class OwnerPick(CodemodPayloadRecord):
     """One picker's choice of owner for one finding, with the receipt it rests on
-    and, for a new mixin, the class name."""
+    and, for a new mixin, the class name. A picks file decodes into these through
+    their declared fields, so a malformed pick names the field it needs."""
 
-    finding: str
-    owner: str | None
+    finding: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    owner: str | None = codemod_payload_field(OptionalStringPayloadValueCodec())
     """The chosen `candidate_id`; None declines the finding."""
-    because: str
-    name: str | None = None
-    judgement: str | None = None
+    because: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec())
+    name: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
+    judgement: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
     """What the owner is, in one sentence: a new mixin's docstring."""
-    hoisted_name: str | None = None
+    hoisted_name: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
     """For a hoisting owner, the class the inherited names are hoisted into."""
-    hoisted_judgement: str | None = None
+    hoisted_judgement: str | None = codemod_payload_field(
+        OptionalStringPayloadValueCodec(), default=None
+    )
     """What that hoisted class is, in one sentence: its docstring."""
-    consumer_methods: tuple[ConsumerMethodPick, ...] = ()
+    consumer_methods: tuple[ConsumerMethodPick, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(ConsumerMethodPick), default=()
+    )
     """Per-branch method picks when one finding pushes multiple embedded branches."""
 
     def resolved(self, candidates: Sequence[OwnerCandidate]) -> OwnerPickResolution:
@@ -550,6 +563,13 @@ class OwnerPick(SemanticRecord):
                 hoisted_judgement=self.hoisted_judgement,
             ),
         )
+
+@dataclass(frozen=True)
+class OwnerPicksFile(CodemodPayloadRecord):
+    """A `--codemod-owner-picks` file: `{"picks": [OwnerPick, ...]}`."""
+
+    picks: tuple[OwnerPick, ...] = codemod_payload_field(PayloadRecordArrayValueCodec(OwnerPick))
+
 
 
 class OwnerPickResolution(ABC):
