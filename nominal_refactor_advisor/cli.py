@@ -129,6 +129,7 @@ from nominal_refactor_advisor.codemod_source_cache import (
     CodemodSourceContextCacheLookup,
 )
 from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.owner_picks import OwnerPicks
 from nominal_refactor_advisor.codemod_workflow import (
     CodemodProjectedFindingReport,
@@ -733,6 +734,14 @@ _CLI_ARGUMENT_SPECS = (
                 "Optional overrides choosing owner, class/method names, and "
                 "docstrings for pickable findings (overrides synthesized defaults; "
                 "set owner to null to decline a finding) (#67)."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--emit-owner-picks-template",),
+            value_type=Path,
+            help=(
+                "Write a ready-to-fill --codemod-owner-picks JSON template for "
+                "every remaining owner_pick finding on the synthesis frontier."
             ),
         ),
         CliArgumentSpec(
@@ -2070,6 +2079,39 @@ class MarkdownReportRenderer(ABC):
         raw_findings: bool = False,
     ) -> str:
         sections: list[str] = []
+        if findings:
+            sections.append(
+                "\n".join(
+                    (
+                        "## Execution directives (execute now — do not hedge, defer, or hand-nibble)",
+                        (
+                            f"- {len(findings)} finding(s) detected. Every restated fact is slop; "
+                            "do not write provisional memos, ask permission to delete slop, or "
+                            "leave compatibility shims or silent fallbacks."
+                        ),
+                        (
+                            "- 1. Apply proved codemods in one batch: re-run with "
+                            "`--codemod-synthesize-plan --codemod-apply --json` instead of "
+                            "hand-editing those sites."
+                        ),
+                        (
+                            "- 2. Supply remaining `owner_pick` findings in one pass: run "
+                            "`--codemod-synthesize-plan --emit-owner-picks-template picks.json`, "
+                            "fill names/docstrings, and re-run with "
+                            "`--codemod-owner-picks picks.json --codemod-apply`."
+                        ),
+                        (
+                            "- 3. Widen NRA on `proof` / `operation` / `untyped` gaps using the "
+                            "failing site as its fixture, then apply across the repo in one batch."
+                        ),
+                        (
+                            "- 4. Fix `source_change` findings in one coherent overhaul: declare "
+                            "the owning ABC/family/mixin and delete every restated copy and dead "
+                            "path — no micro-PRs."
+                        ),
+                    )
+                )
+            )
         semantic_gate_report = SemanticRefactorGateReport.from_findings(tuple(findings))
         if semantic_gate_report.active:
             sections.append(semantic_gate_report.markdown())
@@ -3678,6 +3720,7 @@ class CodemodSynthesizePlanCliCommand(CodemodSynthesisExecutionCliCommand):
             plan_out=self.args.codemod_plan_out,
             workflow_scan=CodemodWorkflowScan(modules=self.modules, findings=findings),
             plan=plan,
+            owner_picks_template_out=self.args.emit_owner_picks_template,
         )
 
 
@@ -3709,10 +3752,11 @@ class CodemodSynthesizeClassPlanCliCommand(CodemodSynthesisExecutionCliCommand):
             plan_out=self.args.codemod_plan_out,
             workflow_scan=CodemodWorkflowScan(modules=self.modules, findings=findings),
             report=report,
+            owner_picks_template_out=self.args.emit_owner_picks_template,
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class CodemodSynthesisExecution(
     CodemodPlanExecutionPresenter,
     ABC,
@@ -3723,6 +3767,7 @@ class CodemodSynthesisExecution(
     execution_request: CodemodPlanExecutionRequest
     plan_out: Path | None
     workflow_scan: CodemodWorkflowScan
+    owner_picks_template_out: Path | None = None
 
     @property
     @abstractmethod
@@ -3798,6 +3843,19 @@ class CodemodSynthesisExecution(
 
     def run(self) -> int:
         synthesis_report = self.finding_plan.report
+        if self.owner_picks_template_out is not None:
+            owner_pick_reasons = {
+                record.finding_id: record.reason
+                for record in synthesis_report.records
+                if NeededInput.OWNER_PICK in record.needs
+            }
+            write_cli_json_artifact(
+                self.owner_picks_template_out,
+                OwnerPicks.template_payload(
+                    self.workflow_scan.findings,
+                    owner_pick_reasons,
+                ),
+            )
         if (
             self.execution_request.mode.applies_changes
             and self.finding_plan.application_blocked

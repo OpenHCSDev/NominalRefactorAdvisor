@@ -2917,6 +2917,91 @@ class CurrentSnapshotRecipeConflictEvidence(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
+class ActionFrontierBucket(DataclassJsonReport):
+    """One typed input bucket on the synthesis frontier with its owner and next action."""
+
+    kind: NeededInput
+    count: int
+    sample_finding_ids: tuple[str, ...] = ()
+
+    @json_report_property()
+    def bucket(self) -> str:
+        return self.kind.bucket
+
+    @json_report_property()
+    def supplied_by(self) -> str:
+        return self.kind.supplied_by
+
+    @json_report_property()
+    def action(self) -> str:
+        return self.kind.action
+
+
+@dataclass(frozen=True)
+class SynthesisActionFrontier(DataclassJsonReport):
+    """Owner-grouped execution frontier so agents act immediately instead of deferring."""
+
+    ready_to_apply_count: int
+    owner_picks_count: int
+    nra_backlog_count: int
+    source_overhaul_count: int
+    buckets: tuple[ActionFrontierBucket, ...] = ()
+    next_steps: tuple[str, ...] = ()
+
+    @classmethod
+    def from_report(
+        cls,
+        report: FindingRecipeSynthesisReport,
+    ) -> SynthesisActionFrontier:
+        finding_ids_by_need: dict[NeededInput, list[str]] = {
+            need: [] for need in NeededInput
+        }
+        for record in report.records:
+            for need in record.needs:
+                finding_ids_by_need[need].append(record.finding_id)
+        buckets = tuple(
+            ActionFrontierBucket(
+                kind=need,
+                count=len(ids),
+                sample_finding_ids=tuple(ids[:10]),
+            )
+            for need in NeededInput
+            if (ids := finding_ids_by_need[need])
+        )
+        bucket_totals: Counter[str] = Counter()
+        for bucket in buckets:
+            bucket_totals[bucket.bucket] += bucket.count
+        steps: list[str] = []
+        step_num = 1
+        if report.candidate_count:
+            steps.append(
+                f"{step_num}. APPLY NOW ({report.candidate_count} proved recipe(s)): "
+                "re-run with --codemod-apply to land the clean batch in one "
+                "transaction; do not hand-edit these sites."
+            )
+            step_num += 1
+        bucket_order = ("owner_picks", "nra_backlog", "source_overhaul")
+        ordered_buckets = sorted(
+            buckets,
+            key=lambda b: bucket_order.index(b.bucket),
+        )
+        for bucket in ordered_buckets:
+            steps.append(
+                f"{step_num}. {bucket.kind.value.upper()} ({bucket.count}, "
+                f"owner: {bucket.supplied_by}): {bucket.action}"
+            )
+            step_num += 1
+        return cls(
+            ready_to_apply_count=report.candidate_count,
+            owner_picks_count=bucket_totals["owner_picks"],
+            nra_backlog_count=bucket_totals["nra_backlog"],
+            source_overhaul_count=bucket_totals["source_overhaul"],
+            buckets=buckets,
+            next_steps=tuple(steps),
+        )
+
+
+@dataclass(frozen=True)
 class FindingRecipeSynthesisReport(DataclassJsonReport):
     """Coverage report for finding-backed DSL recipe synthesis."""
 
@@ -2941,6 +3026,12 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
 
         needs = Counter(need for record in self.records for need in record.needs)
         return {need: needs[need] for need in NeededInput if needs[need]}
+
+    @json_report_property()
+    def action_frontier(self) -> SynthesisActionFrontier:
+        """Group remaining work by owner (apply now, owner picks, NRA backlog, source overhaul)."""
+
+        return SynthesisActionFrontier.from_report(self)
 
     @property
     def requires_trajectory_proof(self) -> bool:

@@ -390,6 +390,15 @@ class FindingMetrics(SemanticRecord, ABC):
 
         return None
 
+    def owner_pick_template_defaults(
+        self,
+        authority_evidence: SourceLocation | None,
+    ) -> tuple[str, str, list[dict[str, object]]]:
+        """Default (owner, because, ranked_candidates) for --emit-owner-picks-template."""
+
+        del authority_evidence
+        return ("", "", [])
+
     def with_checkout_paths(self, rebase: Callable[[str], str]) -> Self:
         """These metrics with every source path they name moved by `rebase`, as
         a cached finding moves to another checkout: each field whose metadata
@@ -886,6 +895,12 @@ class DeclaredBasePickMetrics(FindingMetrics, ABC):
         self, authority_evidence: SourceLocation | None
     ) -> str | None:
         return None if authority_evidence is None else authority_evidence.symbol
+
+    def owner_pick_template_defaults(
+        self,
+        authority_evidence: SourceLocation | None,
+    ) -> tuple[str, str, list[dict[str, object]]]:
+        return (self.base_pick_owner_name(authority_evidence) or "", "", [])
 
     def base_pick_owner_label(self) -> str:
         return "declaring family"

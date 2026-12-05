@@ -110,6 +110,4 @@ rows, stage target/cardinality, preflight, before/after binding, architecture
 guard scope, and behavioral tests. Current NRA operations do not make arbitrary
 async body movement or source-only ownership choice automatic.
 
-Treat source discovery, domain admission, plan replay and equivalence as four
-separate gates. If any required witness remains OPEN, publish an exploratory
-trajectory and its precise blocker rather than a certified repair.
+If a required witness is missing, widen the NRA proof/operation or resolve the missing binding directly in source instead of stalling on an exploratory memo.
