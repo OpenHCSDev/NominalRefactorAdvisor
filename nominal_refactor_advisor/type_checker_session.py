@@ -35,6 +35,11 @@ from time import perf_counter
 from types import ModuleType
 from typing import TYPE_CHECKING, ClassVar
 
+from nominal_refactor_advisor.ast_annotation_types import (
+    AstAnnotationResolver,
+    build_ast_resolver_for_files,
+    is_unresolved_any_type,
+)
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -117,6 +122,11 @@ class TypeCheckerSources(ABC):
 
         return {}
 
+    @abstractmethod
+    def ast_resolver(self) -> AstAnnotationResolver:
+        """Build a PEP 484 AST annotation resolver over these sources."""
+        raise NotImplementedError
+
     def pathed(self, options: Options) -> tuple[tuple[str, BuildSource], ...]:
         """Every source with the file it reads; mypy's optional path is refused here, once."""
 
@@ -152,6 +162,9 @@ class SourceFiles(TypeCheckerSources):
             sorted(self.paths), options
         )
 
+    def ast_resolver(self) -> AstAnnotationResolver:
+        return build_ast_resolver_for_files(self.paths)
+
 
 @dataclass(frozen=True)
 class SourceTexts(TypeCheckerSources):
@@ -166,6 +179,15 @@ class SourceTexts(TypeCheckerSources):
 
     def parsed_trees(self) -> Mapping[str, ast.Module]:
         return {module.file_path: module.module for module in self.modules}
+
+    def ast_resolver(self) -> AstAnnotationResolver:
+        return AstAnnotationResolver(
+            path_by_module={m.module_name: m.file_path for m in self.modules},
+            text_by_module={m.module_name: m.source for m in self.modules},
+            parsed_by_path={
+                m.file_path: (m.module_name, m.module) for m in self.modules
+            },
+        )
 
     @property
     def state(self) -> tuple[tuple[str, str, str], ...]:
@@ -682,7 +704,10 @@ class TypeCheckerSession(ABC):
         """One build of `sources`, configured and exported according to `scope`."""
 
         if importlib.util.find_spec("mypy") is None:
-            return UnavailableTypeChecker(f"mypy is not installed ({TYPES_EXTRA})")
+            return AstAnnotationTypeChecker(
+                sources.ast_resolver(),
+                f"mypy is not installed ({TYPES_EXTRA})",
+            )
         build = importlib.import_module("mypy.build")
         errors = importlib.import_module("mypy.errors")
         options = TypeCheckerSession.options()
@@ -709,6 +734,7 @@ class TypeCheckerSession(ABC):
             frozenset(path for path, _source in unique),
             shared,
             scope,
+            ast_fallback=sources.ast_resolver(),
         )
         TypeCheckerTimingLedger.active().record(
             TypeCheckerTiming(build_seconds=perf_counter() - started)
@@ -783,6 +809,34 @@ class TypeCheckerSession(ABC):
     def fine_grained_or_none(self):
         """Return this session when fine-grained, else None."""
         return None
+
+
+@dataclass(frozen=True)
+class AstAnnotationTypeChecker(TypeCheckerSession):
+    """PEP 484 AST annotation type checker used when mypy is unavailable."""
+
+    resolver: AstAnnotationResolver
+    fallback_reason: str
+
+    def receiver_types(
+        self, spans: Iterable[ReceiverSpan]
+    ) -> Mapping[ReceiverSpan, ReceiverType]:
+        answers: dict[ReceiverSpan, ReceiverType] = {}
+        for span in spans:
+            resolved = self.resolver.resolve_span(span)
+            answers[span] = (
+                resolved
+                if resolved is not None
+                else FailedReceiverType(self.fallback_reason)
+            )
+        return answers
+
+    def stop(self) -> None:
+        """No external process or build state to release."""
+
+    @property
+    def status(self) -> str:
+        return f"PEP 484 AST annotation fallback ({self.fallback_reason})"
 
 
 @dataclass(frozen=True)
@@ -972,6 +1026,7 @@ class BuiltTypeChecker(TypeCheckerSession):
 
     inferred: Mapping[ReceiverSpan, InferredReceiverType]
     shared: Mapping[str, str]
+    ast_fallback: AstAnnotationResolver | None = None
 
     @classmethod
     def of(
@@ -981,10 +1036,11 @@ class BuiltTypeChecker(TypeCheckerSession):
         paths: frozenset[str],
         shared: Mapping[str, str],
         scope: ExpressionExtractionScope = AllBuiltExpressions(),
+        ast_fallback: AstAnnotationResolver | None = None,
     ) -> BuiltTypeChecker:
         """The selected typed expressions of the scanned files, with the classes each is."""
 
-        return cls(scope.extract(result, options, paths), shared)
+        return cls(scope.extract(result, options, paths), shared, ast_fallback)
 
     def receiver_types(
         self, spans: Iterable[ReceiverSpan]
@@ -998,9 +1054,18 @@ class BuiltTypeChecker(TypeCheckerSession):
 
     def answer(self, span: ReceiverSpan) -> ReceiverType:
         if span in self.inferred:
-            return self.inferred[span]
+            inferred = self.inferred[span]
+            if self.ast_fallback is not None and is_unresolved_any_type(inferred):
+                refined = self.ast_fallback.resolve_span(span)
+                if refined is not None:
+                    return refined
+            return inferred
         if span.file_path in self.shared:
             return FailedReceiverType(self.shared[span.file_path])
+        if self.ast_fallback is not None:
+            refined = self.ast_fallback.resolve_span(span)
+            if refined is not None:
+                return refined
         return FailedReceiverType(f"the build exported no type at {span.location}")
 
     def stop(self) -> None:
@@ -1081,6 +1146,10 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._member_expr_cls = importlib.import_module("mypy.nodes").MemberExpr
         self._failed: bool = False
         self._type_errors: FineGrainedTypeErrors | None = None
+        self._ast_fallback = AstAnnotationResolver(
+            path_by_module=self._path_by_module,
+            text_by_module=self._text_by_module,
+        )
 
     def shared_type_errors(self) -> FineGrainedTypeErrors | None:
         """The lockstep ``FineGrainedTypeErrors`` view backed by this engine, if active."""
@@ -1182,7 +1251,10 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         """Seed one live ``FineGrainedBuildManager`` over ``sources`` in memory."""
 
         if importlib.util.find_spec("mypy") is None:
-            return UnavailableTypeChecker(f"mypy is not installed ({TYPES_EXTRA})")
+            return AstAnnotationTypeChecker(
+                sources.ast_resolver(),
+                f"mypy is not installed ({TYPES_EXTRA})",
+            )
         build = importlib.import_module("mypy.build")
         errors = importlib.import_module("mypy.errors")
         fscache_mod = importlib.import_module("mypy.fscache")
@@ -1332,6 +1404,21 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             self._manager.manager.ast_cache.pop(module_name, None)
             self._text_by_module[module_name] = text
             self._path_by_module[module_name] = path
+        self._ast_fallback.invalidate_paths(
+            (
+                *(path for _m, path in removed),
+                *(path for _m, path, _t in changed),
+            )
+        )
+        self._ast_fallback._module_by_path.update(
+            {
+                os.path.normpath(path): module_name
+                for module_name, path, _text in changed
+            }
+        )
+        self._ast_fallback._module_by_path.update(
+            {path: module_name for module_name, path, _text in changed}
+        )
         self._manager.previous_targets_with_errors = set()
         try:
             with _quiet_mypy():
@@ -2298,10 +2385,18 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 self._format_type_bare,
                 self._mypy_types,
             )
+            if is_unresolved_any_type(inferred):
+                refined = self._ast_fallback.resolve_span(span)
+                if refined is not None:
+                    inferred = refined
             self._formatted_by_file.setdefault(span.file_path, {})[span] = inferred
             return inferred
         if span.file_path in self._shared:
             return FailedReceiverType(self._shared[span.file_path])
+        refined = self._ast_fallback.resolve_span(span)
+        if refined is not None:
+            self._formatted_by_file.setdefault(span.file_path, {})[span] = refined
+            return refined
         return FailedReceiverType(f"the build exported no type at {span.location}")
 
     def receiver_types(

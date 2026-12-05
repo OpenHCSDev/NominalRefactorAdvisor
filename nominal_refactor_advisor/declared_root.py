@@ -45,6 +45,15 @@ def _nearest_pyproject_for_parent(parent: Path) -> Path | None:
 
 
 @ScanCache.cached
+def _enclosing_repo_root_for_parent(parent: Path) -> Path | None:
+    resolved = parent.resolve()
+    for directory in (resolved, *resolved.parents):
+        if (directory / "pyproject.toml").is_file() or (directory / ".git").exists():
+            return directory
+    return None
+
+
+@ScanCache.cached
 def _pyproject_table(pyproject: Path) -> dict[str, object]:
     return tomllib.loads(pyproject.read_text())
 
@@ -192,6 +201,35 @@ class DeclaredRoot:
             ),
             None,
         )
+
+    @staticmethod
+    def enclosing_repo_root(path: Path) -> Path | None:
+        """The closest directory above ``path`` declaring ``pyproject.toml`` or ``.git``."""
+
+        start = path.parent if path.suffix else path
+        if ScanCache.active() is not None and path.is_absolute():
+            return _enclosing_repo_root_for_parent(start)
+        resolved = start.resolve()
+        for directory in (resolved, *resolved.parents):
+            if (directory / "pyproject.toml").is_file() or (directory / ".git").exists():
+                return directory
+        return None
+
+    @staticmethod
+    def module_file(repo_root: Path, module_name: str) -> Path | None:
+        """Locate ``module_name`` inside ``repo_root`` (flat or ``src/`` layout), if present."""
+
+        parts = tuple(part for part in module_name.split(".") if part)
+        if not parts:
+            return None
+        for base in (repo_root, repo_root / "src"):
+            pkg_init = base.joinpath(*parts, "__init__.py")
+            if pkg_init.is_file():
+                return pkg_init
+            mod_file = base.joinpath(*parts[:-1], f"{parts[-1]}.py")
+            if mod_file.is_file():
+                return mod_file
+        return None
 
     @classmethod
     def line_length_for(cls, path: Path) -> int:

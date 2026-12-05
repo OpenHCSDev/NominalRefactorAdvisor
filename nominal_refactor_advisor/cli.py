@@ -8,6 +8,7 @@ recommended way to analyse a path or inspect subsystem evidence clusters.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import multiprocessing
 import os
@@ -728,9 +729,17 @@ _CLI_ARGUMENT_SPECS = (
             flags=("--codemod-owner-picks",),
             value_type=Path,
             help=(
-                "A picks file choosing, for --codemod-refactor-goal, the owner of "
-                "each extract-mixin finding among its ranked owner candidates; "
-                "each pick cites the receipt it rests on (#67)."
+                "Optional overrides choosing owner, class/method names, and "
+                "docstrings for pickable findings (overrides synthesized defaults; "
+                "set owner to null to decline a finding) (#67)."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--require-owner-picks",),
+            action="store_true",
+            help=(
+                "Stop on unpicked owner-pick findings instead of synthesizing "
+                "deterministic default class and method names."
             ),
         ),
         CliArgumentSpec(
@@ -3603,12 +3612,42 @@ class CodemodSynthesisExecutionCliCommand(
 ):
     """Shared execution surface for finding-backed synthesis commands."""
 
+    def _existing_declared_names(self) -> set[str]:
+        names: set[str] = set()
+        for module in self.modules:
+            for stmt in module.module.body:
+                if isinstance(stmt, ast.ClassDef):
+                    names.add(stmt.name)
+                    for member in stmt.body:
+                        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                            names.add(member.name)
+                        elif isinstance(member, ast.AnnAssign) and isinstance(member.target, ast.Name):
+                            names.add(member.target.id)
+                        elif isinstance(member, ast.Assign):
+                            for target in member.targets:
+                                if isinstance(target, ast.Name):
+                                    names.add(target.id)
+                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names.add(stmt.name)
+        return names
+
     def picked_findings(self) -> tuple[RefactorFinding, ...]:
-        if self.args.codemod_owner_picks is None:
-            return self.findings
-        picked, _report = OwnerPicks.read(self.args.codemod_owner_picks).applied(
-            self.findings
+        explicit = (
+            None
+            if self.args.codemod_owner_picks is None
+            else OwnerPicks.read(self.args.codemod_owner_picks)
         )
+        if getattr(self.args, "require_owner_picks", False):
+            if explicit is None:
+                return tuple(self.findings)
+            picked, _report = explicit.applied(self.findings)
+            return tuple(picked)
+        picks = OwnerPicks.with_defaults(
+            self.findings,
+            explicit=explicit,
+            used_names=self._existing_declared_names(),
+        )
+        picked, _report = picks.applied(self.findings)
         return tuple(picked)
 
     def run(self) -> int:
@@ -4063,9 +4102,20 @@ class CodemodRefactorGoalCliCommand(
                 ),
             ),
             owner_picks=(
-                None
-                if self.args.codemod_owner_picks is None
-                else OwnerPicks.read(self.args.codemod_owner_picks)
+                (
+                    None
+                    if self.args.codemod_owner_picks is None
+                    else OwnerPicks.read(self.args.codemod_owner_picks)
+                )
+                if getattr(self.args, "require_owner_picks", False)
+                else OwnerPicks.with_defaults(
+                    self.findings,
+                    explicit=(
+                        None
+                        if self.args.codemod_owner_picks is None
+                        else OwnerPicks.read(self.args.codemod_owner_picks)
+                    ),
+                )
             ),
         ).run()
         replay_plan_payload = json_report_object(report.replay_sequence)
