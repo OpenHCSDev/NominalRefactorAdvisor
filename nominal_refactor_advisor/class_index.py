@@ -33,6 +33,7 @@ from functools import (
     singledispatchmethod,
 )
 from pathlib import Path
+from types import MappingProxyType
 from typing import (
     Any,
     Callable,
@@ -4870,7 +4871,15 @@ class ClassBodyNormalForm:
         method: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> ast.FunctionDef | ast.AsyncFunctionDef:
         normalized = cls._strip_method_header_annotations(copy.copy(method))
-        normalized.body = _trim_leading_docstring(list(method.body)) or [ast.Pass()]
+        trimmed = _trim_leading_docstring(list(method.body))
+        if not trimmed or (
+            len(trimmed) == 1
+            and isinstance(trimmed[0], ast.Expr)
+            and isinstance(trimmed[0].value, ast.Constant)
+            and trimmed[0].value.value is Ellipsis
+        ):
+            trimmed = [ast.Pass()]
+        normalized.body = trimmed
         positional = (*normalized.args.posonlyargs, *normalized.args.args)
         receiver_name = positional[0].arg if positional else None
         if receiver_name is None or len(normalized.body) != 2:
@@ -5422,6 +5431,9 @@ def _compact_base_references(
     )
 
 
+_EMPTY_STR_MAPPING: Mapping[str, str] = MappingProxyType({})
+
+
 def _compact_class_binding_facets(
     node: ast.ClassDef,
     module_binding_snapshot: ModuleNominalBindingSnapshot,
@@ -5429,6 +5441,9 @@ def _compact_class_binding_facets(
     qualname: str,
     *,
     include_body_facets: bool,
+    type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
+    module_type_variable_names: frozenset[str] = frozenset(),
+    module_literal_constants: frozenset[str] = frozenset(),
 ) -> CompactClassBindingFacets:
     if include_body_facets:
         try:
@@ -5467,7 +5482,15 @@ def _compact_class_binding_facets(
             for decorator in node.decorator_list
         ),
         dataclass_declaration=(
-            _dataclass_declaration(module_binding_snapshot, module_name, qualname, node)
+            _dataclass_declaration(
+                module_binding_snapshot,
+                module_name,
+                qualname,
+                node,
+                type_checking_import_aliases=type_checking_import_aliases,
+                module_type_variable_names=module_type_variable_names,
+                module_literal_constants=module_literal_constants,
+            )
             if include_body_facets
             else NoDataclassDeclaration()
         ),
@@ -5641,6 +5664,21 @@ def _compact_indexed_classes(
         if module_star_import_origins(parsed_module)
         else None
     )
+    type_checking_aliases = (
+        _module_type_checking_import_aliases(parsed_module)
+        if include_body_facets
+        else {}
+    )
+    module_type_vars = (
+        frozenset(_module_type_variable_names(parsed_module))
+        if include_body_facets
+        else frozenset()
+    )
+    module_literal_names = (
+        _module_literal_constant_names(parsed_module, binding_snapshots[None])
+        if include_body_facets
+        else frozenset()
+    )
     body_scopes = (
         ClassBodyModuleScope.for_lines(
             parsed_module, (node.lineno for _qualname, node in indexed_class_nodes)
@@ -5786,6 +5824,9 @@ def _compact_indexed_classes(
                 parsed_module.module_name,
                 qualname,
                 include_body_facets=include_body_facets,
+                type_checking_import_aliases=type_checking_aliases,
+                module_type_variable_names=module_type_vars,
+                module_literal_constants=module_literal_names,
             ),
         )
         for registry_methods in (
@@ -5892,6 +5933,8 @@ def _field_role_class_signature(
         indexed_class.base_references_are_complete,
         indexed_class.registry_facts.base_references,
         indexed_class.registry_facts.metaclass_references,
+        indexed_class.direct_enum_member_names,
+        indexed_class.direct_member_declarations,
     )
 
 
@@ -5950,8 +5993,10 @@ def _try_incremental_field_declaration_settlement(
             for member in indexed_class.dataclass_declaration.fields:
                 call = member.declaration_call
                 if call is not None:
-                    callee_mod = call.callee.rpartition(".")[0]
-                    if callee_mod in changed_module_names:
+                    if any(
+                        call.callee.startswith(f"{mod}.")
+                        for mod in changed_module_names
+                    ):
                         return None
     result: list[ClassProjectionT] = []
     changed_any = False
@@ -6046,6 +6091,7 @@ def field_declaration_settled_projections(
             }
             touched_symbols: set[str] = (
                 queried_callees
+                | {sym.rpartition(".")[0] for sym in queried_callees if "." in sym}
                 | set(index.built)
                 | set(index.kept_metaclasses)
             )
@@ -6847,6 +6893,9 @@ def _dataclass_field_role(
     statement: ast.AnnAssign,
     preceding_class_bound_names: frozenset[str],
     module_name: str = "",
+    type_parameter_names: frozenset[str] = frozenset(),
+    type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
+    module_literal_constants: frozenset[str] = frozenset(),
 ) -> CompactDataclassFieldRole:
     annotation_root = _dataclass_role_reference(statement.annotation)
     qualified_annotation = (
@@ -6865,6 +6914,20 @@ def _dataclass_field_role(
         )
     ) is not None:
         return semantic_role
+    type_checking_target = (
+        None
+        if annotation_root is None
+        or not isinstance(annotation_root, ast.Name)
+        or annotation_root.id in class_aliases
+        or annotation_root.id in preceding_class_bound_names
+        else type_checking_import_aliases.get(annotation_root.id)
+    )
+    if (
+        type_checking_target is not None
+        and CompactDataclassFieldRole.for_qualified_annotation(type_checking_target)
+        is not None
+    ):
+        return CompactDataclassFieldRole.UNRESOLVED
     annotation_is_resolved_plain_field = (
         (
             annotation_root is None
@@ -6873,9 +6936,18 @@ def _dataclass_field_role(
                 class_aliases,
                 statement.annotation,
                 preceding_class_bound_names,
+                type_parameter_names=type_parameter_names,
+                type_checking_import_aliases=type_checking_import_aliases,
             )
         )
         or qualified_annotation is not None
+        or type_checking_target is not None
+        or (
+            isinstance(annotation_root, ast.Name)
+            and annotation_root.id not in class_aliases
+            and annotation_root.id not in preceding_class_bound_names
+            and annotation_root.id in type_parameter_names
+        )
         or (
             isinstance(annotation_root, ast.Name)
             and module_binding_snapshot.resolves_unshadowed_builtin(
@@ -6902,6 +6974,7 @@ def _dataclass_field_role(
             class_aliases,
             preceding_class_bound_names,
             module_name,
+            module_literal_constants,
         )
     )
 
@@ -6914,15 +6987,33 @@ class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole
     class_aliases: dict[str, str]
     preceding_class_bound_names: frozenset[str]
     module_name: str = ""
+    module_literal_constants: frozenset[str] = frozenset()
 
     def bare(self, value: NoStatementValue) -> CompactDataclassFieldRole:
         return CompactDataclassFieldRole.STORED_INIT
 
     def supplied(self, supplied: SuppliedValue) -> CompactDataclassFieldRole:
         value = supplied.value
-        if _is_literal_default(value) or isinstance(
-            value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr)
+        if (
+            _is_literal_default(value)
+            or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr))
+            or _is_constant_expr_default(
+                value,
+                self.module_literal_constants,
+                self.class_aliases,
+                self.preceding_class_bound_names,
+            )
         ):
+            return CompactDataclassFieldRole.STORED_INIT
+        if (
+            isinstance(value, ast.Name)
+            and self.module_binding_snapshot.resolves_unshadowed_builtin(
+                value.id,
+                preceding_class_bound_names=self.preceding_class_bound_names,
+            )
+            and value.id in vars(builtins)
+        ):
+            # No object in Python's `builtins` module is a `dataclasses.Field`.
             return CompactDataclassFieldRole.STORED_INIT
         if isinstance(value, ast.Name | ast.Attribute):
             # A bare reference: the repository judges whether it names a class or constant.
@@ -7354,17 +7445,65 @@ def module_field_declaration_wrappers(
 
 
 class CompactFieldDeclarationConstant(NamedTuple):
-    """A single-bound module constant initialized by one direct call."""
+    """A single-bound module constant: either one direct call, or a proven non-`Field`
+    literal/constant expression or undecorated function (`value_call=None`)."""
 
     qualified_name: str
-    value_call: CompactFieldDeclarationCall
+    value_call: CompactFieldDeclarationCall | None = None
 
 
-def module_field_declaration_constants(
+def _is_constant_expr_default(
+    value: ast.expr,
+    known_literal_names: frozenset[str],
+    class_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
+    shadowed_names: frozenset[str] = frozenset(),
+) -> bool:
+    """An expression built solely from literals, containers, arithmetic operators, and
+    proven literal-valued module constants never evaluates to a `dataclasses.Field`."""
+
+    if not known_literal_names:
+        return False
+    saw_name = False
+    for node in ast.walk(value):
+        if isinstance(node, ast.Name):
+            if (
+                node.id not in known_literal_names
+                or node.id in class_aliases
+                or node.id in shadowed_names
+            ):
+                return False
+            saw_name = True
+        elif not isinstance(node, _LITERAL_DEFAULT_NODES):
+            return False
+    return saw_name
+
+
+def _is_non_field_constant_rhs(
+    value: ast.expr,
+    known_literals: frozenset[str],
+    snapshot: ModuleNominalBindingSnapshot,
+) -> bool:
+    """Whether a single-bound top-level assignment RHS is provably never a `Field`."""
+
+    return (
+        _is_literal_default(value)
+        or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr))
+        or _is_constant_expr_default(value, known_literals)
+        or (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and snapshot.resolves_unshadowed_builtin(value.func.id)
+            and isinstance(vars(builtins).get(value.func.id), type)
+        )
+    )
+
+
+def _collect_module_field_declaration_constants(
     parsed_module: ParsedModule,
     snapshot: ModuleNominalBindingSnapshot,
-) -> tuple[CompactFieldDeclarationConstant, ...]:
-    """Top-level constants bound once in the module to one direct call."""
+) -> tuple[tuple[CompactFieldDeclarationConstant, ...], frozenset[str]]:
+    """Single-pass scan of top-level non-Field constants, undecorated functions,
+    and direct-call constants in `parsed_module`."""
 
     collector = ScopeBindingCollector()
     for statement in parsed_module.module.body:
@@ -7376,8 +7515,23 @@ def module_field_declaration_constants(
         for name in node.names
     )
     fold = _FieldDeclarationFold(snapshot, frozenset())
+    known_literals: set[str] = set()
     constants: list[CompactFieldDeclarationConstant] = []
     for statement in parsed_module.module.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = statement.name
+            if (
+                not statement.decorator_list
+                and name not in global_names
+                and len(collector.binding_nodes.get(name, ())) == 1
+            ):
+                constants.append(
+                    CompactFieldDeclarationConstant(
+                        qualified_name=f"{parsed_module.module_name}.{name}",
+                        value_call=None,
+                    )
+                )
+            continue
         match statement:
             case ast.Assign(targets=[ast.Name(id=name)], value=value):
                 pass
@@ -7390,6 +7544,15 @@ def module_field_declaration_constants(
             or len(collector.binding_nodes.get(name, ())) != 1
         ):
             continue
+        if _is_non_field_constant_rhs(value, frozenset(known_literals), snapshot):
+            known_literals.add(name)
+            constants.append(
+                CompactFieldDeclarationConstant(
+                    qualified_name=f"{parsed_module.module_name}.{name}",
+                    value_call=None,
+                )
+            )
+            continue
         value_call = fold.returned_call(value)
         if value_call is None:
             continue
@@ -7399,7 +7562,26 @@ def module_field_declaration_constants(
                 value_call=value_call,
             )
         )
-    return tuple(constants)
+    return tuple(constants), frozenset(known_literals)
+
+
+def _module_literal_constant_names(
+    parsed_module: ParsedModule,
+    snapshot: ModuleNominalBindingSnapshot,
+) -> frozenset[str]:
+    """Top-level names bound once in the module to a literal or constant expression."""
+
+    return _collect_module_field_declaration_constants(parsed_module, snapshot)[1]
+
+
+def module_field_declaration_constants(
+    parsed_module: ParsedModule,
+    snapshot: ModuleNominalBindingSnapshot,
+) -> tuple[CompactFieldDeclarationConstant, ...]:
+    """Top-level constants bound once in the module to one direct call, a literal/constant
+    expression, or an undecorated function (never a `dataclasses.Field`)."""
+
+    return _collect_module_field_declaration_constants(parsed_module, snapshot)[0]
 
 
 @dataclass(frozen=True)
@@ -7414,7 +7596,7 @@ class FieldDeclarationIndex:
 
     wrappers: Mapping[str, CompactFieldDeclarationWrapper]
     _projections: tuple[CompactModuleClassHeader, ...]
-    constants: Mapping[str, CompactFieldDeclarationCall] = field(default_factory=dict)
+    constants: Mapping[str, CompactFieldDeclarationCall | None] = field(default_factory=dict)
     built: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
     """`builds_own_instance`, remembered per class symbol."""
     kept_metaclasses: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
@@ -7574,11 +7756,40 @@ class FieldDeclarationIndex:
             # A class object is an instance of its metaclass, a `type`, which
             # `Field`'s instance layout cannot share: it is never a `Field`.
             return CompactDataclassFieldRole.STORED_INIT
-        if not call.called and (bound_call := self.constants.get(call.callee)) is not None:
+        if not call.called and call.callee in self.constants:
+            bound_call = self.constants[call.callee]
+            if bound_call is None:
+                return CompactDataclassFieldRole.STORED_INIT
             bound_named = self.named_class(bound_call.callee)
             if bound_named is not None and self.builds_own_instance(bound_named):
                 return CompactDataclassFieldRole.STORED_INIT
+        if not call.called and "." in call.callee:
+            owner_name, _, attr_name = call.callee.rpartition(".")
+            owner = self.named_class(owner_name)
+            if owner is not None and self._class_attribute_is_non_field(owner, attr_name):
+                return CompactDataclassFieldRole.STORED_INIT
         return CompactDataclassFieldRole.UNRESOLVED
+
+    @staticmethod
+    def _class_attribute_is_non_field(
+        owner: CompactIndexedClass, attr_name: str
+    ) -> bool:
+        """An enum member or a uniquely declared literal class attribute is never a `Field`."""
+
+        if attr_name in owner.direct_enum_member_names:
+            return True
+        matching = tuple(
+            decl for decl in owner.direct_member_declarations if decl.name == attr_name
+        )
+        if len(matching) != 1 or not matching[0].expression:
+            return False
+        try:
+            expr = ast.parse(matching[0].expression, mode="eval").body
+        except SyntaxError:
+            return False
+        return _is_literal_default(expr) or isinstance(
+            expr, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr)
+        )
 
     def supplies(self, call: CompactFieldDeclarationCall, parameter: str) -> bool:
         """Whether the call, or a declaration it reaches, names this parameter."""
@@ -7627,6 +7838,9 @@ def _dataclass_plain_annotation_is_resolved(
     class_aliases: dict[str, str],
     annotation: ast.expr,
     preceding_class_bound_names: frozenset[str],
+    *,
+    type_parameter_names: frozenset[str] = frozenset(),
+    type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
 ) -> bool:
     """Prove every evaluated root in a non-role annotation expression."""
 
@@ -7642,6 +7856,18 @@ def _dataclass_plain_annotation_is_resolved(
     )
     return all(
         root_name in class_aliases
+        or (
+            root_name not in preceding_class_bound_names
+            and (
+                root_name in type_parameter_names
+                or (
+                    (tc_target := type_checking_import_aliases.get(root_name))
+                    is not None
+                    and CompactDataclassFieldRole.for_qualified_annotation(tc_target)
+                    is None
+                )
+            )
+        )
         or module_binding_snapshot.binding_for(root_name) is not None
         or module_binding_snapshot.resolves_unshadowed_builtin(
             root_name,
@@ -7656,10 +7882,15 @@ def _dataclass_fields(
     node: ast.ClassDef,
     class_binding: DataclassInitBinding,
     module_name: str = "",
+    *,
+    type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
+    module_type_variable_names: frozenset[str] = frozenset(),
+    module_literal_constants: frozenset[str] = frozenset(),
 ) -> tuple[CompactDataclassFieldDeclaration, ...]:
     fields: list[CompactDataclassFieldDeclaration] = []
     preceding_bound_names: set[str] = set()
     class_aliases: dict[str, str] = {}
+    type_parameter_names = frozenset(TYPE_PARAMETERS.names(node)) | module_type_variable_names
     for statement in node.body:
         if isinstance(statement, ast.AnnAssign) and isinstance(
             statement.target,
@@ -7671,6 +7902,9 @@ def _dataclass_fields(
                 statement,
                 frozenset(preceding_bound_names),
                 module_name,
+                type_parameter_names=type_parameter_names,
+                type_checking_import_aliases=type_checking_import_aliases,
+                module_literal_constants=module_literal_constants,
             )
             fields.append(
                 CompactDataclassFieldDeclaration(
@@ -7801,6 +8035,10 @@ def _dataclass_declaration(
     module_name: str,
     qualname: str,
     node: ast.ClassDef,
+    *,
+    type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
+    module_type_variable_names: frozenset[str] = frozenset(),
+    module_literal_constants: frozenset[str] = frozenset(),
 ) -> CompactDataclassFacet:
     decorator_qualified_names = tuple(
         _class_scope_qualified_import_name(
@@ -7845,6 +8083,9 @@ def _dataclass_declaration(
             DataclassInitBinding.POSITIONAL,
         ),
         module_name,
+        type_checking_import_aliases=type_checking_import_aliases,
+        module_type_variable_names=module_type_variable_names,
+        module_literal_constants=module_literal_constants,
     )
     failures: list[CompactProductDeclarationFailure] = []
     if not dataclass_decorator_indexes:

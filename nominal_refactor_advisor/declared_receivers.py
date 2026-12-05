@@ -2339,8 +2339,96 @@ class ReceiverPathBuilder:
                     if name in globals_nonlocals:
                         return unresolved(f"`{name}` is declared global or nonlocal")
                     if name in param_names or name in bound_names:
+                        loop_path = self._enclosing_loop_binding(
+                            scope, node, name, pending
+                        )
+                        if loop_path is not None:
+                            return loop_path
                         return self._function_binding(scope, name, pending)
         return unresolved(f"`{name}` is bound by no scope")
+
+    def _enclosing_loop_binding(
+        self,
+        function: FunctionNode,
+        node: ast.AST,
+        name: str,
+        pending: Pending,
+    ) -> ReceiverPath | None:
+        """If `node` is evaluated directly inside a `for`/`async for` body in
+        `function` whose target binds `name` and whose body never rebinds or
+        deletes `name`, resolve `name` to that loop's target path rather than
+        merging unrelated sibling loops."""
+
+        child = node
+        current = self.parents.get(node)
+        for _depth in range(len(self.parents) + 1):
+            if current is None or current is function:
+                return None
+            if isinstance(
+                current,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.Lambda,
+                    ast.GeneratorExp,
+                ),
+            ):
+                return None
+            if isinstance(current, (ast.For, ast.AsyncFor)) and any(
+                statement is child for statement in current.body
+            ):
+                if name in _target_names([current.target]):
+                    if self._statements_bind_name(current.body, name):
+                        return None
+                    key = (id(current), name)
+                    if key in pending:
+                        return None
+                    found = self._target_path(
+                        current.target,
+                        name,
+                        _element_thunk(self, current.iter, pending | {key}),
+                    )
+                    if found:
+                        return found[0]
+                    return None
+            child = current
+            current = self.parents.get(current)
+        return None
+
+    @staticmethod
+    def _statements_bind_name(statements: Sequence[ast.stmt], name: str) -> bool:
+        """Whether any statement in `statements` binds or deletes `name` in the
+        enclosing function scope (without entering nested scopes)."""
+
+        stack: list[ast.AST] = list(statements)
+        while stack:
+            item = stack.pop()
+            match item:
+                case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if bound == name:
+                    return True
+                case ast.ExceptHandler(name=str() as bound) if bound == name:
+                    return True
+                case ast.Import() | ast.ImportFrom() if (
+                    name in ImportBoundNameProjection(item).names()
+                ):
+                    return True
+                case ast.FunctionDef(name=bound) | ast.AsyncFunctionDef(
+                    name=bound
+                ) | ast.ClassDef(name=bound):
+                    if bound == name:
+                        return True
+                    continue
+                case ast.Lambda() | ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+                    continue
+                case ast.MatchAs(name=str() as bound) | ast.MatchStar(
+                    name=str() as bound
+                ) if bound == name:
+                    return True
+                case ast.MatchMapping(rest=str() as bound) if bound == name:
+                    return True
+            stack.extend(ast.iter_child_nodes(item))
+        return False
 
     def _function_binding(
         self, function: FunctionNode, name: str, pending: Pending
