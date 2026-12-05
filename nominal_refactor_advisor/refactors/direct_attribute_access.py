@@ -228,33 +228,102 @@ def _class_provably_lacks_attribute(
     return True
 
 
-def _getattr_is_shadowed(
+def verify_guaranteed_receiver_attribute(
+    snapshot: CodemodSourceSnapshot,
+    class_index: CompactClassFamilyIndex,
+    receiver_source: str,
+    attr_name: str,
+    line_number: int,
+    answer: object,
+) -> None:
+    """Verify `answer` proves every concrete reachable scanned class unconditionally binds `attr_name`."""
+
+    if not isinstance(answer, InferredReceiverType):
+        raise NeedsInput(
+            f"receiver `{receiver_source}` has no inferred type at line {line_number}; "
+            "annotate the receiver or decode foreign objects through a ForeignAdapter",
+            NeededInput.SOURCE_CHANGE,
+        )
+    if not answer.instances or _NONE_WORD_RE.search(answer.spelled):
+        raise NeedsInput(
+            f"receiver `{receiver_source}` has inferred type `{answer.spelled}`, "
+            "which is not a non-None scanned instance; decode it at the boundary",
+            NeededInput.SOURCE_CHANGE,
+        )
+    if not answer.classes or any(
+        sym not in class_index.classes_by_symbol for sym in answer.classes
+    ):
+        raise NeedsInput(
+            f"receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the "
+            "scanned class graph; wrap it in a ForeignAdapter or capability base",
+            NeededInput.SOURCE_CHANGE,
+        )
+    reachable = tuple(
+        sorted(
+            {
+                reached
+                for sym in answer.classes
+                for reached in (sym, *class_index.descendant_symbols(sym))
+            }
+        )
+    )
+    concrete = tuple(
+        sym
+        for sym in reachable
+        if (indexed := class_index.class_for(sym)) is not None
+        and not is_effectively_abstract_class(class_index, indexed)
+    )
+    checked = concrete or reachable
+    if all(
+        _class_guarantees_attribute(snapshot, class_index, sym, attr_name)
+        for sym in checked
+    ):
+        return
+    if all(
+        _class_provably_lacks_attribute(snapshot, class_index, sym, attr_name)
+        for sym in checked
+    ):
+        raise NeedsInput(
+            f"probed attribute `{attr_name}` is absent from every reachable class of "
+            f"`{receiver_source}` ({answer.spelled}); fix the attribute name or remove the dead fallback",
+            NeededInput.PROOF,
+        )
+    raise NeedsInput(
+        f"attribute `{attr_name}` is only declared on a subset of `{answer.spelled}` "
+        "or stored dynamically; declare it on the shared base or split the capability",
+        NeededInput.SOURCE_CHANGE,
+    )
+
+
+def name_is_shadowed_in_scope(
     module_node: ast.Module,
     enclosing_func: ast.FunctionDef | ast.AsyncFunctionDef | None,
+    name: str,
 ) -> bool:
-    def _binds_getattr(stmts: Sequence[ast.stmt]) -> bool:
+    def _stmts_bind_name(stmts: Sequence[ast.stmt]) -> bool:
         for stmt in stmts:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                if stmt.name == "getattr":
+                if stmt.name == name:
                     return True
             elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 for alias in stmt.names:
                     bound = alias.asname or alias.name.split(".")[0]
-                    if bound == "getattr":
+                    if bound == name:
                         return True
             elif isinstance(stmt, ast.Assign):
                 for target in stmt.targets:
-                    if isinstance(target, ast.Name) and target.id == "getattr":
-                        return True
+                    for sub in ast.walk(target):
+                        if isinstance(sub, ast.Name) and sub.id == name:
+                            return True
             elif (
                 isinstance(stmt, ast.AnnAssign)
                 and isinstance(stmt.target, ast.Name)
-                and stmt.target.id == "getattr"
+                and stmt.target.id == name
             ):
                 return True
         return False
 
-    if _binds_getattr(module_node.body):
+    if _stmts_bind_name(module_node.body):
         return True
     if enclosing_func is not None:
         param_names = {
@@ -269,12 +338,25 @@ def _getattr_is_shadowed(
             param_names.add(enclosing_func.args.vararg.arg)
         if enclosing_func.args.kwarg is not None:
             param_names.add(enclosing_func.args.kwarg.arg)
-        if "getattr" in param_names:
+        if name in param_names:
             return True
         for node in walk_function_body_nodes(enclosing_func.body):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == "getattr":
+            if (
+                isinstance(node, ast.Name)
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and node.id == name
+            ):
                 return True
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == "getattr":
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == name
+            ):
+                return True
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    if (alias.asname or alias.name.split(".")[0]) == name:
+                        return True
+            if isinstance(node, ast.ExceptHandler) and node.name == name:
                 return True
     return False
 
@@ -385,7 +467,7 @@ class DirectAttributeAccessProof:
                 "declare a nominal capability method or adapter boundary instead of probing attributes",
                 NeededInput.SOURCE_CHANGE,
             )
-        if _getattr_is_shadowed(module_node, enclosing_func):
+        if name_is_shadowed_in_scope(module_node, enclosing_func, "getattr"):
             raise NeedsInput(
                 "`getattr` is shadowed in scope",
                 NeededInput.SOURCE_CHANGE,
@@ -414,78 +496,30 @@ class DirectAttributeAccessProof:
         attributes: list[str] = []
 
         for call, span in zip(calls, spans, strict=True):
-            answer = inferred_map.get(span)
-            if not isinstance(answer, InferredReceiverType):
-                raise NeedsInput(
-                    f"receiver `{receiver_source}` has no inferred type at line {call.call_node.lineno}; "
-                    "annotate the receiver or decode foreign objects through a ForeignAdapter",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            if not answer.instances or _NONE_WORD_RE.search(answer.spelled):
-                raise NeedsInput(
-                    f"receiver `{receiver_source}` has inferred type `{answer.spelled}`, "
-                    "which is not a non-None scanned instance; decode it at the boundary",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            if not answer.classes or any(
-                sym not in class_index.classes_by_symbol for sym in answer.classes
-            ):
-                raise NeedsInput(
-                    f"receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the "
-                    "scanned class graph; wrap it in a ForeignAdapter or capability base",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            reachable = tuple(
-                sorted(
-                    {
-                        reached
-                        for sym in answer.classes
-                        for reached in (sym, *class_index.descendant_symbols(sym))
-                    }
-                )
+            verify_guaranteed_receiver_attribute(
+                snapshot,
+                class_index,
+                receiver_source,
+                call.attr_name,
+                call.call_node.lineno,
+                inferred_map.get(span),
             )
-            concrete = tuple(
-                sym
-                for sym in reachable
-                if (indexed := class_index.class_for(sym)) is not None
-                and not is_effectively_abstract_class(class_index, indexed)
-            )
-            checked = concrete or reachable
-            if all(
-                _class_guarantees_attribute(snapshot, class_index, sym, call.attr_name)
-                for sym in checked
-            ):
-                call_offsets = geometry.node_offsets(call.call_node)
-                recv_segment = geometry.segment_for_node(call.receiver_node)
-                if call_offsets is None or recv_segment is None:
-                    raise NeedsInput(
-                        f"could not locate source span for `getattr` at line {call.call_node.lineno}",
-                        NeededInput.PROOF,
-                    )
-                replacement_expr = _format_direct_attribute(
-                    call.receiver_node,
-                    recv_segment,
-                    call.attr_name,
-                )
-                offset_replacements.append(
-                    (call_offsets[0], call_offsets[1], replacement_expr)
-                )
-                attributes.append(call.attr_name)
-                continue
-            if all(
-                _class_provably_lacks_attribute(snapshot, class_index, sym, call.attr_name)
-                for sym in checked
-            ):
+            call_offsets = geometry.node_offsets(call.call_node)
+            recv_segment = geometry.segment_for_node(call.receiver_node)
+            if call_offsets is None or recv_segment is None:
                 raise NeedsInput(
-                    f"probed attribute `{call.attr_name}` is absent from every reachable class of "
-                    f"`{receiver_source}` ({answer.spelled}); fix the attribute name or remove the dead fallback",
+                    f"could not locate source span for `getattr` at line {call.call_node.lineno}",
                     NeededInput.PROOF,
                 )
-            raise NeedsInput(
-                f"attribute `{call.attr_name}` is only declared on a subset of `{answer.spelled}` "
-                "or stored dynamically; declare it on the shared base or split the capability",
-                NeededInput.SOURCE_CHANGE,
+            replacement_expr = _format_direct_attribute(
+                call.receiver_node,
+                recv_segment,
+                call.attr_name,
             )
+            offset_replacements.append(
+                (call_offsets[0], call_offsets[1], replacement_expr)
+            )
+            attributes.append(call.attr_name)
 
         offset_replacements.sort(key=lambda item: (item[0], item[1]))
         for prev, nxt in itertools.pairwise(offset_replacements):
@@ -643,4 +677,6 @@ __all__ = (
     "DirectAttributeAccessOperation",
     "DirectAttributeAccessProof",
     "NamedAttributeFindingRecipeSynthesizer",
+    "name_is_shadowed_in_scope",
+    "verify_guaranteed_receiver_attribute",
 )

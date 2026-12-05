@@ -35,6 +35,10 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.silent_exception_fallback import (
+    SilentExceptionFallbackFindingRecipeSynthesizer,
+    caught_exception_names,
+)
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
@@ -227,21 +231,6 @@ def _default_fallback_constructor_name(expr: ast.expr) -> str | None:
     return None
 
 
-def _caught_exception_names(handler: ast.ExceptHandler) -> tuple[str, ...]:
-    if handler.type is None:
-        return ("bare except",)
-    nodes = (
-        handler.type.elts if isinstance(handler.type, ast.Tuple) else (handler.type,)
-    )
-    names: list[str] = []
-    for node in nodes:
-        if isinstance(node, ast.Name):
-            names.append(node.id)
-        elif isinstance(node, ast.Attribute):
-            names.append(node.attr)
-    return tuple(names)
-
-
 def _is_silent_fallback_statement(
     statement: ast.stmt, caught_name: str | None
 ) -> bool:
@@ -267,7 +256,7 @@ def _silent_exception_description(handler: ast.ExceptHandler) -> str | None:
         return None
     if not _is_silent_fallback_statement(handler.body[0], handler.name):
         return None
-    names = _caught_exception_names(handler)
+    names = caught_exception_names(handler)
     if not names:
         return None
     rendered_action = ast.unparse(handler.body[0])
@@ -418,7 +407,10 @@ class SilentMissingPathFallbackDetector(PerModuleIssueDetector):
         return findings
 
 
-class SilentExceptionFallbackDetector(PerModuleIssueDetector):
+class SilentExceptionFallbackDetector(
+    SilentExceptionFallbackFindingRecipeSynthesizer,
+    PerModuleIssueDetector,
+):
     """Detect EAFP `AttributeError` (`BOUND-7` bypass) and broad silent `except` swallowers."""
 
     finding_spec = finding_spec_template(
