@@ -39,6 +39,82 @@ from unittest.mock import (
 )
 
 from nominal_refactor_advisor.annotation_semantics import TYPING_MODULES
+
+_PROTOCOL_QUALIFIED_BASES = frozenset(
+    f"{module_name}.Protocol" for module_name in TYPING_MODULES
+)
+_PROTOCOL_IGNORED_METHODS = frozenset(
+    {
+        "__init__",
+        "__new__",
+        "__subclasshook__",
+        "__init_subclass__",
+        "__class_getitem__",
+    }
+)
+_PROTOCOL_IGNORED_ATTRIBUTES = frozenset(
+    {
+        "__slots__",
+        "__annotations__",
+        "__doc__",
+        "__orig_bases__",
+        "__parameters__",
+        "__protocol_attrs__",
+    }
+)
+
+
+def _declared_class_member_names(
+    declaration: ast.ClassDef,
+    *,
+    include_init_attributes: bool,
+) -> frozenset[str]:
+    members: set[str] = set()
+    for statement in declaration.body:
+        match statement:
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
+                if name not in _PROTOCOL_IGNORED_METHODS:
+                    members.add(name)
+                if include_init_attributes and name == "__init__":
+                    positional = (
+                        *statement.args.posonlyargs,
+                        *statement.args.args,
+                    )
+                    if positional:
+                        self_name = positional[0].arg
+                        for child in ast.walk(statement):
+                            match child:
+                                case ast.Assign(targets=targets):
+                                    for target in targets:
+                                        if (
+                                            isinstance(target, ast.Attribute)
+                                            and isinstance(target.value, ast.Name)
+                                            and target.value.id == self_name
+                                            and target.attr
+                                            not in _PROTOCOL_IGNORED_ATTRIBUTES
+                                        ):
+                                            members.add(target.attr)
+                                case ast.AnnAssign(
+                                    target=ast.Attribute(
+                                        value=ast.Name(id=owner_name),
+                                        attr=attr_name,
+                                    )
+                                ) if (
+                                    owner_name == self_name
+                                    and attr_name not in _PROTOCOL_IGNORED_ATTRIBUTES
+                                ):
+                                    members.add(attr_name)
+            case ast.AnnAssign(target=ast.Name(id=name)):
+                if name not in _PROTOCOL_IGNORED_ATTRIBUTES:
+                    members.add(name)
+            case ast.Assign(targets=targets):
+                for target in targets:
+                    if (
+                        isinstance(target, ast.Name)
+                        and target.id not in _PROTOCOL_IGNORED_ATTRIBUTES
+                    ):
+                        members.add(target.id)
+    return frozenset(members)
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.call_binding import (
     CompactCallArgument,
@@ -948,7 +1024,126 @@ class _TestModuleFakeFlow:
         ).declared_nominal_types(annotation_expr, allow_containers=in_container)
         if not expected:
             return False
-        return bool(self.inherited_qualified_bases(fake.func) & expected)
+        if self.inherited_qualified_bases(fake.func) & expected:
+            return True
+        return self.satisfies_declared_protocol(fake.func, expected)
+
+    def satisfies_declared_protocol(
+        self,
+        reference: ast.expr,
+        expected: frozenset[str],
+    ) -> bool:
+        """Whether a test-declared class implements every member of a declared Protocol parameter."""
+
+        provided = self._declared_class_members(reference)
+        if not provided:
+            return False
+        for symbol in expected:
+            if not self._is_protocol_symbol(symbol):
+                continue
+            required = self._protocol_required_members(symbol)
+            if required and required <= provided:
+                return True
+        return False
+
+    def _is_protocol_symbol(self, symbol: str) -> bool:
+        record = self.scope.index.classes_by_symbol.get(symbol)
+        if record is None:
+            return False
+        for ancestor_symbol in (symbol, *self.scope.index.ancestor_symbols(symbol)):
+            ancestor_record = self.scope.index.classes_by_symbol.get(ancestor_symbol)
+            if ancestor_record is None:
+                continue
+            ancestor_module = self.scope.all_modules_by_name.get(
+                ancestor_record.module_name
+            )
+            if ancestor_module is None:
+                continue
+            ancestor_names = ancestor_module.fact(QualifiedNames)
+            for base in ancestor_record.node.bases:
+                base_expr = base.value if isinstance(base, ast.Subscript) else base
+                if ancestor_names.qualified(base_expr) in _PROTOCOL_QUALIFIED_BASES:
+                    return True
+        return False
+
+    def _protocol_required_members(self, symbol: str) -> frozenset[str]:
+        required: set[str] = set()
+        for ancestor_symbol in (symbol, *self.scope.index.ancestor_symbols(symbol)):
+            ancestor_record = self.scope.index.classes_by_symbol.get(ancestor_symbol)
+            if ancestor_record is None:
+                continue
+            required.update(
+                _declared_class_member_names(
+                    ancestor_record.node,
+                    include_init_attributes=False,
+                )
+            )
+        return frozenset(required)
+
+    def _declared_class_members(
+        self,
+        reference: ast.expr,
+        visiting: frozenset[str] = frozenset(),
+    ) -> frozenset[str]:
+        symbol = self.class_symbol(reference)
+        if symbol is not None:
+            if symbol in visiting:
+                return frozenset()
+            record = self.scope.index.classes_by_symbol.get(symbol)
+            if record is None:
+                return frozenset()
+            seen = visiting | {symbol}
+            members: set[str] = set()
+            for ancestor_symbol in (symbol, *self.scope.index.ancestor_symbols(symbol)):
+                ancestor_record = self.scope.index.classes_by_symbol.get(
+                    ancestor_symbol
+                )
+                if ancestor_record is None:
+                    continue
+                members.update(
+                    _declared_class_member_names(
+                        ancestor_record.node,
+                        include_init_attributes=True,
+                    )
+                )
+                if ancestor_symbol == symbol and (
+                    self.scope.all_modules_by_name.get(ancestor_record.module_name)
+                    is self.module
+                ):
+                    for base in ancestor_record.node.bases:
+                        local = self.local_class(base)
+                        if local is not None:
+                            members.update(self._local_class_members(local, seen))
+            return frozenset(members)
+        declaration = self.local_class(reference)
+        if declaration is None:
+            return frozenset()
+        return self._local_class_members(declaration, visiting)
+
+    def _local_class_members(
+        self,
+        declaration: ast.ClassDef,
+        visiting: frozenset[str],
+    ) -> frozenset[str]:
+        marker = f"<local>:{declaration.lineno}:{declaration.name}"
+        if marker in visiting:
+            return frozenset()
+        seen = visiting | {marker}
+        members = set(
+            _declared_class_member_names(
+                declaration,
+                include_init_attributes=True,
+            )
+        )
+        for base in declaration.bases:
+            nested_symbol = self.class_symbol(base)
+            if nested_symbol is not None:
+                members.update(self._declared_class_members(base, seen))
+                continue
+            nested_local = self.local_class(base)
+            if nested_local is not None:
+                members.update(self._local_class_members(nested_local, seen))
+        return frozenset(members)
 
     def record_attribute_store(self, statement: AssignmentStatement) -> None:
         if statement.value is None:

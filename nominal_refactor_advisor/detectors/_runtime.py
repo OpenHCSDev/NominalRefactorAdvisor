@@ -107,6 +107,7 @@ from nominal_refactor_advisor.refactors.autoregister import (
     ManualClassRegistrationFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.dispatch_polymorphism import (
+    LiteralDispatchLeadRecipeSynthesizer,
     NumericLiteralDispatchFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.repeated_builder import (
@@ -2947,7 +2948,10 @@ def _following_original_statements(
     return ()
 
 
-class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector):
+class StringLiteralDispatchOwnershipLeadDetector(
+    PerModuleIssueDetector,
+    LiteralDispatchLeadRecipeSynthesizer,
+):
     """Retain original ordered cases, including guards the matcher cannot bind.
 
     The shared syntax index and literal matcher own parsing/recognition. Unlike
@@ -3049,7 +3053,10 @@ class _OriginalGuardedStringCase:
         return SourceLocation(module.file_path, self.line, symbol)
 
 
-class GuardedStringCaseOwnershipLeadDetector(PerModuleIssueDetector):
+class GuardedStringCaseOwnershipLeadDetector(
+    PerModuleIssueDetector,
+    LiteralDispatchLeadRecipeSynthesizer,
+):
     """Surface selected direct conjunctive cases, not a closed event inventory.
 
     The original AST index owns source order and lexical scope. Only one

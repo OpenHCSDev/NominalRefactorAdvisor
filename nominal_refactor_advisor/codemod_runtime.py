@@ -4738,8 +4738,35 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 trajectory_frontier=self.trajectory_frontier,
             )
 
+        admitted_by_operations: dict[
+            tuple[RefactorRecipeOperation, ...],
+            RefactorRecipe,
+        ] = {}
         for index in batched_indices:
             evaluations[index] = self.current_snapshot_batch_candidate_evaluation(index)
+            admitted_recipe = evaluations[index].required_recipe
+            admitted_by_operations.setdefault(
+                admitted_recipe.operations,
+                admitted_recipe,
+            )
+        admitted_index_set = frozenset(batched_indices)
+        for index, evaluation in enumerate(evaluations):
+            if index in admitted_index_set or not isinstance(
+                evaluation, ConflictingTrajectoryBranchEvaluation
+            ):
+                continue
+            covering_recipe = admitted_by_operations.get(
+                evaluation.required_recipe.operations
+            )
+            if covering_recipe is not None:
+                evaluations[index] = CoveredRecipeEvaluation(
+                    rejection_reason=(
+                        f"covered by identical recipe {covering_recipe.recipe_id}"
+                    ),
+                    evaluation_declaration_type=(
+                        evaluation.required_executable_declaration_type
+                    ),
+                )
         return CurrentSnapshotRecipeBatchResult(
             candidates=self.candidates,
             evaluations=tuple(evaluations),

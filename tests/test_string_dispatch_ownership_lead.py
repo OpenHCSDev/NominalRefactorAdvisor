@@ -2,11 +2,16 @@
 
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModuleSet,
+    SourceModule,
+    parse_python_modules,
+)
 from nominal_refactor_advisor.analysis import analyze_path
-from nominal_refactor_advisor.ast_tools import SourceModule
 from nominal_refactor_advisor.cli import MARKDOWN_RENDERER
 from nominal_refactor_advisor.codemod import FindingRecipeEvaluator
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._runtime import (
     GuardedStringCaseOwnershipLeadDetector,
@@ -44,7 +49,9 @@ def test_async_method_reports_original_order_and_fallback_without_recipe_claim()
     assert "chain-local else rows 1," in finding.summary
     assert "domain relation OPEN" in finding.summary
     assert "no automatic async or method recipe" in finding.capability_gap
-    assert FindingRecipeEvaluator.for_finding(finding) is None
+    evaluator = FindingRecipeEvaluator.for_finding(finding)
+    assert evaluator is not None
+    assert evaluator.evaluate_recipe_for_finding(finding).recipe is None
 
 
 def test_normal_scan_discovers_the_heuristic_without_a_recipe(tmp_path: Path):
@@ -65,7 +72,14 @@ def test_normal_scan_discovers_the_heuristic_without_a_recipe(tmp_path: Path):
     assert len(findings) == 1
     assert [place.line for place in findings[0].evidence] == [3, 5, 7]
     assert "edit_goal" in findings[0].summary
-    assert FindingRecipeEvaluator.for_finding(findings[0]) is None
+    evaluator = FindingRecipeEvaluator.for_finding(findings[0])
+    assert evaluator is not None
+    evaluation = evaluator.evaluate_recipe_for_finding(
+        findings[0],
+        CodemodSourceSnapshot.from_modules(parse_python_modules(tmp_path), findings),
+    )
+    assert evaluation.recipe is None
+    assert NeededInput.SOURCE_CHANGE in evaluation.needs
 
 
 def test_source_else_nested_if_is_not_invented_as_an_elif_ladder():
@@ -212,7 +226,9 @@ def test_guarded_event_case_lead_retains_distinct_roots_without_a_recipe():
     assert "conjunctive guards at tests (1, 2, 3)" in finding.summary
     assert "reply_targets and kind == 'committed_progress'" in finding.summary
     assert "domain relation OPEN" in finding.summary
-    assert FindingRecipeEvaluator.for_finding(finding) is None
+    evaluator = FindingRecipeEvaluator.for_finding(finding)
+    assert evaluator is not None
+    assert evaluator.evaluate_recipe_for_finding(finding).recipe is None
 
 
 def test_normal_scan_discovers_guarded_lead_without_recipe(tmp_path: Path):
@@ -229,7 +245,14 @@ def test_normal_scan_discovers_guarded_lead_without_recipe(tmp_path: Path):
     ]
     assert len(findings) == 1
     assert [site.line for site in findings[0].evidence] == [2, 4]
-    assert FindingRecipeEvaluator.for_finding(findings[0]) is None
+    evaluator = FindingRecipeEvaluator.for_finding(findings[0])
+    assert evaluator is not None
+    evaluation = evaluator.evaluate_recipe_for_finding(
+        findings[0],
+        CodemodSourceSnapshot.from_modules(parse_python_modules(tmp_path), findings),
+    )
+    assert evaluation.recipe is None
+    assert NeededInput.SOURCE_CHANGE in evaluation.needs
 
 
 def test_rendered_relation_for_both_leads_does_not_assert_closed_family():
