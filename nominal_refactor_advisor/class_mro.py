@@ -303,7 +303,10 @@ class RuntimeProofBases(MroBasePolicy):
 
     def creation_is_static(self, declaration: CompactIndexedClass) -> bool:
         return (
-            declaration.mro_bases_are_static
+            (
+                declaration.mro_bases_are_static
+                or declaration.mro_bases_are_named_or_subscripted
+            )
             and not declaration.class_keyword_names
             and declaration.class_decorators_are_promotion_safe
             and not declaration.has_class_creation_hook
@@ -323,7 +326,10 @@ class ProvedCreationBases(RuntimeProofBases):
     keeps_order: Callable[[CompactIndexedClass, tuple[CompactIndexedClass, ...]], bool]
 
     def creation_may_keep_order(self, declaration: CompactIndexedClass) -> bool:
-        return declaration.mro_bases_are_static and declaration.class_decorators_are_promotion_safe
+        return (
+            declaration.mro_bases_are_static
+            or declaration.mro_bases_are_named_or_subscripted
+        ) and declaration.class_decorators_are_promotion_safe
 
     def creation_keeps_order(
         self, declaration: CompactIndexedClass, ancestry: tuple[CompactIndexedClass, ...]
@@ -478,6 +484,27 @@ class ClassMroAuthority:
             if implicit is None:
                 return UnresolvedBases(symbol)
             bases.append(implicit)
+        if declaration.subscripted_base_positions:
+            generic_stand_in = NativeStandIn.for_qualified_name("typing.Generic")
+            generic_entry = None if generic_stand_in is None else generic_stand_in.entry
+            if generic_entry is None or not self.bases.is_opaque(generic_entry):
+                for pos in declaration.subscripted_base_positions:
+                    if pos >= len(bases):
+                        return DynamicClassDeclaration(symbol)
+                    sub_base = bases[pos]
+                    if sub_base is generic_entry:
+                        continue
+                    if (
+                        generic_entry is None
+                        or not isinstance(sub_base, DeclarationMroType)
+                        or generic_entry not in sub_base.__mro__
+                        or any(
+                            "__class_getitem__" in decl.member_binding_names
+                            or "__mro_entries__" in decl.member_binding_names
+                            for decl in sub_base.declarations
+                        )
+                    ):
+                        return DynamicClassDeclaration(symbol)
         try:
             projected = DeclarationMroType.from_declaration(declaration, tuple(bases))
         except TypeError:

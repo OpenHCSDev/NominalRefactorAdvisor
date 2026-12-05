@@ -324,11 +324,31 @@ def _is_direct_namespace_sensitive(inspection: MethodPromotionInspection) -> boo
     return name.startswith("__") and name.endswith("__")
 
 
+def _is_pure_constant_default(expression: ast.expr) -> bool:
+    """Whether a default argument expression is a pure immutable literal with
+    no evaluation-scope or aliasing hazard when promoted onto another class."""
+
+    match expression:
+        case ast.Constant():
+            return True
+        case ast.UnaryOp(op=(ast.UAdd() | ast.USub() | ast.Not()), operand=operand):
+            return _is_pure_constant_default(operand)
+        case ast.Tuple(elts=elements):
+            return all(_is_pure_constant_default(element) for element in elements)
+        case _:
+            return False
+
+
 def _has_evaluated_default(inspection: MethodPromotionInspection) -> bool:
-    return bool(
-        inspection.method.args.defaults
-        or any(default is not None for default in inspection.method.args.kw_defaults)
+    defaults = (
+        *inspection.method.args.defaults,
+        *(
+            default
+            for default in inspection.method.args.kw_defaults
+            if default is not None
+        ),
     )
+    return any(not _is_pure_constant_default(default) for default in defaults)
 
 
 def _method_annotation_nodes(
