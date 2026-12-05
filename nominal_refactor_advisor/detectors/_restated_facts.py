@@ -34,6 +34,14 @@ from nominal_refactor_advisor.probe_owner import (
     ReceiverSpan,
     ScannedClasses,
 )
+from nominal_refactor_advisor.refactors.direct_attribute_access import (
+    DirectAttributeAccessOperation,
+    NamedAttributeFindingRecipeSynthesizer,
+)
+from nominal_refactor_advisor.refactors.exact_key_set import (
+    DeriveExactKeySetOperation,
+    ExactKeySetFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.refactors.dispatch_polymorphism import (
     DispatchToPolymorphismOperation,
     LiteralDispatchFindingRecipeSynthesizer,
@@ -534,7 +542,8 @@ def _attribute_reach(projections_by_family: CompactProjectionGroups) -> Attribut
 
 
 class NamedAttributeDetector(
-    JoinedRestatedFactDetector[AttributeReach, NamedAttributeSite]
+    NamedAttributeFindingRecipeSynthesizer,
+    JoinedRestatedFactDetector[AttributeReach, NamedAttributeSite],
 ):
     """getattr, hasattr, setattr or delattr by a literal name, and getattr with a default.
 
@@ -552,6 +561,7 @@ class NamedAttributeDetector(
         fact="Each call names an attribute the receiver's type should declare, a second copy of that type's attribute list.",
         owner="The owner is the type that declares the attribute, or an adapter family or capability base when the receiver is another module's object.",
         factoring="Declare the attribute on the type (an abstract property on the base or a dataclass field) and read it directly; for a foreign object's optional attribute, decode once into an adapter family (ForeignAdapter) or a capability base.",
+        operations=(DirectAttributeAccessOperation,),
     )
     finding_spec = restated.spec(
         PatternId.ATTRIBUTE_ACCESS_BY_NAME,
@@ -657,7 +667,10 @@ def _unreached_modules(
     return UnreachedModules.from_facts(_reference_facts(projections_by_family))
 
 
-class ExactKeySetDetector(JoinedRestatedFactDetector[DeclaredRecords, RestatingSite]):
+class ExactKeySetDetector(
+    ExactKeySetFindingRecipeSynthesizer,
+    JoinedRestatedFactDetector[DeclaredRecords, RestatingSite],
+):
     """A literal key collection compared with, or subtracted from, a mapping's keys."""
 
     module_projection_families = (ExactKeySetSiteFamily, FieldObservationFamily)
@@ -665,6 +678,7 @@ class ExactKeySetDetector(JoinedRestatedFactDetector[DeclaredRecords, RestatingS
         fact="The literal restates the field list of a record, a second copy of that record's fields.",
         owner="The owner is a record class whose fields are these keys.",
         factoring="Make a dataclass (or use the record class that already has these fields) whose fields are the key set, and decode the mapping into it once at the boundary.",
+        operations=(DeriveExactKeySetOperation,),
     )
     finding_spec = restated.spec(
         PatternId.EXACT_KEY_SET,

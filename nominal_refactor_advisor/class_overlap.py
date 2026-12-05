@@ -1409,6 +1409,8 @@ class ClassOverlapVerdicts(DeclaredC3):
                 and not (second_own.keys() <= shared_names)
             ):
                 continue
+            first_ancestors = self.class_index.ancestor_symbols(first)
+            second_ancestors = self.class_index.ancestor_symbols(second)
             has_candidate_inherited = False
             for name in shared_names:
                 first_owner = first_resolved[name].owner.symbol
@@ -1419,12 +1421,17 @@ class ClassOverlapVerdicts(DeclaredC3):
                     continue
                 if first_owner == first and second_owner == second:
                     continue
+                if first_owner in second_ancestors or second_owner in first_ancestors:
+                    continue
                 has_candidate_inherited = True
                 break
             if not has_candidate_inherited:
                 continue
             overlap = self.bodies.overlap(first, second).with_inherited(
-                first_resolved, second_resolved
+                first_resolved,
+                second_resolved,
+                first_ancestors=first_ancestors,
+                second_ancestors=second_ancestors,
             )
             if (
                 overlap.inherited
@@ -2083,6 +2090,8 @@ class ClassOverlapVerdicts(DeclaredC3):
                 and not (second_own.keys() <= shared_names)
             ):
                 continue
+            first_ancestors = self.class_index.ancestor_symbols(first)
+            second_ancestors = self.class_index.ancestor_symbols(second)
             has_candidate_inherited = False
             for name in shared_names:
                 first_owner = first_resolved[name].owner.symbol
@@ -2093,12 +2102,17 @@ class ClassOverlapVerdicts(DeclaredC3):
                     continue
                 if first_owner == first and second_owner == second:
                     continue
+                if first_owner in second_ancestors or second_owner in first_ancestors:
+                    continue
                 has_candidate_inherited = True
                 break
             if not has_candidate_inherited:
                 continue
             overlap = bodies.overlap(first, second).with_inherited(
-                first_resolved, second_resolved
+                first_resolved,
+                second_resolved,
+                first_ancestors=first_ancestors,
+                second_ancestors=second_ancestors,
             )
             if (
                 overlap.inherited
@@ -2206,6 +2220,8 @@ class ClassOverlapVerdicts(DeclaredC3):
                 and not (second_own.keys() <= shared_names)
             ):
                 continue
+            first_ancestors = self.class_index.ancestor_symbols(first)
+            second_ancestors = self.class_index.ancestor_symbols(second)
             has_candidate_inherited = False
             for name in shared_names:
                 first_owner = first_resolved[name].owner.symbol
@@ -2216,12 +2232,17 @@ class ClassOverlapVerdicts(DeclaredC3):
                     continue
                 if first_owner == first and second_owner == second:
                     continue
+                if first_owner in second_ancestors or second_owner in first_ancestors:
+                    continue
                 has_candidate_inherited = True
                 break
             if not has_candidate_inherited:
                 continue
             overlap = self.bodies.overlap(first, second).with_inherited(
-                first_resolved, second_resolved
+                first_resolved,
+                second_resolved,
+                first_ancestors=first_ancestors,
+                second_ancestors=second_ancestors,
             )
             if (
                 overlap.inherited

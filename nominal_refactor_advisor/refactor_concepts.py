@@ -213,6 +213,14 @@ class LatentImplementationRosterConcept(ClassFamilyAuthorityConcept):
     """Derive a manual class-family roster directly from its family registry authority."""
 
 
+class NamedAttributeConcept(NominalBoundaryConcept):
+    """Replace provably-present literal getattr calls with direct attribute access."""
+
+
+class ExactKeySetConcept(NominalBoundaryConcept):
+    """Derive a literal key-set comparison directly from its owning dataclass or DeclaredFamily."""
+
+
 class ForeignAdapterBindChainConcept(ClassFamilyAuthorityConcept):
     """Fold per-class bindings of foreign nodes into one declared adapter family."""
 

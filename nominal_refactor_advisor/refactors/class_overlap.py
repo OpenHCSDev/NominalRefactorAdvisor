@@ -1339,7 +1339,12 @@ def _direct_pair_verdicts(
     shared_names = first_resolved.keys() & second_resolved.keys()
     if not shared_names:
         return ()
-    inheriting_overlap = own_overlap.with_inherited(first_resolved, second_resolved)
+    inheriting_overlap = own_overlap.with_inherited(
+        first_resolved,
+        second_resolved,
+        first_ancestors=verdicts.class_index.ancestor_symbols(first),
+        second_ancestors=verdicts.class_index.ancestor_symbols(second),
+    )
     if (
         inheriting_overlap.inherited
         and (

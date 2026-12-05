@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations
@@ -289,14 +289,21 @@ class ClassBodyOverlap:
         self,
         first_resolved: Mapping[str, ResolvedClassBodyDeclaration],
         second_resolved: Mapping[str, ResolvedClassBodyDeclaration],
+        *,
+        first_ancestors: Collection[str] = (),
+        second_ancestors: Collection[str] = (),
     ) -> ClassBodyOverlap:
         """This overlap with the declarations one class makes and the other
         inherits identically from an ancestor that is not the first's owner.
 
         Two classes inheriting one declaration from one ancestor share it
         through that ancestor, which restates nothing; two ancestors making it
-        are their own overlap. So a declaration counts only when one of the
-        two classes makes it itself and the other's copy has another owner.
+        are their own overlap. Likewise, when one class inherits a declaration
+        from an ancestor that the second class also descends from (and redeclares
+        locally), the local copy is a restated override of that shared ancestor
+        rather than an unshared overlap between the two classes. So a declaration
+        counts only when one of the two classes makes it itself and the other's
+        copy has another owner that neither class already descends from.
         """
 
         shared_names = first_resolved.keys() & second_resolved.keys()
@@ -314,6 +321,11 @@ class ClassBodyOverlap:
             if (
                 first.owner.symbol != first_symbol
                 and second.owner.symbol != second_symbol
+            ):
+                continue
+            if (
+                first.owner.symbol in second_ancestors
+                or second.owner.symbol in first_ancestors
             ):
                 continue
             identical = first.declaration.same_declaration_as(second.declaration)
