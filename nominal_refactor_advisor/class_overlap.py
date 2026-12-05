@@ -2575,7 +2575,7 @@ class ClassOverlapVerdicts(DeclaredC3):
             shared_receipts,
             (*axis_receipts, *differing_receipts),
         )
-        if judged.permitted:
+        if judged.permitted or judged.keyword_cure:
             return judged
         return judged.move.finish_ladder_candidate(judged, overlap, shape, extractable, members, shared_receipts, self, first, second, axis_receipts, differing_receipts)
 

@@ -121,6 +121,49 @@ class InstalledModule:
         return None
 
     @staticmethod
+    def _linked_worktree_main_root(repo_root: Path) -> Path | None:
+        git_entry = repo_root / ".git"
+        if not git_entry.is_file():
+            return None
+        try:
+            header = git_entry.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not header.startswith("gitdir:"):
+            return None
+        raw_gitdir = Path(header.partition(":")[2].strip())
+        gitdir = raw_gitdir if raw_gitdir.is_absolute() else (repo_root / raw_gitdir).resolve()
+        commondir_file = gitdir / "commondir"
+        if not commondir_file.is_file():
+            return None
+        try:
+            raw_common = Path(commondir_file.read_text(encoding="utf-8").strip())
+        except OSError:
+            return None
+        common_git = raw_common if raw_common.is_absolute() else (gitdir / raw_common).resolve()
+        return common_git.parent if common_git.name == ".git" else None
+
+    @staticmethod
+    def _repo_venv_site_packages(repo_root: Path) -> tuple[str, ...]:
+        roots = [repo_root]
+        main_root = InstalledModule._linked_worktree_main_root(repo_root)
+        if main_root is not None and main_root != repo_root:
+            roots.append(main_root)
+        found: list[str] = []
+        seen: set[str] = set()
+        for root in roots:
+            venv_lib = root / ".venv" / "lib"
+            if not venv_lib.is_dir():
+                continue
+            for site_packages in sorted(venv_lib.glob("python*/site-packages")):
+                if site_packages.is_dir():
+                    text = str(site_packages)
+                    if text not in seen:
+                        seen.add(text)
+                        found.append(text)
+        return tuple(found)
+
+    @staticmethod
     def source_path(module_name: str, repo_root: Path | None = None) -> Path | None:
         """The file a module name selects: a sibling package inside the enclosing
         repository root (for non-stdlib names), or the top package through
@@ -134,6 +177,14 @@ class InstalledModule:
             if sibling is not None:
                 return sibling
         spec = PathFinder.find_spec(top)
+        if (
+            (spec is None or (spec.origin is None and not spec.submodule_search_locations))
+            and effective_root is not None
+            and top not in sys.stdlib_module_names
+        ):
+            venv_paths = InstalledModule._repo_venv_site_packages(effective_root)
+            if venv_paths:
+                spec = PathFinder.find_spec(top, venv_paths)
         if spec is None or spec.origin is None and not spec.submodule_search_locations:
             return InstalledModule._loaded_module_source_path(module_name)
         found = None if spec.origin is None else Path(spec.origin)

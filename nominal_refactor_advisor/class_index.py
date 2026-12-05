@@ -1052,15 +1052,25 @@ class CompactDataclassFieldRole(StrEnum):
                 value.func,
                 preceding_class_bound_names,
             )
-            return None if callee is None else CompactFieldDeclarationCall.of_call(callee, value)
-        callee = _class_scope_qualified_reference_or_local_name(
+            if callee is not None and not callee.startswith("math."):
+                return CompactFieldDeclarationCall.of_call(callee, value)
+        if isinstance(value, ast.Name | ast.Attribute):
+            callee = _class_scope_qualified_reference_or_local_name(
+                module_binding_snapshot,
+                class_aliases,
+                value,
+                preceding_class_bound_names,
+                module_name,
+            )
+            return None if callee is None else CompactFieldDeclarationCall.of_reference(callee)
+        refs = _constant_expr_references(
+            value,
             module_binding_snapshot,
             class_aliases,
-            value,
             preceding_class_bound_names,
             module_name,
         )
-        return None if callee is None else CompactFieldDeclarationCall.of_reference(callee)
+        return None if not refs else CompactFieldDeclarationCall.of_constant_expr(refs)
 
     def binding_of_later_fields(
         self, binding: DataclassInitBinding
@@ -7013,7 +7023,7 @@ class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole
         value = supplied.value
         if (
             _is_literal_default(value)
-            or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr))
+            or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda))
             or _is_constant_expr_default(
                 value,
                 self.module_literal_constants,
@@ -7047,7 +7057,20 @@ class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole
                 else CompactDataclassFieldRole.DECLARED_BY_CALL
             )
         if not isinstance(value, ast.Call):
-            return CompactDataclassFieldRole.UNRESOLVED
+            refs = _constant_expr_references(
+                value,
+                self.module_binding_snapshot,
+                self.class_aliases,
+                self.preceding_class_bound_names,
+                self.module_name,
+            )
+            if refs is None:
+                return CompactDataclassFieldRole.UNRESOLVED
+            return (
+                CompactDataclassFieldRole.STORED_INIT
+                if not refs
+                else CompactDataclassFieldRole.DECLARED_BY_CALL
+            )
         if (
             isinstance(value.func, ast.Name)
             and self.module_binding_snapshot.resolves_unshadowed_builtin(
@@ -7064,6 +7087,8 @@ class DataclassFieldDefaultRole(StatementValueQuestion[CompactDataclassFieldRole
             value.func,
             self.preceding_class_bound_names,
         )
+        if qualified_default_factory is not None and qualified_default_factory.startswith("math."):
+            return CompactDataclassFieldRole.STORED_INIT
         default_factory_declaration = DataclassRuntimeDeclaration.for_qualified_name(
             qualified_default_factory
         )
@@ -7126,10 +7151,23 @@ class CompactFieldDeclarationCall(NamedTuple):
     splats: bool
     called: bool = True
     """False for a bare reference: the value is the callee itself."""
+    constant_refs: tuple[str, ...] = ()
+    """Nonempty for an arithmetic/container expression over these qualified constant refs."""
 
     @classmethod
     def of_reference(cls, callee: str) -> Self:
         return cls(callee=callee, positional_count=0, keywords=(), splats=False, called=False)
+
+    @classmethod
+    def of_constant_expr(cls, refs: tuple[str, ...]) -> Self:
+        return cls(
+            callee="",
+            positional_count=0,
+            keywords=(),
+            splats=False,
+            called=False,
+            constant_refs=refs,
+        )
 
     @classmethod
     def of_call(
@@ -7495,6 +7533,76 @@ def _is_constant_expr_default(
     return saw_name
 
 
+def _constant_expr_references(
+    value: ast.expr,
+    module_binding_snapshot: ModuleNominalBindingSnapshot,
+    class_aliases: Mapping[str, str],
+    preceding_class_bound_names: frozenset[str],
+    module_name: str,
+) -> tuple[str, ...] | None:
+    """Qualified references inside an arithmetic/container/math expression, or None if not provably non-Field."""
+
+    refs: list[str] = []
+
+    def walk(node: ast.expr) -> bool:
+        match node:
+            case ast.Constant() | ast.Lambda() | ast.JoinedStr():
+                return True
+            case ast.UnaryOp(operand=operand):
+                return walk(operand)
+            case ast.BinOp(left=left, right=right):
+                return walk(left) and walk(right)
+            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts):
+                return all(walk(item) for item in elts)
+            case ast.Dict(keys=keys, values=values):
+                return all(
+                    key is not None and walk(key) and walk(val)
+                    for key, val in zip(keys, values, strict=True)
+                )
+            case ast.Call(func=func, args=args, keywords=keywords):
+                callee = _class_scope_qualified_import_name(
+                    module_binding_snapshot,
+                    class_aliases,
+                    func,
+                    preceding_class_bound_names,
+                )
+                is_math_call = callee is not None and callee.startswith("math.")
+                is_builtin_type = (
+                    isinstance(func, ast.Name)
+                    and module_binding_snapshot.resolves_unshadowed_builtin(
+                        func.id,
+                        preceding_class_bound_names=preceding_class_bound_names,
+                    )
+                    and isinstance(vars(builtins).get(func.id), type)
+                )
+                if not (is_math_call or is_builtin_type):
+                    return False
+                return all(
+                    not isinstance(arg, ast.Starred) and walk(arg) for arg in args
+                ) and all(
+                    kw.arg is not None and walk(kw.value) for kw in keywords
+                )
+            case ast.Name() | ast.Attribute():
+                qualified = _class_scope_qualified_reference_or_local_name(
+                    module_binding_snapshot,
+                    class_aliases,
+                    node,
+                    preceding_class_bound_names,
+                    module_name,
+                )
+                if qualified is None:
+                    return False
+                if not qualified.startswith("math."):
+                    refs.append(qualified)
+                return True
+            case _:
+                return False
+
+    if not walk(value):
+        return None
+    return tuple(dict.fromkeys(refs))
+
+
 def _is_non_field_constant_rhs(
     value: ast.expr,
     known_literals: frozenset[str],
@@ -7504,7 +7612,7 @@ def _is_non_field_constant_rhs(
 
     return (
         _is_literal_default(value)
-        or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr))
+        or isinstance(value, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda))
         or _is_constant_expr_default(value, known_literals)
         or (
             isinstance(value, ast.Call)
@@ -7572,7 +7680,25 @@ def _collect_module_field_declaration_constants(
             continue
         value_call = fold.returned_call(value)
         if value_call is None:
-            continue
+            refs = _constant_expr_references(
+                value,
+                snapshot,
+                _EMPTY_STR_MAPPING,
+                frozenset(),
+                parsed_module.module_name,
+            )
+            if refs is None:
+                continue
+            if not refs:
+                known_literals.add(name)
+                constants.append(
+                    CompactFieldDeclarationConstant(
+                        qualified_name=f"{parsed_module.module_name}.{name}",
+                        value_call=None,
+                    )
+                )
+                continue
+            value_call = CompactFieldDeclarationCall.of_constant_expr(refs)
         constants.append(
             CompactFieldDeclarationConstant(
                 qualified_name=f"{parsed_module.module_name}.{name}",
@@ -7760,10 +7886,53 @@ class FieldDeclarationIndex:
             return False
         return signature.declares_bare_field(call)
 
+    @cached_property
+    def import_aliases_by_module(self) -> Mapping[str, Mapping[str, str]]:
+        return {
+            projection.module_name: dict(projection.import_aliases)
+            for projection in self._projections
+        }
+
+    def _is_non_field_reference(
+        self, ref: str, pending: frozenset[str] = frozenset()
+    ) -> bool:
+        if ref in pending:
+            return False
+        if ref.startswith("math."):
+            return True
+        if self.named_class(ref) is not None:
+            return True
+        if ref in self.constants:
+            bound_call = self.constants[ref]
+            if bound_call is None:
+                return True
+            if bound_call.constant_refs:
+                next_pending = pending | {ref}
+                return all(
+                    self._is_non_field_reference(inner, next_pending)
+                    for inner in bound_call.constant_refs
+                )
+            bound_named = self.named_class(bound_call.callee)
+            return bound_named is not None and self.builds_own_instance(bound_named)
+        if "." in ref:
+            owner_name, _, attr_name = ref.rpartition(".")
+            owner = self.named_class(owner_name)
+            if owner is not None and self._class_attribute_is_non_field(
+                owner, attr_name, pending | {ref}
+            ):
+                return True
+        return False
+
     def field_role(self, call: CompactFieldDeclarationCall) -> CompactDataclassFieldRole:
         """A stored init field when the call declares a field and nothing on its
         way to `dataclasses.field` names `init`; otherwise unresolved."""
 
+        if call.constant_refs:
+            return (
+                CompactDataclassFieldRole.STORED_INIT
+                if all(self._is_non_field_reference(ref) for ref in call.constant_refs)
+                else CompactDataclassFieldRole.UNRESOLVED
+            )
         if call.called and (signature := self.signatures.get(call.callee)) is not None:
             if signature.supplied(call) is None or self.supplies(call, "init"):
                 return CompactDataclassFieldRole.UNRESOLVED
@@ -7774,11 +7943,7 @@ class FieldDeclarationIndex:
             # `Field`'s instance layout cannot share: it is never a `Field`.
             return CompactDataclassFieldRole.STORED_INIT
         if not call.called and call.callee in self.constants:
-            bound_call = self.constants[call.callee]
-            if bound_call is None:
-                return CompactDataclassFieldRole.STORED_INIT
-            bound_named = self.named_class(bound_call.callee)
-            if bound_named is not None and self.builds_own_instance(bound_named):
+            if self._is_non_field_reference(call.callee):
                 return CompactDataclassFieldRole.STORED_INIT
         if not call.called and "." in call.callee:
             owner_name, _, attr_name = call.callee.rpartition(".")
@@ -7787,11 +7952,67 @@ class FieldDeclarationIndex:
                 return CompactDataclassFieldRole.STORED_INIT
         return CompactDataclassFieldRole.UNRESOLVED
 
-    @staticmethod
-    def _class_attribute_is_non_field(
-        owner: CompactIndexedClass, attr_name: str
+    def _resolve_module_expr_ref(self, module_name: str, node: ast.expr) -> str | None:
+        aliases = self.import_aliases_by_module.get(module_name, _EMPTY_STR_MAPPING)
+        match node:
+            case ast.Name(id=name):
+                return aliases.get(name, f"{module_name}.{name}")
+            case ast.Attribute(value=ast.Name(id=root), attr=attr):
+                base = aliases.get(root, f"{module_name}.{root}")
+                return f"{base}.{attr}"
+            case _:
+                return None
+
+    def _expr_is_non_field_in_module(
+        self, module_name: str, expr: ast.expr, pending: frozenset[str]
     ) -> bool:
-        """An enum member or a uniquely declared literal class attribute is never a `Field`."""
+        match expr:
+            case ast.Constant() | ast.Lambda() | ast.JoinedStr():
+                return True
+            case ast.UnaryOp(operand=operand):
+                return self._expr_is_non_field_in_module(module_name, operand, pending)
+            case ast.BinOp(left=left, right=right):
+                return self._expr_is_non_field_in_module(
+                    module_name, left, pending
+                ) and self._expr_is_non_field_in_module(module_name, right, pending)
+            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts):
+                return all(
+                    self._expr_is_non_field_in_module(module_name, item, pending)
+                    for item in elts
+                )
+            case ast.Dict(keys=keys, values=values):
+                return all(
+                    key is not None
+                    and self._expr_is_non_field_in_module(module_name, key, pending)
+                    and self._expr_is_non_field_in_module(module_name, val, pending)
+                    for key, val in zip(keys, values, strict=True)
+                )
+            case ast.Call(func=func, args=args, keywords=keywords):
+                callee = self._resolve_module_expr_ref(module_name, func)
+                if callee is None or not callee.startswith("math."):
+                    return False
+                return all(
+                    not isinstance(arg, ast.Starred)
+                    and self._expr_is_non_field_in_module(module_name, arg, pending)
+                    for arg in args
+                ) and all(
+                    kw.arg is not None
+                    and self._expr_is_non_field_in_module(module_name, kw.value, pending)
+                    for kw in keywords
+                )
+            case ast.Name() | ast.Attribute():
+                ref = self._resolve_module_expr_ref(module_name, expr)
+                return ref is not None and self._is_non_field_reference(ref, pending)
+            case _:
+                return False
+
+    def _class_attribute_is_non_field(
+        self,
+        owner: CompactIndexedClass,
+        attr_name: str,
+        pending: frozenset[str] = frozenset(),
+    ) -> bool:
+        """An enum member or a uniquely declared non-Field class attribute is never a `Field`."""
 
         if attr_name in owner.direct_enum_member_names:
             return True
@@ -7804,8 +8025,10 @@ class FieldDeclarationIndex:
             expr = ast.parse(matching[0].expression, mode="eval").body
         except SyntaxError:
             return False
-        return _is_literal_default(expr) or isinstance(
-            expr, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr)
+        return (
+            _is_literal_default(expr)
+            or isinstance(expr, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.JoinedStr, ast.Lambda))
+            or self._expr_is_non_field_in_module(owner.module_name, expr, pending)
         )
 
     def supplies(self, call: CompactFieldDeclarationCall, parameter: str) -> bool:
