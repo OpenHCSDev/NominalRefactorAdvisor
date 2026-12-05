@@ -6,11 +6,13 @@ from enum import StrEnum
 
 class SourceInsertionLayer(StrEnum):
     """Where an insertion's lines stand among the others at its line: a module's
-    imports head it, so they lead every body insertion sharing their line,
-    whichever edit the plan produced first. Independent class-member insertions
-    commute within their layer and sort canonically by declared member name."""
+    imports head it, followed by hoisted module constants, so they lead every
+    body insertion sharing their line, whichever edit the plan produced first.
+    Independent module-constant and class-member insertions commute within
+    their layer and sort canonically by declared member name."""
 
     IMPORTS = "imports"
+    MODULE_CONSTANT = "module_constant"
     BODY = "body"
     CLASS_MEMBER = "class_member"
 
@@ -20,7 +22,10 @@ class SourceInsertionLayer(StrEnum):
 
     @property
     def commutes_within_layer(self) -> bool:
-        return self is SourceInsertionLayer.CLASS_MEMBER
+        return self in {
+            SourceInsertionLayer.MODULE_CONSTANT,
+            SourceInsertionLayer.CLASS_MEMBER,
+        }
 
 
 class SourceInsertionBoundary(StrEnum):

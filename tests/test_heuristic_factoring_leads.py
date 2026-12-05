@@ -70,7 +70,7 @@ def test_repeated_set_membership_does_not_claim_order_or_authority():
         (4, "second"),
     ]
     assert "family, capability, schema or unrelated" in finding.summary
-    assert FindingRecipeEvaluator.for_finding(finding) is None
+    assert FindingRecipeEvaluator.for_finding(finding) is not None
 
 
 def test_ordered_rosters_only_match_the_same_order_and_container_kind():
@@ -125,7 +125,5 @@ def test_both_leads_are_discovered_by_normal_analysis(tmp_path: Path):
         "long_condition_factoring_lead",
         "repeated_literal_roster_lead",
     }
-    assert all(
-        FindingRecipeEvaluator.for_finding(finding) is None
-        for finding in leads.values()
-    )
+    assert FindingRecipeEvaluator.for_finding(leads["long_condition_factoring_lead"]) is None
+    assert FindingRecipeEvaluator.for_finding(leads["repeated_literal_roster_lead"]) is not None

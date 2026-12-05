@@ -12,6 +12,7 @@ from typing import Callable, ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.class_index import (
+    ModuleImportBindings,
     ModuleNominalBindingAuthority,
     NominalReferences,
     ModuleNominalBindingSnapshot,
@@ -991,33 +992,69 @@ def _is_constant_index(index: ast.AST) -> bool:
     return False
 
 
+_RUNTIME_PROCESS_STATE_MODULE_ATTRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("sys", "argv"),
+        ("os", "environ"),
+        ("os", "environb"),
+    }
+)
+
+
+def _is_runtime_process_state_subscript(
+    node: ast.AST,
+    module_targets: Mapping[str, str],
+) -> bool:
+    """Whether `node` indexes live process CLI arguments or environment mappings."""
+
+    match node:
+        case ast.Subscript(
+            value=ast.Attribute(value=ast.Name(id=local_name), attr=attr)
+        ):
+            target = module_targets.get(local_name)
+            return target is not None and (target, attr) in _RUNTIME_PROCESS_STATE_MODULE_ATTRS
+    return False
+
+
 def _module_expression_shapes(
     parsed_module: ParsedModule,
 ) -> list[ModuleExpressionShape]:
-    """Collect maximal pure module-attribute expressions; a bare `mod.name` is not one.
+    """Collect maximal pure composite module-attribute expressions.
 
-    A lone attribute needs two reads (`sys.version_info.major`); a tuple,
-    subscript or comparison needs one. A callee and a subscript's index or
-    type argument (`tuple[ast.expr, ...]`) are not values.
+    A bare dotted module path (`torch.nn.Module`, `urllib.error.HTTPError`,
+    `pytest.mark.asyncio`, `sys.float_info.min`) already references its one
+    canonical declaration; live process inputs (`sys.argv[...]`,
+    `os.environ[...]`) vary at runtime rather than restating a constant.
+    Only composite tuples, constant-indexed subscripts over module constants,
+    and comparisons over module attributes are collected. A callee and a
+    subscript's index or type argument (`tuple[ast.expr, ...]`) are not values.
     """
 
     module_names = module_import_names(parsed_module)
     if not module_names:
         return []
+    module_targets = {
+        local_name: binding.qualified_name
+        for local_name, binding in parsed_module.fact(
+            ModuleImportBindings
+        ).bindings.items()
+        if binding.kind.binds_module
+    }
     index = parsed_module.syntax_index
     shapes: list[ModuleExpressionShape] = []
     for node_index, node in sorted(
         (
             *index.indexed_nodes_of_type(ast.Tuple),
-            *index.indexed_nodes_of_type(ast.Attribute),
             *index.indexed_nodes_of_type(ast.Subscript),
             *index.indexed_nodes_of_type(ast.Compare),
         )
     ):
+        if _is_runtime_process_state_subscript(node, module_targets):
+            continue
         attribute_reads = sum(
             isinstance(item, ast.Attribute) for item in ast.walk(node)
         )
-        if attribute_reads < (2 if isinstance(node, ast.Attribute) else 1):
+        if attribute_reads < 1:
             continue
         if not _reads_only_modules(node, module_names):
             continue

@@ -40,7 +40,7 @@ def test_one_version_pair_written_in_three_modules_is_one_lead():
         ("pkg/m2.py", 3, "key"),
     ]
     assert VERSION_PAIR in finding.summary
-    assert FindingRecipeEvaluator.for_finding(finding) is None
+    assert FindingRecipeEvaluator.for_finding(finding) is not None
 
 
 def test_two_sites_stay_below_the_declared_site_count():

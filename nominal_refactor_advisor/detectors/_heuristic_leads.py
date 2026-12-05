@@ -15,7 +15,11 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import (
+    FindingMetrics,
+    RefactorFinding,
+    SourceLocation,
+)
 from nominal_refactor_advisor.observation_families import (
     TypeTestModuleFamily,
     ModuleExpressionShapeFamily,
@@ -27,6 +31,12 @@ from nominal_refactor_advisor.observation_shapes import (
     ModuleExpressionShape,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.repeated_literal_roster import (
+    RepeatedLiteralRosterFindingRecipeSynthesizer,
+)
+from nominal_refactor_advisor.refactors.repeated_module_expression import (
+    RepeatedModuleExpressionFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
     CANDIDATE_COLLECTION_AUTHORITY,
@@ -89,7 +99,21 @@ class LongConditionFactoringLeadDetector(PerModuleIssueDetector):
         return findings
 
 
-class RepeatedLiteralRosterLeadDetector(PerModuleIssueDetector):
+@dataclass(frozen=True)
+class RepeatedLiteralRosterMetrics(FindingMetrics):
+    """Distinct identity of one repeated literal roster within a module."""
+
+    container_kind: str
+    literals: tuple[str, ...]
+
+    def action_key_child_subject(self) -> str | None:
+        return f"{self.container_kind}:{self.literals!r}"
+
+
+class RepeatedLiteralRosterLeadDetector(
+    RepeatedLiteralRosterFindingRecipeSynthesizer,
+    PerModuleIssueDetector,
+):
     """Find exact repeated literal containers without inferring a domain family."""
 
     finding_spec = finding_spec_template(
@@ -97,7 +121,7 @@ class RepeatedLiteralRosterLeadDetector(PerModuleIssueDetector):
         "Repeated literal roster raises a membership authority question",
         "Identical local literal containers may restate one family, capability or external schema, or be unrelated values. Inspect the use sites and domain authority before deriving a roster or proposing case classes.",
         "exact source container repetition only; family, authority and migration recipe OPEN",
-        "two or more literal string containers of at least three values with identical values and container kind within a module",
+        "two or more literal string containers of at least three values (at least two distinct) with identical values and container kind within a module",
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
@@ -123,9 +147,12 @@ class RepeatedLiteralRosterLeadDetector(PerModuleIssueDetector):
             ):
                 continue
             literals = tuple(value.value for value in values)
+            distinct = set(literals)
+            if len(distinct) < 2:
+                continue
             # A set is a membership view; tuples and lists retain source order.
             if isinstance(node, ast.Set):
-                if len(set(literals)) != len(literals):
+                if len(distinct) != len(literals):
                     continue
                 literals = tuple(sorted(literals))
             kind = type(node).__name__
@@ -145,13 +172,15 @@ class RepeatedLiteralRosterLeadDetector(PerModuleIssueDetector):
                     "sites express one family, capability, schema or unrelated "
                     "values, and whether order/effects can change, remains OPEN.",
                     tuple(sites),
+                    metrics=RepeatedLiteralRosterMetrics(kind, literals),
                 )
             )
         return findings
 
 
 class RepeatedModuleExpressionLeadDetector(
-    CompactGroupedShapeIssueDetector[ModuleExpressionShape, str]
+    RepeatedModuleExpressionFindingRecipeSynthesizer,
+    CompactGroupedShapeIssueDetector[ModuleExpressionShape, str],
 ):
     """Find one module-attribute expression written out across modules."""
 
