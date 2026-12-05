@@ -923,6 +923,83 @@ def _classify_consumer_use(
     )
 
 
+_SIGNATURE_PRESERVING_DECORATORS: frozenset[str] = frozenset(
+    {"classmethod", "staticmethod", "abstractmethod", "override", "final"}
+)
+
+
+def _call_compatible_with_function(call: ast.Call, fn: FunctionNode) -> bool:
+    """Whether `call` can bind statically to `fn` without raising TypeError on argument shape."""
+
+    kw = CallKeywords.of(call.keywords)
+    if kw.splats or any(isinstance(arg, ast.Starred) for arg in call.args):
+        return True
+    dec_names = tuple(
+        ExpressionReference.decoded(dec).terminal_name for dec in fn.decorator_list
+    )
+    if any(name not in _SIGNATURE_PRESERVING_DECORATORS for name in dec_names):
+        return True
+    if "staticmethod" in dec_names:
+        bound_counts: tuple[int, ...] = (0,)
+    elif "classmethod" in dec_names:
+        bound_counts = (1,)
+    else:
+        bound_counts = (1, 0)
+    pos_count = len(call.args)
+    kw_names = frozenset(kw.named)
+    args = fn.args
+    has_vararg = bool(args.vararg)
+    has_kwarg = bool(args.kwarg)
+    all_pos = (*args.posonlyargs, *args.args)
+    pos_defaults_start = len(all_pos) - len(args.defaults)
+    required_kwonly = frozenset(
+        arg.arg
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
+        if default is None
+    )
+    kwonly_names = frozenset(arg.arg for arg in args.kwonlyargs)
+    for bound in bound_counts:
+        if bound > len(all_pos) and not has_vararg:
+            continue
+        rem_pos = all_pos[bound:]
+        if pos_count > len(rem_pos) and not has_vararg:
+            continue
+        rem_posonly_len = max(0, len(args.posonlyargs) - bound)
+        filled_regular = {
+            arg.arg
+            for idx, arg in enumerate(rem_pos[: min(pos_count, len(rem_pos))])
+            if idx >= rem_posonly_len
+        }
+        if kw_names & filled_regular:
+            continue
+        available_regular = {
+            arg.arg
+            for idx, arg in enumerate(rem_pos)
+            if idx >= rem_posonly_len and arg.arg not in filled_regular
+        }
+        if not has_kwarg and not kw_names.issubset(available_regular | kwonly_names):
+            continue
+        if not required_kwonly.issubset(kw_names):
+            continue
+        missing_required_pos = False
+        for idx in range(pos_count, len(rem_pos)):
+            orig_idx = bound + idx
+            if orig_idx >= pos_defaults_start:
+                continue
+            if idx < rem_posonly_len or rem_pos[idx].arg not in kw_names:
+                missing_required_pos = True
+                break
+        if not missing_required_pos:
+            return True
+    return False
+
+
+def _call_compatible_with_hierarchy(
+    call: ast.Call, members: tuple[_HierarchyOverrideMember, ...]
+) -> bool:
+    return any(_call_compatible_with_function(call, member.function) for member in members)
+
+
 def _collect_closed_consumers(
     snapshot: CodemodSourceSnapshot,
     source_path: str,
@@ -1051,6 +1128,10 @@ def _collect_closed_consumers(
             )
             if witness is not None and witness.qualified_name in reaching_symbols:
                 definite_hits.append((mod, node_index, node, parent_call))
+                continue
+            if parent_call is not None and not _call_compatible_with_hierarchy(
+                parent_call, hierarchy.members
+            ):
                 continue
             deferred_checks.append(
                 (

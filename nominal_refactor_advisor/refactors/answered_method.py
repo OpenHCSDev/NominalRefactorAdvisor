@@ -489,7 +489,11 @@ class AnsweredMethod:
             if sites.namespaces:
                 namespaces.extend(sites.namespaces)
             if sites.receivers:
-                receivers.extend(sites.receivers)
+                receivers.extend(
+                    site.receiver
+                    for site in sites.receivers
+                    if site.reaches_name(self.name)
+                )
         try:
             reached = self.reaching(receivers)
             classes = [
@@ -503,18 +507,29 @@ class AnsweredMethod:
 
 
 @dataclass(frozen=True)
+class _DynamicLookupSite:
+    """One dynamic attribute lookup receiver, plus its closed literal name set when proved."""
+
+    receiver: TypedReceiver
+    closed_names: frozenset[str] | None = None
+
+    def reaches_name(self, member_name: str) -> bool:
+        return self.closed_names is None or member_name in self.closed_names
+
+
+@dataclass(frozen=True)
 class _DynamicAttributeLookupFact(ParsedModuleFact):
     """Dynamic attribute and namespace lookup sites collected once per module."""
 
     unconditional_where: str | None
     namespaces: tuple[TypedReceiver, ...]
-    receivers: tuple[TypedReceiver, ...]
+    receivers: tuple[_DynamicLookupSite, ...]
 
     @classmethod
     def derive(cls, module: ParsedModule) -> _DynamicAttributeLookupFact:
         syntax_index = module.syntax_index
         namespaces: list[TypedReceiver] = []
-        receivers: list[TypedReceiver] = []
+        receivers: list[_DynamicLookupSite] = []
         node_index: ModuleNodeIndex | None = None
         for _index, subscript in syntax_index.indexed_nodes_of_type(ast.Subscript):
             namespace = _namespace_lookup(subscript)
@@ -537,10 +552,11 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             if not names or all(isinstance(name, ast.Constant) for name in names):
                 continue
             where = f"{module.file_path}:{call.lineno}"
+            if node_index is None:
+                node_index = module.fact(ModuleNodeIndex)
+            closed_names = _closed_literal_attr_names(names, node_index.parents)
             callee_name = AttributeLookup.callee_name(call.func)
             if callee_name is not None and callee_name in AttributeLookup.NAME_LOOKUPS:
-                if node_index is None:
-                    node_index = module.fact(ModuleNodeIndex)
                 parent = node_index.parents.get(call)
                 if (
                     isinstance(parent, ast.Call)
@@ -549,15 +565,23 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                     and not isinstance(parent.args[0], ast.Starred)
                     and not parent.keywords
                 ):
-                    receivers.append(TypedReceiver(module, parent.args[0], parent, where, None))
+                    receivers.append(
+                        _DynamicLookupSite(
+                            TypedReceiver(module, parent.args[0], parent, where, None),
+                            closed_names,
+                        )
+                    )
                     continue
                 return cls(where, (), ())
-            if node_index is None:
-                node_index = module.fact(ModuleNodeIndex)
             for receiver in _literal_loop_values(call.args[0], node_index.parents) or (
                 call.args[0],
             ):
-                receivers.append(TypedReceiver(module, receiver, call, where, None))
+                receivers.append(
+                    _DynamicLookupSite(
+                        TypedReceiver(module, receiver, call, where, None),
+                        closed_names,
+                    )
+                )
         return cls(None, tuple(namespaces), tuple(receivers))
 
 
@@ -804,22 +828,26 @@ class _ScopeBindings:
         return last
 
 
-def _literal_loop_values(
+def _enclosing_literal_loop(
     expression: ast.expr, parents: dict[ast.AST, ast.AST]
-) -> tuple[ast.expr, ...] | None:
-    """The values a loop target takes when its loop runs over a literal: for `for a, b
-    in ((X, "m"), (Y, "n")):`, `a` is X, then Y. None when the name is no such target."""
+) -> tuple[ast.For, tuple[ast.expr, ...]] | None:
+    """The enclosing `for` over a literal sequence/set and the values `expression` takes."""
 
     if not isinstance(expression, ast.Name):
         return None
     loop = parents.get(expression)
     while loop is not None and not isinstance(loop, ast.For):
         loop = parents.get(loop)
-    if loop is None or not isinstance(loop.iter, (ast.Tuple, ast.List)):
+    if loop is None:
         return None
+    match loop.iter:
+        case ast.Tuple(elts=iter_elts) | ast.List(elts=iter_elts) | ast.Set(elts=iter_elts):
+            pass
+        case _:
+            return None
     match loop.target:
         case ast.Name(id=name) if name == expression.id:
-            return tuple(loop.iter.elts)
+            return loop, tuple(iter_elts)
         case ast.Tuple(elts=targets):
             position = next(
                 (i for i, target in enumerate(targets) if isinstance(target, ast.Name) and target.id == expression.id),
@@ -828,12 +856,51 @@ def _literal_loop_values(
             if position is None:
                 return None
             values = []
-            for element in loop.iter.elts:
+            for element in iter_elts:
                 if not isinstance(element, (ast.Tuple, ast.List)) or len(element.elts) != len(targets):
                     return None
                 values.append(element.elts[position])
-            return tuple(values)
+            return loop, tuple(values)
     return None
+
+
+def _literal_loop_values(
+    expression: ast.expr, parents: dict[ast.AST, ast.AST]
+) -> tuple[ast.expr, ...] | None:
+    """The values a loop target takes when its loop runs over a literal: for `for a, b
+    in ((X, "m"), (Y, "n")):`, `a` is X, then Y. None when the name is no such target."""
+
+    found = _enclosing_literal_loop(expression, parents)
+    return None if found is None else found[1]
+
+
+def _closed_literal_attr_names(
+    names: Sequence[ast.expr], parents: dict[ast.AST, ast.AST]
+) -> frozenset[str] | None:
+    """Closed finite set of string attribute names a dynamic lookup can access, or None."""
+
+    collected: set[str] = set()
+    for expr in names:
+        match expr:
+            case ast.Constant(value=str() as value):
+                collected.add(value)
+                continue
+            case ast.Name(id=target_name):
+                found = _enclosing_literal_loop(expr, parents)
+                if found is None:
+                    return None
+                loop, values = found
+                if not values or target_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(loop.body):
+                    return None
+                for item in values:
+                    match item:
+                        case ast.Constant(value=str() as value):
+                            collected.add(value)
+                        case _:
+                            return None
+            case _:
+                return None
+    return frozenset(collected)
 
 
 def _rebound(expression: ast.expr, parents: dict[ast.AST, ast.AST]) -> bool:

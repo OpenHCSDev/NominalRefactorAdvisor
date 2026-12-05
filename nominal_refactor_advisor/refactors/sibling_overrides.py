@@ -142,7 +142,14 @@ class SiblingOverrideCandidate:
     def require_no_existing_home(self, member_name, snapshot, declaring, verdicts, cls, base_name, docstring):
         """Refuse declaring a new base when an existing class can already hold the member."""
         if self.home is not None:
-            raise NeedsInput(f'`{self.home.qualname}` already exists to hold `{member_name}`; lift onto it directly instead of declaring a new base', NeededInput.SOURCE_CHANGE)
+            try:
+                SiblingOverrideLift.proved(
+                    snapshot, source_rewrite_target(self.home), member_name
+                )
+            except ValueError:
+                pass
+            else:
+                raise NeedsInput(f'`{self.home.qualname}` already exists to hold `{member_name}`; lift onto it directly instead of declaring a new base', NeededInput.SOURCE_CHANGE)
         if self.unordered:
             raise NeedsInput(f"lookup order of {', '.join((f'`{name}`' for name in self.unordered))} is not proved (a base has no source the scan reads)", NeededInput.PROOF)
         require_static_c3(snapshot, declaring.facts)
@@ -164,7 +171,17 @@ class SiblingOverrideCandidate:
         )
         first = restated[lifted_index]
         first.require_no_owner_bound_values(snapshot)
-        cls._require_post_rebase_mro_safe(snapshot, verdicts, rebase, declaring, children, member_name, base_name, lifted_is_property=any((_is_property_statement(statement) for statement in first.statements)))
+        cls._require_post_rebase_mro_safe(
+            snapshot,
+            verdicts,
+            rebase,
+            declaring,
+            children,
+            member_name,
+            base_name,
+            lifted_is_property=any((_is_property_statement(statement) for statement in first.statements)),
+            lifted_statements=first.statements,
+        )
         names = frozenset((member_name,))
         for child_index, (child, restatement) in enumerate(zip(children, restated)):
             ancestry = require_static_c3(snapshot, child.facts)
@@ -199,6 +216,8 @@ class SiblingOverrideCandidate:
         try:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Every sibling overrides `{self.declaring.qualname}.{self.name}` identically; `{self.home.qualname}` already exists to hold it once.').with_proved_operation(operation, context)
         except ValueError as error:
+            if self.home.symbol != self.declaring.symbol or bool(finding.metrics.picked_base):
+                return owner._evaluate_intermediate_base_recipe(finding, context, self)
             return owner.stopped_evaluation(error)
         return owner.executable_evaluation(recipe)
 
@@ -315,6 +334,26 @@ def _every_non_answering_descendant_is_abstract(
     return True
 
 
+def _no_intervening_binder_to_home(
+    verdicts: ClassOverlapVerdicts,
+    answering: frozenset[str],
+    home: str,
+    name: str,
+) -> bool:
+    """Whether no class sits between any answering sibling and `home` binding `name`."""
+
+    for symbol in answering:
+        try:
+            order = verdicts.linearized(symbol)
+        except NeedsInput:
+            return False
+        if home not in order:
+            return False
+        if next_binder(verdicts, order[1 : order.index(home)], name) is not None:
+            return False
+    return True
+
+
 def _home_for(
     verdicts: ClassOverlapVerdicts,
     declaring: str,
@@ -336,16 +375,22 @@ def _home_for(
         and declaring in index.ancestor_symbols(symbol)
         and name not in bodies.declarations_of(symbol)
         and not any(symbol in index.ancestor_symbols(other) for other in otherwise)
+        and _every_non_answering_descendant_is_abstract(verdicts, symbol, answering, name)
+        and _no_intervening_binder_to_home(verdicts, answering, symbol, name)
     ]
     if beneath:
         return max(
             beneath, key=lambda symbol: (len(index.ancestor_symbols(symbol)), symbol)
         )
-    if not otherwise and (
-        unanswered
-        or _every_non_answering_descendant_is_abstract(
-            verdicts, declaring, answering, name
+    if (
+        not otherwise
+        and (
+            unanswered
+            or _every_non_answering_descendant_is_abstract(
+                verdicts, declaring, answering, name
+            )
         )
+        and _no_intervening_binder_to_home(verdicts, answering, declaring, name)
     ):
         return declaring
     return None
@@ -2578,6 +2623,7 @@ class SiblingOverrideBaseExtraction(SiblingOverrideMove):
         base_name: str,
         *,
         lifted_is_property: bool,
+        lifted_statements: tuple[ast.stmt, ...] = (),
     ) -> None:
         index = verdicts.class_index
         bodies = verdicts.bodies
@@ -2586,20 +2632,17 @@ class SiblingOverrideBaseExtraction(SiblingOverrideMove):
         new_mros: dict[str, tuple[str, ...]] = {
             new_symbol: (new_symbol, *parent_mro),
         }
+        lifted_uses_super = any(
+            isinstance(node, ast.Name) and node.id == "super"
+            for stmt in lifted_statements
+            for node in ast.walk(stmt)
+        )
         answering_by_symbol = {child.symbol: child for child in children}
         for child_index, child in enumerate(children):
             old_order = verdicts.linearized(child.symbol)
             if declaring.symbol not in old_order:
                 raise NeedsInput(
                     f"`{declaring.qualname}` is not in `{child.qualname}`'s MRO",
-                    NeededInput.PROOF,
-                )
-            between = old_order[1 : old_order.index(declaring.symbol)]
-            intervening = next_binder(verdicts, between, member_name)
-            if intervening is not None:
-                raise NeedsInput(
-                    f"`{intervening}` binds `{member_name}` between `{child.qualname}` "
-                    f"and `{declaring.qualname}`",
                     NeededInput.PROOF,
                 )
             rebased_bases = rebase.new_base_symbols_for(
@@ -2621,6 +2664,23 @@ class SiblingOverrideBaseExtraction(SiblingOverrideMove):
                     f"inserting `{base_name}` changes `{child.qualname}`'s MRO order beyond `{member_name}`",
                     NeededInput.PROOF,
                 )
+            between = new_order[1 : new_order.index(new_symbol)]
+            intervening = next_binder(verdicts, between, member_name)
+            if intervening is not None:
+                raise NeedsInput(
+                    f"`{intervening}` binds `{member_name}` between `{child.qualname}` "
+                    f"and `{base_name}`",
+                    NeededInput.PROOF,
+                )
+            if lifted_uses_super:
+                old_between = old_order[1 : old_order.index(declaring.symbol)]
+                old_intervening = next_binder(verdicts, old_between, member_name)
+                if old_intervening is not None:
+                    raise NeedsInput(
+                        f"`{old_intervening}` binds `{member_name}` between `{child.qualname}` "
+                        f"and `{declaring.qualname}`, and `{member_name}` uses `super`",
+                        NeededInput.PROOF,
+                    )
             new_mros[child.symbol] = new_order
 
         # Check all descendants of answering siblings in topological base-before-child order.

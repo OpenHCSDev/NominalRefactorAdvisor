@@ -13,6 +13,7 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.codemod import (
     CodemodPlanSequence,
     CodemodSourceSnapshot,
+    SourceRewriteTarget,
 )
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._sibling_overrides import (
@@ -335,12 +336,20 @@ def test_refuses_lift_when_non_answering_descendant_inherits_from_home_without_o
         },
     )
     (finding,) = _findings(tmp_path)
+    snapshot = _snapshot(tmp_path)
+    with pytest.raises(ValueError, match="Mid\\.label"):
+        LiftSiblingOverrideOperation(
+            target=SourceRewriteTarget(
+                file_path=(tmp_path / "pkg/views.py").as_posix(),
+                qualname="Mid",
+            ),
+            member_name="label",
+        ).source_edits_from_snapshot(snapshot)
     evaluation = SiblingOverrideDetector().evaluate_recipe_for_finding(
-        finding, _snapshot(tmp_path)
+        finding, snapshot
     )
     assert evaluation.recipe is None
-    assert "InheritsBase" in evaluation.rejection_reason
-    assert NeededInput.PROOF in evaluation.needs
+    assert NeededInput.OWNER_PICK in evaluation.needs
 
 
 def test_refuses_lift_when_property_would_shadow_sibling_dataclass_field(
@@ -401,12 +410,20 @@ def test_refuses_lift_when_concrete_home_is_instantiated_directly(tmp_path: Path
         },
     )
     (finding,) = _findings(tmp_path)
+    snapshot = _snapshot(tmp_path)
+    with pytest.raises(NeedsInput, match="Mid"):
+        LiftSiblingOverrideOperation(
+            target=SourceRewriteTarget(
+                file_path=(tmp_path / "pkg/views.py").as_posix(),
+                qualname="Mid",
+            ),
+            member_name="label",
+        ).source_edits_from_snapshot(snapshot)
     evaluation = SiblingOverrideDetector().evaluate_recipe_for_finding(
-        finding, _snapshot(tmp_path)
+        finding, snapshot
     )
     assert evaluation.recipe is None
-    assert "Mid" in evaluation.rejection_reason
-    assert NeededInput.PROOF in evaluation.needs
+    assert NeededInput.OWNER_PICK in evaluation.needs
 
 
 def test_stops_for_owner_pick_when_no_home_exists(tmp_path: Path):

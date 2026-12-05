@@ -1209,6 +1209,7 @@ class HookDeclaration(ABC):
     """How the ancestor declares the per-subclass hook method."""
 
     body_line: ClassVar[str]
+    is_abstract: ClassVar[bool] = False
 
     def abstract_decorators(self) -> tuple[str, ...]:
         return ()
@@ -1256,6 +1257,7 @@ class AbstractHookDeclaration(HookDeclaration):
     """All overriding siblings still have a non-empty middle body; keep `@abstractmethod`."""
 
     body_line: ClassVar[str] = "..."
+    is_abstract: ClassVar[bool] = True
     decorator_source: str
 
     def abstract_decorators(self) -> tuple[str, ...]:
@@ -2633,6 +2635,15 @@ class SiblingOverrideStepHoist:
         cls._require_dataflow_safe(
             declaring, member_name, prefix, checked_middles, suffix
         )
+        hook_declaration = (
+            concrete_default_hook
+            if concrete_default_hook is not None
+            else cls._select_hook_declaration(
+                declaring_method,
+                has_empty_middle=any(not middle for middle in middles),
+                is_generator=is_generator,
+            )
+        )
         cls._require_mro_descendants_and_hook_safe(
             snapshot,
             verdicts,
@@ -2643,6 +2654,7 @@ class SiblingOverrideStepHoist:
             member_name,
             hook_name,
             preserves_base_behavior=concrete_default_hook is not None,
+            hook_is_abstract=hook_declaration.is_abstract,
         )
         for sibling in siblings:
             child = sibling.owner
@@ -2680,15 +2692,6 @@ class SiblingOverrideStepHoist:
         declaring_proof.require_unchanged()
         NamespaceReaders(snapshot).require_unread(declaring.facts, declaring_names)
 
-        hook_declaration = (
-            concrete_default_hook
-            if concrete_default_hook is not None
-            else cls._select_hook_declaration(
-                declaring_method,
-                has_empty_middle=any(not middle for middle in middles),
-                is_generator=is_generator,
-            )
-        )
         if matched_body_template is not None:
             body_template: SiblingBodyTemplate = matched_body_template
         else:
@@ -3881,6 +3884,7 @@ class SiblingOverrideStepHoist:
         hook_name: str,
         *,
         preserves_base_behavior: bool = False,
+        hook_is_abstract: bool = False,
     ) -> None:
         del declaring_ancestry
         class_index = verdicts.class_index
@@ -3941,7 +3945,13 @@ class SiblingOverrideStepHoist:
             binder = next_binder(verdicts, before_declaring, member_name)
             if binder is None:
                 if preserves_base_behavior or cls._remains_abstract(
-                    verdicts, order, member_name
+                    verdicts,
+                    order,
+                    member_name,
+                    hook_is_abstract=(
+                        hook_is_abstract
+                        and next_binder(verdicts, before_declaring, hook_name) is None
+                    ),
                 ):
                     continue
                 raise NeedsInput(
@@ -3973,6 +3983,8 @@ class SiblingOverrideStepHoist:
         verdicts: ClassOverlapVerdicts,
         order: tuple[str, ...],
         hoisted_member: str,
+        *,
+        hook_is_abstract: bool = False,
     ) -> bool:
         class_index = verdicts.class_index
         if not any(
@@ -3987,6 +3999,8 @@ class SiblingOverrideStepHoist:
             for symbol in order
         ):
             return False
+        if hook_is_abstract:
+            return True
         abstract_names: set[str] = set()
         for symbol in order:
             indexed = class_index.class_for(symbol)
