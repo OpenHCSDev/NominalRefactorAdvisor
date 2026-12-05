@@ -4,10 +4,10 @@ import ast
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.refactors.function_projection_targets import (
+    DictProjectionTarget,
     FunctionReturnProjectionTarget,
     ResolvedFunctionProjectionTarget,
     ReturnDictFieldValueExtractor,
-    ReturnDictProjectionTarget,
     ReturnDictProjectionTargetAuthority,
 )
 from nominal_refactor_advisor.refactors.dataclass_projection import (
@@ -40,9 +40,9 @@ from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectio
 
 @dataclass(frozen=True)
 class DataclassPayloadProjectionCandidate:
-    """One exhaustive return-dict projection proved against a dataclass."""
+    """One exhaustive return- or assigned-dict projection proved against a dataclass."""
 
-    projection: ReturnDictProjectionTarget
+    projection: DictProjectionTarget
     field_run: DataclassInstanceFieldRunProjection
     dataclasses_reference: DataclassesModuleReference
     source_replacement: SourceTextReplacement
@@ -50,9 +50,9 @@ class DataclassPayloadProjectionCandidate:
 
 @dataclass(frozen=True)
 class DataclassPayloadProjectionDerivation(
-    SourceDerivedDataclassProjection[ReturnDictProjectionTarget]
+    SourceDerivedDataclassProjection[DictProjectionTarget]
 ):
-    """Current-source proof for one exhaustive dataclass return-dict projection."""
+    """Current-source proof for one exhaustive dataclass dict projection."""
 
     field_run: DataclassInstanceFieldRunProjection
     dataclasses_reference: DataclassesModuleReference
@@ -72,9 +72,10 @@ class DataclassPayloadProjectionDerivation(
         candidates = tuple(
             candidate
             for node in walk_function_body_nodes(boundary.function.node.body)
-            if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict)
+            if isinstance(node, ast.Return | ast.Assign | ast.AnnAssign)
+            and isinstance(node.value, ast.Dict)
             if (
-                candidate := cls.candidate_from_return(
+                candidate := cls.candidate_from_statement(
                     context,
                     boundary.authority,
                     boundary.function,
@@ -87,7 +88,7 @@ class DataclassPayloadProjectionDerivation(
         if len(candidates) != 1:
             raise ValueError(
                 "Dataclass authority and projection function must expose exactly "
-                f"one exhaustive return-dict projection; found {len(candidates)}"
+                f"one exhaustive dict projection; found {len(candidates)}"
             )
         candidate = candidates[0]
         return cls(
@@ -107,17 +108,17 @@ class DataclassPayloadProjectionDerivation(
         )
 
     @classmethod
-    def candidate_from_return(
+    def candidate_from_statement(
         cls,
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
         function: ResolvedFunctionProjectionTarget,
-        return_node: ast.Return,
+        statement: ast.Return | ast.Assign | ast.AnnAssign,
         authority_import_source: str | None,
     ) -> DataclassPayloadProjectionCandidate | None:
-        projection = ReturnDictProjectionTargetAuthority.from_return_node(
+        projection = ReturnDictProjectionTargetAuthority.from_statement_node(
             function,
-            return_node,
+            statement,
             authority.field_names,
         )
         if projection is None:
@@ -156,7 +157,7 @@ class DataclassPayloadProjectionDerivation(
     def projection_replacement(
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnDictProjectionTarget,
+        projection: DictProjectionTarget,
         field_run: DataclassInstanceFieldRunProjection,
         dataclasses_reference: DataclassesModuleReference,
     ) -> SourceTextReplacement | None:
@@ -188,14 +189,14 @@ class DataclassPayloadProjectionDerivation(
 
 @dataclass(frozen=True, kw_only=True)
 class DeriveDataclassPayloadProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[ReturnDictProjectionTarget]
+    SourceDerivedDataclassProjectionOperation[DictProjectionTarget]
 ):
-    """Derive one exhaustive return-dict projection from a dataclass authority."""
+    """Derive one exhaustive return- or assigned-dict projection from a dataclass authority."""
 
     def required_derivation(
         self,
         context: CodemodSelectorContext,
-    ) -> SourceDerivedDataclassProjection[ReturnDictProjectionTarget]:
+    ) -> SourceDerivedDataclassProjection[DictProjectionTarget]:
         return DataclassPayloadProjectionDerivation.from_context(
             context,
             self.target,
@@ -207,8 +208,8 @@ class DeriveDataclassPayloadProjectionOperation(
 class DataclassPayloadProjectionMappingRecipeBuilder(
     ReturnDictFieldValueExtractor,
     DataclassAuthorityMappingRecipeBuilder[
-        ReturnDictProjectionTarget,
-        SourceDerivedDataclassProjectionRecipeParts[ReturnDictProjectionTarget],
+        DictProjectionTarget,
+        SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget],
     ],
     DataclassPayloadProjectionConcept,
 ):
@@ -251,20 +252,42 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
             function_qualname=seed.projection.subject_symbol,
             line=seed.projection.line,
         )
-        return function_return is not None and isinstance(
+        if function_return is not None and isinstance(
             function_return.return_node.value,
             ast.Dict,
+        ):
+            return True
+        function = ResolvedFunctionProjectionTarget.from_source_line(
+            self,
+            source_path=source_path,
+            line=seed.projection.line,
+        )
+        return (
+            function is not None
+            and ReturnDictProjectionTargetAuthority.assigned_dict_statement_at_line(
+                function,
+                seed.projection.line,
+            )
+            is not None
         )
 
     def projection_target(
         self,
         seed: SemanticMirrorRecipeSeedLocations,
         source_path: str,
-    ) -> ReturnDictProjectionTarget | None:
-        return ReturnDictProjectionTargetAuthority.from_function_location(
+    ) -> DictProjectionTarget | None:
+        return_target = ReturnDictProjectionTargetAuthority.from_function_location(
             self,
             source_path=source_path,
             function_qualname=seed.projection.subject_symbol,
+            line=seed.projection.line,
+            field_names=self.finding.metrics.plan_field_names,
+        )
+        if return_target is not None:
+            return return_target
+        return ReturnDictProjectionTargetAuthority.from_assigned_dict_location(
+            self,
+            source_path=source_path,
             line=seed.projection.line,
             field_names=self.finding.metrics.plan_field_names,
         )
@@ -272,8 +295,8 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
     def recipe_parts(
         self,
         authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnDictProjectionTarget,
-    ) -> SourceDerivedDataclassProjectionRecipeParts[ReturnDictProjectionTarget] | None:
+        projection: DictProjectionTarget,
+    ) -> SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget] | None:
         operation = DeriveDataclassPayloadProjectionOperation(
             target=SourceRewriteTarget(target_id=authority.target.target_id),
             projection_target=SourceRewriteTarget(

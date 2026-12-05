@@ -172,11 +172,19 @@ ProjectionTargetT = TypeVar("ProjectionTargetT", bound=FunctionProjectionTarget)
 
 
 @dataclass(frozen=True)
-class ReturnDictProjectionTarget(FunctionReturnProjectionTarget):
-    """Source-index target for a return dict with named string-key fields."""
+class DictProjectionTarget(ResolvedFunctionProjectionTarget):
+    """Source-index target for a return or assigned dict with named string-key fields."""
 
+    statement_node: ast.Return | ast.Assign | ast.AnnAssign
     dict_node: ast.Dict
     field_values: tuple[ReturnDictFieldValue, ...]
+
+
+@dataclass(frozen=True)
+class ReturnDictProjectionTarget(DictProjectionTarget):
+    """Source-index target for a return dict with named string-key fields."""
+
+    return_node: ast.Return
 
 
 @dataclass(frozen=True)
@@ -195,7 +203,7 @@ class ReturnKeyValueSequenceProjectionTarget(FunctionReturnProjectionTarget):
 
 
 ReturnCollectionProjectionTarget: TypeAlias = (
-    ReturnDictProjectionTarget | ReturnKeyValueSequenceProjectionTarget
+    DictProjectionTarget | ReturnKeyValueSequenceProjectionTarget
 )
 
 
@@ -265,7 +273,72 @@ class ReturnDictProjectionTargetAuthority:
             function_qualname=function.function_qualname,
             target=function.target,
             node=function.node,
+            statement_node=return_node,
             return_node=return_node,
+            dict_node=dict_node,
+            field_values=field_values,
+        )
+
+    @classmethod
+    def from_assigned_dict_location(
+        cls,
+        context: CodemodSelectorContext,
+        *,
+        source_path: str,
+        line: int,
+        field_names: tuple[str, ...],
+    ) -> DictProjectionTarget | None:
+        function = ResolvedFunctionProjectionTarget.from_source_line(
+            context,
+            source_path=source_path,
+            line=line,
+        )
+        if function is None:
+            return None
+        statement = cls.assigned_dict_statement_at_line(function, line)
+        if statement is None:
+            return None
+        return cls.from_statement_node(function, statement, field_names)
+
+    @staticmethod
+    def assigned_dict_statement_at_line(
+        function: ResolvedFunctionProjectionTarget,
+        line: int,
+    ) -> ast.Assign | ast.AnnAssign | None:
+        matches = tuple(
+            child
+            for child in walk_function_body_nodes(function.node.body)
+            if isinstance(child, ast.Assign | ast.AnnAssign)
+            and isinstance(child.value, ast.Dict)
+            and (child.lineno == line or child.value.lineno == line)
+        )
+        if len(matches) != 1:
+            return None
+        return matches[0]
+
+    @classmethod
+    def from_statement_node(
+        cls,
+        function: ResolvedFunctionProjectionTarget,
+        statement: ast.Return | ast.Assign | ast.AnnAssign,
+        field_names: tuple[str, ...],
+    ) -> DictProjectionTarget | None:
+        if isinstance(statement, ast.Return):
+            return cls.from_return_node(function, statement, field_names)
+        if not isinstance(statement.value, ast.Dict):
+            return None
+        dict_node = statement.value
+        field_values = cls.field_values(dict_node, field_names)
+        if frozenset(field.field_name for field in field_values) != frozenset(
+            field_names
+        ):
+            return None
+        return DictProjectionTarget(
+            source_path=function.source_path,
+            function_qualname=function.function_qualname,
+            target=function.target,
+            node=function.node,
+            statement_node=statement,
             dict_node=dict_node,
             field_values=field_values,
         )

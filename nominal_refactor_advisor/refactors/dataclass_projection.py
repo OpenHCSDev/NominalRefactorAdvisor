@@ -19,10 +19,10 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
 )
 from nominal_refactor_advisor.refactors.function_projection_targets import (
+    DictProjectionTarget,
     ProjectionTargetT,
     ResolvedFunctionProjectionTarget,
     ReturnCollectionProjectionTarget,
-    ReturnDictProjectionTarget,
     ReturnFieldValue,
     ReturnKeyValueSequenceProjectionTarget,
 )
@@ -589,7 +589,16 @@ class DataclassInstanceFieldProjection:
             file_path=projection.source_path,
             qualname=projection.owner_qualname,
         )
-        return class_symbol is not None and class_symbol == authority.symbol(context)
+        authority_symbol = authority.symbol(context)
+        return (
+            class_symbol is not None
+            and authority_symbol is not None
+            and (
+                class_symbol == authority_symbol
+                or authority_symbol
+                in context.required_class_family_index.ancestor_symbols(class_symbol)
+            )
+        )
 
     @staticmethod
     def enclosing_class_node(
@@ -630,7 +639,7 @@ class DataclassInstanceFieldRunProjection:
     def from_targets(
         cls,
         authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnDictProjectionTarget,
+        projection: DictProjectionTarget,
     ) -> DataclassInstanceFieldRunProjection | None:
         instance = DataclassInstanceFieldProjection.from_field_values(
             authority,
