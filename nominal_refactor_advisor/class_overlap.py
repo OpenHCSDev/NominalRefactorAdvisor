@@ -1102,6 +1102,38 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
     def plan_class_names(self) -> tuple[str, ...]:
         return (self.owner_symbol, *self.restating_symbols)
 
+    def owner_pick_template_defaults(
+        self,
+        authority_evidence: SourceLocation | None,
+    ) -> tuple[str, str, list[dict[str, object]]]:
+        del authority_evidence
+        permitted = [
+            cand
+            for cand in self.owner_candidates
+            if cand.permitted or cand.keyword_cure
+        ]
+        ranked_candidates = sorted(
+            permitted or list(self.owner_candidates),
+            key=lambda cand: cand.confidence,
+            reverse=True,
+        )
+        owner = ""
+        because = ""
+        if ranked_candidates:
+            top = ranked_candidates[0]
+            owner = top.candidate_id
+            because = top.receipts[0].kind if top.receipts else ""
+        candidates: list[dict[str, object]] = [
+            {
+                "candidate_id": cand.candidate_id,
+                "confidence": cand.confidence,
+                "permitted": cand.permitted,
+                "receipt_kinds": [r.kind for r in cand.receipts],
+            }
+            for cand in ranked_candidates
+        ]
+        return (owner, because, candidates)
+
     def finding_identity(
         self, summary: str, evidence: tuple[SourceLocation, ...]
     ) -> tuple[str, ...]:

@@ -315,53 +315,52 @@ class PatternId(IntEnum):
 
     SOURCE_BACKED_DISPATCH_LEAD = _pattern(
         stable_id=22,
-        display_name="Source-Backed Dispatch Ownership Lead (Domain OPEN)",
+        display_name="Source-Backed Dispatch Ownership Lead",
         required_relation=(
-            "Selected original source tests compare literals against one syntactic "
-            "axis within a lexical decision context. Intended family, closed "
-            "membership, behavior and safe migration remain OPEN."
+            "Original source tests compare literals against one syntactic axis. "
+            "Declare the owning family and fold the dispatch onto it."
         ),
         witness_capabilities=(CapabilityTag.PROVENANCE,),
     )
 
     SOURCE_BACKED_CONDITION_LEAD = _pattern(
         stable_id=23,
-        display_name="Source-Backed Condition Factoring Lead (Domain OPEN)",
+        display_name="Source-Backed Condition Factoring Lead",
         required_relation=(
-            "One original decision test contains four or more direct boolean terms. "
-            "Whether terms share an owner, are independent predicates, or should "
-            "remain in order is a semantic decision, not established by length."
+            "One original decision test combines four or more direct boolean terms. "
+            "Trace the terms to their owner and collapse into a named method or "
+            "rule family while preserving short-circuit order and effects."
         ),
         witness_capabilities=(CapabilityTag.PROVENANCE,),
     )
 
     SOURCE_BACKED_ROSTER_LEAD = _pattern(
         stable_id=24,
-        display_name="Source-Backed Repeated Literal Roster Lead (Domain OPEN)",
+        display_name="Source-Backed Repeated Literal Roster Lead",
         required_relation=(
             "Two original literal containers repeat the same ordered values or "
-            "set members in one module. A common authority, membership relation, "
-            "external format and safe replacement remain OPEN."
+            "set members in one module. Derive them from the owning family or "
+            "hoist them to one shared declaration."
         ),
         witness_capabilities=(CapabilityTag.PROVENANCE,),
     )
     SOURCE_BACKED_MODULE_EXPRESSION_LEAD = _pattern(
         stable_id=25,
-        display_name="Source-Backed Repeated Module Expression Lead (Owner OPEN)",
+        display_name="Source-Backed Repeated Module Expression Lead",
         required_relation=(
             "One expression computed only from imported-module attributes and "
-            "constants is written out at several sites. Whether one declaration "
-            "should own the value, and where, remains OPEN."
+            "constants is written out at several sites. Declare one shared owner "
+            "and import it instead of repeating the expression."
         ),
         witness_capabilities=(CapabilityTag.PROVENANCE,),
     )
     FOREIGN_TYPE_SWITCH_LEAD = _pattern(
         stable_id=26,
-        display_name="Foreign Type Switch Lead (Closed Set OPEN)",
+        display_name="Foreign Type Switch Lead",
         required_relation=(
             "Several sites test instances against classes declared outside the "
-            "scanned repository, all from one owner module. Whether the tested "
-            "set is closed, and which site owns it, remains OPEN."
+            "scanned repository, all from one owner module. Declare one "
+            "ForeignFamily or ForeignAdapter boundary and route consumers through it."
         ),
         witness_capabilities=(CapabilityTag.PROVENANCE,),
     )

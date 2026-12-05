@@ -14,20 +14,74 @@ from typing import Self
 
 
 class NeededInput(StrEnum):
-    """One kind of missing input, with who supplies it."""
+    """One kind of missing input, who supplies it, and the exact next move."""
 
     supplied_by: str
+    bucket: str
+    action: str
 
-    OWNER_PICK = "owner_pick", "a picker, in --codemod-owner-picks"
-    SOURCE_CHANGE = "source_change", "the target code, changed before the move"
-    PROOF = "proof", "NRA: a proof it does not make yet"
-    OPERATION = "operation", "NRA: an operation nobody has written yet"
-    UNTYPED = "untyped", "nobody yet: the reason is free text, so type its check"
+    OWNER_PICK = (
+        "owner_pick",
+        "agent/picker via --codemod-owner-picks",
+        "owner_picks",
+        (
+            "Run --emit-owner-picks-template picks.json, fill the class/method "
+            "names and one-line docstrings, and re-run with "
+            "--codemod-owner-picks picks.json --codemod-apply."
+        ),
+    )
+    SOURCE_CHANGE = (
+        "source_change",
+        "target repository source overhaul",
+        "source_overhaul",
+        (
+            "Fix the owning family, ABC, or boundary directly in the target "
+            "repository in one coherent overhaul: delete every restated branch, "
+            "compat shim, and silent fallback; never defer or salami-slice."
+        ),
+    )
+    PROOF = (
+        "proof",
+        "NRA: missing or overly narrow proof",
+        "nra_backlog",
+        (
+            "Widen NRA's proof or precondition using this site as its fixture, "
+            "then apply across the repository in one batch; do not hand-edit "
+            "around NRA."
+        ),
+    )
+    OPERATION = (
+        "operation",
+        "NRA: missing codemod operation",
+        "nra_backlog",
+        (
+            "Implement or wire the missing codemod operation in NRA using this "
+            "site as its fixture, then apply across the repository in one batch; "
+            "do not hand-edit around NRA."
+        ),
+    )
+    UNTYPED = (
+        "untyped",
+        "NRA: untyped ValueError refusal",
+        "nra_backlog",
+        (
+            "Replace the bare ValueError in NRA with NeedsInput(..., "
+            "NeededInput.<KIND>) so the refusal names who moves next."
+        ),
+    )
 
-    def __new__(cls, value: str, supplied_by: str) -> Self:
+    def __new__(
+        cls,
+        value: str,
+        supplied_by: str,
+        bucket: str,
+        action: str,
+    ) -> Self:
         member = str.__new__(cls, value)
         member._value_ = value
         member.supplied_by = supplied_by
+        member.bucket = bucket
+        member.action = action
         return member
 
     @classmethod

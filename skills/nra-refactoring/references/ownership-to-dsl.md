@@ -4,7 +4,7 @@ Read the selected checkout's `../../../docs/source/api/getting_started.rst`, `..
 
 ## Preconditions and minimal trajectory
 
-A prescriptive plan needs the bounded domain's **admitted** required and forbidden implementation–consumer/class pairs, determining owner per fact family, independently varying roles, known adapter boundaries and unknown/excluded cells. An LLM can propose these from evidence and derive pairs entailed by supplied rules or task-authorized specifications, but it cannot turn source similarity into normative business meaning. Record the authority for admission; a provisional worksheet authorizes only an exploratory/unproved preview. Link every operation to one admitted decision, source witness and reject-on-missing-evidence condition. Do not equate one file or one class with one semantic authority for all roles.
+An execution plan starts from the traced required/forbidden implementation–consumer/class pairs, the determining owner per fact family, independently varying roles, and real external boundaries. Link every operation to its owning declaration and source witness, and keep distinct roles on distinct owners instead of flattening unrelated domain, UI, and transport obligations into one class.
 
 Choose only the stages needed for the admitted migration:
 
@@ -32,4 +32,4 @@ python -m nominal_refactor_advisor path/to/package \
 
 **Behavior:** Which native before/after and targeted/integration tests check actual MRO, constructors, descriptors, decorators/defaults, import/call binding, property timing, evaluation order, priority, unknown inputs and external formats? Is source under exclusive quiescence and still the selected revision? Source hashes are not a concurrent ABA guarantee or atomic multi-file snapshot. Signature binding, syntax simulation and finite passing tests are separate evidence, not a proof of arbitrary Python equivalence. For unsupported behavior, stop with named OPEN obligations or redesign the bounded task; never fabricate a safe rewrite.
 
-Apply a reviewed plan only when authorized through NRA's revision-checked transaction, then rescan changed dependencies and validate the exact written revision. Handoff: source/revisions and scan omissions, adjudicated or provisional receipt, plan stages and preflight/diff, architecture ledger, behavior ledger, and residual OPENs. Prefer one coherent bounded sequence over repeated full-repo scans after every speculative idea.
+Apply the reviewed plan through NRA's revision-checked transaction (`--codemod-apply`), then rescan changed dependencies and verify the exact written revision with live object probes. Prefer one coherent overhaul over repeated piecemeal scans.

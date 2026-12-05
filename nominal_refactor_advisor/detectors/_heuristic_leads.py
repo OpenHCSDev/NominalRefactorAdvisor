@@ -63,9 +63,9 @@ class LongConditionFactoringLeadDetector(PerModuleIssueDetector):
 
     finding_spec = finding_spec_template(
         PatternId.SOURCE_BACKED_CONDITION_LEAD,
-        "Long boolean decision raises a factoring question",
-        "A long decision can repeat a fact, probe another object's state, or combine genuinely independent predicates. Trace its terms to their owners before changing it; retain Python's original short-circuit order and effects.",
-        "source-backed question only; owner, equivalence and migration recipe OPEN",
+        "Long boolean decision splits an owned predicate across inline terms",
+        "A long decision usually restates an owned state check, probes another object's state, or fuses independent rules into one anonymous boolean. Trace the terms to their owner and replace with a named method or rule family while preserving Python's short-circuit order and effects.",
+        "collapse into an owned method or rule family once short-circuit order and effects are traced",
         "four or more direct boolean terms in one original if/while decision test",
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
@@ -94,8 +94,9 @@ class LongConditionFactoringLeadDetector(PerModuleIssueDetector):
                 self.build_finding(
                     f"decision in {symbol} has "
                     f"{len(original_terms)} direct {'and' if isinstance(test.op, ast.And) else 'or'} "
-                    f"terms in source order {original_terms}; common fact or owner, "
-                    "reachability, short-circuit effects and replacement OPEN.",
+                    f"terms in source order {original_terms}; trace the owning class "
+                    "and fold into a named method or rule family while preserving "
+                    "short-circuit effects.",
                     (SourceLocation(module.file_path, node.lineno, symbol),),
                 )
             )
@@ -121,9 +122,9 @@ class RepeatedLiteralRosterLeadDetector(
 
     finding_spec = finding_spec_template(
         PatternId.SOURCE_BACKED_ROSTER_LEAD,
-        "Repeated literal roster raises a membership authority question",
-        "Identical local literal containers may restate one family, capability or external schema, or be unrelated values. Inspect the use sites and domain authority before deriving a roster or proposing case classes.",
-        "exact source container repetition only; family, authority and migration recipe OPEN",
+        "Repeated literal roster duplicates membership outside its owner",
+        "Identical local literal containers restate one family, capability, or schema across sites. Derive them from the owning family or hoist them to one declared constant.",
+        "derive from the owning family or hoist to one shared constant",
         "two or more literal string containers of at least three values (at least two distinct) with identical values and container kind within a module",
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
@@ -171,9 +172,9 @@ class RepeatedLiteralRosterLeadDetector(
             findings.append(
                 self.build_finding(
                     f"{module.path} repeats {kind} literals {literals} at original "
-                    f"source lines {tuple(site.line for site in sites)}; whether these "
-                    "sites express one family, capability, schema or unrelated "
-                    "values, and whether order/effects can change, remains OPEN.",
+                    f"source lines {tuple(site.line for site in sites)}; classify as "
+                    "family, capability, schema or unrelated and collapse into one "
+                    "declared owner or constant.",
                     tuple(sites),
                     metrics=RepeatedLiteralRosterMetrics(kind, literals),
                 )
@@ -191,9 +192,9 @@ class RepeatedModuleExpressionLeadDetector(
     compact_report_context_requires_target_projection = True
     finding_spec = finding_spec_template(
         PatternId.SOURCE_BACKED_MODULE_EXPRESSION_LEAD,
-        "Repeated module expression raises a value-owner question",
-        "An expression computed only from imported modules and constants, written out at several sites, restates one value each time. Inspect what the value means at each site before declaring one owner for it.",
-        "exact source expression repetition only; owner, meaning and migration recipe OPEN",
+        "Repeated module expression duplicates one owned value across sites",
+        "An expression computed only from imported modules and constants, written out at several sites, restates one value each time. Hoist it to one named declaration owned by the domain concept.",
+        "hoist repeated module expression to one shared declaration",
         "one maximal expression over imported-module attributes and constants at or above the configured site count across the scanned modules",
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
@@ -222,8 +223,8 @@ class RepeatedModuleExpressionLeadDetector(
         modules = {shape.file_path for shape in sites}
         return self.build_finding(
             f"`{sites[0].expression_text}` is written out at {len(sites)} sites in "
-            f"{len(modules)} module(s); whether one declaration should own this "
-            "value, and what each site means by it, remains OPEN.",
+            f"{len(modules)} module(s); declare one shared owner for this value "
+            "and import it instead of repeating the expression.",
             tuple(
                 SourceLocation(shape.file_path, shape.lineno, shape.symbol)
                 for shape in sites
@@ -259,9 +260,9 @@ class ForeignTypeSwitchDetector(
 
     finding_spec = finding_spec_template(
         PatternId.FOREIGN_TYPE_SWITCH_LEAD,
-        "Type tests on foreign classes raise a closed-set question",
-        "Several sites test instances against classes owned by one module outside this repository. Each site restates which of that module's classes it handles; a site that tests a strict subset of another site's set may have missed a case.",
-        "type tests (isinstance/issubclass, a class pattern, type(x) is C) whose classes resolve through imports or builtins to classes of one non-repository module; closedness, owner and migration recipe OPEN",
+        "Type tests on foreign classes scatter closed-set dispatch across consumers",
+        "Several sites test instances against classes owned by one module outside this repository. Each site restates which of that module's classes it handles; declare one ForeignFamily or ForeignAdapter boundary and fold every consumer through it.",
+        "declare one ForeignFamily or ForeignAdapter boundary and route every consumer through it",
         "type tests (isinstance/issubclass, a class pattern, type(x) is C) on classes of one foreign module at or above the configured site count across the scanned modules",
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
@@ -316,8 +317,9 @@ class ForeignTypeSwitchDetector(
                 lambda type_set: _type_set_text(type_set),
                 "type sets",
             )
-            + ". Whether each set is meant to be closed, and which site should own "
-            "it, remains OPEN."
+            + ". Declare one ForeignFamily or ForeignAdapter boundary for these "
+            "foreign types and route consumers through it instead of repeating "
+            "type checks."
         ]
         misses = ForeignClassTwins.from_type_sets(type_sets).misses(type_sets)
         if misses:

@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -320,6 +320,63 @@ class OwnerPicks:
         only targets."""
 
         return frozenset(pick.finding for pick in self.picks if pick.owner is not None)
+
+    @classmethod
+    def template_payload(
+        cls,
+        findings: Iterable[RefactorFinding],
+        owner_pick_reasons: Mapping[str, str],
+    ) -> dict[str, object]:
+        """Build a ready-to-fill `--codemod-owner-picks` JSON payload for remaining
+        `owner_pick` findings, prefilling the top ranked candidate where available."""
+
+        findings_by_id = {finding.stable_id: finding for finding in findings}
+        entries: list[dict[str, object]] = []
+        for finding_id, reason in owner_pick_reasons.items():
+            finding = findings_by_id.get(finding_id)
+            owner = ""
+            because = ""
+            name = ""
+            judgement = ""
+            candidates: list[dict[str, object]] = []
+            location = ""
+            symbol = ""
+            detector_id = ""
+            if finding is not None:
+                detector_id = finding.detector_id
+                primary = finding.primary_evidence
+                if primary is not None:
+                    location = f"{primary.file_path}:{primary.line}"
+                    symbol = primary.symbol
+                owner, because, candidates = (
+                    finding.metrics.owner_pick_template_defaults(
+                        finding.authority_evidence
+                    )
+                )
+            entries.append(
+                {
+                    "finding": finding_id,
+                    "owner": owner,
+                    "because": because,
+                    "name": name,
+                    "judgement": judgement,
+                    "_hint": {
+                        "detector_id": detector_id,
+                        "location": location,
+                        "symbol": symbol,
+                        "reason": reason,
+                        "candidates": candidates,
+                    },
+                }
+            )
+        return {
+            "_instructions": (
+                "Fill `owner`, `because`, `name`, and `judgement` (or set `owner` to "
+                "null with a concrete `because` to decline), then re-run NRA with "
+                "`--codemod-owner-picks <this-file> --codemod-apply`."
+            ),
+            "picks": entries,
+        }
 
 
 __all__ = ("OwnerPick", "OwnerPickOutcome", "OwnerPickReport", "OwnerPicks")

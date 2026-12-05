@@ -183,213 +183,48 @@ selected source/registrations outrank stale catalog prose. Do not maintain a
 second operation inventory in this skill. Read the applicable
 operation's constructor, preflight and proof scope before adapting a recipe.
 
-## Reason globally, choose ownership explicitly
+## Aggressive Execution Protocol: use NRA's `action_frontier`, never hedge or defer
 
-Record any supplied domain rules, authoritative declarations and task scope first;
-do not replace them with a pattern inferred from code. Bound a **source corpus**
-(revision, import roots, selected production modules), without requiring the user
-to invent a domain noun or enumerate source pairs before investigation. NRA
-observations and cheap exact-string, substring or helper-prefix searches may help select/rank that corpus; false
-positives are acceptable as retrieval. Within the selected boundary, census **every original `ClassDef`** through
-NRA's `ModuleSyntaxIndex`, then join eligible direct declarations to its
-canonical class-family projection for actual bases, methods, ABC/Enum/dataclass
-roles. Conditional/function-local/ambiguous classes remain original syntax
-rows marked unprojected OPEN; do not invent family members. Only then overlay
-residual rosters, string-key accesses, case comparisons, dispatch, forwarded
-parameters and delegated state. Keep unaligned classes as alternative-owner
-and counterevidence rows. Then the agent names bounded domain questions from the joined
-source, rather than requiring the user to supply them. Reuse NRA's lexical/product-flow
-owners rather than a second parser, roster or call resolver. Keep original
-positions, nested executable ownership, unmatched/OPEN cases, aliases, rebinding,
-ordered guards, final fallback and alternate callers. A literal or substring match, matching helper name or nominally resolved
-callee is a useful lead, not live binding, domain identity or behavioral proof.
-The agent—not the user—clusters source-backed leads into candidate maintenance
-questions, keeping nonmatches and unsupported sites visible.
+**Every restated fact is slop (Paper 1 §1, Corollary 4.10).** Never hedge with "tradeoffs", "it depends", "prefer composition", "provisional `R*`", "exploratory plan", or "asking for explicit decision authority" on slop you can already see in source. If a theorem or finding does not apply at a site, name the single failing hypothesis in one sentence; otherwise execute now.
 
-Look inside otherwise different methods and classes for substantial shared
-sub-behavior entangled with their independent responsibilities. Whole-method
-names, text or body identity are insufficient: trace every occurrence of the
-same behavior, its inputs, effects, ordering, role and determining declaration.
-Factor the admitted shared algorithm onto its meaningful parent; use MI for
-overlapping capabilities while retaining each class's irreducible behavior.
-Performance changes must preserve the global source and role evidence needed
-for this trace. A demand-driven view may defer work, but it must still answer
-complete later queries and preserve ambiguous, unmatched and OPEN cases.
+Run one synthesis scan and drain its `synthesis_report.action_frontier` in strict order:
 
-Start with the bounded class-first corpus; expand to a complete scan of the
-relevant package and dependency context **when a proposed ownership claim
-depends on that context**. Use `--context-root` for explicit global context
-while limiting reported findings to selected paths. Tests are excluded by
-default; do not exclude production dependencies merely to obtain a smaller or
-cleaner scan. Inspect `scan_status` and analyzed/omitted detector counts.
-A `focused_local_partial` loop result is useful feedback, not a global
-ownership audit.
+1. **Apply every proved codemod immediately (`ready_to_apply_count > 0`)**:
+   ```bash
+   python -m nominal_refactor_advisor PKG --codemod-synthesize-plan --codemod-apply --json
+   ```
+   Never hand-edit sites NRA already has a proved recipe for.
+2. **Drain `owner_pick` in one pass (`owner_picks_count > 0`)**:
+   ```bash
+   python -m nominal_refactor_advisor PKG --codemod-synthesize-plan --emit-owner-picks-template picks.json --json
+   ```
+   Review and fill the class/method names and one-line docstrings in `picks.json` (set `"owner": null` with a concrete `"because"` only when a site has a named counterexample), then apply every pick in one shot:
+   ```bash
+   python -m nominal_refactor_advisor PKG --codemod-synthesize-plan --codemod-owner-picks picks.json --codemod-apply --json
+   ```
+3. **Widen NRA on `proof` / `operation` / `untyped` (`nra_backlog_count > 0`)**:
+   A missing operation, overly narrow proof, or bare `ValueError` refusal (`untyped`) is work in **NRA**, not a reason to hand-nibble around the tool (Paper 1 Corollary 6.2). Use the failing site as the fixture, build/widen the NRA proof or operation, verify live `--codemod-apply` on a clean clone, merge it, and apply across the target repo in one batch.
+4. **Land `source_change` as one coherent overhaul (`source_overhaul_count > 0`)**:
+   Declare the owning ABC, `DeclaredFamily`, or multiple-inheritance capability once, migrate every consumer, and delete every restated branch, helper/forwarder, compatibility shim, alias, and silent fallback in **one** overhaul. Never salami-slice into 5 micro-PRs, never leave "legacy" paths beside their replacement, and never keep dead code "for safety".
 
-For each proposed change, **the agent must trace** the declaration that
-determines each answer, its implementations, consumers and dependent projections.
-Follow [the owner-finding procedure](references/finding-owners.md) and supply
-an actual ranked, source-backed ownership proposal with counterevidence;
-do not ask the user to perform the trace. Repetition identifies a maintenance object;
-it does not alone establish its correct owner. Look for an existing richer
-authority before introducing another carrier, wrapper or registry.
+### Banned deferral patterns (catch and delete on sight)
 
-For this project's nominal architecture:
+| RLHF flinch | Why it is wrong | Do this instead |
+|---|---|---|
+| "Write a provisional `R*` receipt / exploratory plan and ask for approval" | Committee ceremony; zero lines of slop deleted | Trace the owner in Python, commit to the clean family, execute and prove live |
+| "Keep the old helper/alias for backwards compatibility" | Creates a second writable copy (Paper 1 Thm 4.7, TIME-1/TIME-3) | Migrate every caller in the same change and delete the old path outright |
+| "Prefer composition / a parent class feels heavier" | Leaves at least `d_down > 0` pairs outside at every crossing (Paper 1 Thm 4.6, Cor 4.12) | Inherit the parent / compose mixins via multiple inheritance |
+| "Ship a small Wave 1 nibble first" | Leaves two mechanisms live in the tree so the next edit copies the old one | Fold the whole defect class in one coherent overhaul |
+| "NRA said `needs_input` / `source_change`, so I'm blocked" | `needs_input` names *who* acts next (`NeededInput.supplied_by`), not a stop sign | Follow `synthesis_report.action_frontier.next_steps` in order |
 
-- Where an admitted domain contract supports it, put shared implementation on
-  its meaningful public ancestor and irreducible behavior on substitutable
-  children. MI requires positive MRO, constructor and method-lookup evidence;
-  priority checks are not automatically replaceable by inheritance.
-- Where an admitted closed-family contract supports it, put leaf behavior on
-  its owner and derive consumers. An enum plus another handwritten roster or
-  a service that retains the same dispatch does not remove an authority.
-- Derive views from declarations or original proof objects. A typed class can
-  still mirror another authority; introducing classes is not sufficient.
-- Trust guaranteed fields and ABC contracts directly. Fix the violated boundary
-  instead of adding `getattr` defaults, string-key fallbacks or Protocol substitutes.
+### Evidence bar (trace + real object probe + real run)
 
-When a lead suggests Enum behavior, an ABC, multiple inheritance or
-class-definition registration, read [nominal mechanism choices](references/nominal-mechanisms.md).
-It contrasts the user's status/dict/flag examples with exact #38/#44/#58/#60/#69
-primary-source transitions and falsifiers; no mechanism is an automatic fix.
-Preserve real external formats and genuinely optional contracts. These are
-ownership rules, not a blanket ban on strings, branches or dictionaries.
+Prove every refactor without writing throwaway unit-test ceremony:
+- **Trace** the declaration, MRO, and every consumer in Python (`cls.__mro__`, `cls.__subclasses__()`, `DeclaredFamily.members_with(...)`).
+- **Verify** the rewritten tree directly (`py_compile`, `ruff check --select F821`, zero relative imports, and focused live Python object probes exercising the rewritten paths on real objects).
+- **Rescan** with NRA after `--codemod-apply` and confirm `0` remaining findings on every rewritten target.
 
-Sketch the destination ownership and migration closure before editing: declaration,
-bases/MRO, moved members, fields, signatures, callers, imports and obsolete uses.
-Consider what the projected change will expose next; do not optimize a single
-finding into a local minimum that leaves competing authorities intact.
-
-## Produce a bounded decision receipt before prescribing a refactor
-
-Use [the reusable transformations and case contrasts](references/architecture-decisions.md)
-for the task-relative required-answer model and exact #44/#58/#60 positive/negative
-controls. **Extract and fill**: bounded context, domain noun and required questions; the
-existing declarations and executable consumers with source revision and original
-positions; each independently writable authority versus derived view; proposed
-required/forbidden implementation–consumer/class pairs (`R*`), with the supplied
-rule or task-authorized specification licensing each judgment; independent
-provider roles, alternative UI/transport/schema ownership; and every OPEN
-binding, alias, priority, unknown/fallback, dynamic or alternate-caller row.
-Beside the implementation pairs, report raw record shapes from the complete scan.
-Use full JSON with `--json --raw-findings --json-payload full` and an explicit
-scan budget large enough to finish; inspect `supporting_raw_findings`:
-`mapping_read` projections and their bypassed schema owners, and
-`unmodeled_record_shape` key sets with their function/subject sites. Distinguish
-constructor decode sites that descend to a schema from other raw consumers.
-Include `redundant_type_check` source/declaration pairs, with boundary validation
-and exact-type/subclass intent explicitly checked before deleting guards. These
-structural leads do not supply domain meaning or prove runtime equivalence.
-A missing subclass is required only if the admitted relation demands it. The
-Agent must propose and justify a relation (or a specific alternative) from the
-admitted task intent and source; its `R*` remains **provisional** until the
-bounded context admits its pairs and exclusions under explicit task decision
-authority. The agent may derive pairs entailed by already authorized rules
-without asking the user to enumerate or approve each edge. First inspect more code, tests,
-history and counterexamples to settle source uncertainty yourself; their authority
-to prescribe intended behavior depends on the task, not merely their existence.
-Ask the user only the **minimal set of precise questions** when genuinely
-unavailable domain intent prevents an authorized choice; do not
-outsource routine source tracing or pattern recognition. Neither an agent nor human assertion
-proves equivalence.
-
-This separates the leverage layers: cheap heuristics and NRA observations
-find where to look; the agent proposes and justifies an ownership decision against
-the supplied or task-authorized domain contract; NRA's existing selectors, staged
-planner, preflights and guards then mechanize and check a chosen trajectory.
-An admitted domain rule is an input to these checks, not a theorem NRA proves
-about the user's business intent. For a **prescriptive** plan, first admit the
-required/forbidden relation and determining owner(s) under that decision authority. Before admission, label any
-candidate DSL sequence exploratory/unproved and never present it as the repair.
-There may be one determining authority *per admitted fact family*, not one
-class/aggregate for independent domain, UI, transport and setup roles.
-
-## Compose a trajectory, not isolated edits
-
-Use the recursive improvement loop: start from real consumer friction; trace
-the entangled shared behavior and admit its owner/consumer relation under the
-binding rules; fix the existing owner and delete the replaced paths; mechanize
-the supported work in NRA; replay the original case and its counterexamples;
-then measure the actual work removed. Apply this to NRA's own implementation
-too. Check admitted relations mechanically with existing guards where supported;
-neither cleaner output nor a faster local helper establishes end-to-end success.
-
-Retain a complete scan's findings, source manifest and available proof objects.
-Use that landscape to assemble the largest supported ordered codemod batch;
-simulate dependent stages on projected source, apply with revision checks, and
-validate the real consumer. Keep remaining unsupported or unproved obligations
-as an explicit OPEN worklist. Reuse valid evidence before requesting another
-full scan; changed dependencies still require reproof, and serialized reports
-do not preserve native execution proofs. Measure verified structural obligations
-discharged, rather than commits, test counts or scans performed.
-
-Read [references/batching.md](references/batching.md) and
-[ownership-to-DSL gates](references/ownership-to-dsl.md) when authoring or
-extending an ordered plan. Prefer declaration-selected movement, promotion, projection,
-rename and call-migration operations over copying implementations into authored
-replacement bodies. Use exact target patches when needed, but label the semantic
-decision and unsupported DSL gap honestly.
-
-For selected class-field metadata keyword removal, use the existing declaration
-selectors with `remove_field_metadata_keywords`; it preserves surviving source
-and supports calls inside generated-field initializers. The explicit
-`prune_field_metadata_keywords` variant also elides an emptied constructor from
-direct `typing.Annotated` metadata. Admit that extra semantic decision first:
-Core's plain `Column()` can be redundant while `FrozenColumn()` still owns
-immutability. Neither operation infers that a SQL check is redundant; trace its
-representation owner before selecting it. See the generated operation catalogue
-and getting-started example for the current payloads and refusal boundaries.
-
-Simulate dependent stages against projected source, inspect projected findings
-and selectors, then extend the same trajectory. NRA's global ownership analysis
-helps choose the trajectory; operation preflight alone does not choose it.
-Do not bypass an unproved planning horizon to export or apply a synthesized plan.
-
-Review one combined diff and apply through the revision-checked NRA transaction
-when authorized. Application rechecks supplied analysis-only source files too.
-If source changed since simulation, rebuild and simulate rather than forcing a
-stale write set. Rescan after creating modules or changing dependency boundaries.
-
-## Keep evidence distinct
-
-Report separately:
-
-- **Coverage:** analyzed source/dependency context, detector omissions and scan mode.
-- **Ownership:** admitted or provisional `R*`, determining authority per fact,
-  independent provider/adapter roles, and applicable claims/guards.
-- **Replay:** exact stages, preflight requirements, final source and unchanged input.
-- **Behavior:** the specific native proof obligations or executed tests that passed.
-
-`is_clean` means the configured operation preflights and guards passed. Inspect
-which guards were present; an empty suite does not certify global architecture.
-For an operation whose preflight stops, inspect the complete causal chain. A
-class-creation stop names the original class and line; that class may precede the selected
-target in its module. Do not report the target itself as having an unproved hook
-when the named earlier declaration is what opened its binding evidence.
-Valid Python, resolved callees or signature binding do not prove an authored
-body/expression equivalent. Class simulation does not execute metaclasses or
-class bodies. Preserve fail-closed unsupported native behavior; do not fabricate
-creator frames, suppress failures or reinterpret observations as invocation proofs.
-
-Unchanged parsed modules can retain local evidence through an authenticated
-transition. Changed dependencies still require fresh global resolution, including
-absence and ambiguity. Cross-process cached summaries are not completed native
-execution proofs. Consult the current proof-reuse contracts for cache work.
-
-Validate unproved behavior, integrations and the refactoring tool itself. Batch
-tests after a coherent sequence when its intermediate states need not run, but
-do not replace behavioral validation with syntax replay. Use bounded parallel
-tests within the available resource budget; this user's usual bounds are 60
-seconds per shard, or 165 for larger shards. Preserve timed-out/failed evidence;
-split slow shards without weakening inputs or assertions. Check CLI budget flag
-scope: a shell timeout bounds the command when its internal flag does not.
-
-Claim completion only when the admitted relation is represented with every
-intended consumer deriving from its authority **and** scoped behavior/equivalence
-gates pass. Otherwise stop with named OPEN obligations, not a completion claim.
-Keep a concise checkpoint with exact source revision, recipe, commands, results,
-proof limits and unfinished work. Publish only within the user's authorization,
-and verify CI for the exact pushed revision. Keep task caches in an owned root
-and clean them after workers exit, retaining recipes and validation evidence.
+Only stop and ask the user when a genuinely irreconcilable external/product contract choice cannot be decided from source, runtime behavior, or git history — and even then, state your concrete default and why.
 
 ## Engine gaps found during the sweep (2026-11-11, evening)
 

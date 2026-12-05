@@ -221,13 +221,15 @@ def test_sync_only_filters_are_not_routable_findings(tmp_path: Path) -> None:
     assert _routable_findings(tmp_path) == []
 
 
-def test_type_switch_lead_carries_no_recipe(tmp_path: Path) -> None:
-    from nominal_refactor_advisor.codemod import FindingRecipeEvaluator
+def test_type_switch_lead_routes_to_source_change(tmp_path: Path) -> None:
     from nominal_refactor_advisor.detectors._heuristic_leads import (
         ForeignTypeSwitchDetector,
     )
+    from nominal_refactor_advisor.refactors.finding_recipes import (
+        SourceDesignLeadRecipeSynthesizer,
+    )
 
-    assert not issubclass(ForeignTypeSwitchDetector, FindingRecipeEvaluator)
+    assert issubclass(ForeignTypeSwitchDetector, SourceDesignLeadRecipeSynthesizer)
 
 
 def test_mixed_function_routes_exact_sites_and_leaves_the_part_site(
