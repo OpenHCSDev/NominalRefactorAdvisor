@@ -255,7 +255,7 @@ class InferredReceiverType(ReceiverType):
 
     def is_provably_non_none(self) -> bool:
         return bool(self.spelled) and not re.search(
-            r"\b(?:None|Any|Unknown)\b", self.spelled
+            r"\b(?:None|NoneType|Any|Unknown|object)\b", self.spelled
         )
 
     def reaches_method_owner(

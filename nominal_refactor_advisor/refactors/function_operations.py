@@ -63,6 +63,7 @@ from nominal_refactor_advisor.codemod_reproof import (
     SourceReproofDiagnostic,
     SourceReprovedOperation,
 )
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
@@ -820,9 +821,10 @@ class _MethodNameStrings:
                     continue
                 lookup = answered.lookup_reaching_family()
                 if lookup is not None:
-                    raise ValueError(
+                    raise NeedsInput(
                         f"{parsed.file_path!r}:{node.lineno} names {name!r} in a string, and "
-                        f"{lookup} looks attributes up on the family by a name"
+                        f"{lookup} looks attributes up on the family by a name",
+                        NeededInput.PROOF,
                     )
                 return
 

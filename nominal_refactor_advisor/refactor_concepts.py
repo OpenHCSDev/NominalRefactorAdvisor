@@ -205,6 +205,10 @@ class OwnStateBranchAnswerConcept(ClassFamilyAuthorityConcept):
     """Split a frozen record's derived bool state into a subtype and push consumer branches onto it."""
 
 
+class SemanticOverlapMethodConcept(ClassFamilyAuthorityConcept):
+    """Hoist identical sibling method skeletons onto their common base with ClassVar residue."""
+
+
 class ForeignAdapterBindChainConcept(ClassFamilyAuthorityConcept):
     """Fold per-class bindings of foreign nodes into one declared adapter family."""
 

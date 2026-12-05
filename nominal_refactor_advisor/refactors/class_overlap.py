@@ -5509,7 +5509,10 @@ class ClassOverlapFindingRecipeSynthesizer(
                 else verdicts.sole_shared_base(first, second)
             )
             if base is None:
-                return self.rejected_evaluation("the two classes share no sole base")
+                return self.rejected_evaluation(
+                    "the two classes share no sole base",
+                    (NeededInput.SOURCE_CHANGE,),
+                )
             operations = (
                 FoldSharedDeclarationsIntoBaseOperation(
                     target=source_rewrite_target(base),
@@ -5526,7 +5529,8 @@ class ClassOverlapFindingRecipeSynthesizer(
                 return self.stopped_evaluation(missing)
         else:
             return self.rejected_evaluation(
-                f"`{metrics.move.value}` changes a class identity; it stays a finding"
+                f"`{metrics.move.value}` changes a class identity; it stays a finding",
+                (NeededInput.SOURCE_CHANGE,),
             )
         recipe = RefactorRecipe(
             recipe_id=f"{finding.stable_id}-class-overlap", reason=finding.summary

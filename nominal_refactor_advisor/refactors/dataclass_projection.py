@@ -74,6 +74,7 @@ from nominal_refactor_advisor.models import (
     MappingMetrics,
     RefactorFinding,
 )
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_match import Maybe
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
@@ -91,11 +92,20 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
     ) -> Self:
         authority = super().from_rewrite_target(context, target_reference)
         if "." in authority.qualname:
-            raise ValueError("Dataclass projection authority must be top level")
+            raise NeedsInput(
+                "Dataclass projection authority must be top level",
+                NeededInput.SOURCE_CHANGE,
+            )
         if not authority.is_dataclass:
-            raise ValueError("Dataclass projection authority must be a dataclass")
+            raise NeedsInput(
+                "Dataclass projection authority must be a dataclass",
+                NeededInput.SOURCE_CHANGE,
+            )
         if not authority.field_names:
-            raise ValueError("Dataclass projection authority has no direct fields")
+            raise NeedsInput(
+                "Dataclass projection authority has no direct fields",
+                NeededInput.SOURCE_CHANGE,
+            )
         return authority
 
     @property

@@ -71,6 +71,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     ClassEnclosure,
     DispatchKind,
     DispatchSite,
+    ElifDispatchSite,
     FunctionEnclosure,
     FunctionNode,
     InstanceDispatchKind,
@@ -1604,7 +1605,16 @@ def find_answer_dispatch_site(
     """Locate the normalized constant-answer branch in `function` on `test_line`."""
 
     body = _body_without_docstring(function)
-    for container, index, stmt, in_loop_body in _statement_list_children(body):
+    children = _statement_list_children(body)
+    elif_if_ids: frozenset[int] = frozenset(
+        id(stmt.orelse[0])
+        for _c, _i, stmt, _l in children
+        if isinstance(stmt, ast.If)
+        and len(stmt.orelse) == 1
+        and isinstance(stmt.orelse[0], ast.If)
+        and stmt.orelse[0].col_offset == stmt.col_offset
+    )
+    for container, index, stmt, in_loop_body in children:
         if isinstance(stmt, ast.If) and (
             _node_covers_line(stmt.test, test_line)
             or (
@@ -1623,6 +1633,21 @@ def find_answer_dispatch_site(
                 in_loop_body,
             )
             if extracted is not None and _subject_allowed_for_site(extracted.dispatch):
+                if id(stmt) in elif_if_ids:
+                    if extracted.dispatch.replaced_ast_nodes() == (stmt,):
+                        return AnswerBranchSite(
+                            ElifDispatchSite(
+                                subject=extracted.dispatch.subject,
+                                kind=extracted.dispatch.kind,
+                                arms=extracted.dispatch.arms,
+                                default_body=extracted.dispatch.default_body,
+                                is_whole_function=False,
+                                test_nodes=extracted.dispatch.test_nodes,
+                                inner=extracted.dispatch,
+                            ),
+                            extracted.arm_values,
+                        )
+                    continue
                 return extracted
         if isinstance(stmt, ast.Return):
             match stmt:

@@ -2893,8 +2893,9 @@ class ProjectDecoderOwners:
             self.root
         )
         if package is None or not package.is_package_init:
-            raise ValueError(
-                f"`{self.root}` is not a package to generate {GENERATED_MODULE} in"
+            raise NeedsInput(
+                f"`{self.root}` is not a package to generate {GENERATED_MODULE} in",
+                NeededInput.SOURCE_CHANGE,
             )
         return str(Path(package.file_path).parent / f"{GENERATED_MODULE}.py")
 
