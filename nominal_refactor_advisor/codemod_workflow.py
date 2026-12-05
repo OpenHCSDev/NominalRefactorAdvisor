@@ -4514,7 +4514,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         no stage serves a finding nobody reviewed."""
 
         findings = scan.concept_findings(self.migration_type)
-        if self.owner_picks is None:
+        if self.owner_picks is None or not self.owner_picks.restrict_to_picked:
             return findings
         picked = self.owner_picks.picked_finding_ids
         return tuple(finding for finding in findings if finding.stable_id in picked)

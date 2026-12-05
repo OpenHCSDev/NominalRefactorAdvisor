@@ -45,6 +45,7 @@ from nominal_refactor_advisor.models import (
     RefactorFinding,
 )
 from nominal_refactor_advisor.owner_candidates import (
+    BlockOwnerCandidate,
     OwnerPick,
     OwnerPickOutcome,
     PickedOwner,
@@ -69,6 +70,98 @@ class OwnerPicks:
     path: str
     digest: str
     picks: tuple[OwnerPick, ...]
+    restrict_to_picked: bool = True
+
+    @classmethod
+    def with_defaults(
+        cls,
+        findings: Iterable[RefactorFinding],
+        *,
+        explicit: OwnerPicks | None = None,
+        used_names: Iterable[str] = (),
+    ) -> OwnerPicks:
+        """Synthesize deterministic default picks for pickable findings lacking an
+        explicit pick, keeping explicit picks (including explicit declines) first."""
+
+        finding_list = list(findings)
+        existing_picks = () if explicit is None else explicit.picks
+        by_finding = {pick.finding: pick for pick in existing_picks}
+        reserved: set[str] = set(used_names)
+        for pick in existing_picks:
+            if pick.name:
+                reserved.add(pick.name)
+            if pick.hoisted_name:
+                reserved.add(pick.hoisted_name)
+        synthesized: list[OwnerPick] = list(existing_picks)
+        covered_mixin_groups: list[tuple[frozenset[str], str]] = []
+        for finding in finding_list:
+            if finding.stable_id in by_finding:
+                pick = by_finding[finding.stable_id]
+                if (
+                    pick.owner is not None
+                    and isinstance(finding.metrics, ClassOverlapMetrics)
+                    and finding.metrics.move is ExtractMixin
+                ):
+                    match_cand = next(
+                        (
+                            c
+                            for c in finding.metrics.owner_candidates
+                            if c.candidate_id == pick.owner
+                        ),
+                        None,
+                    )
+                    if isinstance(match_cand, BlockOwnerCandidate):
+                        covered_mixin_groups.append(
+                            (frozenset(match_cand.composers), match_cand.candidate_id)
+                        )
+                continue
+            metrics = finding.metrics
+            if isinstance(metrics, ClassOverlapMetrics) and metrics.move is ExtractMixin:
+                classes = frozenset((metrics.owner_symbol, *metrics.restating_symbols))
+                if any(
+                    classes <= composers
+                    and any(c.candidate_id == cid for c in metrics.owner_candidates)
+                    for composers, cid in covered_mixin_groups
+                ):
+                    continue
+                permitted = [
+                    candidate
+                    for candidate in metrics.owner_candidates
+                    if candidate.permitted or candidate.keyword_cure
+                ]
+                if not permitted:
+                    continue
+                best = max(permitted, key=lambda c: c.confidence)
+                default = best.default_pick(finding.stable_id, reserved)
+                synthesized.append(default)
+                if isinstance(best, BlockOwnerCandidate):
+                    covered_mixin_groups.append(
+                        (frozenset(best.composers), best.candidate_id)
+                    )
+            elif isinstance(metrics, DeclaredBasePickMetrics):
+                spec = metrics.default_base_pick_spec(
+                    finding.authority_evidence, reserved
+                )
+                if spec is None:
+                    continue
+                synthesized.append(
+                    OwnerPick(
+                        finding=finding.stable_id,
+                        owner=spec.owner,
+                        because="default_synthesized",
+                        name=spec.name,
+                        judgement=spec.judgement,
+                        hoisted_name=spec.hoisted_name,
+                        hoisted_judgement=spec.hoisted_judgement,
+                        consumer_methods=spec.consumer_methods,
+                    )
+                )
+        return cls(
+            path="<default-synthesized>" if explicit is None else explicit.path,
+            digest="" if explicit is None else explicit.digest,
+            picks=tuple(synthesized),
+            restrict_to_picked=explicit is not None and explicit.restrict_to_picked,
+        )
 
     @classmethod
     def read(cls, path: Path) -> OwnerPicks:

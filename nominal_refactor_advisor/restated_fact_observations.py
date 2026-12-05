@@ -1620,6 +1620,24 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
                     enumerated.add(
                         PackageWalkRoot(bound[argument.value.id], recursive=recursive)
                     )
+            prefix_node = (
+                call.args[1]
+                if len(call.args) >= 2
+                else next(
+                    (kw.value for kw in call.keywords if kw.arg == "prefix"),
+                    None,
+                )
+            )
+            if (
+                isinstance(prefix_node, ast.Constant)
+                and isinstance(prefix_node.value, str)
+                and prefix_node.value.endswith(".")
+            ):
+                prefix_pkg = prefix_node.value.rstrip(".")
+                if prefix_pkg:
+                    enumerated.add(
+                        PackageWalkRoot(prefix_pkg, recursive=recursive)
+                    )
         for _i, class_node in index.indexed_nodes_of_type(ast.ClassDef):
             config_walk = registry_config_walk_root(parsed_module, class_node)
             config_walk.collect_walk_references(enumerated)
@@ -1972,22 +1990,144 @@ class UnreachedModules:
             path = Path(os.path.normpath(file_path))
             return any(str(candidate) in by_path for candidate in (path, *path.parents))
 
-        return cls(
-            frozenset(
-                module.module_name
-                for module in facts
-                if not module.is_package_entry_file
-                and not module.runs_as_script
-                and module.module_name not in entry_points.module_names
-                and not reached_by[module.module_name] - {module.module_name}
-                and not any(walk.walks(module.module_name) for walk in walks)
-                and not any(
-                    module.module_name.startswith(f"{package}.") for package in listable
+        candidates = [
+            module
+            for module in facts
+            if not module.is_package_entry_file
+            and not module.runs_as_script
+            and module.module_name not in entry_points.module_names
+            and not reached_by[module.module_name] - {module.module_name}
+            and not any(walk.walks(module.module_name) for walk in walks)
+            and not any(
+                module.module_name.startswith(f"{package}.") for package in listable
+            )
+            and not collected(module.file_path)
+            and not reached_by_path(module.file_path)
+        ]
+        if candidates:
+            extra_facts = cls._enclosing_repo_reference_facts(facts, candidates)
+            if extra_facts:
+                for module in extra_facts:
+                    for name in (*module.imported, *module.named):
+                        reached_by[name].add(module.module_name)
+                walks = (*walks, *(walk for module in extra_facts for walk in module.enumerated))
+                if any(module.enumerates_modules for module in extra_facts):
+                    listable = (
+                        listable
+                        | {module.package_name for module in extra_facts if module.enumerates_modules}
+                        | {name for module in extra_facts for name in module.named}
+                    )
+                by_path = by_path | frozenset(
+                    path for module in extra_facts for path in module.reached_files()
                 )
-                and not collected(module.file_path)
-                and not reached_by_path(module.file_path)
+                candidates = [
+                    module
+                    for module in candidates
+                    if not reached_by[module.module_name] - {module.module_name}
+                    and not any(walk.walks(module.module_name) for walk in walks)
+                    and not any(
+                        module.module_name.startswith(f"{package}.")
+                        for package in listable
+                    )
+                    and not reached_by_path(module.file_path)
+                ]
+        return cls(frozenset(module.module_name for module in candidates))
+
+    _SKIPPED_REPO_DIRS: ClassVar[frozenset[str]] = frozenset(
+        {
+            ".git",
+            ".venv",
+            "venv",
+            "__pycache__",
+            ".mypy_cache",
+            ".pytest_cache",
+            ".ruff_cache",
+            ".tox",
+            ".eggs",
+            ".cache",
+            "node_modules",
+            "build",
+            "dist",
+        }
+    )
+    _WALK_MARKERS: ClassVar[tuple[str, ...]] = (
+        "iter_modules",
+        "walk_packages",
+        "discovery_package",
+        "RegistryConfig",
+    )
+
+    @classmethod
+    def _enclosing_repo_reference_facts(
+        cls,
+        scanned_facts: Sequence[ModuleReferenceFacts],
+        candidates: Sequence[ModuleReferenceFacts],
+    ) -> tuple[ModuleReferenceFacts, ...]:
+        """Collect reference facts from sibling and test modules in the enclosing
+        repository that were outside this scan (e.g. subdirectory scans or excluded
+        tests), prefiltered by candidate module names and package-walk markers."""
+
+        scanned_paths = {
+            os.path.normpath(os.path.abspath(module.file_path))
+            for module in scanned_facts
+        }
+        repo_roots: set[Path] = set()
+        for module in candidates:
+            root = DeclaredRoot.enclosing_repo_root(Path(module.file_path))
+            if root is not None:
+                repo_roots.add(root)
+        if not repo_roots:
+            return ()
+        needles = tuple(
+            sorted(
+                {
+                    *cls._WALK_MARKERS,
+                    *(module.module_name.rpartition(".")[2] for module in candidates),
+                    *(Path(module.file_path).name for module in candidates),
+                }
             )
         )
+        extra: list[ModuleReferenceFacts] = []
+        for repo_root in sorted(repo_roots):
+            for dirpath, dirnames, filenames in os.walk(repo_root):
+                dirnames[:] = [
+                    name
+                    for name in dirnames
+                    if name not in cls._SKIPPED_REPO_DIRS
+                    and not name.endswith(".egg-info")
+                ]
+                for filename in filenames:
+                    if not filename.endswith(".py"):
+                        continue
+                    full_path = os.path.normpath(os.path.join(dirpath, filename))
+                    if full_path in scanned_paths:
+                        continue
+                    path_obj = Path(full_path)
+                    try:
+                        source = path_obj.read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        continue
+                    if not any(needle in source for needle in needles):
+                        continue
+                    try:
+                        tree = ast.parse(source, filename=full_path)
+                    except SyntaxError:
+                        continue
+                    rel = path_obj.relative_to(repo_root)
+                    parts = list(rel.with_suffix("").parts)
+                    if parts and parts[0] == "src" and len(parts) > 1:
+                        parts = parts[1:]
+                    if parts and parts[-1] == "__init__":
+                        parts = parts[:-1]
+                    mod_name = ".".join(parts) or path_obj.stem
+                    parsed = ParsedModule(
+                        path=path_obj,
+                        module_name=mod_name,
+                        module=tree,
+                        source=source,
+                    )
+                    extra.extend(ModuleReferenceFamily.collect(parsed))
+        return tuple(extra)
 
 
 @dataclass(frozen=True)

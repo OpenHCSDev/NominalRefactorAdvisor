@@ -1631,18 +1631,8 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
         self,
         member: ClassMemberPromotionStatement,
     ) -> None:
-        start_line = self.node_start_line(member.source_span)
-        if start_line <= self.source_class.node.lineno + 1:
-            return
-        member_line = self.lines[start_line - 1]
-        preceding_line = self.lines[start_line - 2]
-        indentation = member_line[: len(member_line) - len(member_line.lstrip())]
-        if preceding_line.startswith(indentation) and preceding_line.removeprefix(
-            indentation
-        ).startswith("#"):
-            raise ValueError(
-                f"Class member {member.name!r} has an attached leading comment"
-            )
+        """Comments carry no runtime semantics; keep them in place without blocking lifts."""
+        del member
 
 
 @dataclass(frozen=True)

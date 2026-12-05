@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 from abc import (
     ABC,
@@ -1346,6 +1347,16 @@ class DispatchPolymorphismHost(ABC, metaclass=AutoRegisterMeta):
     def strategy_name_source(self) -> str:
         raise NotImplementedError
 
+    def rewrite_case_statements(
+        self,
+        statements: tuple[ast.stmt, ...],
+        target_qualname: str,
+    ) -> tuple[ast.stmt, ...]:
+        """Rewrite any class-cell syntax in statements leaving this host, or refuse."""
+
+        del target_qualname
+        return statements
+
 
 @dataclass(frozen=True)
 class ModuleFunctionDispatchHost(DispatchPolymorphismHost):
@@ -1370,6 +1381,96 @@ class ModuleFunctionDispatchHost(DispatchPolymorphismHost):
     @property
     def strategy_name_source(self) -> str:
         return self.node.name
+
+
+class _ClassCellCaseRewriter(ast.NodeTransformer):
+    """Rewrite zero-arg `super()` and bare `__class__` inside extracted case arms."""
+
+    def __init__(
+        self,
+        *,
+        target_qualname: str,
+        owner_name: str,
+        first_param: str | None,
+        is_staticmethod: bool,
+        owner_shadowed: bool,
+        super_shadowed: bool,
+        class_shadowed: bool,
+        first_param_rebound: bool,
+    ) -> None:
+        self._target_qualname = target_qualname
+        self._owner_name = owner_name
+        self._first_param = first_param
+        self._is_staticmethod = is_staticmethod
+        self._owner_shadowed = owner_shadowed
+        self._super_shadowed = super_shadowed
+        self._class_shadowed = class_shadowed
+        self._first_param_rebound = first_param_rebound
+        self._nested_depth = 0
+
+    def _visit_nested_scope(self, node: ast.AST) -> ast.AST:
+        self._nested_depth += 1
+        try:
+            return self.generic_visit(node)
+        finally:
+            self._nested_depth -= 1
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        return self._visit_nested_scope(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        return self._visit_nested_scope(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        return self._visit_nested_scope(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        return self._visit_nested_scope(node)
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "super"
+            and not node.args
+            and not node.keywords
+            and not self._super_shadowed
+        ):
+            if (
+                self._nested_depth > 0
+                or self._is_staticmethod
+                or self._first_param is None
+                or self._owner_shadowed
+                or self._first_param_rebound
+            ):
+                raise ValueError(
+                    f"method target {self._target_qualname!r} uses zero-arg super() "
+                    "in a scope that a module strategy leaf cannot lower safely"
+                )
+            return ast.copy_location(
+                ast.Call(
+                    func=ast.Name(id="super", ctx=ast.Load()),
+                    args=[
+                        ast.Name(id=self._owner_name, ctx=ast.Load()),
+                        ast.Name(id=self._first_param, ctx=ast.Load()),
+                    ],
+                    keywords=[],
+                ),
+                node,
+            )
+        return self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        if node.id == "__class__" and not self._class_shadowed:
+            if self._nested_depth > 0 or self._owner_shadowed:
+                raise ValueError(
+                    f"method target {self._target_qualname!r} uses __class__ "
+                    "in a scope that a module strategy leaf cannot lower safely"
+                )
+            return ast.copy_location(
+                ast.Name(id=self._owner_name, ctx=node.ctx),
+                node,
+            )
+        return node
 
 
 @dataclass(frozen=True)
@@ -1418,11 +1519,6 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
                 "or standard descriptor methods lift into a module strategy family"
             )
         identifiers = cls.identifiers(node)
-        if identifiers & cls.class_cell_names:
-            raise ValueError(
-                f"method target {target_digest.qualname!r} uses the class cell "
-                "(super or __class__), which a module strategy leaf cannot bind"
-            )
         mangled = sorted_tuple(
             identifier
             for identifier in identifiers
@@ -1434,6 +1530,54 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
                 f"{mangled!r}, which change meaning outside the class body"
             )
         return cls(node, owners[0])
+
+    def _is_staticmethod(self) -> bool:
+        return any(
+            isinstance(decorator, ast.Name) and decorator.id == "staticmethod"
+            for decorator in self.node.decorator_list
+        )
+
+    def _first_positional_param(self) -> str | None:
+        positional = (*self.node.args.posonlyargs, *self.node.args.args)
+        return positional[0].arg if positional else None
+
+    def rewrite_case_statements(
+        self,
+        statements: tuple[ast.stmt, ...],
+        target_qualname: str,
+    ) -> tuple[ast.stmt, ...]:
+        """Lower zero-arg `super()` and `__class__` inside extracted case arms to
+        explicit `super(Owner, first_param)` and `Owner` so module strategy leaves
+        keep identical MRO dispatch without needing a class cell."""
+
+        owner_name = self.owner.name
+        first_param = self._first_positional_param()
+        is_staticmethod = self._is_staticmethod()
+        bound_in_method = frozenset(_parameter_names_of_args(self.node.args)) | (
+            LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple(self.node.body))
+        )
+        rebound_in_body = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
+            tuple(self.node.body)
+        )
+        rewriter = _ClassCellCaseRewriter(
+            target_qualname=target_qualname,
+            owner_name=owner_name,
+            first_param=first_param,
+            is_staticmethod=is_staticmethod,
+            owner_shadowed=owner_name in bound_in_method,
+            super_shadowed="super" in bound_in_method,
+            class_shadowed="__class__" in bound_in_method,
+            first_param_rebound=(
+                first_param is not None and first_param in rebound_in_body
+            ),
+        )
+        rewritten: list[ast.stmt] = []
+        for statement in statements:
+            copied = copy.deepcopy(statement)
+            transformed = rewriter.visit(copied)
+            assert isinstance(transformed, ast.stmt)
+            rewritten.append(transformed)
+        return tuple(rewritten)
 
     @classmethod
     def _all_safe_descriptor_decorators(
@@ -1672,7 +1816,12 @@ class DispatchPolymorphismSource:
                 *header,
                 "",
                 f"    {self.apply_signature}:",
-                *self.extraction.case_statement_lines(dispatch_case.arm.statements),
+                *self.extraction.case_statement_lines(
+                    self.host.rewrite_case_statements(
+                        dispatch_case.arm.statements,
+                        self.host.strategy_name_source,
+                    )
+                ),
             )
         )
 
@@ -1786,6 +1935,8 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
             raise ValueError(
                 f"Target {target_digest.qualname!r} is not a supported literal dispatch"
             )
+        for arm in source.extraction.arms:
+            host.rewrite_case_statements(arm.statements, target_digest.qualname)
         return source
 
     def import_mutations(

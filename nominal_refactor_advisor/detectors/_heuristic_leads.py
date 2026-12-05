@@ -8,11 +8,13 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Self, TypeVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.observation_families import (
     TypeTestModuleFamily,
@@ -234,12 +236,22 @@ class ForeignTypeSwitchDetector(
         scope = DeclaredClassScope(
             tuple(projection.module_name for projection in projections)
         )
+        repo_roots = {
+            root
+            for projection in projections
+            for shape in projection.sites[:1]
+            if (root := DeclaredRoot.enclosing_repo_root(Path(shape.file_path)))
+            is not None
+        }
         groups: dict[str, list[TypeTestShape]] = defaultdict(list)
         for projection in projections:
             for shape in projection.sites:
                 if len(shape.owners) == 1 and shape.is_foreign_to(scope):
                     (owner,) = shape.owners
-                    if owner:
+                    if owner and not any(
+                        DeclaredRoot.module_file(root, owner) is not None
+                        for root in repo_roots
+                    ):
                         groups[owner].append(shape)
         findings = (
             self._finding_from_group(owner, tuple(shapes), config)

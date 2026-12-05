@@ -254,6 +254,7 @@ creation sets it when a base is subscripted."""
 ORDER_READERS = frozenset(
     (
         "dataclasses.dataclass",
+        "dataclasses.fields",
         "builtins.dir",
         "inspect.get_annotations",
         "annotationlib.get_annotations",

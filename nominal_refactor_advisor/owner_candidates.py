@@ -34,7 +34,9 @@ close. Closing a cycle is a guard.
 
 from __future__ import annotations
 
+import keyword
 import math
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
@@ -124,6 +126,53 @@ class OwnerCost(SemanticRecord):
     cycles_created: int
 
 
+def _pascal_name(raw: str, fallback: str = "Shared") -> str:
+    tokens = [tok for tok in re.split(r"[^0-9A-Za-z]+", raw) if tok]
+    if not tokens:
+        return fallback
+    parts = [tok[0].upper() + tok[1:] for tok in tokens]
+    candidate = "".join(parts)
+    if not candidate or not candidate[0].isalpha():
+        candidate = f"{fallback}{candidate}"
+    if keyword.iskeyword(candidate):
+        candidate = f"{candidate}Type"
+    return candidate
+
+
+def _snake_name(raw: str, fallback: str = "value") -> str:
+    cleaned = re.sub(r"[^0-9A-Za-z]+", "_", snake_case(raw)).strip("_").lower()
+    if not cleaned or not cleaned[0].isalpha():
+        cleaned = f"{fallback}_{cleaned}" if cleaned else fallback
+    if keyword.iskeyword(cleaned):
+        cleaned = f"{cleaned}_value"
+    return cleaned
+
+
+def _unique_pascal(base: str, used_names: set[str]) -> str:
+    candidate = base
+    suffix = 2
+    while candidate in used_names:
+        candidate = f"{base}{suffix}"
+        suffix += 1
+    used_names.add(candidate)
+    return candidate
+
+
+def _unique_snake(base: str, used_names: set[str]) -> str:
+    candidate = base
+    suffix = 2
+    while candidate in used_names:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used_names.add(candidate)
+    return candidate
+
+
+def _clean_docstring(text: str) -> str:
+    cleaned = " ".join(text.replace('"', "").replace("'", "").split())
+    return cleaned or "Nominal shared owner."
+
+
 @dataclass(frozen=True)
 class OwnerCandidate(ScoredByReceipts, SemanticRecord, ABC):
     """One place the block could live, the facts for and against it, and its cost."""
@@ -168,6 +217,19 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord, ABC):
     @abstractmethod
     def describe(self) -> str:
         """The candidate in a few words."""
+
+    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
+        """Synthesize a deterministic valid OwnerPick choosing this candidate."""
+
+        del used_names
+        because = (
+            self.receipts[0].kind.value if self.receipts else OwnerReceiptKind.HOLDS_DECLARATION.value
+        )
+        return OwnerPick(
+            finding=finding_id,
+            owner=self.candidate_id,
+            because=because,
+        )
 
     @staticmethod
     def ranked_text(candidates: Iterable[OwnerCandidate]) -> str:
@@ -286,6 +348,12 @@ class HoldSourceOwner(CopySourceOwner):
     def describe(self) -> str:
         return f"hold a `{self.symbol}` instead of the copy"
 
+    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
+        base = super().default_pick(finding_id, used_names)
+        short = self.symbol.rpartition(".")[2]
+        field_name = _unique_snake(short, used_names)
+        return replace(base, name=field_name)
+
 
 @dataclass(frozen=True, kw_only=True)
 class NewMixinOwner(BlockOwnerCandidate):
@@ -312,6 +380,14 @@ class NewMixinOwner(BlockOwnerCandidate):
 
     def describe(self) -> str:
         return f"new mixin in `{self.module_name}`"
+
+    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
+        base = super().default_pick(finding_id, used_names)
+        stem = "_".join(self.block[:2]) if self.block else self.anchor.rpartition(".")[2]
+        class_name = _unique_pascal(f"{_pascal_name(stem, 'Shared')}Mixin", used_names)
+        members = ", ".join(self.block[:3]) if self.block else "shared members"
+        judgement = _clean_docstring(f"Shared {members} declarations.")
+        return replace(base, name=class_name, judgement=judgement)
 
     @classmethod
     def declaration_location_phrase(cls, module_name):
@@ -362,6 +438,22 @@ class HoistingMixinOwner(NewMixinOwner):
         return (
             f"new mixin in `{self.module_name}`, after hoisting {list(self.hoisted)} "
             f"out of `{self.base}`"
+        )
+
+    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
+        base = super().default_pick(finding_id, used_names)
+        hoist_stem = "_".join(self.hoisted[:2]) if self.hoisted else self.base.rpartition(".")[2]
+        hoisted_name = _unique_pascal(
+            f"{_pascal_name(hoist_stem, 'Hoisted')}Mixin", used_names
+        )
+        hoisted_members = ", ".join(self.hoisted[:3]) if self.hoisted else "inherited members"
+        hoisted_judgement = _clean_docstring(
+            f"Hoisted {hoisted_members} declarations from {self.base.rpartition('.')[2]}."
+        )
+        return replace(
+            base,
+            hoisted_name=hoisted_name,
+            hoisted_judgement=hoisted_judgement,
         )
 
 
