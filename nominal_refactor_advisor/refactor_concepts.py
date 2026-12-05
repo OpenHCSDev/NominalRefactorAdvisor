@@ -221,6 +221,14 @@ class SilentExceptionFallbackConcept(NominalBoundaryConcept):
     """Narrow pure-import broad except handlers and unwrap provably-present EAFP attribute guards."""
 
 
+class TestContractInheritanceConcept(NominalBoundaryConcept):
+    """Declare nominal inheritance of a stateless production contract on a conforming test class."""
+
+
+class DomainDesignSourceChangeConcept(NominalBoundaryConcept):
+    """Route open domain-modeling and boundary-design findings to explicit source changes."""
+
+
 class ExactKeySetConcept(NominalBoundaryConcept):
     """Derive a literal key-set comparison directly from its owning dataclass or DeclaredFamily."""
 

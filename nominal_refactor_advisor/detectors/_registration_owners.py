@@ -15,6 +15,9 @@ from nominal_refactor_advisor.installed_owners import (
 from nominal_refactor_advisor.owner_candidates import OwnerCandidate, ranked
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    SourceDesignLeadRecipeSynthesizer,
+)
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
     CompactClassRepositoryCandidateDetector,
@@ -43,10 +46,16 @@ class HandRolledRegistration:
 
 
 class HandRolledRegistrationDetector(
-    CompactClassRepositoryCandidateDetector[HandRolledRegistration]
+    CompactClassRepositoryCandidateDetector[HandRolledRegistration],
+    SourceDesignLeadRecipeSynthesizer,
 ):
     """A class that stores each class of its family into a mapping itself, in a
     project whose installed dependencies already declare a class that does."""
+
+    source_change_reason = (
+        "replace the hand-rolled __init_subclass__ or metaclass registry with "
+        "AutoRegisterMeta or DeclaredFamily in source"
+    )
 
     finding_spec = finding_spec_template(
         PatternId.AUTO_REGISTER_META,

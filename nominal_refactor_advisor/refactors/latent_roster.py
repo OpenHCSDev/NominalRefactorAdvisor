@@ -229,6 +229,12 @@ class LatentRosterDerivationProof:
         _stmt, value_node = found
         extracted = _extract_container_elements(value_node)
         if extracted is None:
+            if isinstance(value_node, ast.Dict):
+                raise NeedsInput(
+                    f"`{roster_name}` is a mapping roster pairing family members with per-member values; "
+                    "declare the mapped attribute on each family subclass before deriving the map",
+                    NeededInput.SOURCE_CHANGE,
+                )
             raise NeedsInput(
                 f"`{roster_name}` is not a plain tuple/list/set/frozenset literal",
                 NeededInput.OPERATION,

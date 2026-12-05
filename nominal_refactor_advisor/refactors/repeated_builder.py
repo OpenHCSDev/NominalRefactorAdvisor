@@ -839,9 +839,10 @@ class RepeatedBuilderSourceDerivation(ABC):
             if call_site.participant.target.target_id == participant.target.target_id
         )
         if not anchor_sites:
-            raise ValueError(
+            raise NeedsInput(
                 "Repeated-builder participant must contain one nominal constructor "
-                "call; found 0"
+                "call; found 0",
+                NeededInput.OPERATION,
             )
         anchor_keys = frozenset(site.mapping_key for site in anchor_sites)
         if len(anchor_keys) == 1:
@@ -857,9 +858,10 @@ class RepeatedBuilderSourceDerivation(ABC):
                 for call_site in call_sites
                 if call_site.field_names == anchor_schema
             )
-        raise ValueError(
+        raise NeedsInput(
             "Repeated-builder participant must contain one nominal constructor "
-            f"call; found {len(anchor_sites)}"
+            f"call; found {len(anchor_sites)}",
+            NeededInput.OPERATION,
         )
 
     @property
@@ -1124,8 +1126,18 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
         context: CodemodSelectorContext,
     ) -> tuple[RepeatedBuilderAuthorityRecipeParts | None, ValueError | None]:
         try:
+            expected_constructor = (
+                finding.metrics.plan_mapping_name
+                if isinstance(finding.metrics, MappingMetrics)
+                else None
+            )
             evidence_targets = tuple(
-                self.evidence_target(context, evidence) for evidence in finding.evidence
+                self.evidence_target(
+                    context,
+                    evidence,
+                    constructor_name=expected_constructor,
+                )
+                for evidence in finding.evidence
             )
             constructor_symbols = frozenset(
                 context.class_reference_resolver_for_source_path(
@@ -1205,6 +1217,8 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
     def evidence_target(
         context: CodemodSelectorContext,
         evidence: SourceLocation,
+        *,
+        constructor_name: str | None = None,
     ) -> tuple[AstTargetDigest, ast.Call]:
         source_path = SourcePathResolutionAuthority.from_source_index(
             evidence.file_path,
@@ -1234,6 +1248,15 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
             and child.lineno == evidence.line
             and resolver.symbol_for_reference(child.func) is not None
         )
+        if len(nominal_calls) > 1 and constructor_name is not None:
+            matched_by_name = tuple(
+                call
+                for call in nominal_calls
+                if (symbol := resolver.symbol_for_reference(call.func)) is not None
+                and symbol.rsplit(".", 1)[-1] == constructor_name
+            )
+            if len(matched_by_name) == 1:
+                nominal_calls = matched_by_name
         if len(nominal_calls) != 1:
             raise NeedsInput(
                 "Repeated-builder evidence line must identify one nominal "

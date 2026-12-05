@@ -31,6 +31,9 @@ from nominal_refactor_advisor.observation_shapes import (
     ModuleExpressionShape,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    SourceDesignLeadRecipeSynthesizer,
+)
 from nominal_refactor_advisor.refactors.repeated_literal_roster import (
     RepeatedLiteralRosterFindingRecipeSynthesizer,
 )
@@ -233,7 +236,9 @@ class RepeatedModuleExpressionLeadDetector(
 
 
 class ForeignTypeSwitchDetector(
-    CompactModuleProjectionDetectorMixin[TypeTestModule], IssueDetector
+    CompactModuleProjectionDetectorMixin[TypeTestModule],
+    IssueDetector,
+    SourceDesignLeadRecipeSynthesizer,
 ):
     """Find type tests on one foreign module's classes across the scan.
 
@@ -244,6 +249,11 @@ class ForeignTypeSwitchDetector(
     Every site counts: a module may legitimately hold exactly one decoder for a
     family, but this detector does not try to recognise decoders.
     """
+
+    source_change_reason = (
+        "decide whether these foreign type tests form a closed domain family "
+        "and assign an owner in source"
+    )
 
     module_projection_family = TypeTestModuleFamily
 

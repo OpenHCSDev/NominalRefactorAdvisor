@@ -23,6 +23,9 @@ from nominal_refactor_advisor.models import (
     SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    SourceDesignLeadRecipeSynthesizer,
+)
 from nominal_refactor_advisor.string_families import (
     StringFamily,
     StringKeySiteFamily,
@@ -63,6 +66,7 @@ class StringFamilyMetrics(FindingMetrics):
 class StringKeyedFamilyDetector(
     CompactMultiModuleProjectionDetectorMixin,
     IssueDetector,
+    SourceDesignLeadRecipeSynthesizer,
 ):
     """One key compared with overlapping string literals in two or more functions.
 
@@ -73,6 +77,11 @@ class StringKeyedFamilyDetector(
     only by hand, and this detector recovers it; literals a declared family already
     spells name the family to extend (paper1 Prop 3.1, Thm 3.2).
     """
+
+    source_change_reason = (
+        "declare the cross-module nominal class family for this string axis "
+        "and migrate callers in source"
+    )
 
     module_projection_families = (StringKeySiteFamily, DeclaredIdentityFamily)
     compact_shared_group_context_builder = staticmethod(

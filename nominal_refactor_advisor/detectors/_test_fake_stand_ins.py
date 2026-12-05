@@ -39,6 +39,23 @@ from unittest.mock import (
 )
 
 from nominal_refactor_advisor.annotation_semantics import TYPING_MODULES
+from nominal_refactor_advisor.codemod_runtime import (
+    FindingRecipeEvaluation,
+    RefactorRecipe,
+)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.refactor_concepts import TestContractInheritanceConcept
+from nominal_refactor_advisor.refactors.fake_stand_in import (
+    InheritDeclaredContractOperation,
+)
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.source_index import AstTargetNodeKind
+
+_ABC_QUALIFIED_BASES = frozenset({"abc.ABC"})
+_ABC_METACLASSES = frozenset({"abc.ABCMeta"})
 
 _PROTOCOL_QUALIFIED_BASES = frozenset(
     f"{module_name}.Protocol" for module_name in TYPING_MODULES
@@ -342,6 +359,18 @@ class UnionForm(Enum):
         return next(
             (form for form in cls if qualified_name in form.qualified_names), None
         )
+
+
+@dataclass(frozen=True)
+class ContractInheritanceMatch:
+    """A test-declared class that already implements every member of one stateless production ABC."""
+
+    test_class_file_path: str
+    test_class_line: int
+    test_class_name: str
+    contract_symbol: str
+    contract_file_path: str
+    contract_name: str
 
 
 @dataclass(frozen=True)
@@ -909,6 +938,24 @@ class _TestModuleFakeFlow:
                 return True
         return False
 
+    def _symbol_skips_production_initializer(self, symbol: str) -> bool:
+        record = self.scope.index.classes_by_symbol.get(symbol)
+        if record is None or _class_calls_inherited_init(record.node):
+            return False
+        return self.scope.initializer(symbol) is not None
+
+    def _local_class_skips_production_initializer(
+        self,
+        declaration: ast.ClassDef,
+    ) -> bool:
+        if _class_calls_inherited_init(declaration):
+            return False
+        return any(
+            (base_symbol := self.class_symbol(base)) is not None
+            and self.scope.initializer(base_symbol) is not None
+            for base in declaration.bases
+        )
+
     def inherited_qualified_bases(
         self,
         reference: ast.expr,
@@ -921,7 +968,7 @@ class _TestModuleFakeFlow:
             if symbol in visiting:
                 return frozenset()
             record = self.scope.index.classes_by_symbol.get(symbol)
-            if record is None or not _class_calls_inherited_init(record.node):
+            if record is None or self._symbol_skips_production_initializer(symbol):
                 return frozenset()
             owner_module = self.scope.all_modules_by_name.get(record.module_name)
             owner_names = (
@@ -937,7 +984,7 @@ class _TestModuleFakeFlow:
                     continue
                 if (
                     ancestor_record.module_name not in self.scope.modules_by_name
-                    and not _class_calls_inherited_init(ancestor_record.node)
+                    and self._symbol_skips_production_initializer(ancestor_symbol)
                 ):
                     return frozenset()
                 ancestor_module = self.scope.all_modules_by_name.get(
@@ -972,7 +1019,9 @@ class _TestModuleFakeFlow:
         visiting: frozenset[str],
     ) -> frozenset[str]:
         marker = f"<local>:{declaration.lineno}:{declaration.name}"
-        if marker in visiting or not _class_calls_inherited_init(declaration):
+        if marker in visiting or self._local_class_skips_production_initializer(
+            declaration
+        ):
             return frozenset()
         seen = visiting | {marker}
         bases: set[str] = set()
@@ -984,19 +1033,148 @@ class _TestModuleFakeFlow:
             if nested_symbol is not None:
                 nested_bases = self.inherited_qualified_bases(base, seen)
                 if not nested_bases and not self.scope.declares(nested_symbol):
-                    record = self.scope.index.classes_by_symbol.get(nested_symbol)
-                    if record is not None and not _class_calls_inherited_init(
-                        record.node
-                    ):
+                    if self._symbol_skips_production_initializer(nested_symbol):
                         return frozenset()
                 bases.update(nested_bases)
                 continue
             nested_local = self.local_class(base)
             if nested_local is not None:
-                if not _class_calls_inherited_init(nested_local):
+                if self._local_class_skips_production_initializer(nested_local):
                     return frozenset()
                 bases.update(self._local_class_bases(nested_local, seen))
         return frozenset(bases)
+
+    def _is_stateless_production_abc(self, symbol: str) -> bool:
+        record = self.scope.index.classes_by_symbol.get(symbol)
+        if (
+            record is None
+            or record.module_name not in self.scope.modules_by_name
+            or "." in record.qualname
+            or self._is_protocol_symbol(symbol)
+            or self.scope.initializer(symbol) is not None
+        ):
+            return False
+        has_abc_root = False
+        for ancestor_symbol in (symbol, *self.scope.index.ancestor_symbols(symbol)):
+            ancestor_record = self.scope.index.classes_by_symbol.get(ancestor_symbol)
+            if ancestor_record is None:
+                continue
+            if "__init_subclass__" in ancestor_record.member_binding_names:
+                return False
+            ancestor_module = self.scope.all_modules_by_name.get(
+                ancestor_record.module_name
+            )
+            if ancestor_module is None:
+                continue
+            ancestor_names = ancestor_module.fact(QualifiedNames)
+            for kw in ancestor_record.node.keywords:
+                if kw.arg == "metaclass":
+                    metaclass_qname = ancestor_names.qualified(kw.value)
+                    if metaclass_qname in _ABC_METACLASSES:
+                        has_abc_root = True
+                    else:
+                        return False
+            for base in ancestor_record.node.bases:
+                base_expr = base.value if isinstance(base, ast.Subscript) else base
+                if ancestor_names.qualified(base_expr) in _ABC_QUALIFIED_BASES:
+                    has_abc_root = True
+        return has_abc_root
+
+    @cached_property
+    def contract_inheritance_matches(self) -> dict[tuple[int, str], ContractInheritanceMatch]:
+        """Map `(fake_call_line, lexical_symbol)` to a provable stateless-ABC inheritance match."""
+
+        index = self.module.syntax_index
+        candidates_by_fake: dict[ast.Call, set[str]] = defaultdict(set)
+        blocked_fakes: set[ast.Call] = set()
+        for node in index.depth_first_nodes:
+            if not isinstance(node, ast.Call) or node in self.fake_constructions:
+                continue
+            callee = self.callee(node.func)
+            if callee is None:
+                continue
+            for parameter, value in self.bound_arguments(node, callee):
+                fakes = self.carried(value)
+                if not fakes:
+                    continue
+                if parameter is not None and self.declares_callable(callee, parameter):
+                    continue
+                for fake in fakes:
+                    if parameter is not None and self.satisfies_declared_contract(
+                        fake, value, callee, parameter
+                    ):
+                        continue
+                    if (
+                        parameter is None
+                        or callee.signature is None
+                        or self.references.imported_name_for_node(fake.func)
+                        in FakeConstructor.member_names()
+                    ):
+                        blocked_fakes.add(fake)
+                        continue
+                    annotation = callee.signature.annotations_by_name.get(parameter)
+                    if annotation is None:
+                        blocked_fakes.add(fake)
+                        continue
+                    try:
+                        annotation_expr = ast.parse(annotation, mode="eval").body
+                    except SyntaxError:
+                        blocked_fakes.add(fake)
+                        continue
+                    in_container = not self._is_direct_fake_argument(fake, value)
+                    expected = CallableAnnotation(
+                        callee.owner_for(parameter).fact(QualifiedNames)
+                    ).declared_nominal_types(annotation_expr, allow_containers=in_container)
+                    abcs = tuple(
+                        sym for sym in expected if self._is_stateless_production_abc(sym)
+                    )
+                    if len(abcs) != 1:
+                        blocked_fakes.add(fake)
+                        continue
+                    candidates_by_fake[fake].add(abcs[0])
+        matches: dict[tuple[int, str], ContractInheritanceMatch] = {}
+        for fake, contract_symbols in candidates_by_fake.items():
+            if fake in blocked_fakes or len(contract_symbols) != 1:
+                continue
+            (contract_symbol,) = contract_symbols
+            required = self._protocol_required_members(contract_symbol)
+            provided = self._declared_class_members(fake.func)
+            if not required or not (required <= provided):
+                continue
+            test_symbol = self.class_symbol(fake.func)
+            if test_symbol is not None:
+                test_record = self.scope.index.classes_by_symbol.get(test_symbol)
+                if (
+                    test_record is None
+                    or test_record.module_name in self.scope.modules_by_name
+                    or test_record.node.bases
+                    or test_record.node.keywords
+                ):
+                    continue
+                test_file_path = test_record.file_path
+                test_line = test_record.node.lineno
+                test_name = test_record.node.name
+            else:
+                local_cls = self.local_class(fake.func)
+                if local_cls is None or local_cls.bases or local_cls.keywords:
+                    continue
+                test_file_path = self.module.file_path
+                test_line = local_cls.lineno
+                test_name = local_cls.name
+            contract_record = self.scope.index.classes_by_symbol[contract_symbol]
+            node_index = self.node_indices.get(fake)
+            if node_index is None:
+                continue
+            site_key = (fake.lineno, index.lexical_symbol(node_index))
+            matches[site_key] = ContractInheritanceMatch(
+                test_class_file_path=test_file_path,
+                test_class_line=test_line,
+                test_class_name=test_name,
+                contract_symbol=contract_symbol,
+                contract_file_path=contract_record.file_path,
+                contract_name=contract_record.node.name,
+            )
+        return matches
 
     def satisfies_declared_contract(
         self,
@@ -1330,7 +1508,107 @@ class CallableAnnotation:
                 yield annotation
 
 
-class FakeStandInDetector(CrossModuleCandidateDetector[FakeStandInCandidate]):
+class FakeStandInFindingRecipeSynthesizer(
+    FindingRecipeSynthesizer,
+    TestContractInheritanceConcept,
+):
+    """Add stateless production ABC bases onto conforming test classes; route remaining stand-ins to source changes."""
+
+    def action_keys_for_finding(
+        self,
+        finding: RefactorFinding,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        evidence = finding.primary_evidence
+        if evidence is None:
+            return ()
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            ((evidence.file_path, f"{evidence.subject_symbol}:{evidence.line}"),),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "fake stand-in synthesis requires a source selector context",
+                (NeededInput.PROOF,),
+            )
+        evidence = finding.primary_evidence
+        if evidence is None:
+            return self.rejected_evaluation(
+                "fake stand-in finding has no primary source evidence",
+                (NeededInput.PROOF,),
+            )
+        scope = context.retained_operation_derivation(
+            ("fake_stand_in_scope",),
+            lambda: _ProductionScope.of(
+                ParsedModuleSet.of(
+                    context.parsed_module_for_source_path(path)
+                    for path in sorted(context.source_file_paths)
+                )
+            ),
+        )
+        flow = context.retained_operation_derivation(
+            ("fake_stand_in_flow", evidence.file_path),
+            lambda: _TestModuleFakeFlow(
+                context.parsed_module_for_source_path(evidence.file_path),
+                scope,
+            ),
+        )
+        match = flow.contract_inheritance_matches.get(
+            (evidence.line, evidence.subject_symbol)
+        )
+        if match is None:
+            return self.rejected_evaluation(
+                "test stand-in does not satisfy a stateless production ABC contract; "
+                "build the production object or declare a conforming subclass in source",
+                (NeededInput.SOURCE_CHANGE,),
+            )
+        target = next(
+            (
+                digest
+                for digest in context.source_index.target_by_id.values()
+                if digest.node_kind is AstTargetNodeKind.CLASS
+                and digest.file_path == match.test_class_file_path
+                and digest.line == match.test_class_line
+                and digest.name == match.test_class_name
+            ),
+            None,
+        )
+        if target is None:
+            return self.rejected_evaluation(
+                f"could not index test class `{match.test_class_name}` at "
+                f"{match.test_class_file_path}:{match.test_class_line}",
+                (NeededInput.PROOF,),
+            )
+        operation = InheritDeclaredContractOperation(
+            target=SourceRewriteTarget(target_id=target.target_id),
+            contract_file_path=match.contract_file_path,
+            contract_name=match.contract_name,
+            rationale="",
+        )
+        try:
+            operation.source_edits(context)
+        except ValueError as refusal:
+            return self.stopped_evaluation(refusal)
+        return self.executable_evaluation(
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-inherit-declared-contract",
+                reason=(
+                    f"Inherit stateless production contract `{match.contract_name}` "
+                    f"on `{match.test_class_name}`."
+                ),
+            ).with_operation(operation)
+        )
+
+
+class FakeStandInDetector(
+    CrossModuleCandidateDetector[FakeStandInCandidate],
+    FakeStandInFindingRecipeSynthesizer,
+):
     """A fake object standing in for a production object in a test."""
 
     finding_spec = finding_spec_template(

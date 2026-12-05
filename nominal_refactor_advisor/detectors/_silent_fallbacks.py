@@ -35,6 +35,9 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    SourceDesignLeadRecipeSynthesizer,
+)
 from nominal_refactor_advisor.refactors.silent_exception_fallback import (
     SilentExceptionFallbackFindingRecipeSynthesizer,
     caught_exception_names,
@@ -268,8 +271,15 @@ def _silent_exception_description(handler: ast.ExceptHandler) -> str | None:
     return None
 
 
-class EmbeddedCodeLiteralDetector(PerModuleIssueDetector):
+class EmbeddedCodeLiteralDetector(
+    PerModuleIssueDetector,
+    SourceDesignLeadRecipeSynthesizer,
+):
     """Detect substantial foreign code (HTML/CSS/JS, JS, shell, SQL) embedded in strings."""
+
+    source_change_reason = (
+        "extract this embedded foreign code literal into an owned source asset file and loader"
+    )
 
     finding_spec = finding_spec_template(
         PatternId.EMBEDDED_CODE_LITERAL,
@@ -320,8 +330,15 @@ class EmbeddedCodeLiteralDetector(PerModuleIssueDetector):
         return findings
 
 
-class SilentMissingPathFallbackDetector(PerModuleIssueDetector):
+class SilentMissingPathFallbackDetector(
+    PerModuleIssueDetector,
+    SourceDesignLeadRecipeSynthesizer,
+):
     """Detect existence guards that silently drop missing paths or substitute defaults."""
+
+    source_change_reason = (
+        "choose the missing-path contract in source (fail loud or declare an explicit optional boundary)"
+    )
 
     finding_spec = finding_spec_template(
         PatternId.SILENT_MISSING_PATH_FALLBACK,
