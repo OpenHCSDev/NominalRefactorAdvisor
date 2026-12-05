@@ -1069,7 +1069,7 @@ class CompactDataclassFieldRole(StrEnum):
         while the role is unresolved, naming the field."""
 
         if self.init_parameter is None:
-            raise ValueError(f"{field} has an unresolved role")
+            raise NeedsInput(f"{field} has an unresolved role", NeededInput.PROOF)
         return self.init_parameter
 
     @property
@@ -1137,7 +1137,9 @@ class CompactDataclassFieldDeclaration(NamedTuple):
         field = f"`{class_symbol}`'s field `{self.name}`"
         takes_parameter = self.role.takes_init_parameter(field)
         if self.binding is DataclassInitBinding.UNKNOWN:
-            raise ValueError(f"{field} is keyword-only by a non-literal")
+            raise NeedsInput(
+                f"{field} is keyword-only by a non-literal", NeededInput.PROOF
+            )
         return takes_parameter and self.binding is DataclassInitBinding.POSITIONAL
 
     def settled(self, index: FieldDeclarationIndex) -> CompactDataclassFieldDeclaration:

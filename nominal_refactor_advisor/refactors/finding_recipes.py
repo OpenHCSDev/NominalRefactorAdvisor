@@ -52,6 +52,7 @@ from nominal_refactor_advisor.models import (
     RefactorFinding,
     SourceLocation,
 )
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.planner import (
     RefactorExecutionClass,
     RefactorExecutionPlanReport,
@@ -652,6 +653,7 @@ class DescentFindingRecipeSynthesizer(
         except (CodemodOperationPreflightError, ValueError) as error:
             return self.stopped_evaluation(error)
         refusals: list[str] = []
+        needs: list[NeededInput] = []
         for descent_type in self.descent_types:
             operation = descent_type(
                 target=SourceRewriteTarget(target_id=target.target_id),
@@ -661,6 +663,7 @@ class DescentFindingRecipeSynthesizer(
                 operation.synthesis_proof(context.execution_snapshot())
             except (CodemodOperationPreflightError, ValueError) as error:
                 refusals.append(f"{descent_type.operation_key()}: {error}")
+                needs.extend(NeedsInput.needs_of(error))
                 continue
             return self.executable_evaluation(
                 RefactorRecipe(
@@ -670,7 +673,8 @@ class DescentFindingRecipeSynthesizer(
                 .with_authority_claim(AstTargetAuthorityClaim.from_target(authority))
                 .with_operation(operation)
             )
-        return self.rejected_evaluation("; ".join(refusals))
+        typed_needs = tuple(need for need in needs if need is not NeededInput.UNTYPED)
+        return self.rejected_evaluation("; ".join(refusals), typed_needs or tuple(needs))
 
 
 class TypedMirrorFindingRecipeSynthesizer(

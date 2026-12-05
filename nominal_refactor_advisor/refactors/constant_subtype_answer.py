@@ -2679,6 +2679,17 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
             return self.stopped_evaluation(error)
 
         pick = finding.metrics.picked_base
+        family_bound_names: frozenset[str] = frozenset(
+            name
+            for sym in family.family_symbols
+            for indexed in (classes[sym],)
+            for name in ResolvedClassTarget.from_rewrite_target(
+                snapshot,
+                SourceRewriteTarget(
+                    file_path=indexed.file_path, qualname=indexed.qualname
+                ),
+            ).bound_names
+        )
         resolved_consumers: list[
             tuple[
                 object,
@@ -2693,7 +2704,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
                 file_path=consumer.file_path, qualname=consumer.symbol
             )
             try:
-                _path, _enclosure, function = TypeTestDispatchProof.locate_function(
+                _path, enclosure, function = TypeTestDispatchProof.locate_function(
                     snapshot, consumer_target
                 )
             except ValueError as error:
@@ -2710,10 +2721,42 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
                     )
                 )
             is_dunder = function.name.startswith("__") and function.name.endswith("__")
-            needs_pick = not (raw_site.dispatch.is_whole_function and not is_dunder)
+            positional = (*function.args.posonlyargs, *function.args.args)
+            first_param = positional[0].arg if positional else None
+            enclosure_symbol = enclosure.class_receiver_symbol(snapshot)
+            in_place_candidate = (
+                enclosure_symbol is not None
+                and enclosure_symbol in family.family_symbols
+                and isinstance(raw_site.dispatch.subject, ast.Name)
+                and raw_site.dispatch.subject.id == first_param
+                and raw_site.dispatch.is_whole_function
+            )
+            name_already_bound = (
+                not in_place_candidate and function.name in family_bound_names
+            )
+            needs_pick = (
+                not (raw_site.dispatch.is_whole_function and not is_dunder)
+                or name_already_bound
+            )
             resolved_consumers.append(
                 (consumer, consumer_target, function, raw_site, needs_pick)
             )
+
+        whole_name_counts = Counter(
+            function.name
+            for _c, _t, function, _s, needs_pick in resolved_consumers
+            if not needs_pick
+        )
+        resolved_consumers = [
+            (
+                consumer,
+                consumer_target,
+                function,
+                raw_site,
+                needs_pick or whole_name_counts[function.name] > 1,
+            )
+            for consumer, consumer_target, function, raw_site, needs_pick in resolved_consumers
+        ]
 
         embedded_consumers = [
             consumer for consumer, _t, _f, _s, needs_pick in resolved_consumers if needs_pick

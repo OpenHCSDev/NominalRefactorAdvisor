@@ -58,6 +58,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.enum_keyed_query import (
     EnumKeyedDerivedMapFacadeComponent,
     EnumKeyedDerivedMapFacadeComponentBuilder,
@@ -968,9 +969,10 @@ class Enumerated(Rewritten, ABC):
         """
 
         if enum.methods:
-            raise ValueError(
+            raise NeedsInput(
                 f"enum {enum.name} declares method {enum.methods[0].name!r}; "
-                "fold moves data, not behaviour"
+                "fold moves data, not behaviour",
+                NeededInput.SOURCE_CHANGE,
             )
         return enum
 

@@ -371,9 +371,10 @@ class AnsweredMethod:
                 if isinstance(receiver.expression, ast.Name) and not receiver.parsed.fact(
                     ModuleNodeIndex
                 ).bound_once(receiver.expression):
-                    raise ValueError(
+                    raise NeedsInput(
                         f"{receiver.where} reads `{receiver.expression.id}`, which its scope binds "
-                        "more than once, so no one type holds every value it has"
+                        "more than once, so no one type holds every value it has",
+                        NeededInput.PROOF,
                     )
                 undeclared[spans[0]] = receiver
             else:
@@ -395,9 +396,10 @@ class AnsweredMethod:
                     if isinstance(receiver.expression, ast.Name) and not receiver.parsed.fact(
                         ModuleNodeIndex
                     ).bound_once(receiver.expression):
-                        raise ValueError(
+                        raise NeedsInput(
                             f"{receiver.where} reads `{receiver.expression.id}`, which its scope binds "
-                            "more than once, so no one type holds every value it has"
+                            "more than once, so no one type holds every value it has",
+                            NeededInput.PROOF,
                         )
                     undeclared[ReceiverSpan.of(receiver.parsed.file_path, receiver.expression)] = receiver
         if undeclared:
@@ -405,7 +407,10 @@ class AnsweredMethod:
             for span, receiver in undeclared.items():
                 answer = answers.get(span)
                 if not isinstance(answer, InferredReceiverType):
-                    raise ValueError(f"{receiver.where}: the type checker gives no type for the receiver")
+                    raise NeedsInput(
+                        f"{receiver.where}: the type checker gives no type for the receiver",
+                        NeededInput.PROOF,
+                    )
                 try:
                     if self.answers(
                         answer.classes,
