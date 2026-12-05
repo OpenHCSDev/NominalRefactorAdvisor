@@ -128,6 +128,124 @@ _CALLABLE_ANNOTATIONS = frozenset(
 )
 """`Callable` as each module exporting it spells it."""
 
+_NON_NOMINAL_TYPE_NAMES = frozenset(
+    {
+        "builtins.object",
+        *(f"{module}.Any" for module in TYPING_MODULES),
+    }
+)
+
+_SEQUENCE_CONTAINER_ANNOTATIONS = frozenset(
+    {
+        "builtins.list",
+        "builtins.tuple",
+        "builtins.set",
+        "builtins.frozenset",
+        *(
+            f"{module}.{name}"
+            for module in (*TYPING_MODULES, collections.abc.__name__)
+            for name in (
+                "Sequence",
+                "MutableSequence",
+                "Iterable",
+                "Collection",
+                "AbstractSet",
+                "MutableSet",
+                "List",
+                "Tuple",
+                "Set",
+                "FrozenSet",
+            )
+        ),
+    }
+)
+
+_MAPPING_CONTAINER_ANNOTATIONS = frozenset(
+    {
+        "builtins.dict",
+        *(
+            f"{module}.{name}"
+            for module in (*TYPING_MODULES, collections.abc.__name__)
+            for name in ("Mapping", "MutableMapping", "Dict")
+        ),
+    }
+)
+
+
+_CLASSVAR_ANNOTATIONS = frozenset(
+    f"{module}.ClassVar" for module in TYPING_MODULES
+)
+_KW_ONLY_ANNOTATIONS = frozenset(
+    f"{module}.KW_ONLY" for module in ("dataclasses",)
+)
+
+
+def _is_field_keyword_true(value: ast.expr | None, keyword_name: str) -> bool:
+    if not isinstance(value, ast.Call):
+        return False
+    return any(
+        kw.arg == keyword_name
+        and isinstance(kw.value, ast.Constant)
+        and kw.value.value is True
+        for kw in value.keywords
+    )
+
+
+def _is_field_init_false(value: ast.expr | None) -> bool:
+    if not isinstance(value, ast.Call):
+        return False
+    return any(
+        kw.arg == "init"
+        and isinstance(kw.value, ast.Constant)
+        and kw.value.value is False
+        for kw in value.keywords
+    )
+
+
+def _is_field_defaulted(value: ast.expr | None) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, ast.Call) and isinstance(value.func, (ast.Name, ast.Attribute)):
+        callee_name = (
+            value.func.id
+            if isinstance(value.func, ast.Name)
+            else value.func.attr
+        )
+        if callee_name == "field":
+            return any(
+                kw.arg in {"default", "default_factory"} for kw in value.keywords
+            )
+    return True
+
+
+def _class_is_kw_only_dataclass(node: ast.ClassDef) -> bool:
+    for decorator in node.decorator_list:
+        if isinstance(decorator, ast.Call) and any(
+            kw.arg == "kw_only"
+            and isinstance(kw.value, ast.Constant)
+            and kw.value.value is True
+            for kw in decorator.keywords
+        ):
+            return True
+    return False
+
+
+def _class_calls_inherited_init(node: ast.ClassDef) -> bool:
+    """Whether `node` either inherits `__init__` or invokes some `__init__` inside its override."""
+
+    initializers = tuple(
+        definition
+        for definition in FunctionDefinition.within(node.body)
+        if definition.name == "__init__"
+    )
+    return not initializers or any(
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "__init__"
+        for statement in initializers[-1].body
+        for call in ast.walk(statement)
+    )
+
 
 class UnionForm(Enum):
     """A typing union subscript, by its name and whether it also admits `None`."""
@@ -177,6 +295,12 @@ class _ProductionCallee:
     signature: CompactFunctionSignature | None
     owner: ParsedModule
     receiver_parameter: str | None = None
+    parameter_owners: dict[str, ParsedModule] | None = None
+
+    def owner_for(self, parameter: str) -> ParsedModule:
+        if self.parameter_owners is not None:
+            return self.parameter_owners.get(parameter, self.owner)
+        return self.owner
 
 
 @dataclass(frozen=True)
@@ -185,6 +309,7 @@ class _ProductionScope:
 
     index: ClassFamilyIndex
     modules_by_name: dict[str, ParsedModule]
+    all_modules_by_name: dict[str, ParsedModule]
 
     @classmethod
     def of(cls, modules: ParsedModuleSet) -> _ProductionScope:
@@ -195,6 +320,7 @@ class _ProductionScope:
                 for module in modules
                 if not SiblingTestModules.repository_test(module)
             },
+            {module.module_name: module for module in modules},
         )
 
     def declares(self, symbol: str) -> bool:
@@ -524,9 +650,94 @@ class _TestModuleFakeFlow:
         if not self.scope.declares(symbol):
             return None
         record = self.scope.index.classes_by_symbol[symbol]
+        signature, parameter_owners = self._dataclass_signature(symbol)
         return _ProductionCallee(
-            record.qualname, None, self.scope.modules_by_name[record.module_name]
+            record.qualname,
+            signature,
+            self.scope.modules_by_name[record.module_name],
+            parameter_owners=parameter_owners,
         )
+
+    def _dataclass_signature(
+        self, symbol: str
+    ) -> tuple[CompactFunctionSignature | None, dict[str, ParsedModule] | None]:
+        record = self.scope.index.classes_by_symbol.get(symbol)
+        if record is None or not record.dataclass_declaration.generates_construction:
+            return None, None
+        # Collect dataclass fields from base to derived, preserving declaration order.
+        ordered_fields: dict[str, tuple[ast.arg, bool, bool, ParsedModule]] = {}
+        for ancestor_symbol in reversed(
+            (symbol, *self.scope.index.ancestor_symbols(symbol))
+        ):
+            ancestor = self.scope.index.classes_by_symbol.get(ancestor_symbol)
+            if ancestor is None or not ancestor.dataclass_declaration.generates_construction:
+                continue
+            ancestor_module = self.scope.all_modules_by_name.get(ancestor.module_name)
+            if ancestor_module is None:
+                continue
+            ancestor_names = ancestor_module.fact(QualifiedNames)
+            kw_only_section = _class_is_kw_only_dataclass(ancestor.node)
+            for stmt in ancestor.node.body:
+                if not isinstance(stmt, ast.AnnAssign) or not isinstance(
+                    stmt.target, ast.Name
+                ):
+                    continue
+                ann_head = (
+                    stmt.annotation.value
+                    if isinstance(stmt.annotation, ast.Subscript)
+                    else stmt.annotation
+                )
+                ann_qname = ancestor_names.qualified(ann_head)
+                if ann_qname in _CLASSVAR_ANNOTATIONS:
+                    continue
+                if ann_qname in _KW_ONLY_ANNOTATIONS:
+                    kw_only_section = True
+                    continue
+                if _is_field_init_false(stmt.value):
+                    ordered_fields.pop(stmt.target.id, None)
+                    continue
+                field_kw_only = kw_only_section or _is_field_keyword_true(
+                    stmt.value, "kw_only"
+                )
+                field_defaulted = _is_field_defaulted(stmt.value)
+                arg_node = ast.arg(arg=stmt.target.id, annotation=stmt.annotation)
+                ordered_fields[stmt.target.id] = (
+                    arg_node,
+                    field_kw_only,
+                    field_defaulted,
+                    ancestor_module,
+                )
+        if not ordered_fields:
+            return None, None
+        pos_args: list[ast.arg] = []
+        pos_defaults: list[ast.expr] = []
+        kw_args: list[ast.arg] = []
+        kw_defaults: list[ast.expr | None] = []
+        parameter_owners: dict[str, ParsedModule] = {}
+        seen_pos_default = False
+        for name, (arg_node, is_kw_only, is_defaulted, owner_mod) in ordered_fields.items():
+            parameter_owners[name] = owner_mod
+            if is_kw_only:
+                kw_args.append(arg_node)
+                kw_defaults.append(ast.Constant(value=None) if is_defaulted else None)
+            else:
+                if seen_pos_default and not is_defaulted:
+                    # Non-defaulted field after a defaulted base field cannot form valid positional args.
+                    return None, None
+                pos_args.append(arg_node)
+                if is_defaulted:
+                    seen_pos_default = True
+                    pos_defaults.append(ast.Constant(value=None))
+        arguments = ast.arguments(
+            posonlyargs=[],
+            args=pos_args,
+            vararg=None,
+            kwonlyargs=kw_args,
+            kw_defaults=kw_defaults,
+            kwarg=None,
+            defaults=pos_defaults,
+        )
+        return CompactFunctionSignature.from_arguments(arguments), parameter_owners
 
     def method(
         self, symbol: str, name: str, *, through_class: bool
@@ -571,6 +782,10 @@ class _TestModuleFakeFlow:
                 else f"passed to `{callee.name}`"
             )
             for fake in fakes:
+                if parameter is not None and self.satisfies_declared_contract(
+                    fake, value, callee, parameter
+                ):
+                    continue
                 self.uses[fake].append(FakeUse(call.lineno, role))
 
     def bound_arguments(
@@ -605,9 +820,135 @@ class _TestModuleFakeFlow:
         annotation = callee.signature.annotations_by_name.get(parameter)
         if annotation is None:
             return False
-        return CallableAnnotation(callee.owner.fact(QualifiedNames)).holds(
+        return CallableAnnotation(callee.owner_for(parameter).fact(QualifiedNames)).holds(
             ast.parse(annotation, mode="eval").body
         )
+
+    def _is_direct_fake_argument(self, fake: ast.Call, value: ast.expr) -> bool:
+        if value is fake:
+            return True
+        if isinstance(value, ast.Name):
+            key = self.binding_key(value)
+            if key is not None and fake in self.bound_values.get(key, ()):
+                return True
+        return False
+
+    def inherited_qualified_bases(
+        self,
+        reference: ast.expr,
+        visiting: frozenset[str] = frozenset(),
+    ) -> frozenset[str]:
+        """Qualified base class names inherited by a test-declared class whose `__init__` chain runs."""
+
+        symbol = self.class_symbol(reference)
+        if symbol is not None:
+            if symbol in visiting:
+                return frozenset()
+            record = self.scope.index.classes_by_symbol.get(symbol)
+            if record is None or not _class_calls_inherited_init(record.node):
+                return frozenset()
+            owner_module = self.scope.all_modules_by_name.get(record.module_name)
+            owner_names = (
+                owner_module.fact(QualifiedNames)
+                if owner_module is not None
+                else self.qualified_names
+            )
+            bases: set[str] = set()
+            seen = visiting | {symbol}
+            for ancestor_symbol in (symbol, *self.scope.index.ancestor_symbols(symbol)):
+                ancestor_record = self.scope.index.classes_by_symbol.get(ancestor_symbol)
+                if ancestor_record is None:
+                    continue
+                if (
+                    ancestor_record.module_name not in self.scope.modules_by_name
+                    and not _class_calls_inherited_init(ancestor_record.node)
+                ):
+                    return frozenset()
+                ancestor_module = self.scope.all_modules_by_name.get(
+                    ancestor_record.module_name
+                )
+                ancestor_names = (
+                    ancestor_module.fact(QualifiedNames)
+                    if ancestor_module is not None
+                    else owner_names
+                )
+                for base in ancestor_record.node.bases:
+                    qualified = ancestor_names.qualified(base)
+                    if qualified:
+                        bases.add(qualified)
+                    if (
+                        ancestor_symbol == symbol
+                        and ancestor_module is self.module
+                        and qualified not in seen
+                    ):
+                        local = self.local_class(base)
+                        if local is not None:
+                            bases.update(self._local_class_bases(local, seen))
+            return frozenset(bases)
+        declaration = self.local_class(reference)
+        if declaration is None:
+            return frozenset()
+        return self._local_class_bases(declaration, visiting)
+
+    def _local_class_bases(
+        self,
+        declaration: ast.ClassDef,
+        visiting: frozenset[str],
+    ) -> frozenset[str]:
+        marker = f"<local>:{declaration.lineno}:{declaration.name}"
+        if marker in visiting or not _class_calls_inherited_init(declaration):
+            return frozenset()
+        seen = visiting | {marker}
+        bases: set[str] = set()
+        for base in declaration.bases:
+            qualified = self.qualified_names.qualified(base)
+            if qualified:
+                bases.add(qualified)
+            nested_symbol = self.class_symbol(base)
+            if nested_symbol is not None:
+                nested_bases = self.inherited_qualified_bases(base, seen)
+                if not nested_bases and not self.scope.declares(nested_symbol):
+                    record = self.scope.index.classes_by_symbol.get(nested_symbol)
+                    if record is not None and not _class_calls_inherited_init(
+                        record.node
+                    ):
+                        return frozenset()
+                bases.update(nested_bases)
+                continue
+            nested_local = self.local_class(base)
+            if nested_local is not None:
+                if not _class_calls_inherited_init(nested_local):
+                    return frozenset()
+                bases.update(self._local_class_bases(nested_local, seen))
+        return frozenset(bases)
+
+    def satisfies_declared_contract(
+        self,
+        fake: ast.Call,
+        value: ast.expr,
+        callee: _ProductionCallee,
+        parameter: str,
+    ) -> bool:
+        """Whether a test-declared class genuinely inherits the parameter's declared nominal type."""
+
+        if self.references.imported_name_for_node(fake.func) in FakeConstructor.member_names():
+            return False
+        if callee.signature is None:
+            return False
+        annotation = callee.signature.annotations_by_name.get(parameter)
+        if annotation is None:
+            return False
+        try:
+            annotation_expr = ast.parse(annotation, mode="eval").body
+        except SyntaxError:
+            return False
+        in_container = not self._is_direct_fake_argument(fake, value)
+        expected = CallableAnnotation(
+            callee.owner_for(parameter).fact(QualifiedNames)
+        ).declared_nominal_types(annotation_expr, allow_containers=in_container)
+        if not expected:
+            return False
+        return bool(self.inherited_qualified_bases(fake.func) & expected)
 
     def record_attribute_store(self, statement: AssignmentStatement) -> None:
         if statement.value is None:
@@ -734,6 +1075,44 @@ class CallableAnnotation:
             member is None or self.names.qualified(member) in _CALLABLE_ANNOTATIONS
             for member in members
         )
+
+    def declared_nominal_types(
+        self, annotation: ast.expr, *, allow_containers: bool = False
+    ) -> frozenset[str]:
+        """Qualified nominal type names admitted by `annotation` (excluding `object` and `Any`)."""
+
+        types: set[str] = set()
+        for member in self.members(annotation):
+            if member is None:
+                continue
+            match member:
+                case ast.Subscript(value=head, slice=inner):
+                    head_name = self.names.qualified(head)
+                    if head_name and head_name not in _NON_NOMINAL_TYPE_NAMES:
+                        types.add(head_name)
+                    if allow_containers and head_name in _SEQUENCE_CONTAINER_ANNOTATIONS:
+                        items = inner.elts if isinstance(inner, ast.Tuple) else (inner,)
+                        for item in items:
+                            if not (
+                                isinstance(item, ast.Constant) and item.value is Ellipsis
+                            ):
+                                types.update(
+                                    self.declared_nominal_types(
+                                        item, allow_containers=True
+                                    )
+                                )
+                    elif allow_containers and head_name in _MAPPING_CONTAINER_ANNOTATIONS:
+                        if isinstance(inner, ast.Tuple) and len(inner.elts) == 2:
+                            types.update(
+                                self.declared_nominal_types(
+                                    inner.elts[1], allow_containers=True
+                                )
+                            )
+                case _:
+                    qualified = self.names.qualified(member)
+                    if qualified and qualified not in _NON_NOMINAL_TYPE_NAMES:
+                        types.add(qualified)
+        return frozenset(types)
 
     def members(self, annotation: ast.expr) -> Iterator[ast.expr | None]:
         match annotation:

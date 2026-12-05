@@ -353,9 +353,10 @@ class AnsweredMethod:
         for receiver in receivers:
             parents = receiver.parsed.fact(ModuleNodeIndex).parents
             if _rebound(receiver.expression, parents):
-                raise ValueError(
+                raise NeedsInput(
                     f"{receiver.where} reads `{ast.unparse(receiver.expression)}`, which its "
-                    "function rebinds, so no annotation types it"
+                    "function rebinds, so no annotation types it",
+                    NeededInput.PROOF,
                 )
             enclosing = _enclosing_class(snapshot, receiver.parsed.file_path, receiver.anchor, parents)
             bound = self.bound_class(

@@ -367,7 +367,7 @@ class UnmodeledRecordShapeDetector(SemanticProjectionDetector):
                 if projection.kind is not PresentationProjectionKind.MAPPING_READ:
                     continue
                 keys = projection.normalized_tokens
-                if len(keys) < 3:
+                if len(keys) < 3 or not all(key.isidentifier() for key in keys):
                     continue
                 modeled = key_modeled_cache.get(keys)
                 if modeled is None:

@@ -658,10 +658,8 @@ def _compact_class_syntax_facets(
 ) -> CompactClassSyntaxFacets:
     syntax_index = parsed_module.syntax_index
     file_path = parsed_module.file_path
-    collect_autoregister = (
-        collect_autoregister
-        and not PythonSourcePathPolicy.is_test_path(parsed_module.path)
-    )
+    is_test_module = PythonSourcePathPolicy.is_test_path(parsed_module.path)
+    collect_autoregister = collect_autoregister and not is_test_module
     builders_by_function_id = (
         {
             id(function): _CompactAutoRegisterFunctionReferenceBuilder(
@@ -762,10 +760,15 @@ def _compact_class_syntax_facets(
                 receivers_by_function_id[active_function_id],
             )
 
-    for node_index in merge(
-        indices_by_type.get(ast.If, ()),
-        indices_by_type.get(ast.Assert, ()),
-    ):
+    guard_node_indices = (
+        indices_by_type.get(ast.If, ())
+        if is_test_module
+        else merge(
+            indices_by_type.get(ast.If, ()),
+            indices_by_type.get(ast.Assert, ()),
+        )
+    )
+    for node_index in guard_node_indices:
         scope_id = syntax_index.scope_ids[node_index]
         if not active_function_ids_by_scope[scope_id]:
             continue

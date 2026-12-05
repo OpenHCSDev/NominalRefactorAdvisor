@@ -167,6 +167,41 @@ def _inside_assert(index: ModuleSyntaxIndex, node_index: int) -> bool:
     return False
 
 
+_SUBJECT_ROOT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _comprehension_scope_for_subject(
+    index: ModuleSyntaxIndex, node_index: int, subject: str
+) -> int:
+    """Return the enclosing comprehension node index if it binds `subject`'s root variable."""
+
+    match = _SUBJECT_ROOT_RE.match(subject)
+    if match is None:
+        return -1
+    root_name = match.group(0)
+    nodes = index.depth_first_nodes
+    parent_indices = index.parent_indices
+    current = parent_indices[node_index]
+    while current >= 0:
+        parent = nodes[current]
+        if isinstance(
+            parent, (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
+        ):
+            for generator in parent.generators:
+                for target_node in ast.walk(generator.target):
+                    if (
+                        isinstance(target_node, ast.Name)
+                        and target_node.id == root_name
+                    ):
+                        return current
+        elif isinstance(
+            parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
+        ):
+            return -1
+        current = parent_indices[current]
+    return -1
+
+
 class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """One subject compared against several string literals inside one function."""
 
@@ -175,9 +210,9 @@ class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
-        # (function, subject) -> node -> (symbol, literals compared at that node)
-        arms: dict[tuple[int, str], dict[ast.AST, tuple[str, set[str]]]] = defaultdict(
-            dict
+        # (function, comp_scope, subject) -> node -> (symbol, literals compared at that node)
+        arms: dict[tuple[int, int, str], dict[ast.AST, tuple[str, set[str]]]] = (
+            defaultdict(dict)
         )
         for node_index, node in (
             *index.indexed_nodes_of_type(ast.Compare),
@@ -192,11 +227,12 @@ class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 continue
             symbol = index.lexical_symbol(node_index)
             for subject, literal in cls.arms(node):
-                _symbol, literals = arms[(function, subject)].setdefault(
+                comp_scope = _comprehension_scope_for_subject(index, node_index, subject)
+                _symbol, literals = arms[(function, comp_scope, subject)].setdefault(
                     node, (symbol, set())
                 )
                 literals.add(literal)
-        for (_function, subject), nodes in arms.items():
+        for (_function, _comp_scope, subject), nodes in arms.items():
             if (
                 len(set().union(*(literals for _symbol, literals in nodes.values())))
                 < STRING_DISPATCH_MIN_ARMS
