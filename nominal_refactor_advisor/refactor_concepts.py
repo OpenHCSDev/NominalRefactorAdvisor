@@ -217,6 +217,10 @@ class NamedAttributeConcept(NominalBoundaryConcept):
     """Replace provably-present literal getattr calls with direct attribute access."""
 
 
+class SilentExceptionFallbackConcept(NominalBoundaryConcept):
+    """Narrow pure-import broad except handlers and unwrap provably-present EAFP attribute guards."""
+
+
 class ExactKeySetConcept(NominalBoundaryConcept):
     """Derive a literal key-set comparison directly from its owning dataclass or DeclaredFamily."""
 
