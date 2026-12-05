@@ -2901,17 +2901,21 @@ class ClassOverlapVerdicts(DeclaredC3):
         second: CompactIndexedClass,
         overlap: ClassBodyOverlap,
     ) -> Mapping[str, str]:
-        """Shared names a third sibling of both declares differently, with that sibling."""
+        """Shared names a third sibling of both declares differently, with that sibling.
 
-        siblings = {
+        Checks both direct siblings of ``(first, second)`` and siblings of the
+        declaring owners of each shared member (so an inherited family-axis
+        value matches the hoist pair that owns it)."""
+
+        axis: dict[str, str] = {}
+        direct_siblings = {
             child
             for base in set(first.resolved_base_symbols)
             & set(second.resolved_base_symbols)
             for child in self.class_index.children_by_symbol.get(base, ())
         } - {first.symbol, second.symbol}
         first_declarations = self.bodies.declarations_of(first.symbol)
-        axis: dict[str, str] = {}
-        for sibling in sorted(siblings):
+        for sibling in sorted(direct_siblings):
             if sibling not in self.bodies.classes_by_symbol:
                 continue
             for name, declaration in self.bodies.declarations_of(sibling).items():
@@ -2922,6 +2926,32 @@ class ClassOverlapVerdicts(DeclaredC3):
                     and not declaration.same_declaration_as(first_declarations[name])
                 ):
                     axis[name] = sibling.rsplit(".", 1)[-1]
+        for shared in overlap.shared:
+            if shared.name in axis:
+                continue
+            first_owner = self.resolved(shared.first_owner)
+            second_owner = self.resolved(shared.second_owner)
+            if (first_owner.symbol, second_owner.symbol) == (
+                first.symbol,
+                second.symbol,
+            ):
+                continue
+            owner_siblings = {
+                child
+                for base in set(first_owner.resolved_base_symbols)
+                & set(second_owner.resolved_base_symbols)
+                for child in self.class_index.children_by_symbol.get(base, ())
+            } - {first_owner.symbol, second_owner.symbol, first.symbol, second.symbol}
+            owner_decl = self.bodies.declarations_of(first_owner.symbol).get(shared.name)
+            if owner_decl is None:
+                continue
+            for sibling in sorted(owner_siblings):
+                if sibling not in self.bodies.classes_by_symbol:
+                    continue
+                sib_decl = self.bodies.declarations_of(sibling).get(shared.name)
+                if sib_decl is not None and not sib_decl.same_declaration_as(owner_decl):
+                    axis[shared.name] = sibling.rsplit(".", 1)[-1]
+                    break
         return axis
 
     def sole_shared_base(

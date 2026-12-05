@@ -1465,12 +1465,30 @@ class BlockOwnerQuestion:
     def refusals_of_new_mixin(self, module_name: str) -> tuple[Receipt, ...]:
         """What refuses a new mixin of this block in `module_name`."""
 
-        return tuple(
-            receipt
-            for candidate in self.candidates()
+        candidates = self.candidates()
+        matching = tuple(
+            candidate
+            for candidate in candidates
             if type(candidate) is NewMixinOwner and candidate.module_name == module_name
-            for receipt in candidate.refusals
         )
+        if matching:
+            return tuple(
+                receipt
+                for candidate in matching
+                for receipt in candidate.refusals
+            )
+        new_mixins = tuple(
+            candidate for candidate in candidates if isinstance(candidate, NewMixinOwner)
+        )
+        if new_mixins:
+            return tuple(
+                dict.fromkeys(
+                    receipt
+                    for candidate in new_mixins
+                    for receipt in candidate.refusals
+                )
+            )
+        return ()
 
     def _hoists(
         self, declared: Sequence[str]
