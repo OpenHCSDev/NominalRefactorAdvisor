@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 TABLE = "[tool.nominal-refactor-advisor.family-root]"
@@ -177,15 +178,19 @@ class DeclaredRoot:
 
         pyproject = cls.nearest_pyproject(path)
         if pyproject is None:
-            raise ValueError(
+            raise NeedsInput(
                 f"handback: {path}: declare a family root: no pyproject.toml"
-                f" above it to hold {TABLE}"
+                f" above it to hold {TABLE}",
+                NeededInput.SOURCE_CHANGE,
             )
         declared = tomllib.loads(pyproject.read_text())
         match declared:
             case {"tool": {"nominal-refactor-advisor": {"family-root": dict(table)}}}:
                 return cls.decoded(pyproject, table, cls.line_length_of(declared))
-        raise ValueError(f"handback: {pyproject}: declare a family root in {TABLE}")
+        raise NeedsInput(
+            f"handback: {pyproject}: declare a family root in {TABLE}",
+            NeededInput.SOURCE_CHANGE,
+        )
 
     @staticmethod
     def nearest_pyproject(path: Path) -> Path | None:

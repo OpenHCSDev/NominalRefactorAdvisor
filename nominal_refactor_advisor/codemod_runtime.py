@@ -4427,8 +4427,37 @@ class CurrentSnapshotRecipeBatchEvaluation:
         )
         maximal = self.maximal_batch_enumeration
         branches: list[FindingRecipeTrajectoryBranch] = []
+        branch_keys: set[tuple[str, ...]] = set()
+
+        def record_clean_batch(
+            candidate_indices: tuple[int, ...],
+            simulation: FindingRecipeSetSimulation | None = None,
+        ) -> FindingRecipeSetSimulation:
+            sim = (
+                simulation
+                if simulation is not None
+                else self.simulate_recipe_set(candidate_indices)
+            )
+            if sim.assessment.disposition.clean:
+                finding_ids = tuple(
+                    self.candidates[index].finding_id for index in candidate_indices
+                )
+                if finding_ids not in branch_keys:
+                    branch_keys.add(finding_ids)
+                    branches.append(
+                        FindingRecipeTrajectoryBranch(
+                            document_simulation=sim.required_document_simulation,
+                            finding_ids=finding_ids,
+                            assessment=sim.assessment,
+                        )
+                    )
+            return sim
+
         if maximal.truncated:
             enumeration = maximal
+            admitted = self._admitted_batch_indices
+            if admitted:
+                record_clean_batch(admitted)
             singleton_batch = tuple(
                 sorted(
                     (
@@ -4441,53 +4470,42 @@ class CurrentSnapshotRecipeBatchEvaluation:
                     key=lambda index: self.candidates[index].stable_identity_key,
                 )
             )
-            if singleton_batch:
-                simulation = self.simulate_recipe_set(singleton_batch)
-                if simulation.assessment.disposition.clean:
-                    branches.append(
-                        FindingRecipeTrajectoryBranch(
-                            document_simulation=simulation.required_document_simulation,
-                            finding_ids=tuple(
-                                self.candidates[index].finding_id
-                                for index in singleton_batch
-                            ),
-                            assessment=simulation.assessment,
-                        )
-                    )
+            if singleton_batch and singleton_batch != admitted:
+                record_clean_batch(singleton_batch)
         else:
-            enumeration = (
-                maximal
-                if all(
-                    self.simulate_recipe_set(candidate_indices).assessment.disposition.clean
-                    for candidate_indices in maximal.candidate_index_batches
-                )
-                else self.trajectory_batch_enumeration
+            maximal_simulations = tuple(
+                (candidate_indices, self.simulate_recipe_set(candidate_indices))
+                for candidate_indices in maximal.candidate_index_batches
             )
-            if not enumeration.truncated:
-                for candidate_indices in enumeration.candidate_index_batches:
-                    simulation = self.simulate_recipe_set(candidate_indices)
-                    if simulation.assessment.disposition.clean:
-                        branches.append(
-                            FindingRecipeTrajectoryBranch(
-                                document_simulation=simulation.required_document_simulation,
-                                finding_ids=tuple(
-                                    self.candidates[index].finding_id
-                                    for index in candidate_indices
-                                ),
-                                assessment=simulation.assessment,
+            if all(
+                simulation.assessment.disposition.clean
+                for _indices, simulation in maximal_simulations
+            ):
+                enumeration = maximal
+                for candidate_indices, simulation in maximal_simulations:
+                    record_clean_batch(candidate_indices, simulation)
+            else:
+                enumeration = self.trajectory_batch_enumeration
+                if not enumeration.truncated:
+                    for candidate_indices in enumeration.candidate_index_batches:
+                        simulation = record_clean_batch(candidate_indices)
+                        if not simulation.assessment.disposition.clean:
+                            obstacles.append(
+                                FindingRecipeTrajectoryObstacle(
+                                    kind=FindingRecipeTrajectoryObstacleKind.BATCH_SIMULATION,
+                                    finding_ids=tuple(
+                                        self.candidates[index].finding_id
+                                        for index in candidate_indices
+                                    ),
+                                    reason=simulation.assessment.reason,
+                                )
                             )
-                        )
-                        continue
-                    obstacles.append(
-                        FindingRecipeTrajectoryObstacle(
-                            kind=FindingRecipeTrajectoryObstacleKind.BATCH_SIMULATION,
-                            finding_ids=tuple(
-                                self.candidates[index].finding_id
-                                for index in candidate_indices
-                            ),
-                            reason=simulation.assessment.reason,
-                        )
-                    )
+                else:
+                    for candidate_indices, simulation in maximal_simulations:
+                        record_clean_batch(candidate_indices, simulation)
+                    admitted = self._admitted_batch_indices
+                    if admitted:
+                        record_clean_batch(admitted)
         if enumeration.truncated:
             obstacles.append(
                 FindingRecipeTrajectoryObstacle(
@@ -4508,12 +4526,12 @@ class CurrentSnapshotRecipeBatchEvaluation:
             obstacles=tuple(obstacles),
         )
 
-    def _preferred_component_subset(
+    def _ordered_component_subsets(
         self,
         component: tuple[int, ...],
-    ) -> tuple[int, ...]:
-        """Deterministically pick the largest maximal compatible subset of one
-        proved conflict component (tie-broken by `stable_identity_key`)."""
+    ) -> tuple[tuple[int, ...], ...]:
+        """Compatible subsets of one proved conflict component in deterministic
+        preference order: largest first, tie-broken by `stable_identity_key`."""
 
         ordered = tuple(
             sorted(
@@ -4525,9 +4543,14 @@ class CurrentSnapshotRecipeBatchEvaluation:
         if len(ordered) <= 16:
             maximal = self.maximal_compatible_sets(ordered)
             if maximal:
-                return max(
-                    maximal,
-                    key=lambda subset: (len(subset), tuple(-rank[i] for i in subset)),
+                return tuple(
+                    sorted(
+                        maximal,
+                        key=lambda subset: (
+                            -len(subset),
+                            tuple(rank[index] for index in subset),
+                        ),
+                    )
                 )
         incompatible = {
             assessment.edge
@@ -4541,13 +4564,128 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 for selected in chosen
             ):
                 chosen.append(index)
-        return tuple(chosen)
+        return (tuple(chosen),) if chosen else ()
+
+    def _batch_assessment(
+        self,
+        candidate_indices: tuple[int, ...],
+    ) -> FindingRecipeSetAssessment:
+        return (
+            self.candidate_simulations[candidate_indices[0]].assessment
+            if len(candidate_indices) == 1
+            else self.simulate_recipe_set(candidate_indices).assessment
+        )
+
+    def _admit_components(
+        self,
+        singleton_indices: set[int],
+        proved_components: tuple[tuple[int, ...], ...],
+    ) -> tuple[tuple[int, ...], FindingRecipeSetAssessment | None]:
+        """Admit conflict-free singletons plus the largest jointly-proved
+        compatible subset from each proved conflict component."""
+
+        key_of = lambda index: self.candidates[index].stable_identity_key
+        preferred_by_component = tuple(
+            subsets[0]
+            for component in proved_components
+            for subsets in (self._ordered_component_subsets(component),)
+            if subsets
+        )
+        combined_indices = tuple(
+            sorted(
+                singleton_indices.union(*preferred_by_component),
+                key=key_of,
+            )
+        )
+        if not combined_indices:
+            return (), None
+        combined_assessment = self._batch_assessment(combined_indices)
+        if combined_assessment.proved or not proved_components:
+            return combined_indices, combined_assessment
+
+        accepted = tuple(sorted(singleton_indices, key=key_of))
+        accepted_assessment: FindingRecipeSetAssessment | None = None
+        if accepted:
+            accepted_assessment = self._batch_assessment(accepted)
+            if not accepted_assessment.proved:
+                return accepted, accepted_assessment
+
+        for component in proved_components:
+            subsets = self._ordered_component_subsets(component)
+            best_addition: tuple[int, ...] = ()
+            best_batch: tuple[int, ...] = accepted
+            best_assessment: FindingRecipeSetAssessment | None = (
+                accepted_assessment
+            )
+            for subset in subsets:
+                if len(subset) <= len(best_addition):
+                    break
+                trial = tuple(sorted((*accepted, *subset), key=key_of))
+                trial_assessment = self._batch_assessment(trial)
+                if trial_assessment.proved:
+                    best_addition = subset
+                    best_batch = trial
+                    best_assessment = trial_assessment
+                    break
+                if len(subset) <= 1:
+                    continue
+                grown: list[int] = []
+                grown_batch = accepted
+                grown_assessment = accepted_assessment
+                for index in subset:
+                    step_batch = tuple(
+                        sorted((*accepted, *grown, index), key=key_of)
+                    )
+                    step_assessment = self._batch_assessment(step_batch)
+                    if step_assessment.proved:
+                        grown.append(index)
+                        grown_batch = step_batch
+                        grown_assessment = step_assessment
+                if len(grown) > len(best_addition):
+                    best_addition = tuple(grown)
+                    best_batch = grown_batch
+                    best_assessment = grown_assessment
+            if best_addition:
+                accepted = best_batch
+                accepted_assessment = best_assessment
+
+        if not accepted:
+            return combined_indices, combined_assessment
+        return accepted, accepted_assessment
+
+    @cached_property
+    def _admitted_batch_indices(self) -> tuple[int, ...]:
+        singleton_indices: set[int] = set()
+        proved_components: list[tuple[int, ...]] = []
+        for component in self.components_for(self.eligible_candidate_indices):
+            if len(component) == 1:
+                singleton_indices.update(component)
+                continue
+            has_unproved = any(
+                assessment.disposition.unproved
+                for assessment in self.pair_assessments
+                if assessment.left_index in component
+                and assessment.right_index in component
+            )
+            if not has_unproved:
+                proved_components.append(component)
+        proved_components.sort(
+            key=lambda component: min(
+                self.candidates[index].stable_identity_key for index in component
+            )
+        )
+        batched_indices, assessment = self._admit_components(
+            singleton_indices, tuple(proved_components)
+        )
+        if assessment is None or not assessment.proved:
+            return ()
+        return batched_indices
 
     def solve(self) -> CurrentSnapshotRecipeBatchResult:
         evaluations = list(self.preliminary_evaluations)
         eligible_indices = self.eligible_candidate_indices
         singleton_indices: set[int] = set()
-        component_winner_indices: set[int] = set()
+        proved_components: list[tuple[int, ...]] = []
         for component in self.components_for(eligible_indices):
             if len(component) == 1:
                 singleton_indices.update(component)
@@ -4574,40 +4712,21 @@ class CurrentSnapshotRecipeBatchEvaluation:
                     index,
                     evidence,
                 )
-            preferred = self._preferred_component_subset(component)
-            component_winner_indices.update(preferred)
+            proved_components.append(component)
 
-        combined_indices = tuple(
-            sorted(
-                singleton_indices | component_winner_indices,
-                key=lambda index: self.candidates[index].stable_identity_key,
+        proved_components.sort(
+            key=lambda component: min(
+                self.candidates[index].stable_identity_key for index in component
             )
         )
-        if not combined_indices:
+        batched_indices, batch_assessment = self._admit_components(
+            singleton_indices, tuple(proved_components)
+        )
+        if not batched_indices or batch_assessment is None:
             return CurrentSnapshotRecipeBatchResult(
                 candidates=self.candidates,
                 evaluations=tuple(evaluations),
                 trajectory_frontier=self.trajectory_frontier,
-            )
-        batched_indices = combined_indices
-        batch_assessment = (
-            self.candidate_simulations[batched_indices[0]].assessment
-            if len(batched_indices) == 1
-            else self.simulate_recipe_set(batched_indices).assessment
-        )
-        if not batch_assessment.proved and component_winner_indices and singleton_indices:
-            # If deterministic component winners failed joint composition, fall back
-            # cleanly to the conflict-free singleton batch alone.
-            batched_indices = tuple(
-                sorted(
-                    singleton_indices,
-                    key=lambda index: self.candidates[index].stable_identity_key,
-                )
-            )
-            batch_assessment = (
-                self.candidate_simulations[batched_indices[0]].assessment
-                if len(batched_indices) == 1
-                else self.simulate_recipe_set(batched_indices).assessment
             )
         if not batch_assessment.proved:
             reason = batch_assessment.reason

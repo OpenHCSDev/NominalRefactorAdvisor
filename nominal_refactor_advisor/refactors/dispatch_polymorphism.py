@@ -27,6 +27,7 @@ from nominal_refactor_advisor.ast_tools import (
     statements_without_docstring,
     walk_function_body_nodes,
 )
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
 from nominal_refactor_advisor.codemod_architecture_guards import (
@@ -2048,7 +2049,10 @@ class LiteralDispatchFindingRecipeSynthesizer(
         try:
             target = self.dispatch_target(finding, context)
         except ValueError as refusal:
-            return self.rejected_evaluation(f"literal dispatch: {refusal}")
+            return self.rejected_evaluation(
+                f"literal dispatch: {refusal}",
+                NeedsInput.needs_of(refusal),
+            )
         return self.executable_evaluation(self.recipe_from_target(finding, target))
 
     def dispatch_target(
@@ -2056,12 +2060,13 @@ class LiteralDispatchFindingRecipeSynthesizer(
         finding: RefactorFinding,
         context: CodemodSelectorContext,
     ) -> AstTargetDigest:
-        """The one rewritable dispatch function or method, or a ValueError naming the premise that failed."""
+        """The one rewritable dispatch function or method, or a NeedsInput naming the premise that failed."""
 
         action_keys = self.action_keys_for_finding(finding)
         if len(action_keys) != 1:
-            raise ValueError(
-                f"the finding has {len(action_keys)} source action keys, not one"
+            raise NeedsInput(
+                f"the finding has {len(action_keys)} source action keys, not one",
+                NeededInput.PROOF,
             )
         (action_key,) = action_keys
         target_ids = TargetSetExpressionSelector(
@@ -2077,9 +2082,10 @@ class LiteralDispatchFindingRecipeSynthesizer(
             context.source_index.target_by_id[target_id] for target_id in target_ids
         )
         if len(targets) != 1:
-            raise ValueError(
+            raise NeedsInput(
                 f"{len(targets)} function or method targets matched dispatch action "
-                f"{action_key.subject_name!r}, not one"
+                f"{action_key.subject_name!r}, not one",
+                NeededInput.PROOF,
             )
         (target,) = targets
         host = DispatchPolymorphismHost.for_target(
@@ -2088,10 +2094,11 @@ class LiteralDispatchFindingRecipeSynthesizer(
             context.module_nodes_by_file_path[target.file_path],
         )
         if DispatchPolymorphismSource.from_host(host) is None:
-            raise ValueError(
+            raise NeedsInput(
                 f"{target.qualname!r} is not a mechanically supported "
                 "literal dispatch with terminal case bodies; extract the "
-                "closed-axis authority with the replacement scaffold before simulating"
+                "closed-axis authority with the replacement scaffold before simulating",
+                NeededInput.OPERATION,
             )
         return target
 

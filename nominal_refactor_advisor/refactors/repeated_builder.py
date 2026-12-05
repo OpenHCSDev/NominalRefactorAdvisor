@@ -55,6 +55,7 @@ from nominal_refactor_advisor.declaration_dependencies import (
     ModuleLexicalDependencyProjection,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import (
     ClassReferenceSites,
     OverlapClass,
@@ -1104,12 +1105,13 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
             )
         if context.class_family_index is None:
             context = context.execution_snapshot()
-        parts, rejection_reason = self.recipe_parts_for_finding(finding, context)
-        if rejection_reason:
-            return self.rejected_evaluation(rejection_reason)
+        parts, rejection_error = self.recipe_parts_for_finding(finding, context)
+        if rejection_error is not None:
+            return self.stopped_evaluation(rejection_error)
         if parts is None:
             return self.rejected_evaluation(
-                "repeated-builder authority extraction found no recipe parts"
+                "repeated-builder authority extraction found no recipe parts",
+                (NeededInput.OPERATION,),
             )
         return ExecutableRecipeEvaluation(
             executable_recipe=parts.recipe_for(finding),
@@ -1120,7 +1122,7 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
         self,
         finding: RefactorFinding,
         context: CodemodSelectorContext,
-    ) -> tuple[RepeatedBuilderAuthorityRecipeParts | None, str]:
+    ) -> tuple[RepeatedBuilderAuthorityRecipeParts | None, ValueError | None]:
         try:
             evidence_targets = tuple(
                 self.evidence_target(context, evidence) for evidence in finding.evidence
@@ -1132,16 +1134,18 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
                 for target, call in evidence_targets
             )
             if None in constructor_symbols or len(constructor_symbols) != 1:
-                raise ValueError(
-                    "Repeated-builder evidence must resolve one nominal constructor"
+                raise NeedsInput(
+                    "Repeated-builder evidence must resolve one nominal constructor",
+                    NeededInput.OPERATION,
                 )
             constructor_symbol = cast(str, next(iter(constructor_symbols)))
             indexed_class = context.required_class_family_index.class_for(
                 constructor_symbol
             )
             if indexed_class is None:
-                raise ValueError(
-                    "Repeated-builder constructor is absent from the class index"
+                raise NeedsInput(
+                    "Repeated-builder constructor is absent from the class index",
+                    NeededInput.OPERATION,
                 )
             authority_target_ids = SourceIndexTargetSelector(
                 node_kinds=(AstTargetNodeKind.CLASS,),
@@ -1149,8 +1153,9 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
                 qualnames=(indexed_class.qualname,),
             ).target_ids(context)
             if len(authority_target_ids) != 1:
-                raise ValueError(
-                    "Repeated-builder constructor must resolve to one exact class"
+                raise NeedsInput(
+                    "Repeated-builder constructor must resolve to one exact class",
+                    NeededInput.OPERATION,
                 )
             constructor_target = context.source_index.target_by_id[
                 authority_target_ids[0]
@@ -1176,13 +1181,14 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
                     call_site.source_identity for call_site in derivation.call_sites
                 )
             ):
-                raise ValueError(
+                raise NeedsInput(
                     "Repeated-builder evidence does not belong to the unique "
-                    "current proven family"
+                    "current proven family",
+                    NeededInput.OPERATION,
                 )
             derivation.required_source_edits(context)
         except ValueError as error:
-            return None, str(error)
+            return None, error
         return (
             RepeatedBuilderAuthorityRecipeParts(
                 authority_claim=AstTargetAuthorityClaim.from_target(
@@ -1192,7 +1198,7 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
                 operation=operation,
                 derivation=derivation,
             ),
-            "",
+            None,
         )
 
     @staticmethod
@@ -1209,13 +1215,17 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
             qualname=evidence.subject_symbol,
         ).target_ids(context)
         if len(target_ids) != 1:
-            raise ValueError(
-                "Repeated-builder evidence must resolve one exact participant"
+            raise NeedsInput(
+                "Repeated-builder evidence must resolve one exact participant",
+                NeededInput.OPERATION,
             )
         target = context.source_index.target_by_id[target_ids[0]]
         node = context.ast_target_nodes_by_id.get(target.target_id)
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            raise ValueError("Repeated-builder participant must be a function")
+            raise NeedsInput(
+                "Repeated-builder participant must be a function",
+                NeededInput.OPERATION,
+            )
         resolver = context.class_reference_resolver_for_source_path(source_path)
         nominal_calls = tuple(
             child
@@ -1225,9 +1235,10 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
             and resolver.symbol_for_reference(child.func) is not None
         )
         if len(nominal_calls) != 1:
-            raise ValueError(
+            raise NeedsInput(
                 "Repeated-builder evidence line must identify one nominal "
-                "constructor call"
+                "constructor call",
+                NeededInput.OPERATION,
             )
         return target, nominal_calls[0]
 
@@ -1288,9 +1299,10 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
                         schema_candidates.append(target)
             candidates = tuple(schema_candidates)
         if not candidates:
-            raise ValueError(
+            raise NeedsInput(
                 "Repeated-builder evidence has no participant with one nominal "
-                "constructor call"
+                "constructor call",
+                NeededInput.OPERATION,
             )
         return candidates[0]
 
