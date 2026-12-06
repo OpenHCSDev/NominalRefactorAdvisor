@@ -39,7 +39,6 @@ from pathlib import Path
 from nominal_refactor_advisor.class_overlap import ClassOverlapMetrics, ExtractMixin
 from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.models import (
-    ConsumerMethodPick,
     DeclaredBasePick,
     DeclaredBasePickMetrics,
     RefactorFinding,
@@ -48,6 +47,7 @@ from nominal_refactor_advisor.owner_candidates import (
     BlockOwnerCandidate,
     OwnerPick,
     OwnerPickOutcome,
+    OwnerPicksFile,
     PickedOwner,
 )
 
@@ -166,41 +166,10 @@ class OwnerPicks:
     @classmethod
     def read(cls, path: Path) -> OwnerPicks:
         content = path.read_bytes()
-        payload = json.loads(content)
         return cls(
             str(path),
             hashlib.sha256(content).hexdigest(),
-            tuple(
-                OwnerPick(
-                    finding=str(item["finding"]),
-                    owner=None if item.get("owner") is None else str(item["owner"]),
-                    because=str(item.get("because", "")),
-                    name=None if item.get("name") is None else str(item["name"]),
-                    judgement=(
-                        None if item.get("judgement") is None else str(item["judgement"])
-                    ),
-                    hoisted_name=(
-                        None if item.get("hoisted_name") is None else str(item["hoisted_name"])
-                    ),
-                    hoisted_judgement=(
-                        None
-                        if item.get("hoisted_judgement") is None
-                        else str(item["hoisted_judgement"])
-                    ),
-                    consumer_methods=tuple(
-                        ConsumerMethodPick(
-                            line=int(entry["line"]),
-                            name=str(entry["name"]),
-                            judgement=str(entry["judgement"]),
-                            symbol=(
-                                None if entry.get("symbol") is None else str(entry["symbol"])
-                            ),
-                        )
-                        for entry in (item.get("consumer_methods") or ())
-                    ),
-                )
-                for item in payload["picks"]
-            ),
+            OwnerPicksFile.from_json_value(json.loads(content)).picks,
         )
 
     def applied(
