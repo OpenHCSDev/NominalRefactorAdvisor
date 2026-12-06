@@ -504,7 +504,7 @@ class ModuleBindings:
             tuple(
                 fact
                 for module in modules
-                for fact in CompositionLayeringModuleFamily.collect(module)
+                for fact in module.family_batch(CompositionLayeringModuleFamily).items
             )
         )
 
@@ -681,7 +681,7 @@ class CompositionRootLayering(ParsedModuleSetFact):
             tuple(
                 fact
                 for module in modules
-                for fact in CompositionLayeringModuleFamily.collect(module)
+                for fact in module.family_batch(CompositionLayeringModuleFamily).items
             )
         )
 

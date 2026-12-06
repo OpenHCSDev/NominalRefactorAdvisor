@@ -66,6 +66,8 @@ from nominal_refactor_advisor.refactors.optional_ast_field import (
 from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     CapturedArgument,
+    ClassDispatchKind,
+    DispatchKind,
     DispatchSite,
     FunctionEnclosure,
     FunctionNode,
@@ -382,12 +384,14 @@ class AbsenceBranchSite(ABC):
         end = max(getattr(node, "end_lineno", getattr(node, "lineno", 0)) for node in nodes)
         return all(start <= line <= end for line in lines)
 
-    def as_dispatch_adapter(self) -> DispatchSite:
+    def as_dispatch_adapter(
+        self, dispatch_kind: DispatchKind = InstanceDispatchKind()
+    ) -> DispatchSite:
         """Minimal `DispatchSite` view for reusing `_outer_receiver_alias` / `_analyze_arm_bodies`."""
 
         return _AbsenceDispatchAdapter(
             subject=self.subject,
-            kind=InstanceDispatchKind(),
+            kind=dispatch_kind,
             arms=(),
             default_body=self.method_body,
             is_whole_function=self.is_whole_function,
@@ -2116,12 +2120,12 @@ def find_absence_branch_site(
     )
 
 
-def _resolve_scanned_instance_owner(
+def _resolve_scanned_owner(
     snapshot: CodemodSourceSnapshot,
     source_path: str,
     subject: ast.expr,
-) -> ResolvedClassTarget:
-    """Resolve `subject` to a single scanned concrete class instance owner."""
+) -> tuple[ResolvedClassTarget, DispatchKind]:
+    """Resolve `subject` to a single scanned concrete class owner and dispatch kind."""
 
     parsed = snapshot.parsed_module_for_source_path(source_path)
     index = snapshot.compact_class_index
@@ -2131,20 +2135,25 @@ def _resolve_scanned_instance_owner(
     )
     path_owner = ProbeOwnerResolver.of(parsed).owner(subject)
     declared = path_owner.path.declared(typing)
-    if isinstance(declared, DeclaredClassObject):
-        raise NeedsInput(
-            f"`{ast.unparse(subject)}` is a class object, not an instance",
-            NeededInput.SOURCE_CHANGE,
-        )
     owner_symbol: str | None = None
-    if isinstance(declared, DeclaredInstance):
+    dispatch_kind: DispatchKind = InstanceDispatchKind()
+    if isinstance(declared, DeclaredClassObject):
+        symbols = declared.class_symbols()
+        if len(symbols) != 1 or symbols[0] not in classes:
+            raise NeedsInput(
+                f"`{ast.unparse(subject)}` has no single scanned class owner",
+                NeededInput.SOURCE_CHANGE,
+            )
+        owner_symbol = symbols[0]
+        dispatch_kind = ClassDispatchKind()
+    elif isinstance(declared, DeclaredInstance):
         symbols = declared.class_symbols()
         if len(symbols) == 1 and symbols[0] in classes:
             owner_symbol = symbols[0]
     if owner_symbol is None:
         span = ReceiverSpan.of(source_path, subject)
         answer = snapshot.type_checker.receiver_types((span,)).get(span)
-        if not isinstance(answer, InferredReceiverType) or not answer.instances:
+        if not isinstance(answer, InferredReceiverType) or not answer.classes:
             raise NeedsInput(
                 f"`{ast.unparse(subject)}` has no single scanned instance owner class",
                 NeededInput.SOURCE_CHANGE,
@@ -2160,6 +2169,8 @@ def _resolve_scanned_instance_owner(
                 NeededInput.SOURCE_CHANGE,
             )
         owner_symbol = answer.classes[0]
+        if not answer.instances:
+            dispatch_kind = ClassDispatchKind()
     owner_indexed = classes[owner_symbol]
     ancestors = frozenset((owner_symbol, *index.ancestor_symbols(owner_symbol)))
     if ancestors & NON_CONCRETE_OWNER_BASES or any(
@@ -2172,7 +2183,12 @@ def _resolve_scanned_instance_owner(
             f"`{owner_indexed.qualname}` is a Protocol or TypedDict and cannot own concrete methods",
             NeededInput.SOURCE_CHANGE,
         )
-    return ResolvedClassTarget.from_rewrite_target(snapshot, source_rewrite_target(owner_indexed))
+    return (
+        ResolvedClassTarget.from_rewrite_target(
+            snapshot, source_rewrite_target(owner_indexed)
+        ),
+        dispatch_kind,
+    )
 
 
 def _subject_probed_attributes(site: AbsenceBranchSite) -> frozenset[str]:
@@ -2323,7 +2339,7 @@ def _require_parameter_callers_within_owner(
                         NeededInput.SOURCE_CHANGE,
                     )
             path_owner = resolver.owner(arg_expr)
-            declared_syms = path_owner.path.declared(typing).instance_symbols()
+            declared_syms = path_owner.path.declared(typing).class_symbols()
             if declared_syms:
                 outside = path_owner.outside_family_symbols(typing, owner_family)
                 if outside:
@@ -2363,12 +2379,13 @@ def _matching_existing_method_names(
     captured_args: tuple[CapturedArgument, ...],
     is_async: bool,
     import_edits: tuple[NominalSourceEdit, ...],
+    dispatch_kind: DispatchKind = InstanceDispatchKind(),
 ) -> tuple[str, ...]:
-    """Find plain methods on `owner_node` with the exact generated signature and body."""
+    """Find matching methods on `owner_node` with the exact generated signature and body."""
 
     if import_edits:
         return ()
-    generated_params = ("self", *(arg.param_name for arg in captured_args))
+    generated_params = (dispatch_kind.receiver, *(arg.param_name for arg in captured_args))
     generated_dumps = _normalized_body_dumps(rewritten_body, generated_params)
     if generated_dumps is None:
         return ()
@@ -2383,7 +2400,7 @@ def _matching_existing_method_names(
     for stmt in owner_node.body:
         if not isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
-        if stmt.decorator_list:
+        if not dispatch_kind.matches_method_decorators(stmt.decorator_list):
             continue
         if isinstance(stmt, ast.AsyncFunctionDef) != is_async:
             continue
@@ -2507,7 +2524,7 @@ class NewOwnerAbsenceMethod(OwnerAbsenceMethodTarget):
         params = tuple(arg.param_name for arg in proof.captured_args)
         method_annotations = self._resolved_annotations(proof, snapshot, rationale)
         method_source = _render_method(
-            InstanceDispatchKind(),
+            proof.dispatch_kind,
             self.method_name,
             params,
             proof.method_body,
@@ -2534,7 +2551,7 @@ class NewOwnerAbsenceMethod(OwnerAbsenceMethodTarget):
         source_module = snapshot.parsed_module_for_source_path(proof.source_path)
         local_exclusions = frozenset(
             (
-                "self",
+                proof.dispatch_kind.receiver,
                 *(arg.param_name for arg in proof.captured_args),
                 *_names_stored_in(proof.method_body),
             )
@@ -2664,6 +2681,7 @@ class ForeignAbsenceBranchProof:
     matching_existing_methods: tuple[str, ...] = ()
     enclosure: FunctionEnclosure = ModuleEnclosure()
     outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
+    dispatch_kind: DispatchKind = InstanceDispatchKind()
 
     @property
     def method_name(self) -> str:
@@ -2710,7 +2728,9 @@ class ForeignAbsenceBranchProof:
                 NeededInput.SOURCE_CHANGE,
             )
 
-        resolved_owner = _resolve_scanned_instance_owner(snapshot, source_path, site.subject)
+        resolved_owner, dispatch_kind = _resolve_scanned_owner(
+            snapshot, source_path, site.subject
+        )
         resolved_symbol = resolved_owner.required_symbol(snapshot)
         _require_parameter_callers_within_owner(
             snapshot,
@@ -2743,7 +2763,7 @@ class ForeignAbsenceBranchProof:
                         NeededInput.SOURCE_CHANGE,
                     )
 
-        adapter = site.as_dispatch_adapter()
+        adapter = site.as_dispatch_adapter(dispatch_kind)
         enclosing_locals = enclosure.enclosing_local_names() | _enclosing_comprehension_locals(
             function, site.replaced_ast_nodes()[0], site.subject
         )
@@ -2753,7 +2773,7 @@ class ForeignAbsenceBranchProof:
         rewritten_body = _rewrite_subject_to_receiver(
             site.method_body,
             site.subject,
-            "self",
+            dispatch_kind.receiver,
             outer_receiver_aliases=outer_receiver_aliases,
         )
         captured_args, is_async = _analyze_arm_bodies(
@@ -2767,7 +2787,11 @@ class ForeignAbsenceBranchProof:
         # Verify cross-module imports are cycle-free and resolvable.
         source_module = snapshot.parsed_module_for_source_path(source_path)
         local_exclusions = frozenset(
-            ("self", *(arg.param_name for arg in captured_args), *_names_stored_in(rewritten_body))
+            (
+                dispatch_kind.receiver,
+                *(arg.param_name for arg in captured_args),
+                *_names_stored_in(rewritten_body),
+            )
         )
         try:
             import_edits = _cross_module_imports_for_body(
@@ -2794,6 +2818,7 @@ class ForeignAbsenceBranchProof:
             captured_args,
             is_async,
             import_edits,
+            dispatch_kind,
         )
         method_target: OwnerAbsenceMethodTarget
         if method_name in matching_existing:
@@ -2829,6 +2854,7 @@ class ForeignAbsenceBranchProof:
             matching_existing_methods=matching_existing,
             enclosure=enclosure,
             outer_receiver_aliases=outer_receiver_aliases,
+            dispatch_kind=dispatch_kind,
         )
 
     def rationale(self) -> str:

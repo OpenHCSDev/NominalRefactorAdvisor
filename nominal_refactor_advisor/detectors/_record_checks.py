@@ -72,8 +72,6 @@ class RedundantTypeCheckDetector(
 ):
     """Source-backed leads for rechecking an already declared attribute type."""
 
-    supports_focused_report_scope = True
-
     def detect_focused_report_scope(
         self,
         modules: ParsedModuleSet,
@@ -94,7 +92,7 @@ class RedundantTypeCheckDetector(
             return []
         projections = CompactModuleClassHeader.from_modules(tuple(modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        class_resolver = CompactClassReferenceResolver.from_projections(
+        class_resolver = CompactClassReferenceResolver.from_index(
             projections,
             class_index,
         )

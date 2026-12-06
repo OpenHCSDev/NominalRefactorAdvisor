@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from abc import ABC
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import subprocess
-import tempfile
 import time
+from typing import ClassVar
+
+from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
@@ -17,7 +20,12 @@ from nominal_refactor_advisor.analysis import (
     analyze_modules_with_cache,
     parse_python_module_roots,
 )
-from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy, ScanCache
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModuleSet,
+    ParsedModuleSourceProjection,
+    PythonSourcePathPolicy,
+    ScanCache,
+)
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -95,12 +103,148 @@ def _diff_normalized_findings(
     return tuple(new_findings), tuple(gone_findings), unchanged_count
 
 
-def _discover_changed_python_files(
+def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
+    output = _run_git(
+        repo_root,
+        ("ls-files", "--others", "--exclude-standard", "--", "*.py"),
+    )
+    return tuple(sorted({line.strip() for line in output.splitlines() if line.strip()}))
+
+
+class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
+    """Git `--name-status --no-renames` status decoded once at the git boundary."""
+
+    __registry_key__ = "code"
+    code: ClassVar[str]
+
+    @classmethod
+    def record(
+        cls,
+        rel_path: str,
+        present: list[str],
+        restore: list[str],
+        added: list[str],
+    ) -> None:
+        del added
+        present.append(rel_path)
+        restore.append(rel_path)
+
+    @classmethod
+    def decode(cls, raw_code: str) -> type[_GitDiffStatus]:
+        return cls.__registry__.get(raw_code, _GitModifiedStatus)
+
+
+class _GitAddedStatus(_GitDiffStatus):
+    code = "A"
+
+    @classmethod
+    def record(
+        cls,
+        rel_path: str,
+        present: list[str],
+        restore: list[str],
+        added: list[str],
+    ) -> None:
+        del restore
+        present.append(rel_path)
+        added.append(rel_path)
+
+
+class _GitDeletedStatus(_GitDiffStatus):
+    code = "D"
+
+    @classmethod
+    def record(
+        cls,
+        rel_path: str,
+        present: list[str],
+        restore: list[str],
+        added: list[str],
+    ) -> None:
+        del present, added
+        restore.append(rel_path)
+
+
+class _GitModifiedStatus(_GitDiffStatus):
+    code = "M"
+
+
+@dataclass(frozen=True)
+class _GitPythonDiffChanges:
+    """Git diff against `base_commit` (with `--no-renames`), decoded once at the boundary."""
+
+    present_in_head: tuple[str, ...]
+    restore_from_base: tuple[str, ...]
+    added_since_base: tuple[str, ...]
+
+    @classmethod
+    def from_repo(cls, repo_root: Path, base_commit: str) -> _GitPythonDiffChanges:
+        output = _run_git(
+            repo_root,
+            ("diff", "--no-renames", "--name-status", base_commit, "--", "*.py"),
+        )
+        present: list[str] = []
+        restore: list[str] = []
+        added: list[str] = []
+        for raw_line in output.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            raw_code, _, rel_path = line.partition("\t")
+            if not raw_code or not rel_path:
+                continue
+            _GitDiffStatus.decode(raw_code).record(rel_path, present, restore, added)
+        return cls(
+            present_in_head=tuple(sorted(set(present))),
+            restore_from_base=tuple(sorted(set(restore))),
+            added_since_base=tuple(sorted(set(added))),
+        )
+
+
+@dataclass(frozen=True)
+class _DiscoveredDiffScope:
+    """Changed Python files split into head and base report boundaries."""
+
+    head_files: tuple[str, ...]
+    base_files: tuple[str, ...]
+
+    @property
+    def changed_files(self) -> tuple[str, ...]:
+        return tuple(sorted({*self.head_files, *self.base_files}))
+
+
+def _filter_rel_paths_for_request(
+    resolved_root: Path,
+    candidates: set[str],
+    explicit_dirs: Sequence[Path],
+    source_policy: PythonSourcePathPolicy,
+    *,
+    require_on_disk: bool,
+) -> tuple[str, ...]:
+    selected: list[str] = []
+    for rel_posix in sorted(candidates):
+        abs_path = resolved_root / rel_posix
+        if require_on_disk and not abs_path.is_file():
+            continue
+        if explicit_dirs and not any(
+            abs_path.is_relative_to(directory) for directory in explicit_dirs
+        ):
+            continue
+        if not source_policy.allows_file_path(abs_path):
+            continue
+        selected.append(rel_posix)
+    return tuple(selected)
+
+
+def _discover_diff_scope(
     repo_root: Path,
     base_commit: str,
     requested_paths: Sequence[Path],
     source_policy: PythonSourcePathPolicy,
-) -> tuple[str, ...]:
+    *,
+    git_changes: _GitPythonDiffChanges,
+    untracked_paths: tuple[str, ...],
+) -> _DiscoveredDiffScope:
     resolved_root = repo_root.resolve()
     explicit_files: list[str] = []
     explicit_dirs: list[Path] = []
@@ -113,36 +257,34 @@ def _discover_changed_python_files(
             explicit_dirs.append(resolved)
 
     if explicit_files and not explicit_dirs:
-        return tuple(sorted(set(explicit_files)))
+        head_files = tuple(sorted(set(explicit_files)))
+        base_files = _existing_at_ref(resolved_root, base_commit, head_files)
+        return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
 
-    diff_output = _run_git(
-        resolved_root,
-        ("diff", "--name-only", "--diff-filter=ACMR", base_commit, "--", "*.py"),
-    )
-    untracked_output = _run_git(
-        resolved_root,
-        ("ls-files", "--others", "--exclude-standard", "--", "*.py"),
-    )
-    candidates = {
-        line.strip()
-        for line in (*diff_output.splitlines(), *untracked_output.splitlines())
-        if line.strip()
+    head_candidates = {
+        *git_changes.present_in_head,
+        *untracked_paths,
+        *explicit_files,
     }
-    candidates.update(explicit_files)
-
-    selected: list[str] = []
-    for rel_posix in sorted(candidates):
-        abs_path = resolved_root / rel_posix
-        if not abs_path.is_file():
-            continue
-        if explicit_dirs and not any(
-            abs_path.is_relative_to(directory) for directory in explicit_dirs
-        ):
-            continue
-        if not source_policy.allows_file_path(abs_path):
-            continue
-        selected.append(rel_posix)
-    return tuple(selected)
+    base_candidates = {
+        *git_changes.restore_from_base,
+        *_existing_at_ref(resolved_root, base_commit, explicit_files),
+    }
+    head_files = _filter_rel_paths_for_request(
+        resolved_root,
+        head_candidates,
+        explicit_dirs,
+        source_policy,
+        require_on_disk=True,
+    )
+    base_files = _filter_rel_paths_for_request(
+        resolved_root,
+        base_candidates,
+        explicit_dirs,
+        source_policy,
+        require_on_disk=False,
+    )
+    return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
 
 
 def _existing_at_ref(
@@ -159,47 +301,58 @@ def _existing_at_ref(
     return tuple(sorted(line.strip() for line in output.splitlines() if line.strip()))
 
 
-def _scan_focused_files(
+def _project_base_modules(
     repo_root: Path,
-    rel_paths: Sequence[str],
-    *,
-    config: DetectorConfig,
+    base_commit: str,
+    head_modules: ParsedModuleSet,
+    analysis_roots: tuple[Path, ...],
     source_policy: PythonSourcePathPolicy,
-    cache_dir: Path | None,
-    use_parse_cache: bool,
-    analysis_workers: int,
-    auto_context_root: bool,
-) -> tuple[RefactorFinding, ...]:
-    if not rel_paths:
-        return ()
-    requested = tuple((repo_root / rel_path).resolve() for rel_path in rel_paths)
-    scope = AnalysisPathScope.from_requested_roots(
-        requested,
-        auto_context=auto_context_root,
+    *,
+    git_changes: _GitPythonDiffChanges,
+    untracked_paths: tuple[str, ...],
+) -> ParsedModuleSet:
+    """Build the `base_commit` ParsedModuleSet in memory, reusing all unchanged
+    `ParsedModule` instances and their already-computed family batches."""
+
+    resolved_root = repo_root.resolve()
+    resolved_analysis_roots = tuple(root.resolve() for root in analysis_roots)
+
+    def within_analysis_roots(path: Path) -> bool:
+        return any(
+            path == root or path.is_relative_to(root)
+            for root in resolved_analysis_roots
+        )
+
+    added_or_untracked_resolved = {
+        str((resolved_root / rel).resolve())
+        for rel in (*git_changes.added_since_base, *untracked_paths)
+    }
+
+    retained_head = tuple(
+        module
+        for module in head_modules
+        if module.resolved_file_path not in added_or_untracked_resolved
+        and within_analysis_roots(Path(module.resolved_file_path))
     )
-    with ScanCache.isolated_scope():
-        with InstalledModule.cached_if_unset(
-            None,
-            repo_root=DeclaredRoot.enclosing_repo_root(scope.analysis_roots[0]),
-        ):
-            modules = parse_python_module_roots(
-                scope.analysis_roots,
-                cache_dir=cache_dir,
-                use_parse_cache=use_parse_cache,
-                source_policy=source_policy,
-            )
-            result = analyze_modules_with_cache(
-                scope.analysis_roots,
-                modules,
-                config,
-                analysis_cache_dir=analysis_cache_dir_for(
-                    cache_dir, use_parse_cache
-                ),
-                analysis_workers=analysis_workers,
-                source_policy=source_policy,
-                report_scope=scope,
-            )
-    return tuple(_normalize_finding_paths(finding, repo_root) for finding in result.findings)
+
+    overlay: dict[str, str] = {}
+    for rel in git_changes.restore_from_base:
+        abs_path = (resolved_root / rel).resolve()
+        if not within_analysis_roots(abs_path):
+            continue
+        if not source_policy.allows_file_path(abs_path):
+            continue
+        overlay[str(abs_path)] = _run_git(resolved_root, ("show", f"{base_commit}:{rel}"))
+
+    if not overlay:
+        return ParsedModuleSet.of(retained_head)
+
+    projected = ParsedModuleSourceProjection(
+        modules=retained_head,
+        source_overlay_by_file_path=overlay,
+        analysis_roots=analysis_roots,
+    ).projected_modules
+    return ParsedModuleSet.of(projected)
 
 
 @dataclass(frozen=True)
@@ -278,12 +431,17 @@ def run_diff_base_analysis(
         repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")
     ).strip()
 
-    changed_files = _discover_changed_python_files(
+    git_changes = _GitPythonDiffChanges.from_repo(repo_root, base_commit)
+    untracked_paths = _git_untracked_python_paths(repo_root)
+    diff_scope = _discover_diff_scope(
         repo_root,
         base_commit,
         requested_paths,
         source_policy,
+        git_changes=git_changes,
+        untracked_paths=untracked_paths,
     )
+    changed_files = diff_scope.changed_files
     if not changed_files:
         return DiffBaseReport(
             base_ref=base_ref,
@@ -300,60 +458,95 @@ def run_diff_base_analysis(
             total_seconds=round(time.perf_counter() - t_start, 3),
         )
 
-    t_head = time.perf_counter()
-    head_findings = _scan_focused_files(
-        repo_root,
-        changed_files,
-        config=config,
-        source_policy=source_policy,
-        cache_dir=cache_dir,
-        use_parse_cache=use_parse_cache,
-        analysis_workers=analysis_workers,
-        auto_context_root=auto_context_root,
+    head_scope = (
+        AnalysisPathScope.from_requested_roots(
+            tuple((repo_root / rel_path).resolve() for rel_path in diff_scope.head_files),
+            auto_context=auto_context_root,
+        )
+        if diff_scope.head_files
+        else None
     )
-    head_seconds = round(time.perf_counter() - t_head, 3)
+    base_scope = (
+        AnalysisPathScope.from_requested_roots(
+            tuple((repo_root / rel_path).resolve() for rel_path in diff_scope.base_files),
+            auto_context=auto_context_root,
+        )
+        if diff_scope.base_files
+        else None
+    )
+    anchor_scope = head_scope if head_scope is not None else base_scope
+    assert anchor_scope is not None
+    anchor_analysis_root = anchor_scope.analysis_roots[0]
 
-    base_files = _existing_at_ref(repo_root, base_commit, changed_files)
-    t_base = time.perf_counter()
-    if not base_files:
-        base_findings: tuple[RefactorFinding, ...] = ()
-    else:
-        scratch_parent = Path.home() / ".cache" / "agent-scratch" / "nra-diff-base"
-        scratch_parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=scratch_parent, prefix="base-") as temp_dir:
-            worktree_dir = Path(temp_dir) / "wt"
-            _run_git(
-                repo_root,
-                ("worktree", "add", "--detach", "--quiet", str(worktree_dir), base_commit),
-            )
-            try:
-                base_findings = _scan_focused_files(
-                    worktree_dir,
-                    base_files,
-                    config=config,
+    with ScanCache.isolated_scope():
+        with InstalledModule.cached_if_unset(
+            None,
+            repo_root=DeclaredRoot.enclosing_repo_root(anchor_analysis_root),
+        ):
+            t_head = time.perf_counter()
+            if head_scope is None:
+                head_modules = (
+                    parse_python_module_roots(
+                        base_scope.analysis_roots,
+                        cache_dir=cache_dir,
+                        use_parse_cache=use_parse_cache,
+                        source_policy=source_policy,
+                    )
+                    if base_scope is not None and base_scope.has_report_filter
+                    else ParsedModuleSet.of(())
+                )
+                head_findings: tuple[RefactorFinding, ...] = ()
+            else:
+                head_modules = parse_python_module_roots(
+                    head_scope.analysis_roots,
+                    cache_dir=cache_dir,
+                    use_parse_cache=use_parse_cache,
                     source_policy=source_policy,
-                    cache_dir=None,
-                    use_parse_cache=False,
+                )
+                head_result = analyze_modules_with_cache(
+                    head_scope.analysis_roots,
+                    head_modules,
+                    config,
+                    analysis_cache_dir=analysis_cache_dir_for(cache_dir, use_parse_cache),
                     analysis_workers=analysis_workers,
-                    auto_context_root=auto_context_root,
+                    source_policy=source_policy,
+                    report_scope=head_scope,
                 )
-            finally:
-                subprocess.run(
-                    (
-                        "git",
-                        "-C",
-                        str(repo_root),
-                        "worktree",
-                        "remove",
-                        "--force",
-                        str(worktree_dir),
+                head_findings = tuple(
+                    _normalize_finding_paths(finding, repo_root)
+                    for finding in head_result.findings
+                )
+            head_seconds = round(time.perf_counter() - t_head, 3)
+
+            t_base = time.perf_counter()
+            if base_scope is None:
+                base_findings: tuple[RefactorFinding, ...] = ()
+            else:
+                base_modules = _project_base_modules(
+                    repo_root,
+                    base_commit,
+                    head_modules,
+                    base_scope.analysis_roots,
+                    source_policy,
+                    git_changes=git_changes,
+                    untracked_paths=untracked_paths,
+                )
+                base_result = analyze_modules_with_cache(
+                    base_scope.analysis_roots,
+                    base_modules,
+                    config,
+                    analysis_cache_dir=analysis_cache_dir_for(
+                        cache_dir, use_parse_cache
                     ),
-                    capture_output=True,
-                    text=True,
-                    stdin=subprocess.DEVNULL,
-                    check=False,
+                    analysis_workers=analysis_workers,
+                    source_policy=source_policy,
+                    report_scope=base_scope,
                 )
-    base_seconds = round(time.perf_counter() - t_base, 3)
+                base_findings = tuple(
+                    _normalize_finding_paths(finding, repo_root)
+                    for finding in base_result.findings
+                )
+            base_seconds = round(time.perf_counter() - t_base, 3)
 
     new_findings, gone_findings, unchanged_count = _diff_normalized_findings(
         head_findings,
