@@ -98,12 +98,14 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _analyze_arm_bodies,
     _class_append_edits,
     _cross_module_imports_for_body,
+    _forward_unimportable_consumer_globals,
     _has_future_annotations,
     _names_referenced_outside,
     _names_stored_in,
     _outer_receiver_aliases,
     _render_method,
     _rewrite_subject_to_receiver,
+    _strip_cyclic_local_annotations,
     _upgrade_dispatch_site_to_assigning,
 )
 from nominal_refactor_advisor.relocation_observations import (
@@ -1561,10 +1563,27 @@ def _prove_consumer(
             outer_receiver_aliases=outer_receiver_aliases,
             enclosing_locals=enclosing_locals,
         )
+        parsed_source = snapshot.parsed_module_for_source_path(source_path)
+        captured_args, forwarded_names = _forward_unimportable_consumer_globals(
+            snapshot,
+            parsed_source,
+            consumer.test_line,
+            function,
+            receiver,
+            enclosing_locals,
+            captured_args,
+            (
+                (base_owner_target, false_body),
+                (record_target, true_body),
+            ),
+            forward_unindexed_module_globals=True,
+        )
+        if forwarded_names:
+            false_body = _strip_cyclic_local_annotations(false_body, forwarded_names)
+            true_body = _strip_cyclic_local_annotations(true_body, forwarded_names)
         local_exclusions = frozenset(
             (receiver, *(arg.param_name for arg in captured_args))
         )
-        parsed_source = snapshot.parsed_module_for_source_path(source_path)
         rationale_probe = f"Push `{member_name}` branch onto `{base_owner_target.qualname}.{method_name}`."
         _cross_module_imports_for_body(
             snapshot,

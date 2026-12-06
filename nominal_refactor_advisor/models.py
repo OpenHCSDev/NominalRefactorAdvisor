@@ -828,6 +828,27 @@ class DeclaredBasePick(SemanticRecord):
     hoisted_judgement: str | None = None
     consumer_methods: tuple[ConsumerMethodPick, ...] = ()
 
+    def dispatch_method_selection(
+        self, probe_existing: Callable[[], tuple[str, ...]]
+    ) -> tuple[str, str | None]:
+        """Explicit picker names win directly without probing existing methods."""
+        del probe_existing
+        return self.name, self.judgement
+
+
+@dataclass(frozen=True)
+class DefaultSynthesizedBasePick(DeclaredBasePick):
+    """A deterministic default base pick synthesized when no explicit pick was supplied."""
+
+    def dispatch_method_selection(
+        self, probe_existing: Callable[[], tuple[str, ...]]
+    ) -> tuple[str, str | None]:
+        """Reuse an existing exact-matching family method before minting a synthesized name."""
+        existing = probe_existing()
+        if existing:
+            return existing[0], None
+        return self.name, self.judgement
+
 
 def _default_pascal_name(raw: str, fallback: str = "Shared") -> str:
     tokens = [tok for tok in re.split(r"[^0-9A-Za-z]+", raw) if tok]

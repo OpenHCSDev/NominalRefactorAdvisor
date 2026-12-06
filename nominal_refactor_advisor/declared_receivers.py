@@ -131,6 +131,10 @@ def container_named(qualified: str) -> ContainerClass:
 class DeclaredType(ABC):
     """What a receiver is declared to be; each operation answers the type it yields."""
 
+    def declared_items(self) -> tuple[DeclaredType, ...]:
+        """Singleton tuple for a declared type, empty for an undeclared one."""
+        return (self,)
+
     def attribute(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
         return UndeclaredType(f"{self.spelled()} has no declared attribute `{name}`")
 
@@ -591,6 +595,9 @@ class UndeclaredType(DeclaredType):
     """Nothing the scan declares fixes the type; the reason names which step failed."""
 
     reason: str
+
+    def declared_items(self) -> tuple[DeclaredType, ...]:
+        return ()
 
     def attribute(self, typing: DeclaredReceiverTyping, name: str) -> DeclaredType:
         return self
@@ -1300,6 +1307,72 @@ class DeclaredReceiverTyping:
             items, typed, self, lambda: self.named_type(module_name, head, scope)
         )
 
+    def inherited_parameter_type(
+        self,
+        class_symbol: str,
+        method_name: str,
+        param_index: int,
+        param_name: str,
+    ) -> DeclaredType:
+        """Inherit a base method's parameter annotation for an unannotated override."""
+
+        mro_type = self.class_index.declared_mro_authority.resolve(class_symbol).mro_type
+        ancestor_symbols = (
+            tuple(decl.symbol for decl in mro_type.declarations[1:])
+            if mro_type is not None
+            else tuple(self.class_index.ancestor_symbols(class_symbol))
+        )
+        scope = AnnotationScope(DeclaredInstance((class_symbol,)))
+        matched_owners: list[str] = []
+        inherited_types: list[DeclaredType] = []
+        for ancestor_symbol in ancestor_symbols:
+            if any(
+                ancestor_symbol in self.declaring(seen).class_index.ancestor_symbols(seen)
+                for seen in matched_owners
+            ):
+                continue
+            ancestor_typing = self.declaring(ancestor_symbol)
+            ancestor = ancestor_typing.class_index.class_for(ancestor_symbol)
+            if ancestor is None:
+                continue
+            decl_expr: str | None = None
+            for declaration in ancestor.callable_member_declarations:
+                if declaration.name != method_name or not declaration.parameter_annotations:
+                    continue
+                by_name = next(
+                    (
+                        expr
+                        for _idx, pname, expr in declaration.parameter_annotations
+                        if pname == param_name
+                    ),
+                    None,
+                )
+                if by_name is not None:
+                    decl_expr = by_name
+                    break
+                by_index = next(
+                    (
+                        expr
+                        for idx, _pname, expr in declaration.parameter_annotations
+                        if idx == param_index
+                    ),
+                    None,
+                )
+                if by_index is not None:
+                    decl_expr = by_index
+                    break
+            if decl_expr is None:
+                continue
+            resolved = ancestor_typing.annotation_source_type(
+                ancestor.module_name, decl_expr, scope
+            )
+            for declared_item in resolved.declared_items():
+                matched_owners.append(ancestor_symbol)
+                inherited_types.append(declared_item)
+        if inherited_types:
+            return self.joined(inherited_types)
+        return UndeclaredType(f"`{param_name}` declares no annotation")
+
     # joins -----------------------------------------------------------------------
 
     def joined(self, types: Iterator[DeclaredType] | Sequence[DeclaredType]) -> DeclaredType:
@@ -1739,6 +1812,24 @@ class MethodAnnotatedRoot(AnnotatedRoot):
             self.module_name,
             self.annotation,
             AnnotationScope(DeclaredInstance((self.class_symbol,))),
+        )
+
+
+@dataclass(frozen=True)
+class InheritedParameterRoot(ReceiverRoot):
+    """An unannotated override parameter inheriting its base method's declared annotation."""
+
+    class_symbol: str
+    method_name: str
+    param_index: int
+    param_name: str
+
+    def declared(self, typing: DeclaredReceiverTyping) -> DeclaredType:
+        return typing.inherited_parameter_type(
+            self.class_symbol,
+            self.method_name,
+            self.param_index,
+            self.param_name,
         )
 
 
@@ -2473,7 +2564,7 @@ class ReceiverPathBuilder:
             return [
                 self._annotated(function, annotation)
                 for annotation in declared_annotations(parameter)
-            ] or [unresolved(f"`{name}` declares no annotation")]
+            ] or [placement.unannotated_parameter(function, index, name)]
         if any(parameter.arg == name for parameter in variadic_parameters(arguments)):
             return [unresolved(f"`{name}` collects variadic arguments")]
         return []
@@ -2572,6 +2663,12 @@ class FunctionPlacement(ABC):
     def annotated(self, module_name: str, annotation: str) -> ReceiverRoot:
         raise NotImplementedError
 
+    @abstractmethod
+    def unannotated_parameter(
+        self, function: FunctionNode, index: int, name: str
+    ) -> ReceiverPath:
+        raise NotImplementedError
+
 
 @dataclass(frozen=True)
 class MethodPlacement(FunctionPlacement):
@@ -2591,6 +2688,13 @@ class MethodPlacement(FunctionPlacement):
     def annotated(self, module_name: str, annotation: str) -> ReceiverRoot:
         return MethodAnnotatedRoot(module_name, annotation, self.class_symbol)
 
+    def unannotated_parameter(
+        self, function: FunctionNode, index: int, name: str
+    ) -> ReceiverPath:
+        return ReceiverPath(
+            InheritedParameterRoot(self.class_symbol, function.name, index, name)
+        )
+
 
 class FreeFunctionPlacement(FunctionPlacement):
     """A def outside a class body: no parameter is fixed and `Self` names nothing."""
@@ -2600,6 +2704,12 @@ class FreeFunctionPlacement(FunctionPlacement):
 
     def annotated(self, module_name: str, annotation: str) -> ReceiverRoot:
         return AnnotatedRoot(module_name, annotation)
+
+    def unannotated_parameter(
+        self, function: FunctionNode, index: int, name: str
+    ) -> ReceiverPath:
+        del function, index
+        return unresolved(f"`{name}` declares no annotation")
 
 
 def _value_thunk(

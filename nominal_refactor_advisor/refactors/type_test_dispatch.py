@@ -5881,7 +5881,7 @@ def _strip_cyclic_local_annotations(
     )
 
 
-def _cycle_breaking_global_captures(
+def _forward_unimportable_consumer_globals(
     snapshot: CodemodSourceSnapshot,
     source_module: ParsedModule,
     source_line: int,
@@ -5889,41 +5889,32 @@ def _cycle_breaking_global_captures(
     receiver: str,
     enclosing_locals: frozenset[str],
     captured_args: tuple[CapturedArgument, ...],
-    base: ResolvedClassTarget,
-    mro_plan: DispatchMroPlan,
-    rewritten_arms: list[ResolvedTargetArm],
-    rewritten_default: tuple[ast.stmt, ...],
-) -> tuple[tuple[CapturedArgument, ...], list[ResolvedTargetArm], tuple[ast.stmt, ...]]:
-    """Forward cycle-causing consumer-module globals as explicit parameters on pushed methods.
-
-    When pushing a dispatch from a higher-layer consumer module onto a lower-layer class
-    family, importing a consumer-module helper/class back into the lower layer would close
-    an import cycle. Passing that unshadowed module-level value from the consumer call site
-    eliminates the cycle while preserving exact runtime behavior.
-    """
+    targets_and_bodies: Sequence[tuple[ResolvedClassTarget, tuple[ast.stmt, ...]]],
+    *,
+    forward_unindexed_module_globals: bool = False,
+) -> tuple[tuple[CapturedArgument, ...], frozenset[str]]:
+    """Find unshadowed, non-mutated consumer globals whose import into a destination module
+    would create a cycle (or, when enabled, unindexed top-level module globals) and return
+    the updated `captured_args` plus the cyclic/unimportable names for annotation stripping."""
 
     bindings = snapshot.module_binding_proof
     import_graph = snapshot.module_import_graph
     scanned_module_names = frozenset(import_graph.source_files_by_module_name)
-    base_body = mro_plan.base_body_for(rewritten_arms, rewritten_default)
-    targets_and_bodies: list[tuple[ResolvedClassTarget, tuple[ast.stmt, ...]]] = [
-        (base, base_body),
-        *(
-            (target_cls, resolved_arm.body)
-            for arm_idx, resolved_arm in enumerate(rewritten_arms)
-            for target_cls in mro_plan.arm_override_targets(arm_idx, resolved_arm, base)
-        ),
-        *(
-            (target_cls, rewritten_default)
-            for target_cls in mro_plan.default_override_targets
-        ),
-    ]
     existing_params = frozenset((receiver, *(arg.param_name for arg in captured_args)))
     all_body_bound = frozenset().union(
         *(_body_bound_names(body) for _, body in targets_and_bodies)
     )
     function_locals = enclosing_locals | _body_bound_names(tuple(function.body))
-    cyclic_names: set[str] = set()
+    source_top_level = (
+        frozenset(
+            name
+            for name in _body_bound_names(tuple(source_module.module.body))
+            if name not in builtins.__dict__
+        )
+        if forward_unindexed_module_globals
+        else frozenset()
+    )
+    forwarded_names: set[str] = set()
     for destination, body in targets_and_bodies:
         if destination.file_path == source_module.file_path:
             continue
@@ -5944,6 +5935,8 @@ def _cycle_breaking_global_captures(
                 source_module, reference, line=source_line
             )
             if expected is None:
+                if name in source_top_level:
+                    forwarded_names.add(name)
                 continue
             actual = bindings.reference_or_builtin_witness_at(
                 dest_module, reference, line=dest_end_line
@@ -5963,20 +5956,15 @@ def _cycle_breaking_global_captures(
                 importing_file_path=destination.file_path,
                 imported_file_path=imported_file,
             ):
-                cyclic_names.add(name)
+                forwarded_names.add(name)
 
-    if not cyclic_names:
-        return captured_args, rewritten_arms, rewritten_default
+    if not forwarded_names:
+        return captured_args, frozenset()
 
-    frozen_cyclic = frozenset(cyclic_names)
-    stripped_arms = [
-        replace(arm, body=_strip_cyclic_local_annotations(arm.body, frozen_cyclic))
-        for arm in rewritten_arms
-    ]
-    stripped_default = _strip_cyclic_local_annotations(rewritten_default, frozen_cyclic)
-    stripped_bodies = (
-        *(arm.body for arm in stripped_arms),
-        stripped_default,
+    frozen_forwarded = frozenset(forwarded_names)
+    stripped_bodies = tuple(
+        _strip_cyclic_local_annotations(body, frozen_forwarded)
+        for _, body in targets_and_bodies
     )
     remaining_annotations = frozenset().union(
         *(_annotation_loaded_names(body) for body in stripped_bodies)
@@ -5986,14 +5974,69 @@ def _cycle_breaking_global_captures(
     )
     extra_captures = tuple(
         CapturedArgument(call_expr=name, param_name=name)
-        for name in sorted(cyclic_names)
+        for name in sorted(forwarded_names)
         if name in remaining_loads
         and name not in existing_params
         and name not in all_body_bound
         and name not in function_locals
         and name not in remaining_annotations
     )
-    return (*captured_args, *extra_captures), stripped_arms, stripped_default
+    return (*captured_args, *extra_captures), frozen_forwarded
+
+
+def _cycle_breaking_global_captures(
+    snapshot: CodemodSourceSnapshot,
+    source_module: ParsedModule,
+    source_line: int,
+    function: FunctionNode,
+    receiver: str,
+    enclosing_locals: frozenset[str],
+    captured_args: tuple[CapturedArgument, ...],
+    base: ResolvedClassTarget,
+    mro_plan: _MroDispatchPlan,
+    rewritten_arms: list[ResolvedTargetArm],
+    rewritten_default: tuple[ast.stmt, ...],
+) -> tuple[tuple[CapturedArgument, ...], list[ResolvedTargetArm], tuple[ast.stmt, ...]]:
+    """Forward cycle-causing consumer-module globals as explicit parameters on pushed methods.
+
+    When pushing a dispatch from a higher-layer consumer module onto a lower-layer class
+    family, importing a consumer-module helper/class back into the lower layer would close
+    an import cycle. Passing that unshadowed module-level value from the consumer call site
+    eliminates the cycle while preserving exact runtime behavior.
+    """
+
+    base_body = mro_plan.base_body_for(rewritten_arms, rewritten_default)
+    targets_and_bodies: list[tuple[ResolvedClassTarget, tuple[ast.stmt, ...]]] = [
+        (base, base_body),
+        *(
+            (target_cls, resolved_arm.body)
+            for arm_idx, resolved_arm in enumerate(rewritten_arms)
+            for target_cls in mro_plan.arm_override_targets(arm_idx, resolved_arm, base)
+        ),
+        *(
+            (target_cls, rewritten_default)
+            for target_cls in mro_plan.default_override_targets
+        ),
+    ]
+    updated_args, frozen_cyclic = _forward_unimportable_consumer_globals(
+        snapshot,
+        source_module,
+        source_line,
+        function,
+        receiver,
+        enclosing_locals,
+        captured_args,
+        targets_and_bodies,
+    )
+    if not frozen_cyclic:
+        return captured_args, rewritten_arms, rewritten_default
+
+    stripped_arms = [
+        replace(arm, body=_strip_cyclic_local_annotations(arm.body, frozen_cyclic))
+        for arm in rewritten_arms
+    ]
+    stripped_default = _strip_cyclic_local_annotations(rewritten_default, frozen_cyclic)
+    return updated_args, stripped_arms, stripped_default
 
 
 def _cross_module_imports_for_body(
@@ -9566,25 +9609,40 @@ class OwnTypeTestFindingRecipeSynthesizer(
             except ValueError as error:
                 return self.stopped_evaluation(error)
             return self.executable_evaluation(taut_recipe)
+        def _probe_existing_methods() -> tuple[str, ...]:
+            probe_proof = TypeTestDispatchProof.proved(
+                snapshot,
+                target,
+                test_line,
+                SharedAncestorBaseSelection(),
+                "__nra_probe_method",
+                None,
+                required_tested_symbols=required_tested_symbols,
+            )
+            return probe_proof.matching_existing_methods
+
         if pick is not None:
-            method_name = pick.name
-            docstring: str | None = pick.judgement
+            try:
+                method_name, docstring = pick.dispatch_method_selection(
+                    _probe_existing_methods
+                )
+            except ValueError as error:
+                return self.stopped_evaluation(error)
         else:
-            # Verify the site is structurally proved and detect an exact existing family method first.
-            probe_name = "__nra_probe_method"
+            # Verify the site is structurally proved and reuse an exact existing family method first.
             try:
                 probe_proof = TypeTestDispatchProof.proved(
                     snapshot,
                     target,
                     test_line,
                     SharedAncestorBaseSelection(),
-                    probe_name,
+                    "__nra_probe_method",
                     None,
                     required_tested_symbols=required_tested_symbols,
                 )
             except ValueError as error:
                 return self.stopped_evaluation(error)
-            if len(probe_proof.matching_existing_methods) == 1:
+            if probe_proof.matching_existing_methods:
                 method_name = probe_proof.matching_existing_methods[0]
                 docstring = None
             elif site.is_whole_function and not (
