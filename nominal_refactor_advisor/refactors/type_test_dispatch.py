@@ -1099,8 +1099,30 @@ class YieldingStatementDispatchSite(StatementDispatchSite):
         return None
 
 
+class _ReassignedTargetsMixin:
+    """Shared `reassigned_targets` property for dispatch sites tracking rebound outer locals."""
+
+    _reassigned_targets: frozenset[str]
+
+    @property
+    def reassigned_targets(self) -> frozenset[str]:
+        return self._reassigned_targets
+
+
 @dataclass(frozen=True)
-class AssigningStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
+class AnalysisDispatchSiteAdapter(_ReassignedTargetsMixin, DispatchSite):
+    """Minimal `DispatchSite` view so absence/threaded sites reuse body-analysis helpers."""
+
+    _reassigned_targets: frozenset[str] = frozenset()
+
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class AssigningStatementDispatchSite(
+    _ReassignedTargetsMixin, _GuardedNoTautologicalUnwrap, StatementDispatchSite
+):
     """Type-test branch computing or updating one or more locals, replaced by `a, b = x.method(...)`."""
 
     target_names: tuple[str, ...]
@@ -1117,10 +1139,6 @@ class AssigningStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDisp
     @property
     def is_void_method(self) -> bool:
         return False
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return self._reassigned_targets
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent

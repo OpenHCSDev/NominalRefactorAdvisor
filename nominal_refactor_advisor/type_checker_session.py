@@ -43,6 +43,7 @@ from nominal_refactor_advisor.ast_annotation_types import (
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
@@ -2553,8 +2554,7 @@ class FineGrainedTypeErrors:
     def seeded(
         cls, sources: SourceTexts
     ) -> tuple[FineGrainedTypeErrors, TypeErrors] | None:
-        if importlib.util.find_spec("mypy") is None:
-            raise RuntimeError(f"mypy is not installed ({TYPES_EXTRA})")
+        TypeErrors.require_available()
         build = importlib.import_module("mypy.build")
         errors = importlib.import_module("mypy.errors")
         fscache_mod = importlib.import_module("mypy.fscache")
@@ -2855,9 +2855,19 @@ class TypeErrors:
         return built[state]
 
     @classmethod
+    def is_available(cls) -> bool:
+        """Whether mypy is importable in this runtime for whole-tree error diffs."""
+
+        return importlib.util.find_spec("mypy") is not None
+
+    @classmethod
+    def require_available(cls) -> None:
+        if not cls.is_available():
+            raise NeedsInput(f"mypy is not installed ({TYPES_EXTRA})", NeededInput.PROOF)
+
+    @classmethod
     def _built(cls, sources: TypeCheckerSources) -> TypeErrors:
-        if importlib.util.find_spec("mypy") is None:
-            raise RuntimeError(f"mypy is not installed ({TYPES_EXTRA})")
+        cls.require_available()
         build = importlib.import_module("mypy.build")
         options = TypeCheckerSession.options()
         unique, _shared = TypeCheckerSession.unique_sources(sources, options)
