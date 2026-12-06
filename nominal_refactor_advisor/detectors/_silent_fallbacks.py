@@ -254,19 +254,70 @@ def _is_silent_fallback_statement(
     return False
 
 
+def _always_raises(statements: list[ast.stmt]) -> bool:
+    """Whether every path through `statements` unconditionally raises."""
+
+    for stmt in statements:
+        if isinstance(stmt, ast.Raise):
+            return True
+        if isinstance(stmt, ast.If) and stmt.orelse:
+            if _always_raises(stmt.body) and _always_raises(stmt.orelse):
+                return True
+        if isinstance(stmt, ast.Try):
+            if _always_raises(stmt.finalbody):
+                return True
+            if _always_raises(stmt.body) and all(
+                _always_raises(handler.body) for handler in stmt.handlers
+            ):
+                return True
+    return False
+
+
+_TRACEBACK_CAPTURE_ATTRS = frozenset(
+    {"format_exc", "format_exception", "exc_info"}
+)
+_DECLARED_FAMILY_CLASS_NAME = "DeclaredFamily"
+
+
+def _formats_traceback(handler: ast.ExceptHandler) -> bool:
+    """Whether `handler` captures traceback text (e.g. IPC/worker error forwarding)."""
+
+    return any(
+        isinstance(node, ast.Attribute) and node.attr in _TRACEBACK_CAPTURE_ATTRS
+        for node in ast.walk(handler)
+    )
+
+
+def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
+    """Whether a broad `except` handler swallows errors into a fallback or degraded return."""
+
+    if not handler.body or _always_raises(handler.body) or _formats_traceback(handler):
+        return False
+    if len(handler.body) == 1:
+        stmt = handler.body[0]
+        if _is_silent_fallback_statement(stmt, handler.name):
+            return True
+        return isinstance(stmt, ast.Return)
+    return isinstance(handler.body[-1], (ast.Return, ast.Continue, ast.Pass))
+
+
 def _silent_exception_description(handler: ast.ExceptHandler) -> str | None:
-    if len(handler.body) != 1:
-        return None
-    if not _is_silent_fallback_statement(handler.body[0], handler.name):
-        return None
     names = caught_exception_names(handler)
     if not names:
         return None
-    rendered_action = ast.unparse(handler.body[0])
     name_set = set(names)
     if "bare except" in name_set or bool(name_set & _BROAD_EXCEPTION_NAMES):
-        return f"broad `except ({', '.join(names)}): {rendered_action}`"
+        if not _is_broad_swallow_body(handler):
+            return None
+        rendered_action = ast.unparse(handler.body[-1])
+        prefix = f"{len(handler.body)}-stmt " if len(handler.body) > 1 else ""
+        return f"broad {prefix}`except ({', '.join(names)}): ... {rendered_action}`" if prefix else f"broad `except ({', '.join(names)}): {rendered_action}`"
+    if len(handler.body) != 1 or not _is_silent_fallback_statement(
+        handler.body[0], handler.name
+    ):
+        return None
     if "AttributeError" in name_set and name_set <= _EAFP_ATTRIBUTE_COMPANIONS:
+        rendered_action = ast.unparse(handler.body[0])
         return f"EAFP `except ({', '.join(names)}): {rendered_action}`"
     return None
 
@@ -553,10 +604,293 @@ class ClonedDeclaredFamilyDetector(
         )
 
 
+def _is_dataclass_class(node: ast.ClassDef) -> bool:
+    for decorator in node.decorator_list:
+        match decorator:
+            case ast.Name(id="dataclass") | ast.Attribute(attr="dataclass"):
+                return True
+            case ast.Call(func=ast.Name(id="dataclass") | ast.Attribute(attr="dataclass")):
+                return True
+    return False
+
+
+def _has_classmethod_decorator(func: ast.FunctionDef) -> bool:
+    return any(
+        isinstance(dec, ast.Name) and dec.id == "classmethod"
+        for dec in func.decorator_list
+    )
+
+
+def _method_scans_subclasses_by_key(func: ast.FunctionDef) -> str | None:
+    """Return the matched key attribute when a `@classmethod` scans `cls.__subclasses__()` by key."""
+
+    if not _has_classmethod_decorator(func) or len(func.args.args) < 2:
+        return None
+    param_names = {arg.arg for arg in (*func.args.args[1:], *func.args.kwonlyargs)}
+    has_subclasses_call = any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "__subclasses__"
+        and not node.args
+        for node in ast.walk(func)
+    )
+    if not has_subclasses_call:
+        return None
+    for node in ast.walk(func):
+        match node:
+            case ast.Compare(
+                left=ast.Attribute(value=ast.Name(id=member_var), attr=attr_name),
+                ops=[ast.Eq() | ast.Is()],
+                comparators=[ast.Name(id=rhs)],
+            ) if rhs in param_names and member_var not in param_names and not attr_name.startswith("__"):
+                return attr_name
+            case ast.Compare(
+                left=ast.Name(id=lhs),
+                ops=[ast.Eq() | ast.Is()],
+                comparators=[ast.Attribute(value=ast.Name(id=member_var), attr=attr_name)],
+            ) if lhs in param_names and member_var not in param_names and not attr_name.startswith("__"):
+                return attr_name
+    return None
+
+
+class SubclassLookupFamilyDetector(
+    PerModuleIssueDetector,
+    SourceDesignLeadRecipeSynthesizer,
+):
+    """Detect non-`DeclaredFamily` bases that scan `cls.__subclasses__()` by a key attribute."""
+
+    source_change_reason = (
+        "inherit `DeclaredFamily` and replace the manual `__subclasses__()` lookup "
+        "with `DeclaredFamily.member_named` / `members_with`"
+    )
+
+    finding_spec = finding_spec_template(
+        PatternId.SUBCLASS_LOOKUP_FAMILY,
+        "Class scans __subclasses__() by key instead of inheriting DeclaredFamily (MEMB-1 / MEMB-4)",
+        "Iterating `cls.__subclasses__()` to match a key attribute reinvents `DeclaredFamily` by hand, misses transitive subclasses, and skips collision checks.",
+        "a `DeclaredFamily` base using `member_named(...)`",
+        "non-`DeclaredFamily` class with a `@classmethod` calling `__subclasses__()` and comparing a subclass attribute against a lookup parameter",
+        (CapabilityTag.CLASS_LEVEL_REGISTRATION, CapabilityTag.NOMINAL_IDENTITY),
+        (ObservationTag.MANUAL_REGISTRATION,),
+    )
+
+    def _findings_for_module(
+        self, module: ParsedModule, config: DetectorConfig
+    ) -> list[RefactorFinding]:
+        del config
+        index = module.syntax_index
+        findings: list[RefactorFinding] = []
+        for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):
+            if class_node.name == _DECLARED_FAMILY_CLASS_NAME:
+                continue
+            base_names = {
+                ast.unparse(base).rsplit(".", 1)[-1] for base in class_node.bases
+            }
+            if _DECLARED_FAMILY_CLASS_NAME in base_names:
+                continue
+            for item in class_node.body:
+                if not isinstance(item, ast.FunctionDef):
+                    continue
+                key_attr = _method_scans_subclasses_by_key(item)
+                if key_attr is None:
+                    continue
+                symbol = f"{class_node.name}.{item.name}"
+                findings.append(
+                    self.build_finding(
+                        f"`{symbol}` scans `cls.__subclasses__()` comparing `.{key_attr}` "
+                        "by hand instead of inheriting `DeclaredFamily` (MEMB-1 / MEMB-4).",
+                        (
+                            SourceLocation(module.file_path, class_node.lineno, class_node.name),
+                            SourceLocation(module.file_path, item.lineno, symbol),
+                        ),
+                    )
+                )
+        return findings
+
+
+_WIRE_CODEC_OWNER_NAMES = frozenset(
+    {"FieldCodec", "WireRecord", "StrictWireRecord", "CoercedWireRecord"}
+)
+
+
+class _WireCodecMethodRule:
+    """One method-level check for hand-rolled dataclass wire serialization."""
+
+    by_method_name: dict[str, type[_WireCodecMethodRule]] = {}
+    method_names: tuple[str, ...] = ()
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        for name in cls.method_names:
+            _WireCodecMethodRule.by_method_name[name] = cls
+
+    @classmethod
+    def describe_violation(
+        cls,
+        item: ast.FunctionDef,
+        symbol: str,
+        declared_fields: frozenset[str],
+    ) -> str | None:
+        raise NotImplementedError
+
+
+class _ManualToWireRule(_WireCodecMethodRule):
+    method_names = ("to_wire",)
+
+    @classmethod
+    def describe_violation(
+        cls,
+        item: ast.FunctionDef,
+        symbol: str,
+        declared_fields: frozenset[str],
+    ) -> str | None:
+        del declared_fields
+        calls_fields = any(
+            isinstance(node, ast.Call)
+            and (
+                (isinstance(node.func, ast.Name) and node.func.id == "fields")
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "fields")
+            )
+            for node in ast.walk(item)
+        )
+        has_isinstance = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "isinstance"
+            for node in ast.walk(item)
+        )
+        if not (calls_fields and has_isinstance):
+            return None
+        return (
+            f"`{symbol}` loops `dataclasses.fields(self)` with `isinstance` "
+            "chains to serialize wire fields by hand (IMPL-3 / BOUND-2); "
+            "derive from `WireRecord` / `FieldCodec`."
+        )
+
+
+class _ManualCoerceWireFieldRule(_WireCodecMethodRule):
+    method_names = ("_coerce_wire_field",)
+
+    @classmethod
+    def describe_violation(
+        cls,
+        item: ast.FunctionDef,
+        symbol: str,
+        declared_fields: frozenset[str],
+    ) -> str | None:
+        switched_fields = sorted(
+            {
+                comp.value
+                for node in ast.walk(item)
+                if isinstance(node, ast.Compare)
+                for comp in node.comparators
+                if isinstance(comp, ast.Constant)
+                and isinstance(comp.value, str)
+                and (not declared_fields or comp.value in declared_fields)
+            }
+        )
+        if not switched_fields:
+            return None
+        return (
+            f"`{symbol}` dispatches on field name strings "
+            f"({', '.join(repr(f) for f in switched_fields)}) instead of "
+            "letting each field's declared type own its wire form (IMPL-1 / TIME-9)."
+        )
+
+
+class _ManualFromWireRule(_WireCodecMethodRule):
+    method_names = ("from_payload", "from_wire")
+
+    @classmethod
+    def describe_violation(
+        cls,
+        item: ast.FunctionDef,
+        symbol: str,
+        declared_fields: frozenset[str],
+    ) -> str | None:
+        if not _has_classmethod_decorator(item) or len(declared_fields) < 3:
+            return None
+        read_keys: set[str] = set()
+        for node in ast.walk(item):
+            match node:
+                case ast.Subscript(slice=ast.Constant(value=str() as key)):
+                    read_keys.add(key)
+                case ast.Call(
+                    func=ast.Attribute(attr="get"),
+                    args=[ast.Constant(value=str() as key), *_],
+                ):
+                    read_keys.add(key)
+        matched = sorted(read_keys & declared_fields)
+        if len(matched) < 3:
+            return None
+        return (
+            f"`{symbol}` manually unpacks {len(matched)} declared dataclass "
+            f"fields ({', '.join(repr(k) for k in matched[:6])}) from a raw "
+            "mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
+        )
+
+
+class ManualWireCodecDetector(
+    PerModuleIssueDetector,
+    SourceDesignLeadRecipeSynthesizer,
+):
+    """Detect dataclasses hand-rolling `to_wire`, `_coerce_wire_field`, or `from_payload`/`from_wire`."""
+
+    source_change_reason = (
+        "inherit `WireRecord` / `FieldCodec` so wire encoding and decoding derive "
+        "from the dataclass fields instead of hand-written `isinstance`/key switches"
+    )
+
+    finding_spec = finding_spec_template(
+        PatternId.MANUAL_WIRE_CODEC,
+        "Dataclass hand-rolls wire codec instead of deriving from WireRecord / FieldCodec (BOUND-2 / IMPL-3)",
+        "Looping `dataclasses.fields(self)` with `isinstance` chains in `to_wire`, switching on field names in `_coerce_wire_field`, or manually unpacking >=3 declared field keys in `from_payload`/`from_wire` restates the dataclass schema by hand.",
+        "a `WireRecord` / `FieldCodec` dataclass whose fields derive wire encoding and decoding once",
+        "dataclass defining manual `to_wire` (`fields` + `isinstance`), field-name switch in `_coerce_wire_field`, or `from_payload`/`from_wire` unpacking >=3 declared fields",
+        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE),
+        (ObservationTag.BRANCH_DISPATCH,),
+    )
+
+    def _findings_for_module(
+        self, module: ParsedModule, config: DetectorConfig
+    ) -> list[RefactorFinding]:
+        del config
+        index = module.syntax_index
+        findings: list[RefactorFinding] = []
+        for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):
+            if class_node.name in _WIRE_CODEC_OWNER_NAMES or not _is_dataclass_class(
+                class_node
+            ):
+                continue
+            declared_fields = frozenset(
+                stmt.target.id
+                for stmt in class_node.body
+                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+            )
+            for item in class_node.body:
+                if not isinstance(item, ast.FunctionDef):
+                    continue
+                rule = _WireCodecMethodRule.by_method_name.get(item.name)
+                if rule is None:
+                    continue
+                symbol = f"{class_node.name}.{item.name}"
+                message = rule.describe_violation(item, symbol, declared_fields)
+                if message is not None:
+                    findings.append(
+                        self.build_finding(
+                            message,
+                            (SourceLocation(module.file_path, item.lineno, symbol),),
+                        )
+                    )
+        return findings
+
+
 __all__ = (
     "ClonedDeclaredFamilyCandidate",
     "ClonedDeclaredFamilyDetector",
     "EmbeddedCodeLiteralDetector",
+    "ManualWireCodecDetector",
     "SilentExceptionFallbackDetector",
     "SilentMissingPathFallbackDetector",
+    "SubclassLookupFamilyDetector",
 )

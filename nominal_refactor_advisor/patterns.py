@@ -818,6 +818,47 @@ class PatternId(IntEnum):
             CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
         ),
     )
+    TYPE_ERASED_PARAMETER = _pattern(
+        stable_id=69,
+        display_name="Type-Erased Parameter Narrowed by Assertion",
+        required_relation=(
+            "A parameter typed as `object` or `Any` that is immediately narrowed by "
+            "`assert isinstance(param, OwnClass)` restates the parameter's nominal type "
+            "at runtime instead of declaring it on the signature (BOUND-1)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    MANUAL_WIRE_CODEC = _pattern(
+        stable_id=70,
+        display_name="Manual Dataclass Wire Codec",
+        required_relation=(
+            "A dataclass hand-rolling `to_wire` (`fields(self)` + `isinstance` chains), "
+            "`_coerce_wire_field` field-name switches, or `from_payload`/`from_wire` "
+            "dict unpacking restates the field schema that `WireRecord`/`FieldCodec` "
+            "derives automatically (BOUND-2 / IMPL-1 / IMPL-3 / MEMB-5)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    SUBCLASS_LOOKUP_FAMILY = _pattern(
+        stable_id=71,
+        display_name="Hand-Rolled __subclasses__() Family Lookup",
+        required_relation=(
+            "A base class that scans `cls.__subclasses__()` by a class attribute key "
+            "reinvents `DeclaredFamily.member_named` by hand, missing transitive "
+            "subclasses and uniqueness checks (MEMB-1 / MEMB-4)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLASS_LEVEL_REGISTRATION,
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.ENUMERATION,
+        ),
+    )
 
     def __new__(
         cls,

@@ -822,29 +822,95 @@ class NamedAttributeSiteFamily(RestatingSiteFamily[NamedAttributeSiteModule]):
         resolver = ProbeOwnerResolver.of(parsed_module)
         for node_index, call in index.indexed_nodes_of_type(ast.Call):
             access = BuiltinCall.decoded(call)
-            if not isinstance(access, AttributeAccessCall) or not isinstance(
+            if isinstance(access, AttributeAccessCall) and isinstance(
                 call.func, ast.Name
             ):
+                receiver = access.object_argument
+                if isinstance(receiver, ast.Name) and receiver.id in imported:
+                    continue
+                spelled = cls.attribute_name(access.name_argument, constants)
+                if spelled is None:
+                    if (
+                        call.func.id == "getattr"
+                        and len(call.args) == 3
+                        and isinstance(access.name_argument, ast.JoinedStr)
+                    ):
+                        yield NamedAttributeSite(
+                            file_path=parsed_module.file_path,
+                            lineno=call.lineno,
+                            symbol=index.lexical_symbol(node_index),
+                            group=ast.unparse(receiver),
+                            detail=(access.description, ast.unparse(access.name_argument)),
+                            owner=resolver.owner(receiver),
+                            looks_up=False,
+                            exemption=None,
+                        )
+                    continue
+                probe = AttributeProbeSyntax(
+                    access, spelled, node_index, index, parsed_module.module, imported
+                )
+                yield NamedAttributeSite(
+                    file_path=parsed_module.file_path,
+                    lineno=call.lineno,
+                    symbol=index.lexical_symbol(node_index),
+                    group=ast.unparse(receiver),
+                    detail=(access.description, spelled),
+                    owner=resolver.owner(receiver),
+                    looks_up=access.looks_up,
+                    exemption=AttributeProbeExemption.first_for(probe),
+                )
                 continue
-            receiver = access.object_argument
-            if isinstance(receiver, ast.Name) and receiver.id in imported:
-                continue
-            spelled = cls.attribute_name(access.name_argument, constants)
-            if spelled is None:
-                continue
-            probe = AttributeProbeSyntax(
-                access, spelled, node_index, index, parsed_module.module, imported
-            )
-            yield NamedAttributeSite(
-                file_path=parsed_module.file_path,
-                lineno=call.lineno,
-                symbol=index.lexical_symbol(node_index),
-                group=ast.unparse(receiver),
-                detail=(access.description, spelled),
-                owner=resolver.owner(receiver),
-                looks_up=access.looks_up,
-                exemption=AttributeProbeExemption.first_for(probe),
-            )
+            namespace_probe = cls._namespace_get_probe(call, constants, imported)
+            if namespace_probe is not None:
+                desc, receiver, spelled = namespace_probe
+                yield NamedAttributeSite(
+                    file_path=parsed_module.file_path,
+                    lineno=call.lineno,
+                    symbol=index.lexical_symbol(node_index),
+                    group=ast.unparse(receiver),
+                    detail=(desc, spelled),
+                    owner=resolver.owner(receiver),
+                    looks_up=True,
+                    exemption=None,
+                )
+
+    _CLASS_LOCAL_DICT_RECEIVERS: ClassVar[frozenset[str]] = frozenset(
+        {"self", "cls", "owner", "root", "ancestor", "module"}
+    )
+
+    @classmethod
+    def _namespace_get_probe(
+        cls,
+        call: ast.Call,
+        constants: dict[str, str],
+        imported: dict[str, str],
+    ) -> tuple[str, ast.expr, str] | None:
+        """Recognise `vars(obj).get('attr', ...)` and foreign `obj.__dict__.get('attr', ...)`."""
+
+        match call:
+            case ast.Call(
+                func=ast.Attribute(value=namespace, attr="get"),
+                args=[key_arg, *_],
+            ):
+                pass
+            case _:
+                return None
+        spelled = cls.attribute_name(key_arg, constants)
+        if spelled is None or is_dunder(spelled):
+            return None
+        match namespace:
+            case ast.Call(func=ast.Name(id="vars"), args=[receiver], keywords=[]):
+                if isinstance(receiver, ast.Name) and receiver.id in imported:
+                    return None
+                return ("vars().get", receiver, spelled)
+            case ast.Attribute(value=receiver, attr="__dict__"):
+                if isinstance(receiver, ast.Name) and (
+                    receiver.id in imported
+                    or receiver.id in cls._CLASS_LOCAL_DICT_RECEIVERS
+                ):
+                    return None
+                return ("__dict__.get", receiver, spelled)
+        return None
 
     @staticmethod
     def imported_modules(parsed_module: ParsedModule) -> dict[str, str]:

@@ -233,6 +233,10 @@ class SilentExceptionFallbackConcept(NominalBoundaryConcept):
     """Narrow pure-import broad except handlers and unwrap provably-present EAFP attribute guards."""
 
 
+class TypeErasedParameterConcept(NominalBoundaryConcept):
+    """Tighten a type-erased `object`/`Any` parameter annotation to its asserted nominal class."""
+
+
 class TestContractInheritanceConcept(NominalBoundaryConcept):
     """Declare nominal inheritance of a stateless production contract on a conforming test class."""
 
