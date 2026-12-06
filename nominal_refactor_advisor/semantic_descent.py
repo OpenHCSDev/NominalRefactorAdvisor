@@ -359,6 +359,7 @@ class PresentationProjectionPolicy(Flag):
     CROSS_FILE_PAIR_AFFINITY = auto()
     LOW_PRECISION_CROSS_FILE_FILTER = auto()
     BRANCH_LIKE = auto()
+    UNIFORM_CLASS_ATTRIBUTE_ROSTER = auto()
 
 
 class PresentationProjectionKind(StrEnum):
@@ -375,7 +376,8 @@ class PresentationProjectionKind(StrEnum):
         "collection literal",
         PresentationProjectionPolicy.FUNCTION_LOCAL_STRING_EVIDENCE
         | PresentationProjectionPolicy.CROSS_FILE_PAIR_AFFINITY
-        | PresentationProjectionPolicy.LOW_PRECISION_CROSS_FILE_FILTER,
+        | PresentationProjectionPolicy.LOW_PRECISION_CROSS_FILE_FILTER
+        | PresentationProjectionPolicy.UNIFORM_CLASS_ATTRIBUTE_ROSTER,
     )
     DETECTOR_FINDING = (
         "detector_finding",
@@ -426,6 +428,39 @@ class PresentationProjectionKind(StrEnum):
         return PresentationProjectionPolicy.BRANCH_LIKE in self._policy
 
     @property
+    def is_mapping_read(self) -> bool:
+        return self is PresentationProjectionKind.MAPPING_READ
+
+    @property
+    def is_call_literal(self) -> bool:
+        return self is PresentationProjectionKind.CALL_LITERAL
+
+    @property
+    def supports_uniform_class_attribute_roster(self) -> bool:
+        return (
+            PresentationProjectionPolicy.UNIFORM_CLASS_ATTRIBUTE_ROSTER
+            in self._policy
+        )
+
+    def has_uniform_class_attribute_roster(
+        self,
+        tokens: tuple[PresentationToken, ...],
+        fact_names: frozenset[str],
+    ) -> bool:
+        """Return whether a collection of this kind reads one attribute on >=2 matched classes."""
+
+        if PresentationProjectionPolicy.UNIFORM_CLASS_ATTRIBUTE_ROSTER not in self._policy:
+            return False
+        matched_attrs: dict[str, set[str]] = {}
+        for token in tokens:
+            if not token.kind.is_qualified_attribute:
+                continue
+            qualifier = token.qualifier
+            if qualifier is not None and qualifier in fact_names:
+                matched_attrs.setdefault(token.value, set()).add(qualifier)
+        return any(len(qualifiers) >= 2 for qualifiers in matched_attrs.values())
+
+    @property
     def low_coverage_authority_affinity_required(self) -> bool:
         return (
             PresentationProjectionPolicy.LOW_COVERAGE_AUTHORITY_AFFINITY in self._policy
@@ -442,13 +477,19 @@ class PresentationProjectionKind(StrEnum):
             in self._policy
         )
 
-    def admits_function_local_tokens(self, *, has_string_literal: bool) -> bool:
+    def admits_function_local_tokens(
+        self,
+        *,
+        has_string_literal: bool,
+        has_class_name_tokens: bool = False,
+    ) -> bool:
         """Apply the member-owned evidence rule for function-local values."""
 
         return (
             PresentationProjectionPolicy.FUNCTION_LOCAL_STRING_EVIDENCE
             not in self._policy
             or has_string_literal
+            or has_class_name_tokens
         )
 
     def has_structured_key_source(self, *, has_key_value_pairs: bool) -> bool:
@@ -469,6 +510,7 @@ class PresentationProjectionSiteKind(StrEnum):
 
     ASSIGNMENT = "assignment"
     BRANCH = "if"
+    FOR_ITER = "for"
     MATCH = "match"
     RETURN = "return"
 
@@ -524,6 +566,12 @@ class PresentationTokenRole(StrEnum):
         """Whether this token appears as a dictionary key literal."""
 
         return self is PresentationTokenRole.DICT_KEY
+
+    @property
+    def admits_attribute_qualifier_reference(self) -> bool:
+        """Whether `Class.attr` items in this role also emit a qualifier name token."""
+
+        return self is PresentationTokenRole.COLLECTION_ITEM
 
 
 class DescentStatus(StrEnum):
@@ -1468,6 +1516,19 @@ class PresentationProjection(SemanticProjectionReference):
             has_key_value_pairs=bool(self.key_value_pairs)
         )
 
+    def is_uniform_class_attribute_roster(
+        self,
+        fact_names: frozenset[str],
+    ) -> bool:
+        """Return whether this collection accesses one attribute on >=2 matched classes."""
+
+        if self.projection_constructions:
+            return False
+        return self.kind.has_uniform_class_attribute_roster(
+            self.tokens,
+            fact_names,
+        )
+
 
 @dataclass(frozen=True)
 class SemanticClassSupplement:
@@ -1605,6 +1666,16 @@ class DeferredModuleClassReferenceCollector:
         collector.visit(node)
         return sorted_tuple(collector.reference_parts)
 
+    def collection_reference_parts_for_node(
+        self,
+        node: ast.AST,
+    ) -> tuple[tuple[str, ...], ...]:
+        collector = _CollectionDeferredClassReferencePartsVisitor(
+            self.constructor_assignment_reference_parts
+        )
+        collector.visit(node)
+        return sorted_tuple(collector.reference_parts)
+
 
 class _DeferredClassReferencePartsVisitor(ast.NodeVisitor):
     def __init__(
@@ -1637,6 +1708,14 @@ class _DeferredClassReferencePartsVisitor(ast.NodeVisitor):
     def _add(self, reference_parts: tuple[str, ...] | None) -> None:
         if reference_parts is not None:
             self.reference_parts.add(reference_parts)
+
+
+class _CollectionDeferredClassReferencePartsVisitor(_DeferredClassReferencePartsVisitor):
+    """Also collect class qualifiers of `Class.attr` items inside collection literals."""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self._add(_class_reference_parts(node))
+        self.visit(node.value)
 
 
 class ProjectionSuppressionIntent(StrEnum):
@@ -1742,6 +1821,8 @@ class SemanticAuthorityMatch(DataclassJsonReport):
         facts: tuple[SemanticFact, ...],
         matches_by_fact_id: dict[str, set[str]],
         fact_references_by_id: dict[str, SemanticFactReference] | None = None,
+        *,
+        min_low_coverage_facts: int = 3,
     ) -> SemanticAuthorityMatch | None:
         if len(facts) < 2:
             return None
@@ -1763,7 +1844,7 @@ class SemanticAuthorityMatch(DataclassJsonReport):
         for fact_ref in fact_refs:
             tokens.update(matches_by_fact_id[fact_ref.fact_id])
         coverage_ratio = len(fact_refs) / len(facts)
-        if coverage_ratio < 0.5 and len(fact_refs) < 3:
+        if coverage_ratio < 0.5 and len(fact_refs) < min_low_coverage_facts:
             return None
         return cls(
             fact_refs=tuple(fact_refs),
@@ -1994,7 +2075,7 @@ class SemanticMirrorEdgeCandidate:
         belongs on the members, which is the repair its recipe writes.
         """
 
-        if self.projection.kind is not PresentationProjectionKind.MAPPING_READ:
+        if not self.projection.kind.is_mapping_read:
             return False
         named = frozenset(fact.fact_id for fact in self.matched_facts)
         return any(fact.fact_id not in named for fact in self.facts)
@@ -2161,7 +2242,7 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
         context: SemanticAuthorityProjectionResolutionContext,
         candidate: SemanticMirrorEdgeCandidate,
     ) -> bool:
-        if candidate.projection.kind is PresentationProjectionKind.MAPPING_READ:
+        if candidate.projection.kind.is_mapping_read:
             return False
         if candidate.projection.is_public_export_contract:
             return False
@@ -2206,7 +2287,7 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
             if token.role is not PresentationTokenRole.CALL_TARGET
         )
         exact_full_call_mirror = (
-            candidate.projection.kind is PresentationProjectionKind.CALL_LITERAL
+            candidate.projection.kind.is_call_literal
             and candidate.match.coverage_ratio == 1.0
             and matched_tokens == non_call_target_tokens
         )
@@ -2253,12 +2334,18 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
                     matched_tokens,
                 ):
                     return False
+        has_uniform_attr_roster = (
+            has_class_ref
+            and candidate.projection.is_uniform_class_attribute_roster(
+                frozenset(fact.name for fact in candidate.matched_facts)
+            )
+        )
+        has_nominal_evidence = has_uniform_attr_roster or has_affinity or has_qualified
         if (
             context.fact_specificity.matched_facts_are_reused_roles(
                 candidate.matched_facts
             )
-            and not has_affinity
-            and not has_qualified
+            and not has_nominal_evidence
         ):
             return False
         return not (
@@ -2324,7 +2411,7 @@ class DataclassSchemaMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
         context: SemanticAuthorityProjectionResolutionContext,
         candidate: SemanticMirrorEdgeCandidate,
     ) -> bool:
-        if candidate.projection.kind is PresentationProjectionKind.MAPPING_READ:
+        if candidate.projection.kind.is_mapping_read:
             return set(candidate.projection.normalized_tokens) <= {
                 fact.name for fact in candidate.facts
             }
@@ -2403,7 +2490,7 @@ class DataclassSchemaMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
         context: SemanticAuthorityProjectionResolutionContext,
         candidate: SemanticMirrorEdgeCandidate,
     ) -> SemanticAuthorityProjectionResolution:
-        if candidate.projection.kind is PresentationProjectionKind.MAPPING_READ:
+        if candidate.projection.kind.is_mapping_read:
             if candidate.authority.authority_id in candidate.projection.class_symbols:
                 return SemanticAuthorityProjectionResolution.derived(
                     candidate,
@@ -6378,6 +6465,25 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
             )
         self.generic_visit(node)
 
+    def _visit_for_loop(self, node: ast.For | ast.AsyncFor) -> None:
+        if self.include_presentations and isinstance(
+            node.iter, ast.Tuple | ast.List | ast.Set
+        ):
+            self._collect_value_projection(
+                node,
+                node.iter,
+                label=PresentationProjectionSiteKind.FOR_ITER.label_for(self.qualname),
+                allow_call_projection=False,
+                axis_type_names=self._axis_type_names_for_node(node.iter),
+            )
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._visit_for_loop(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._visit_for_loop(node)
+
     def _collect_assignment_projection(
         self,
         node: ast.stmt,
@@ -6433,26 +6539,49 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         )
         projection_constructions = self._projection_constructions(value)
         self._record_owner_constructions(projection_constructions)
-        class_symbols = (
-            self.class_reference_resolver.symbols_for_node(value)
-            if self.class_reference_resolver is not None
-            else ()
-        )
-        class_reference_parts = (
-            self.deferred_class_reference_collector.reference_parts_for_node(value)
-            if self.deferred_class_reference_collector is not None
-            else ()
-        )
+        if self.class_reference_resolver is None:
+            class_symbols = ()
+        elif projection_kind.supports_uniform_class_attribute_roster:
+            class_symbols = self.class_reference_resolver.collection_symbols_for_node(value)
+        else:
+            class_symbols = self.class_reference_resolver.symbols_for_node(value)
+        if self.deferred_class_reference_collector is None:
+            class_reference_parts = ()
+        elif projection_kind.supports_uniform_class_attribute_roster:
+            class_reference_parts = (
+                self.deferred_class_reference_collector.collection_reference_parts_for_node(
+                    value
+                )
+            )
+        else:
+            class_reference_parts = (
+                self.deferred_class_reference_collector.reference_parts_for_node(value)
+            )
         tokens = tuple(
             PresentationTokenProjection.tokens_for_node(
                 value,
                 PresentationTokenRole.COLLECTION_ITEM,
             )
         )
+        has_uniform_class_attrs = False
+        if not projection_constructions:
+            pascal_attr_qualifiers: dict[str, set[str]] = {}
+            for token in tokens:
+                if not token.kind.is_qualified_attribute:
+                    continue
+                qualifier = token.qualifier
+                if qualifier is None or not qualifier[:1].isupper():
+                    continue
+                if any(character.islower() for character in qualifier):
+                    pascal_attr_qualifiers.setdefault(token.value, set()).add(qualifier)
+            has_uniform_class_attrs = any(
+                len(qualifiers) >= 2 for qualifiers in pascal_attr_qualifiers.values()
+            )
         if (
             self.current_function_name is not None
             and not projection_kind.admits_function_local_tokens(
-                has_string_literal=any(token.kind.is_string_literal for token in tokens)
+                has_string_literal=any(token.kind.is_string_literal for token in tokens),
+                has_class_name_tokens=has_uniform_class_attrs,
             )
         ):
             return False
@@ -7667,6 +7796,7 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
             authority_id: matches_by_fact_id
             for authority_id, matches_by_fact_id in matches_by_authority.items()
             if self._matches_can_form_mirror(
+                projection,
                 authority_id,
                 matches_by_fact_id,
             )
@@ -7674,6 +7804,7 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
 
     def _matches_can_form_mirror(
         self,
+        projection: PresentationProjection,
         authority_id: str,
         matches_by_fact_id: dict[str, set[str]],
     ) -> bool:
@@ -7683,9 +7814,30 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
         authority_fact_count = len(
             self.fact_authority_index.facts_for_authority(authority_id)
         )
-        return matched_fact_count >= 3 or (
-            matched_fact_count / authority_fact_count >= 0.5
+        return (
+            matched_fact_count >= 3
+            or (matched_fact_count / authority_fact_count >= 0.5)
+            or self._is_uniform_class_attribute_roster(
+                projection,
+                authority_id,
+                matches_by_fact_id,
+            )
         )
+
+    def _is_uniform_class_attribute_roster(
+        self,
+        projection: PresentationProjection,
+        authority_id: str,
+        matches_by_fact_id: dict[str, set[str]],
+    ) -> bool:
+        if len(matches_by_fact_id) < 2:
+            return False
+        matched_fact_names = frozenset(
+            fact.name
+            for fact in self.fact_authority_index.facts_for_authority(authority_id)
+            if fact.fact_id in matches_by_fact_id
+        )
+        return projection.is_uniform_class_attribute_roster(matched_fact_names)
 
     @cached_property
     def candidate_refs_by_token_signature(
@@ -7746,10 +7898,20 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
         facts: tuple[SemanticFact, ...],
         matches_by_fact_id: dict[str, set[str]],
     ) -> SemanticAuthorityProjectionResolution:
+        min_low_coverage_facts = (
+            2
+            if self._is_uniform_class_attribute_roster(
+                projection,
+                authority.authority_id,
+                matches_by_fact_id,
+            )
+            else 3
+        )
         match = SemanticAuthorityMatch.from_authority_matches(
             facts,
             matches_by_fact_id,
             self.fact_references_by_id,
+            min_low_coverage_facts=min_low_coverage_facts,
         )
         if match is None:
             return SemanticAuthorityProjectionResolution.suppressed()
@@ -7966,7 +8128,7 @@ class AttributePresentationTokenProjector(PresentationTokenNodeProjector):
         chain = ExpressionReference.decoded(node).attribute_chain or ()
         if len(chain) >= 2:
             qualifier = chain[-2]
-            return tuple(
+            tokens = [
                 PresentationToken(
                     value,
                     PresentationTokenKind.QUALIFIED_ATTRIBUTE,
@@ -7975,7 +8137,22 @@ class AttributePresentationTokenProjector(PresentationTokenNodeProjector):
                     qualifier=qualifier,
                 )
                 for value in normalized_name_variants(chain[-1])
-            )
+            ]
+            if (
+                role.admits_attribute_qualifier_reference
+                and qualifier[:1].isupper()
+                and any(ch.islower() for ch in qualifier)
+            ):
+                tokens.extend(
+                    PresentationToken(
+                        value,
+                        PresentationTokenKind.NAME_REFERENCE,
+                        role,
+                        written=qualifier,
+                    )
+                    for value in normalized_name_variants(qualifier)
+                )
+            return tuple(tokens)
         return tuple(
             PresentationToken(
                 value, PresentationTokenKind.NAME_REFERENCE, role, written=node.attr

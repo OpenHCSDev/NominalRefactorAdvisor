@@ -273,6 +273,10 @@ class MappingReadDecodeConcept(NominalBoundaryConcept):
     """Decode raw mapping reads into the already-declared nominal dataclass at the boundary."""
 
 
+class OmittedOptionalCapabilityArgConcept(NominalBoundaryConcept):
+    """Forward an already-bound capability argument omitted at a class helper call site."""
+
+
 class RepeatedLiteralRosterConcept(NominalBoundaryConcept):
     """Derive or hoist an immutable repeated string literal roster into one declaration."""
 

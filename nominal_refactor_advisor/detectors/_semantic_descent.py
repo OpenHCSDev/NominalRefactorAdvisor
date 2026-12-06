@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import keyword
 from pathlib import Path
 from typing import Callable, ClassVar, Iterator
 
@@ -421,7 +422,10 @@ class UnmodeledRecordShapeDetector(
         repository = self._semantic_repository(projections_by_family, context)
         fields_by_owner: dict[str, set[str]] = defaultdict(set)
         for fact in repository.authority_catalog.facts:
-            fields_by_owner[fact.authority_id].add(fact.name)
+            owner_fields = fields_by_owner[fact.authority_id]
+            owner_fields.add(fact.name)
+            if fact.name.endswith("_") and keyword.iskeyword(fact.name[:-1]):
+                owner_fields.add(fact.name[:-1])
         schemas = tuple(
             fields_by_owner[authority.authority_id]
             for authority in repository.authority_catalog.authorities
@@ -435,7 +439,7 @@ class UnmodeledRecordShapeDetector(
         key_modeled_cache: dict[tuple[str, ...], bool] = {}
         for module in repository.semantic_projections:
             for projection in module.projections:
-                if projection.kind is not PresentationProjectionKind.MAPPING_READ:
+                if not projection.kind.is_mapping_read:
                     continue
                 keys = projection.normalized_tokens
                 if len(keys) < 3 or not all(key.isidentifier() for key in keys):

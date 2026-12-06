@@ -169,32 +169,14 @@ class DataclassPayloadProjectionDerivation(
             return None
         if replacement_span.contains_comment(source):
             return None
-        indentation = " " * field_run.first_key_node.col_offset
-        continuation_indentation = f"{indentation}    "
-        nested_indentation = f"{continuation_indentation}    "
-        replacement_source = (
-            f"{field_run.comprehension_prefix}{{\n"
-            f"{continuation_indentation}field.name: getattr(\n"
-            f"{nested_indentation}{owner_source},\n"
-            f"{nested_indentation}field.name,\n"
-            f"{continuation_indentation})\n"
-            f"{continuation_indentation}for field in "
-            f"{dataclasses_reference.expression}.fields(\n"
-            f"{nested_indentation}{authority.name}\n"
-            f"{continuation_indentation})\n"
-            f"{indentation}}}"
+        replacement_source = field_run.render_replacement_source(
+            geometry,
+            authority,
+            dataclasses_reference,
+            owner_source,
         )
-        if field_run.override_entries:
-            override_lines: list[str] = []
-            for key_node, value_node in field_run.override_entries:
-                key_source = geometry.segment_for_node(key_node)
-                value_source = geometry.segment_for_node(value_node)
-                if key_source is None or value_source is None:
-                    return None
-                override_lines.append(f"{indentation}{key_source}: {value_source}")
-            replacement_source = (
-                f"{replacement_source},\n" + ",\n".join(override_lines)
-            )
+        if replacement_source is None:
+            return None
         return replacement_span.replacement(source, replacement_source)
 
 
