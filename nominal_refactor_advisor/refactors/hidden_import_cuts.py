@@ -44,6 +44,7 @@ from nominal_refactor_advisor.composition_layering import CompositionRootLayerin
 from nominal_refactor_advisor.hidden_imports import ClosesCycle, HiddenImportPlan
 from nominal_refactor_advisor.models import DeclaredBasePickMetrics, RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.type_checker_session import TypeErrors
 from nominal_refactor_advisor.refactors.type_only_readers import (
     ContractBaseCandidate,
     DeclareContractBaseOperation,
@@ -870,7 +871,7 @@ class HiddenImportCutFindingRecipeSynthesizer(
                 and finding.metrics.picked_base is not None
             ):
                 has_retype = True
-        if has_retype:
+        if has_retype and TypeErrors.is_available():
             _ = snapshot.type_errors
 
     @classmethod

@@ -61,6 +61,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
+    AnalysisDispatchSiteAdapter,
     CapturedArgument,
     DispatchSite,
     FunctionEnclosure,
@@ -266,20 +267,6 @@ def _strip_trailing_continue(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, 
 
 
 @dataclass(frozen=True)
-class _ThreadedDispatchAdapter(DispatchSite):
-    """Adapter letting `type_test_dispatch` capture/alias helpers operate on a threaded site."""
-
-    _reassigned_target: str | None = None
-
-    @property
-    def reassigned_target(self) -> str | None:
-        return self._reassigned_target
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        raise NotImplementedError
-
-
-@dataclass(frozen=True)
 class ThreadedAbsenceBranchSite(ABC):
     """One `param is [not] None` branch normalized into absent and held method bodies."""
 
@@ -314,29 +301,29 @@ class ThreadedAbsenceBranchSite(ABC):
         return False
 
     @property
-    def reassigned_target(self) -> str | None:
-        return None
+    def reassigned_targets(self) -> frozenset[str]:
+        return frozenset()
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         absent_body: tuple[ast.stmt, ...],
         held_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> ThreadedAbsenceBranchSite | None:
-        del target_name, absent_body, held_body, reassigned_target
+        del target_names, absent_body, held_body, reassigned_targets
         return None
 
     def as_dispatch_adapter(self) -> DispatchSite:
-        return _ThreadedDispatchAdapter(
+        return AnalysisDispatchSiteAdapter(
             subject=ast.Name(id=self.param_name, ctx=ast.Load()),
             kind=InstanceDispatchKind(),
             arms=(),
             default_body=(),
             is_whole_function=self.is_whole_function,
             test_nodes=(self.probe_node,),
-            _reassigned_target=self.reassigned_target,
+            _reassigned_targets=self.reassigned_targets,
         )
 
 
@@ -393,13 +380,13 @@ class VoidThreadedSite(ThreadedAbsenceBranchSite):
     def is_void_method(self) -> bool:
         return True
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         absent_body: tuple[ast.stmt, ...],
         held_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> ThreadedAbsenceBranchSite | None:
         return AssigningThreadedSite(
             param_name=self.param_name,
@@ -408,8 +395,8 @@ class VoidThreadedSite(ThreadedAbsenceBranchSite):
             held_body=held_body,
             is_whole_function=False,
             replaced_nodes=self.replaced_nodes,
-            target_name=target_name,
-            _reassigned_target=reassigned_target,
+            target_names=target_names,
+            _reassigned_targets=reassigned_targets,
         )
 
 
@@ -443,22 +430,22 @@ class ElifThreadedSite(ThreadedAbsenceBranchSite):
         return self.inner.is_void_method
 
     @property
-    def reassigned_target(self) -> str | None:
-        return self.inner.reassigned_target
+    def reassigned_targets(self) -> frozenset[str]:
+        return self.inner.reassigned_targets
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         absent_body: tuple[ast.stmt, ...],
         held_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> ThreadedAbsenceBranchSite | None:
-        promoted = self.inner.with_assigning_target(
-            target_name,
+        promoted = self.inner.with_assigning_targets(
+            target_names,
             absent_body,
             held_body,
-            reassigned_target=reassigned_target,
+            reassigned_targets=reassigned_targets,
         )
         if promoted is None:
             return None
@@ -474,11 +461,11 @@ class ElifThreadedSite(ThreadedAbsenceBranchSite):
 
 @dataclass(frozen=True)
 class AssigningThreadedSite(ThreadedAbsenceBranchSite):
-    """Branch computing or updating one local, replaced by `target = param.method(...)`."""
+    """Branch computing or updating local(s), replaced by `t1, ... = param.method(...)`."""
 
     replaced_nodes: tuple[ast.stmt, ...]
-    target_name: str
-    _reassigned_target: str | None = None
+    target_names: tuple[str, ...]
+    _reassigned_targets: frozenset[str] = frozenset()
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
@@ -487,14 +474,15 @@ class AssigningThreadedSite(ThreadedAbsenceBranchSite):
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
-        return f"{self.target_name} = {call_expr}"
+        lhs = ", ".join(self.target_names)
+        return f"{lhs} = {call_expr}"
 
     def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
         return self.replaced_nodes
 
     @property
-    def reassigned_target(self) -> str | None:
-        return self._reassigned_target
+    def reassigned_targets(self) -> frozenset[str]:
+        return self._reassigned_targets
 
 
 @dataclass(frozen=True)
@@ -1492,59 +1480,75 @@ def _upgrade_threaded_to_assigning(
     site: ThreadedAbsenceBranchSite,
     escaping: Sequence[str],
 ) -> ThreadedAbsenceBranchSite | None:
-    if len(escaping) != 1:
+    if not escaping:
         return None
-    target_name = escaping[0]
+    target_names = tuple(escaping)
+    target_set = frozenset(target_names)
     if any(
-        isinstance(node, (ast.Global, ast.Nonlocal)) and target_name in node.names
+        isinstance(node, (ast.Global, ast.Nonlocal))
+        and any(name in target_set for name in node.names)
         for node in ast.walk(function)
     ):
         return None
     if any(
         isinstance(node, ast.Name)
         and isinstance(node.ctx, ast.Del)
-        and node.id == target_name
+        and node.id in target_set
         for body in (site.absent_body, site.held_body)
         for stmt in body
         for node in ast.walk(stmt)
     ):
         return None
-    both_definite = (
-        bool(site.absent_body)
+    return_value: ast.expr = (
+        ast.Name(id=target_names[0], ctx=ast.Load())
+        if len(target_names) == 1
+        else ast.Tuple(
+            elts=[ast.Name(id=name, ctx=ast.Load()) for name in target_names],
+            ctx=ast.Load(),
+        )
+    )
+    definitely_fresh = frozenset(
+        name
+        for name in target_names
+        if bool(site.absent_body)
         and bool(site.held_body)
         and not _has_any_return(site.absent_body)
         and not _has_any_return(site.held_body)
-        and _definitely_assigns_in_block(site.absent_body, target_name)
-        and _definitely_assigns_in_block(site.held_body, target_name)
-        and not _reads_before_assign_in_block(site.absent_body, target_name)
-        and not _reads_before_assign_in_block(site.held_body, target_name)
+        and _definitely_assigns_in_block(site.absent_body, name)
+        and _definitely_assigns_in_block(site.held_body, name)
+        and not _reads_before_assign_in_block(site.absent_body, name)
+        and not _reads_before_assign_in_block(site.held_body, name)
     )
-    if both_definite:
-        return site.with_assigning_target(
-            target_name,
-            (*site.absent_body, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load()))),
-            (*site.held_body, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load()))),
-            reassigned_target=None,
+    if definitely_fresh == target_set:
+        return site.with_assigning_targets(
+            target_names,
+            (*site.absent_body, ast.Return(value=return_value)),
+            (*site.held_body, ast.Return(value=copy.deepcopy(return_value))),
+            reassigned_targets=frozenset(),
         )
     replaced = site.replaced_ast_nodes()
+    need_prebound = target_set - definitely_fresh
     if (
         replaced
-        and _is_definitely_bound_before(function, replaced[0], target_name)
         and not _has_any_return(replaced)
+        and all(
+            _is_definitely_bound_before(function, replaced[0], name)
+            for name in need_prebound
+        )
     ):
         rewritten_absent = _rewrite_bare_returns_for_assigning_targets(
-            site.absent_body, (target_name,)
+            site.absent_body, target_names
         )
         rewritten_held = _rewrite_bare_returns_for_assigning_targets(
-            site.held_body, (target_name,)
+            site.held_body, target_names
         )
         if rewritten_absent is None or rewritten_held is None:
             return None
-        return site.with_assigning_target(
-            target_name,
-            (*rewritten_absent, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load()))),
-            (*rewritten_held, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load()))),
-            reassigned_target=target_name,
+        return site.with_assigning_targets(
+            target_names,
+            (*rewritten_absent, ast.Return(value=return_value)),
+            (*rewritten_held, ast.Return(value=copy.deepcopy(return_value))),
+            reassigned_targets=need_prebound,
         )
     return None
 
@@ -2359,6 +2363,256 @@ def _locate_passive_override_param(
     )
 
 
+@dataclass(frozen=True)
+class _ForwardedCalleeTarget:
+    """Private same-module callee that owns the absence branch for a forwarding origin."""
+
+    is_method: bool
+    name: str
+    param_name: str
+    call_pos: int | None
+    enclosure: FunctionEnclosure
+    function: FunctionNode
+    param_ann: ast.expr
+    default_expr: ast.expr | None
+    branches: tuple[_ProvedBranch, ...]
+    origin_arg_locs: frozenset[tuple[str, int, int]]
+
+    def default_exprs(self) -> tuple[ast.expr, ...]:
+        return (self.default_expr,) if self.default_expr is not None else ()
+
+    def has_default(self) -> bool:
+        return self.default_expr is not None
+
+    def override_placement(self) -> _OverrideParamPlacement:
+        return (
+            _KeywordOnlyPlacement()
+            if self.call_pos is None
+            else _PositionalPlacement(self.call_pos)
+        )
+
+
+def _function_body_param_refs_and_parents(
+    function: FunctionNode, param_name: str
+) -> tuple[list[ast.Name], dict[int, ast.AST]] | None:
+    """Collect every non-nested `Name(id=param_name)` in `function.body` and its parent map;
+    return `None` if `param_name` is stored, deleted, or never referenced."""
+
+    refs: list[ast.Name] = []
+    parents: dict[int, ast.AST] = {}
+    stack: list[ast.AST] = list(function.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        if isinstance(node, ast.Name) and node.id == param_name:
+            if not isinstance(node.ctx, ast.Load):
+                return None
+            refs.append(node)
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+            stack.append(child)
+    return (refs, parents) if refs else None
+
+
+def _callee_param_name_for_arg(
+    callee_fn: FunctionNode,
+    callee_skip_first: bool,
+    call: ast.Call,
+    arg_node: ast.Name,
+) -> str | None:
+    """Resolve the parameter name of `callee_fn` bound by `arg_node` in `call`."""
+
+    for kw in call.keywords:
+        if kw.value is arg_node:
+            return kw.arg
+    pos_args = (*callee_fn.args.posonlyargs, *callee_fn.args.args)
+    effective_pos = pos_args[1:] if callee_skip_first else pos_args
+    for idx, pos_val in enumerate(call.args):
+        if pos_val is arg_node:
+            if any(isinstance(a, ast.Starred) for a in call.args[: idx + 1]):
+                return None
+            return effective_pos[idx].arg if idx < len(effective_pos) else None
+    return None
+
+
+def _matching_forwarded_arg_locs(
+    file_path: str,
+    function: FunctionNode,
+    param_name: str,
+    callee_target: _ForwardedCalleeTarget,
+) -> frozenset[tuple[str, int, int]] | None:
+    """Return every `(file_path, lineno, col_offset)` where `function` purely forwards
+    `param_name` to `callee_target`, or `None` if `function` uses `param_name` otherwise."""
+
+    found = _function_body_param_refs_and_parents(function, param_name)
+    if found is None:
+        return None
+    refs, parents = found
+    first_pos = (*function.args.posonlyargs, *function.args.args)
+    first_name = first_pos[0].arg if first_pos else None
+    locs: set[tuple[str, int, int]] = set()
+    for ref in refs:
+        parent = parents.get(id(ref))
+        call: ast.Call | None = None
+        if isinstance(parent, ast.Call) and ref in parent.args:
+            call = parent
+        elif isinstance(parent, ast.keyword) and parent.value is ref:
+            grand = parents.get(id(parent))
+            if isinstance(grand, ast.Call):
+                call = grand
+        if call is None:
+            return None
+        if callee_target.is_method:
+            match call.func:
+                case ast.Attribute(value=ast.Name(id=recv), attr=attr) if (
+                    recv == first_name and attr == callee_target.name
+                ):
+                    pass
+                case _:
+                    return None
+        else:
+            match call.func:
+                case ast.Name(id=name) if name == callee_target.name:
+                    pass
+                case _:
+                    return None
+        bound = _callee_param_name_for_arg(
+            callee_target.function,
+            callee_target.is_method,
+            call,
+            ref,
+        )
+        if bound != callee_target.param_name:
+            return None
+        locs.add((file_path, ref.lineno, ref.col_offset))
+    return frozenset(locs) if locs else None
+
+
+def _resolve_forwarded_probing_callee(
+    snapshot: CodemodSourceSnapshot,
+    source_path: str,
+    enclosure: FunctionEnclosure,
+    function: FunctionNode,
+    parameter_name: str,
+    inner_type: ast.expr,
+) -> _ForwardedCalleeTarget | None:
+    """When an origin function only forwards `parameter_name` to one private same-module
+    probing callee, resolve and prove that callee's branches."""
+
+    if _collect_param_probe_lines(function, parameter_name):
+        return None
+    found = _function_body_param_refs_and_parents(function, parameter_name)
+    if found is None:
+        return None
+    refs, parents = found
+    first_pos = (*function.args.posonlyargs, *function.args.args)
+    first_name = first_pos[0].arg if first_pos else None
+    owner_symbol = enclosure.declaring_class_symbol(snapshot)
+    owner_qualname = (
+        snapshot.compact_class_index.classes_by_symbol[owner_symbol].qualname
+        if owner_symbol is not None
+        and owner_symbol in snapshot.compact_class_index.classes_by_symbol
+        else None
+    )
+
+    callee_key: tuple[bool, str] | None = None
+    call_pairs: list[tuple[ast.Call, ast.Name]] = []
+    for ref in refs:
+        parent = parents.get(id(ref))
+        call: ast.Call | None = None
+        if isinstance(parent, ast.Call) and ref in parent.args:
+            call = parent
+        elif isinstance(parent, ast.keyword) and parent.value is ref:
+            grand = parents.get(id(parent))
+            if isinstance(grand, ast.Call):
+                call = grand
+        if call is None:
+            return None
+        match call.func:
+            case ast.Name(id=fn_name) if fn_name.startswith("_"):
+                cand_key = (False, fn_name)
+            case ast.Attribute(value=ast.Name(id=recv), attr=m_name) if (
+                owner_qualname is not None
+                and recv == first_name
+                and m_name.startswith("_")
+            ):
+                cand_key = (True, m_name)
+            case _:
+                return None
+        if callee_key is None:
+            callee_key = cand_key
+        elif callee_key != cand_key:
+            return None
+        call_pairs.append((call, ref))
+    if callee_key is None:
+        return None
+
+    is_method, callee_name = callee_key
+    callee_qualname = (
+        f"{owner_qualname}.{callee_name}"
+        if is_method and owner_qualname is not None
+        else callee_name
+    )
+    try:
+        _, callee_enclosure, callee_fn = TypeTestDispatchProof.locate_function(
+            snapshot,
+            SourceRewriteTarget(file_path=source_path, qualname=callee_qualname),
+        )
+    except ValueError:
+        return None
+    if callee_fn is function:
+        return None
+    callee_skip_first = callee_enclosure.class_receiver_symbol(snapshot) is not None
+    callee_param_names = {
+        _callee_param_name_for_arg(callee_fn, callee_skip_first, call, ref)
+        for call, ref in call_pairs
+    }
+    if len(callee_param_names) != 1:
+        return None
+    (callee_param_name,) = callee_param_names
+    if callee_param_name is None:
+        return None
+    try:
+        _, callee_ann, callee_call_pos, callee_default = _locate_parameter(
+            callee_fn, callee_param_name, skip_first_receiver=callee_skip_first
+        )
+    except ValueError:
+        return None
+    if callee_default is not None and not _is_none_const(callee_default):
+        return None
+    callee_inner = _strip_none_from_annotation(callee_ann)
+    if callee_inner is None or ast.unparse(callee_inner) != ast.unparse(inner_type):
+        return None
+    callee_probe_lines = _collect_param_probe_lines(callee_fn, callee_param_name)
+    if not callee_probe_lines:
+        return None
+    callee_branches = _prove_pushed_branches(
+        source_path,
+        callee_enclosure,
+        callee_fn,
+        callee_param_name,
+        callee_probe_lines[0],
+    )
+    origin_arg_locs = frozenset(
+        (source_path, ref.lineno, ref.col_offset) for _, ref in call_pairs
+    )
+    return _ForwardedCalleeTarget(
+        is_method=is_method,
+        name=callee_name,
+        param_name=callee_param_name,
+        call_pos=callee_call_pos,
+        enclosure=callee_enclosure,
+        function=callee_fn,
+        param_ann=callee_ann,
+        default_expr=callee_default,
+        branches=callee_branches,
+        origin_arg_locs=origin_arg_locs,
+    )
+
+
 def _resolve_threaded_hierarchy(
     snapshot: CodemodSourceSnapshot,
     source_path: str,
@@ -2369,6 +2623,7 @@ def _resolve_threaded_hierarchy(
     method_name: str,
     used_method_names: set[str],
     placement: _OverrideParamPlacement,
+    forwarded_callee: _ForwardedCalleeTarget | None = None,
 ) -> _ResolvedThreadedHierarchy:
     """Resolve a standalone function or an overriding hierarchy (passive, `super()`-forwarding,
     and same-module multi-brancher overrides sharing one Held/Absent family)."""
@@ -2459,7 +2714,14 @@ def _resolve_threaded_hierarchy(
             passthrough = _collect_super_passthrough_arg_nodes(
                 other_fn, function.name, param_name, placement
             )
-            if passthrough:
+            forwarded_sibling_locs = (
+                _matching_forwarded_arg_locs(
+                    decl.file_path, other_fn, param_name, forwarded_callee
+                )
+                if forwarded_callee is not None and decl.file_path == source_path
+                else None
+            )
+            if passthrough or forwarded_sibling_locs:
                 passive_overrides.append(
                     _PassiveOverrideParamEdit(
                         file_path=decl.file_path,
@@ -2471,6 +2733,8 @@ def _resolve_threaded_hierarchy(
                     passthrough_super_args.add(
                         (decl.file_path, arg_node.lineno, arg_node.col_offset)
                     )
+                if forwarded_sibling_locs:
+                    passthrough_super_args.update(forwarded_sibling_locs)
             elif decl.file_path == source_path:
                 if anns:
                     other_inner = _strip_none_from_annotation(anns[0])
@@ -2651,6 +2915,11 @@ def _single_param_callback_lambda_name(
     return "_callback_value"
 
 
+_CLOSED_METHOD_DECORATORS: frozenset[str] = frozenset(
+    {"staticmethod", "classmethod", "abstractmethod", "override"}
+)
+
+
 def _collect_closed_call_args(
     snapshot: CodemodSourceSnapshot,
     source_path: str,
@@ -2676,6 +2945,11 @@ def _collect_closed_call_args(
         if enclosure.enclosing_function_chain():
             raise NeedsInput(
                 f"`{function.name}` is nested inside another function; cannot prove closed callers",
+                NeededInput.PROOF,
+            )
+        if function.decorator_list:
+            raise NeedsInput(
+                f"`{function.name}` is decorated; indirect callers through its decorator are not closed",
                 NeededInput.PROOF,
             )
         if _module_exports_name(source_module.module, function.name):
@@ -2740,6 +3014,12 @@ def _collect_closed_call_args(
                     parent, param_name, call_pos, has_default
                 )
                 if arg_expr is not None:
+                    if (
+                        mod.file_path,
+                        arg_expr.lineno,
+                        arg_expr.col_offset,
+                    ) in hierarchy.passthrough_super_args:
+                        continue
                     raw_args.append((mod.file_path, arg_expr))
         if not is_private and not raw_args and not callback_adapters:
             raise NeedsInput(
@@ -2747,6 +3027,18 @@ def _collect_closed_call_args(
                 NeededInput.PROOF,
             )
         return _classify_call_args_batched(snapshot, raw_args), tuple(callback_adapters)
+
+    if any(
+        not (
+            (isinstance(dec, ast.Name) and dec.id in _CLOSED_METHOD_DECORATORS)
+            or (isinstance(dec, ast.Attribute) and dec.attr in _CLOSED_METHOD_DECORATORS)
+        )
+        for dec in function.decorator_list
+    ):
+        raise NeedsInput(
+            f"`{owner_symbol}.{function.name}` carries a decorator whose indirect callers are not closed",
+            NeededInput.PROOF,
+        )
 
     index = snapshot.compact_class_index
     classes = index.classes_by_symbol
@@ -2968,25 +3260,50 @@ class ThreadedAbsenceProof:
             )
 
         used_method_names: set[str] = {"from_optional"}
-        primary_branches = _prove_pushed_branches(
-            source_path,
-            enclosure,
-            function,
-            parameter_name,
-            probe_line,
-        )
-        primary_specs = _method_specs_for_branches(
-            file_path=source_path,
-            function=function,
-            enclosure=enclosure,
-            param_name=parameter_name,
-            param_annotations=(param_ann,),
-            default_exprs=(default_expr,) if default_expr is not None else (),
-            base_method_name=method_name,
-            primary_docstring=method_docstring,
-            branches=primary_branches,
-            used_method_names=used_method_names,
-        )
+        forwarded_callee: _ForwardedCalleeTarget | None = None
+        if find_threaded_absence_site(function, parameter_name, probe_line) is None:
+            forwarded_callee = _resolve_forwarded_probing_callee(
+                snapshot,
+                source_path,
+                enclosure,
+                function,
+                parameter_name,
+                inner_type,
+            )
+
+        if forwarded_callee is not None:
+            primary_specs = _method_specs_for_branches(
+                file_path=source_path,
+                function=forwarded_callee.function,
+                enclosure=forwarded_callee.enclosure,
+                param_name=forwarded_callee.param_name,
+                param_annotations=(forwarded_callee.param_ann,),
+                default_exprs=forwarded_callee.default_exprs(),
+                base_method_name=method_name,
+                primary_docstring=method_docstring,
+                branches=forwarded_callee.branches,
+                used_method_names=used_method_names,
+            )
+        else:
+            primary_branches = _prove_pushed_branches(
+                source_path,
+                enclosure,
+                function,
+                parameter_name,
+                probe_line,
+            )
+            primary_specs = _method_specs_for_branches(
+                file_path=source_path,
+                function=function,
+                enclosure=enclosure,
+                param_name=parameter_name,
+                param_annotations=(param_ann,),
+                default_exprs=(default_expr,) if default_expr is not None else (),
+                base_method_name=method_name,
+                primary_docstring=method_docstring,
+                branches=primary_branches,
+                used_method_names=used_method_names,
+            )
         site = primary_specs[0].site
 
         source_module = snapshot.parsed_module_for_source_path(source_path)
@@ -3018,27 +3335,109 @@ class ThreadedAbsenceProof:
             method_name,
             used_method_names,
             placement,
+            forwarded_callee=forwarded_callee,
         )
 
-        insert_before = _top_level_enclosing_stmt(
-            source_module.module, hierarchy.family_anchor_line
-        )
+        if forwarded_callee is not None:
+            callee_placement = forwarded_callee.override_placement()
+            raw_callee_hierarchy = _resolve_threaded_hierarchy(
+                snapshot,
+                source_path,
+                forwarded_callee.enclosure,
+                forwarded_callee.function,
+                forwarded_callee.param_name,
+                inner_type,
+                method_name,
+                used_method_names,
+                callee_placement,
+            )
+            all_forwarded_locs = (
+                forwarded_callee.origin_arg_locs | hierarchy.passthrough_super_args
+            )
+            callee_hierarchy = _ResolvedThreadedHierarchy(
+                family_anchor_line=raw_callee_hierarchy.family_anchor_line,
+                passive_overrides=raw_callee_hierarchy.passive_overrides,
+                branching_overrides=raw_callee_hierarchy.branching_overrides,
+                passthrough_super_args=(
+                    raw_callee_hierarchy.passthrough_super_args | all_forwarded_locs
+                ),
+                reaching_symbols=raw_callee_hierarchy.reaching_symbols,
+                owner_qualnames_by_file=raw_callee_hierarchy.owner_qualnames_by_file,
+            )
+            anchor_line = min(
+                hierarchy.family_anchor_line, callee_hierarchy.family_anchor_line
+            )
+            origin_passive = _PassiveOverrideParamEdit(
+                file_path=source_path,
+                param_annotations=(param_ann,),
+                default_exprs=(default_expr,) if default_expr is not None else (),
+            )
+            all_passive_overrides = (
+                origin_passive,
+                *hierarchy.passive_overrides,
+                *callee_hierarchy.passive_overrides,
+            )
+            all_branching_overrides = (
+                *hierarchy.branching_overrides,
+                *callee_hierarchy.branching_overrides,
+            )
+            origin_call_args, origin_callbacks = _collect_closed_call_args(
+                snapshot,
+                source_path,
+                enclosure,
+                function,
+                parameter_name,
+                call_pos,
+                default_expr is not None,
+                hierarchy,
+            )
+            callee_call_args, callee_callbacks = _collect_closed_call_args(
+                snapshot,
+                source_path,
+                forwarded_callee.enclosure,
+                forwarded_callee.function,
+                forwarded_callee.param_name,
+                forwarded_callee.call_pos,
+                forwarded_callee.has_default(),
+                callee_hierarchy,
+            )
+            seen_arg_keys: set[tuple[str, int, int]] = set()
+            merged_call_args: list[_RewrittenCallArg] = []
+            for item in (*origin_call_args, *callee_call_args):
+                key = (item.file_path, item.arg_expr.lineno, item.arg_expr.col_offset)
+                if key not in seen_arg_keys:
+                    seen_arg_keys.add(key)
+                    merged_call_args.append(item)
+            call_args = tuple(merged_call_args)
+            seen_cb_keys: set[tuple[str, int, int]] = set()
+            merged_callbacks: list[_CallbackAdapterArg] = []
+            for cb in (*origin_callbacks, *callee_callbacks):
+                key = (cb.file_path, cb.ref_expr.lineno, cb.ref_expr.col_offset)
+                if key not in seen_cb_keys:
+                    seen_cb_keys.add(key)
+                    merged_callbacks.append(cb)
+            callback_adapters = tuple(merged_callbacks)
+        else:
+            anchor_line = hierarchy.family_anchor_line
+            all_passive_overrides = hierarchy.passive_overrides
+            all_branching_overrides = hierarchy.branching_overrides
+            call_args, callback_adapters = _collect_closed_call_args(
+                snapshot,
+                source_path,
+                enclosure,
+                function,
+                parameter_name,
+                call_pos,
+                default_expr is not None,
+                hierarchy,
+            )
+
+        insert_before = _top_level_enclosing_stmt(source_module.module, anchor_line)
         if insert_before is None:
             raise NeedsInput(
                 f"cannot locate top-level declaration enclosing `{function.name}`",
                 NeededInput.PROOF,
             )
-
-        call_args, callback_adapters = _collect_closed_call_args(
-            snapshot,
-            source_path,
-            enclosure,
-            function,
-            parameter_name,
-            call_pos,
-            default_expr is not None,
-            hierarchy,
-        )
 
         # Verify cross-module imports for external callers and passive overrides are cycle-free.
         import_graph = snapshot.module_import_graph
@@ -3054,7 +3453,7 @@ class ThreadedAbsenceProof:
         )
         external_imports_needed.extend(
             (override.file_path, override.needed_family_names(family_name))
-            for override in hierarchy.passive_overrides
+            for override in all_passive_overrides
             if override.file_path != source_path
         )
         for ext_file, sym_names in external_imports_needed:
@@ -3084,10 +3483,10 @@ class ThreadedAbsenceProof:
             site=site,
             family_name=family_name,
             family_docstring=family_docstring,
-            method_specs=(*primary_specs, *hierarchy.branching_overrides),
+            method_specs=(*primary_specs, *all_branching_overrides),
             call_args=call_args,
             callback_adapters=callback_adapters,
-            passive_overrides=hierarchy.passive_overrides,
+            passive_overrides=all_passive_overrides,
             insert_before_stmt=insert_before,
         )
 

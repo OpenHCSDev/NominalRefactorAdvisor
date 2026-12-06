@@ -66,6 +66,7 @@ from nominal_refactor_advisor.refactors.optional_ast_field import (
 )
 from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
+    AnalysisDispatchSiteAdapter,
     CapturedArgument,
     ClassDispatchKind,
     DispatchKind,
@@ -355,19 +356,19 @@ class AbsenceBranchSite(ABC):
         return False
 
     @property
-    def reassigned_target(self) -> str | None:
-        return None
+    def reassigned_targets(self) -> frozenset[str]:
+        return frozenset()
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         method_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> AbsenceBranchSite | None:
-        """Promote this void branch to return and assign `target_name` when supported."""
+        """Promote this void branch to return and assign `target_names` when supported."""
 
-        del target_name, method_body, reassigned_target
+        del target_names, method_body, reassigned_targets
         return None
 
     def guard_exprs(self) -> tuple[ast.expr, ...]:
@@ -391,29 +392,15 @@ class AbsenceBranchSite(ABC):
     ) -> DispatchSite:
         """Minimal `DispatchSite` view for reusing `_outer_receiver_alias` / `_analyze_arm_bodies`."""
 
-        return _AbsenceDispatchAdapter(
+        return AnalysisDispatchSiteAdapter(
             subject=self.subject,
             kind=dispatch_kind,
             arms=(),
             default_body=self.method_body,
             is_whole_function=self.is_whole_function,
             test_nodes=self.probe_nodes,
-            _reassigned_target=self.reassigned_target,
+            _reassigned_targets=self.reassigned_targets,
         )
-
-
-@dataclass(frozen=True)
-class _AbsenceDispatchAdapter(DispatchSite):
-    """Internal adapter so `type_test_dispatch` body-analysis helpers operate on an absence site."""
-
-    _reassigned_target: str | None = None
-
-    @property
-    def reassigned_target(self) -> str | None:
-        return self._reassigned_target
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        raise NotImplementedError
 
 
 @dataclass(frozen=True)
@@ -469,12 +456,12 @@ class VoidAbsenceBranchSite(AbsenceBranchSite):
     def is_void_method(self) -> bool:
         return True
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         method_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> AbsenceBranchSite | None:
         return AssigningAbsenceBranchSite(
             subject=self.subject,
@@ -482,18 +469,18 @@ class VoidAbsenceBranchSite(AbsenceBranchSite):
             method_body=method_body,
             is_whole_function=False,
             replaced_nodes=self.replaced_nodes,
-            target_name=target_name,
-            _reassigned_target=reassigned_target,
+            target_names=target_names,
+            _reassigned_targets=reassigned_targets,
         )
 
 
 @dataclass(frozen=True)
 class AssigningAbsenceBranchSite(AbsenceBranchSite):
-    """Absence branch computing or updating one local, replaced by `target = subject.method(...)`."""
+    """Absence branch computing or updating local(s), replaced by `t1, ... = subject.method(...)`."""
 
     replaced_nodes: tuple[ast.stmt, ...]
-    target_name: str
-    _reassigned_target: str | None = None
+    target_names: tuple[str, ...]
+    _reassigned_targets: frozenset[str] = frozenset()
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
@@ -502,14 +489,14 @@ class AssigningAbsenceBranchSite(AbsenceBranchSite):
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
-        return f"{self.target_name} = {call_expr}"
+        return f"{', '.join(self.target_names)} = {call_expr}"
 
     def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
         return self.replaced_nodes
 
     @property
-    def reassigned_target(self) -> str | None:
-        return self._reassigned_target
+    def reassigned_targets(self) -> frozenset[str]:
+        return self._reassigned_targets
 
 
 @dataclass(frozen=True)
@@ -525,7 +512,7 @@ class PrefixGuardedAndAssigningAbsenceBranchSite(AssigningAbsenceBranchSite):
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return (
             f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    {self.target_name} = {call_expr}"
+            f"{line_indent}    {', '.join(self.target_names)} = {call_expr}"
         )
 
 
@@ -536,14 +523,14 @@ class ContinuingAbsenceBranchSite(VoidAbsenceBranchSite):
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"{call_expr}\n{line_indent}continue"
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         method_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> AbsenceBranchSite | None:
-        del target_name, method_body, reassigned_target
+        del target_names, method_body, reassigned_targets
         return None
 
 
@@ -584,21 +571,21 @@ class ElifAbsenceBranchSite(AbsenceBranchSite):
         return self.inner.returns_bool
 
     @property
-    def reassigned_target(self) -> str | None:
-        return self.inner.reassigned_target
+    def reassigned_targets(self) -> frozenset[str]:
+        return self.inner.reassigned_targets
 
     def guard_exprs(self) -> tuple[ast.expr, ...]:
         return self.inner.guard_exprs()
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         method_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> AbsenceBranchSite | None:
-        promoted = self.inner.with_assigning_target(
-            target_name, method_body, reassigned_target=reassigned_target
+        promoted = self.inner.with_assigning_targets(
+            target_names, method_body, reassigned_targets=reassigned_targets
         )
         if promoted is None:
             return None
@@ -708,12 +695,12 @@ class PrefixGuardedAndAbsenceBranchSite(AbsenceBranchSite):
     def is_void_method(self) -> bool:
         return True
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         method_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> AbsenceBranchSite | None:
         return PrefixGuardedAndAssigningAbsenceBranchSite(
             subject=self.subject,
@@ -721,8 +708,8 @@ class PrefixGuardedAndAbsenceBranchSite(AbsenceBranchSite):
             method_body=method_body,
             is_whole_function=False,
             replaced_nodes=self.replaced_nodes,
-            target_name=target_name,
-            _reassigned_target=reassigned_target,
+            target_names=target_names,
+            _reassigned_targets=reassigned_targets,
             guard_expr=self.guard_expr,
         )
 
@@ -870,8 +857,24 @@ class PrefixGuardedAndNonNoneReturnAbsenceBranchSite(NonNoneReturnAbsenceBranchS
         )
 
 
+_UNPUSHABLE_EXPR_NODES = (
+    ast.NamedExpr,
+    ast.Yield,
+    ast.YieldFrom,
+    ast.Lambda,
+)
+
+
+class _BoolReturningAbsenceSiteMixin:
+    """Shared `returns_bool = True` capability for boolean-returning absence sites."""
+
+    @property
+    def returns_bool(self) -> bool:
+        return True
+
+
 @dataclass(frozen=True)
-class VoidReturnAbsenceBranchSite(AbsenceBranchSite):
+class VoidReturnAbsenceBranchSite(_BoolReturningAbsenceSiteMixin, AbsenceBranchSite):
     """Nested-block bare-`return` early-exit tail replaced by `if subject.method(...):\\n    return`."""
 
     replaced_nodes: tuple[ast.stmt, ...]
@@ -895,13 +898,11 @@ class VoidReturnAbsenceBranchSite(AbsenceBranchSite):
     def propagates_function_return_type(self) -> bool:
         return False
 
-    @property
-    def returns_bool(self) -> bool:
-        return True
-
 
 @dataclass(frozen=True)
-class PrefixGuardedAndLoopContinueAbsenceBranchSite(AbsenceBranchSite):
+class PrefixGuardedAndLoopContinueAbsenceBranchSite(
+    _BoolReturningAbsenceSiteMixin, AbsenceBranchSite
+):
     """Loop `if PREFIX and subject.attr is [not] None: ... continue` replaced by
     `if PREFIX and subject.method(...):\\n    continue`."""
 
@@ -930,10 +931,6 @@ class PrefixGuardedAndLoopContinueAbsenceBranchSite(AbsenceBranchSite):
     def propagates_function_return_type(self) -> bool:
         return False
 
-    @property
-    def returns_bool(self) -> bool:
-        return True
-
 
 @dataclass(frozen=True)
 class PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(TernaryAbsenceBranchSite):
@@ -955,8 +952,8 @@ class PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(TernaryAbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class SumComprehensionAbsenceBranchSite(AbsenceBranchSite):
-    """Numeric `sum(elt for x in xs if [prefix and] x.attr is [not] None)` pushed onto `x`."""
+class GeneratorComprehensionAbsenceBranchSite(AbsenceBranchSite):
+    """1-arg reduction over a generator expression (`sum`/`any`/`all`) pushed onto the loop element."""
 
     comp: ast.GeneratorExp
     remaining_last_ifs: tuple[ast.expr, ...]
@@ -976,6 +973,68 @@ class SumComprehensionAbsenceBranchSite(AbsenceBranchSite):
 
     def guard_exprs(self) -> tuple[ast.expr, ...]:
         return self.remaining_last_ifs
+
+
+@dataclass(frozen=True)
+class SumComprehensionAbsenceBranchSite(GeneratorComprehensionAbsenceBranchSite):
+    """Numeric `sum(elt for x in xs if [prefix and] x.attr is [not] None)` pushed onto `x`."""
+
+
+@dataclass(frozen=True)
+class AnyAllComprehensionAbsenceBranchSite(
+    _BoolReturningAbsenceSiteMixin, GeneratorComprehensionAbsenceBranchSite
+):
+    """Boolean `any/all(x.attr is [not] None for x in xs [if ...])` pushed onto `x`."""
+
+
+def _extract_any_all_comprehension_absence_site(
+    function: FunctionNode,
+    target_lines: frozenset[int],
+    *,
+    subject_source: str | None = None,
+) -> AnyAllComprehensionAbsenceBranchSite | None:
+    """Locate a 1-arg `any/all(subject.attr is [not] None for ...)` on `target_lines`."""
+
+    for node in ast.walk(function):
+        match node:
+            case ast.Call(
+                func=ast.Name(id="any" | "all"),
+                args=[ast.GeneratorExp(elt=elt, generators=generators) as comp],
+                keywords=[],
+            ) if generators:
+                pass
+            case _:
+                continue
+        if any(isinstance(sub, _UNPUSHABLE_EXPR_NODES) for sub in ast.walk(comp)):
+            continue
+        last_gen = generators[-1]
+        if last_gen.is_async or not isinstance(last_gen.target, ast.Name):
+            continue
+        probe = _parse_absence_probe(elt)
+        if probe is None or probe.node.lineno not in target_lines:
+            continue
+        if not (isinstance(probe.subject, ast.Name) and probe.subject.id == last_gen.target.id):
+            continue
+        if subject_source is not None and ast.unparse(probe.subject) != subject_source:
+            continue
+        subject_dump = ast.dump(probe.subject)
+        if any(
+            ast.dump(other.subject) == subject_dump
+            for if_expr in last_gen.ifs
+            for other in _absence_probes_in(if_expr)
+        ):
+            continue
+        site = AnyAllComprehensionAbsenceBranchSite(
+            subject=probe.subject,
+            probe_nodes=(probe.node,),
+            method_body=(ast.Return(value=copy.deepcopy(elt)),),
+            is_whole_function=False,
+            comp=comp,
+            remaining_last_ifs=tuple(last_gen.ifs),
+        )
+        if site.subject_allowed():
+            return site
+    return None
 
 
 def _extract_sum_comprehension_absence_site(
@@ -1536,14 +1595,37 @@ def _extract_prefix_guarded_absence_if_site(
     allow_found_walrus: bool = False,
     non_none_callees: frozenset[str] = frozenset(),
 ) -> AbsenceBranchSite | None:
+    same_guard_elif: ast.If | None = None
     if len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
-        return None
+        same_guard_elif = stmt.orelse[0]
     split = _split_prefix_guarded_boolop(
         stmt.test, target_lines, subject_source=subject_source
     )
     if split is None:
         return None
     op, guard_expr, remaining_test, probes = split
+    if same_guard_elif is not None:
+        if (
+            not isinstance(op, ast.And)
+            or same_guard_elif.orelse
+            or ast.dump(same_guard_elif.test) != ast.dump(guard_expr)
+        ):
+            return None
+        inner_if = ast.If(
+            test=remaining_test,
+            body=list(stmt.body),
+            orelse=list(same_guard_elif.body),
+        )
+        if _has_any_return((inner_if,)) or _has_loop_escape((inner_if,)):
+            return None
+        return PrefixGuardedAndAbsenceBranchSite(
+            subject=probes[0].subject,
+            probe_nodes=tuple(probe.node for probe in probes),
+            method_body=(inner_if,),
+            is_whole_function=False,
+            replaced_nodes=(stmt,),
+            guard_expr=guard_expr,
+        )
     subject = probes[0].subject
     subject_dump = ast.dump(subject)
     probe_nodes = tuple(probe.node for probe in probes)
@@ -1998,18 +2080,7 @@ def _boolop_is_domain_predicate(expr: ast.BoolOp, subject: ast.expr) -> bool:
 
     if len(expr.values) < 2:
         return False
-    if any(
-        isinstance(
-            sub,
-            (
-                ast.NamedExpr,
-                ast.Yield,
-                ast.YieldFrom,
-                ast.Lambda,
-            ),
-        )
-        for sub in ast.walk(expr)
-    ):
+    if any(isinstance(sub, _UNPUSHABLE_EXPR_NODES) for sub in ast.walk(expr)):
         return False
     subject_dump = ast.dump(subject)
 
@@ -2214,6 +2285,11 @@ def find_absence_branch_site(
     )
     if sum_comp is not None:
         return sum_comp
+    any_all_comp = _extract_any_all_comprehension_absence_site(
+        function, target_lines, subject_source=subject_source
+    )
+    if any_all_comp is not None:
+        return any_all_comp
     return _extract_boolop_absence_site(
         function, body, target_lines, subject_source=subject_source
     )
@@ -2683,93 +2759,127 @@ def _upgrade_to_assigning_site(
 ) -> AbsenceBranchSite | None:
     """Promote a void absence branch assigning one escaping local into `target = subject.method(...)`."""
 
-    if len(escaping) != 1:
+    if not escaping:
         return None
-    target_name = escaping[0]
+    target_names = tuple(escaping)
+    target_set = frozenset(target_names)
     if not site.method_body or not isinstance(site.method_body[0], ast.If):
         return None
     if any(
-        isinstance(node, (ast.Global, ast.Nonlocal)) and target_name in node.names
+        isinstance(node, (ast.Global, ast.Nonlocal))
+        and any(name in target_set for name in node.names)
         for node in ast.walk(function)
     ):
         return None
     if any(
         isinstance(node, ast.Name)
         and isinstance(node.ctx, ast.Del)
-        and node.id == target_name
+        and node.id in target_set
         for stmt in site.method_body
         for node in ast.walk(stmt)
     ):
         return None
 
-    is_subject_name = isinstance(site.subject, ast.Name) and site.subject.id == target_name
+    subject_id = site.subject.id if isinstance(site.subject, ast.Name) else None
+    has_subject_target = subject_id is not None and subject_id in target_set
     replaced = site.replaced_ast_nodes()
-    rebindable = (
+    return_value: ast.expr = (
+        ast.Name(id=target_names[0], ctx=ast.Load())
+        if len(target_names) == 1
+        else ast.Tuple(
+            elts=[ast.Name(id=name, ctx=ast.Load()) for name in target_names],
+            ctx=ast.Load(),
+        )
+    )
+    all_rebindable = (
         bool(replaced)
-        and _is_definitely_bound_before(function, replaced[0], target_name)
         and not _has_any_return(replaced)
+        and all(
+            _is_definitely_bound_before(function, replaced[0], name)
+            for name in target_names
+        )
     )
     if len(site.method_body) > 1:
-        if not is_subject_name and rebindable:
+        if not has_subject_target and all_rebindable:
             rewritten_body = _rewrite_bare_returns_for_assigning_targets(
-                site.method_body, (target_name,)
+                site.method_body, target_names
             )
             if rewritten_body is None:
                 return None
-            new_body = (
-                *rewritten_body,
-                ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())),
-            )
-            return site.with_assigning_target(
-                target_name, new_body, reassigned_target=target_name
+            new_body = (*rewritten_body, ast.Return(value=return_value))
+            return site.with_assigning_targets(
+                target_names, new_body, reassigned_targets=target_set
             )
         return None
     if_stmt = site.method_body[0]
 
-    # Definite single-target assignment across all arms of an `if ... else:` without pre-reads.
+    # Definite assignment across all arms of an `if ... else:` without pre-reads.
+    definitely_fresh = frozenset(
+        name
+        for name in target_names
+        if if_stmt.orelse
+        and not _has_any_return((if_stmt,))
+        and _definitely_assigns_in_block((if_stmt,), name)
+        and not _reads_before_assign_in_block((if_stmt,), name)
+    )
+    if not has_subject_target and definitely_fresh == target_set:
+        new_body = (if_stmt, ast.Return(value=return_value))
+        return site.with_assigning_targets(
+            target_names, new_body, reassigned_targets=frozenset()
+        )
+
+    # Rebindable `if ... else:` updating already-bound outer local(s) (or mixing fresh + prebound).
+    need_prebound = target_set - definitely_fresh
     if (
         if_stmt.orelse
-        and not is_subject_name
-        and not _has_any_return((if_stmt,))
-        and _definitely_assigns_in_block((if_stmt,), target_name)
-        and not _reads_before_assign_in_block((if_stmt,), target_name)
+        and not has_subject_target
+        and bool(replaced)
+        and not _has_any_return(replaced)
+        and all(
+            _is_definitely_bound_before(function, replaced[0], name)
+            for name in need_prebound
+        )
     ):
-        new_body = (if_stmt, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())))
-        return site.with_assigning_target(target_name, new_body, reassigned_target=None)
+        rewritten_both = _rewrite_bare_returns_for_assigning_targets(
+            (if_stmt,), target_names
+        )
+        if rewritten_both is None:
+            return None
+        new_body = (*rewritten_both, ast.Return(value=return_value))
+        return site.with_assigning_targets(
+            target_names, new_body, reassigned_targets=need_prebound
+        )
 
-    # Single-branch conditional rebind or augassign on an already-bound local.
-    if not if_stmt.orelse and rebindable:
+    # Single-branch conditional rebind or augassign on already-bound local(s).
+    if not if_stmt.orelse and all_rebindable:
         rewritten_single = _rewrite_bare_returns_for_assigning_targets(
-            (if_stmt,), (target_name,)
+            (if_stmt,), target_names
         )
         if rewritten_single is None:
             return None
         rewritten_if_stmt = rewritten_single[0]
         assert isinstance(rewritten_if_stmt, ast.If)
-        body = rewritten_if_stmt.body
-        match body[-1] if body else None:
-            case ast.Assign(targets=[ast.Name(id=lhs)], value=rhs) if (
-                lhs == target_name and target_name not in _names_stored_in(body[:-1])
-            ):
-                rewritten_if = ast.If(
-                    test=rewritten_if_stmt.test,
-                    body=[*body[:-1], ast.Return(value=rhs)],
-                    orelse=[],
-                )
-                new_body = (
-                    rewritten_if,
-                    ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())),
-                )
-                return site.with_assigning_target(
-                    target_name, new_body, reassigned_target=None
-                )
-        if not is_subject_name:
-            new_body = (
-                rewritten_if_stmt,
-                ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())),
-            )
-            return site.with_assigning_target(
-                target_name, new_body, reassigned_target=target_name
+        if len(target_names) == 1:
+            target_name = target_names[0]
+            body = rewritten_if_stmt.body
+            match body[-1] if body else None:
+                case ast.Assign(targets=[ast.Name(id=lhs)], value=rhs) if (
+                    lhs == target_name
+                    and target_name not in _names_stored_in(body[:-1])
+                ):
+                    rewritten_if = ast.If(
+                        test=rewritten_if_stmt.test,
+                        body=[*body[:-1], ast.Return(value=rhs)],
+                        orelse=[],
+                    )
+                    new_body = (rewritten_if, ast.Return(value=return_value))
+                    return site.with_assigning_targets(
+                        target_names, new_body, reassigned_targets=frozenset()
+                    )
+        if not has_subject_target:
+            new_body = (rewritten_if_stmt, ast.Return(value=return_value))
+            return site.with_assigning_targets(
+                target_names, new_body, reassigned_targets=target_set
             )
     return None
 

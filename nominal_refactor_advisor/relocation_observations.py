@@ -1002,6 +1002,7 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
             yield from cls.probes(parsed_module, resolver, definition, optional)
         yield from cls.origins(
             parsed_module,
+            resolver,
             definitions,
             threads,
             copies,
@@ -1191,6 +1192,7 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     def origins(
         cls,
         parsed_module: ParsedModule,
+        resolver: TypeArgumentResolver,
         definitions: list[ScopedDefinition],
         threads: dict[int, OptionalParameterThread],
         copies: dict[int, frozenset[str]],
@@ -1212,15 +1214,33 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
             copied = copies.get(id(definition.node))
             if not copied:
                 continue
-            probed = {
-                node.left.id
-                for node in function_nodes(definition.node)
-                if isinstance(node, ast.Compare)
-                and isinstance(node.left, ast.Name)
-                and isinstance(node.ops[0], ast.Is | ast.IsNot)
-                and spells_none(node.comparators[0])
-            }
-            for parameter in sorted(copied & probed):
+            branches: dict[int, tuple[list[ast.AST], list[ast.AST]]] = {}
+            compares: list[ast.Compare] = []
+            for node in function_nodes(definition.node):
+                if isinstance(node, ast.If):
+                    branches[id(node.test)] = (list(node.body), list(node.orelse))
+                elif isinstance(node, ast.IfExp):
+                    branches[id(node.test)] = ([node.body], [node.orelse])
+                elif isinstance(node, ast.Compare):
+                    compares.append(node)
+            probed_answers: dict[str, str] = {}
+            for node in compares:
+                match node:
+                    case ast.Compare(
+                        left=ast.Name(id=pname),
+                        ops=[ast.Is() | ast.IsNot() as operator],
+                        comparators=[ast.Constant(value=None)],
+                    ) if pname in copied:
+                        answer = cls.none_answer(
+                            resolver,
+                            definition,
+                            branches.get(id(node)),
+                            isinstance(operator, ast.Is),
+                        )
+                        if pname not in probed_answers or answer:
+                            probed_answers[pname] = answer
+            for parameter in sorted(probed_answers):
+                none_class = probed_answers[parameter]
                 pending = [(definition, parameter)]
                 while pending:
                     callee, name = pending.pop()
@@ -1247,6 +1267,6 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                                     f"defaults to None, threaded to `{definition.node.name}`"
                                     if _none_default(caller.node, passed.id)
                                     else f"is passed on as `X | None` to `{definition.node.name}`",
-                                    "",
+                                    none_class,
                                 ),
                             )
