@@ -81,6 +81,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     KeyedMirrorFindingRecipeSynthesizer,
     ParallelMirroredLeafFamilyFindingRecipeSynthesizer,
     SemanticMirrorFindingRecipeEvaluator,
+    SourceDesignLeadRecipeSynthesizer,
     TypedMirrorFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.latent_roster import (
@@ -1904,7 +1905,12 @@ class _CompactConcreteFamilyDetectorBase(
 
 class ManualConcreteSubclassRosterDetector(
     _CompactConcreteFamilyDetectorBase[ManualConcreteSubclassRosterCandidate],
+    SourceDesignLeadRecipeSynthesizer,
 ):
+    source_change_reason = (
+        "migrate this manual `__init_subclass__` roster to a `metaclass-registry` / "
+        "`DeclaredFamily` base and update its consumers"
+    )
     compact_report_context_promotion_predicate = staticmethod(
         _target_has_manual_subclass_roster_root
     )

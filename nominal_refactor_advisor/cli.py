@@ -5198,9 +5198,12 @@ def main(*, hard_exit_on_deadline: bool = False) -> int:
 
 
 def process_main() -> int:
-    """Run the installed command with prompt deadline termination semantics."""
+    """Run the installed command with prompt deadline and exit termination semantics."""
 
-    return main(hard_exit_on_deadline=True)
+    code = main(hard_exit_on_deadline=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 if __name__ == "__main__":

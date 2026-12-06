@@ -194,7 +194,10 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             if name in declarations
         )
         if not fields:
-            raise ValueError(f"`{target.qualname}` declares none of the projected fields")
+            raise NeedsInput(
+                f"`{target.qualname}` declares none of the projected fields",
+                NeededInput.SOURCE_CHANGE,
+            )
         self.require_concrete_carrier(context, fields[0], target.file_path)
         self.require_not_stored(context, target_class)
         geometries: dict[str, SourceTextGeometry] = {}

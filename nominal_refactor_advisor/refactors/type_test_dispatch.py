@@ -92,7 +92,10 @@ from nominal_refactor_advisor.probe_owner import (
     ReceiverSpan,
 )
 from nominal_refactor_advisor.refactor_concepts import TypeTestDispatchConcept
-from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
+from nominal_refactor_advisor.refactors.answered_method import (
+    AnsweredMethod,
+    closed_parameter_call_argument_spans,
+)
 from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
@@ -5319,27 +5322,98 @@ def _resolve_subject_roots(
                 )
         span = ReceiverSpan.of(source_path, site.subject)
         answer = snapshot.type_checker.receiver_types((span,)).get(span)
-        if not isinstance(answer, InferredReceiverType) or not answer.classes:
-            raise NeedsInput(
-                f"`{ast.unparse(site.subject)}` has no declared or inferred scanned class family",
-                NeededInput.SOURCE_CHANGE,
-            )
         classes_by_symbol = snapshot.required_class_family_index.classes_by_symbol
-        inferred_branches = answer.branch_conjunctions()
-        scanned_branches: list[tuple[str, ...]] = []
-        for conjunction in inferred_branches:
-            scanned = tuple(
-                symbol for symbol in conjunction if symbol in classes_by_symbol
-            )
-            if not scanned:
+        if not isinstance(answer, InferredReceiverType) or not answer.classes:
+            # Fallback for unannotated parameters of closed-caller functions/methods:
+            # prove the parameter type from all direct call sites in the snapshot.
+            parsed = snapshot.parsed_module_for_source_path(source_path)
+            fallback_branches: list[tuple[str, ...]] = []
+            match site.subject:
+                case ast.Name() as subject_name:
+                    call_spans = closed_parameter_call_argument_spans(
+                        snapshot, parsed, subject_name
+                    )
+                    if call_spans is not None:
+                        call_answers = snapshot.type_checker.receiver_types(call_spans)
+                        if all(
+                            isinstance(call_answers.get(cs), InferredReceiverType)
+                            and bool(cast(InferredReceiverType, call_answers[cs]).classes)
+                            for cs in call_spans
+                        ):
+                            for cs in call_spans:
+                                cs_ans = cast(InferredReceiverType, call_answers[cs])
+                                site.kind.require_inferred_compatible(
+                                    cs_ans, ast.unparse(site.subject)
+                                )
+                                for conj in cs_ans.branch_conjunctions():
+                                    scanned = tuple(
+                                        sym for sym in conj if sym in classes_by_symbol
+                                    )
+                                    if not scanned:
+                                        fallback_branches.clear()
+                                        break
+                                    fallback_branches.append(scanned)
+                                else:
+                                    continue
+                                break
+                case ast.Attribute(value=ast.Name() as root_name, attr=attr_name):
+                    call_spans = closed_parameter_call_argument_spans(
+                        snapshot, parsed, root_name
+                    )
+                    if call_spans is not None:
+                        call_answers = snapshot.type_checker.receiver_types(call_spans)
+                        typing_ctx = snapshot.declared_receiver_typing
+                        if all(
+                            isinstance(call_answers.get(cs), InferredReceiverType)
+                            and bool(cast(InferredReceiverType, call_answers[cs]).classes)
+                            for cs in call_spans
+                        ):
+                            resolved_all_calls = True
+                            for cs in call_spans:
+                                cs_ans = cast(InferredReceiverType, call_answers[cs])
+                                for cls_sym in cs_ans.classes:
+                                    if cls_sym not in classes_by_symbol:
+                                        resolved_all_calls = False
+                                        break
+                                    attr_type = DeclaredInstance((cls_sym,)).attribute(
+                                        typing_ctx, attr_name
+                                    )
+                                    attr_syms = tuple(
+                                        sym
+                                        for sym in attr_type.class_symbols()
+                                        if sym in classes_by_symbol
+                                    )
+                                    if not attr_syms:
+                                        resolved_all_calls = False
+                                        break
+                                    for sym in attr_syms:
+                                        fallback_branches.append((sym,))
+                                if not resolved_all_calls:
+                                    fallback_branches.clear()
+                                    break
+            if fallback_branches:
+                branches.extend(fallback_branches)
+            else:
                 raise NeedsInput(
-                    f"the type checker infers `{answer.spelled}` for `{ast.unparse(site.subject)}`, "
-                    "which includes classes outside the scanned repository",
+                    f"`{ast.unparse(site.subject)}` has no declared or inferred scanned class family",
                     NeededInput.SOURCE_CHANGE,
                 )
-            scanned_branches.append(scanned)
-        site.kind.require_inferred_compatible(answer, ast.unparse(site.subject))
-        branches.extend(scanned_branches)
+        else:
+            inferred_branches = answer.branch_conjunctions()
+            scanned_branches: list[tuple[str, ...]] = []
+            for conjunction in inferred_branches:
+                scanned = tuple(
+                    symbol for symbol in conjunction if symbol in classes_by_symbol
+                )
+                if not scanned:
+                    raise NeedsInput(
+                        f"the type checker infers `{answer.spelled}` for `{ast.unparse(site.subject)}`, "
+                        "which includes classes outside the scanned repository",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                scanned_branches.append(scanned)
+            site.kind.require_inferred_compatible(answer, ast.unparse(site.subject))
+            branches.extend(scanned_branches)
 
     return tuple(dict.fromkeys(branches))
 

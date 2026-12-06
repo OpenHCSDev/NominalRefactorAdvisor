@@ -20,6 +20,9 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.owned_single_dispatch import (
+    OwnedSingleDispatchFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
@@ -183,7 +186,8 @@ def _collect_module_singledispatch_candidates(
 
 
 class OwnedSingleDispatchDetector(
-    CrossModuleCandidateDetector[OwnedSingleDispatchCandidate]
+    CrossModuleCandidateDetector[OwnedSingleDispatchCandidate],
+    OwnedSingleDispatchFindingRecipeSynthesizer,
 ):
     """Detect `@singledispatch` / `@singledispatchmethod` dispatching over owned classes."""
 

@@ -195,8 +195,15 @@ class AnsweredMethod:
         scan. The innermost of `scopes` (the call's enclosing functions, then its module) that
         binds the name decides; a name it binds any other way is typed as an instance."""
 
+        scope_cache: dict[ast.AST, dict[str, NameBinding]] = self.snapshot.retained_operation_derivation(
+            ("answered_method_scope_bindings",), dict
+        )
         for scope in scopes:
-            binding = _ScopeBindings(scope).binding(name)
+            binding_map = scope_cache.get(scope)
+            if binding_map is None:
+                binding_map = _ScopeBindings(scope).bindings_map()
+                scope_cache[scope] = binding_map
+            binding = binding_map.get(name)
             if binding is None:
                 continue
             return binding.class_binding(self, file_path, scope)
@@ -509,6 +516,8 @@ class AnsweredMethod:
                         target is binding_node
                     ):
                         spans.append(ReceiverSpan.of(parsed.file_path, binding_node))
+                    case ast.AugAssign(target=target) if target is binding_node:
+                        spans.append(ReceiverSpan.of(parsed.file_path, binding_node))
                     case ast.Tuple(elts=target_elts) if isinstance(
                         parents.get(parent), ast.Assign
                     ):
@@ -532,10 +541,8 @@ class AnsweredMethod:
                                 and not any(isinstance(elt, ast.Starred) for elt in value_elts)
                             ):
                                 spans.append(ReceiverSpan.of(parsed.file_path, value_elts[match_pos]))
-                            case _ if not any(isinstance(elt, ast.Starred) for elt in target_elts):
-                                spans.append(ReceiverSpan.of(parsed.file_path, binding_node))
                             case _:
-                                return None
+                                spans.append(ReceiverSpan.of(parsed.file_path, binding_node))
                     case _:
                         return None
         return tuple(dict.fromkeys(spans)) if spans else None
@@ -591,6 +598,13 @@ class AnsweredMethod:
                         )
                     multi_undeclared.append((receiver, multi_spans))
                     continue
+                if isinstance(receiver.expression, ast.Name):
+                    call_spans = closed_parameter_call_argument_spans(
+                        snapshot, receiver.parsed, receiver.expression
+                    )
+                    if call_spans is not None:
+                        multi_undeclared.append((receiver, call_spans))
+                        continue
                 undeclared[spans[0]] = receiver
             else:
                 symbols = tuple(getattr(owner, "class_symbols", tuple)())
@@ -1014,40 +1028,45 @@ class _ScopeBindings:
                 pending.extend(ast.iter_child_nodes(node))
         return found
 
-    def assigned_value(self, target: ast.Name) -> ast.Name | None:
-        """The name a plain `target = other` binds the target to, if that is all it does."""
-
-        for node in self.nodes():
+    def bindings_map(self) -> dict[str, NameBinding]:
+        all_nodes = self.nodes()
+        assigned_values: dict[int, ast.Name] = {}
+        for node in all_nodes:
             match node:
-                case ast.Assign(targets=[bound], value=ast.Name() as value) if bound is target:
-                    return value
-        return None
+                case ast.Assign(targets=[bound], value=ast.Name() as value):
+                    assigned_values.setdefault(id(bound), value)
+        bindings: dict[str, NameBinding] = {}
+        for node in all_nodes:
+            match node:
+                case ast.ImportFrom():
+                    proj = ImportBoundNameProjection(node)
+                    for alias in node.names:
+                        bound_name = proj.alias_bound_name(alias)
+                        if bound_name is not None:
+                            bindings[bound_name] = ImportedName(node, alias)
+                case ast.Import():
+                    proj = ImportBoundNameProjection(node)
+                    for alias in node.names:
+                        bound_name = proj.alias_bound_name(alias)
+                        if bound_name is not None:
+                            bindings[bound_name] = ImportedModule(alias)
+                case ast.ClassDef(name=cls_name):
+                    bindings[cls_name] = DeclaredClass(node)
+                case ast.FunctionDef(name=fn_name) | ast.AsyncFunctionDef(name=fn_name):
+                    bindings[fn_name] = NameBinding()
+                case ast.Name(id=var_name, ctx=ast.Store()):
+                    assigned = assigned_values.get(id(node))
+                    bindings[var_name] = (
+                        NameBinding()
+                        if assigned is None or assigned.id == var_name
+                        else AliasBinding(assigned)
+                    )
+                case ast.arg(arg=arg_name):
+                    bindings[arg_name] = NameBinding()
+        return bindings
 
     def binding(self, name: str) -> NameBinding | None:
-        last: NameBinding | None = None
-        for node in self.nodes():
-            if isinstance(node, ast.ImportFrom):
-                for alias in node.names:
-                    if ImportBoundNameProjection(node).alias_bound_name(alias) == name:
-                        last = ImportedName(node, alias)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if ImportBoundNameProjection(node).alias_bound_name(alias) == name:
-                        last = ImportedModule(alias)
-            elif isinstance(node, ast.ClassDef) and node.name == name:
-                last = DeclaredClass(node)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-                last = NameBinding()
-            elif isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store):
-                assigned = self.assigned_value(node)
-                last = (
-                    NameBinding()
-                    if assigned is None or assigned.id == name
-                    else AliasBinding(assigned)
-                )
-            elif isinstance(node, ast.arg) and node.arg == name:
-                last = NameBinding()
-        return last
+        return self.bindings_map().get(name)
 
 
 def _enclosing_literal_loop(
@@ -1356,6 +1375,258 @@ def _namespace_lookup(node: ast.AST) -> ast.expr | None:
         case ast.Call(func=ast.Attribute(value=value, attr="get"), args=[key, *_]) if not isinstance(key, ast.Constant):
             return namespace_of(value)
     return None
+
+
+def _call_argument_for_parameter(
+    call: ast.Call,
+    positional_index: int,
+    param_name: str,
+    default_expr: ast.expr | None,
+) -> ast.expr | None:
+    """Return the argument expression passed to `(positional_index, param_name)` at `call`."""
+
+    if any(isinstance(arg, ast.Starred) for arg in call.args):
+        return None
+    if any(kw.arg is None for kw in call.keywords):
+        return None
+    for kw in call.keywords:
+        if kw.arg == param_name:
+            return kw.value
+    if positional_index < len(call.args):
+        return call.args[positional_index]
+    return default_expr
+
+
+def _module_local_dispatch_base(
+    parsed: ParsedModule,
+    owner_cls: ast.ClassDef,
+) -> ast.ClassDef | None:
+    """If `owner_cls` subclasses a module-top-level dispatch base with `__registry__`, return it."""
+
+    top_classes = {
+        stmt.name: stmt
+        for stmt in parsed.module.body
+        if isinstance(stmt, ast.ClassDef)
+    }
+    for base_expr in owner_cls.bases:
+        if not isinstance(base_expr, ast.Name):
+            continue
+        base_cls = top_classes.get(base_expr.id)
+        if base_cls is None:
+            continue
+        if any(
+            (isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name) and item.target.id == "__registry__")
+            or (
+                isinstance(item, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "__registry__" for t in item.targets)
+            )
+            for item in base_cls.body
+        ):
+            return base_cls
+    return None
+
+
+@dataclass(frozen=True)
+class _ModuleMethodCallIndexFact(ParsedModuleFact):
+    """Per-module index of attribute call sites and dispatch-registry variables, built once per module."""
+
+    calls_by_attr: dict[str, tuple[ast.Call, ...]]
+    non_call_attrs: frozenset[str]
+    dispatch_vars_by_base: dict[str, frozenset[str]]
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleMethodCallIndexFact:
+        parents = module.fact(ModuleNodeIndex).parents
+        calls_by_attr: dict[str, list[ast.Call]] = {}
+        non_call_attrs: set[str] = set()
+        dispatch_vars_by_base: dict[str, set[str]] = {}
+        for node in ast.walk(module.module):
+            match node:
+                case ast.Attribute(attr=attr_name):
+                    parent = parents.get(node)
+                    if isinstance(parent, ast.Call) and parent.func is node:
+                        calls_by_attr.setdefault(attr_name, []).append(parent)
+                    else:
+                        non_call_attrs.add(attr_name)
+                case ast.Constant(value=str() as const_name):
+                    match parents.get(node):
+                        case ast.Call(func=ast.Name(id="getattr" | "hasattr" | "setattr")):
+                            non_call_attrs.add(const_name)
+                case ast.Assign(
+                    targets=[ast.Name(id=var_name)],
+                    value=ast.Call(
+                        func=ast.Attribute(
+                            value=ast.Attribute(
+                                value=ast.Name(id=base_name),
+                                attr="__registry__",
+                            ),
+                            attr="get",
+                        ),
+                    ),
+                ):
+                    dispatch_vars_by_base.setdefault(base_name, set()).add(var_name)
+        return cls(
+            calls_by_attr={k: tuple(v) for k, v in calls_by_attr.items()},
+            non_call_attrs=frozenset(non_call_attrs),
+            dispatch_vars_by_base={k: frozenset(v) for k, v in dispatch_vars_by_base.items()},
+        )
+
+
+def _snapshot_closed_method_calls(
+    snapshot: CodemodSourceSnapshot,
+) -> dict[str, tuple[tuple[str, ast.Call], ...] | None]:
+    """Build once per snapshot: method name -> all `(file_path, ast.Call)` or `None` if non-call use exists."""
+
+    def _build() -> dict[str, tuple[tuple[str, ast.Call], ...] | None]:
+        non_call: set[str] = set()
+        calls: dict[str, list[tuple[str, ast.Call]]] = {}
+        for mod in snapshot.parsed_modules:
+            fact = mod.fact(_ModuleMethodCallIndexFact)
+            non_call.update(fact.non_call_attrs)
+            for attr_name, mod_calls in fact.calls_by_attr.items():
+                if attr_name in non_call:
+                    continue
+                bucket = calls.setdefault(attr_name, [])
+                for call in mod_calls:
+                    bucket.append((mod.file_path, call))
+        result: dict[str, tuple[tuple[str, ast.Call], ...] | None] = {}
+        for attr_name, entries in calls.items():
+            result[attr_name] = None if attr_name in non_call else tuple(entries)
+        return result
+
+    return snapshot.retained_operation_derivation(
+        (_ModuleMethodCallIndexFact, "closed_method_calls"),
+        _build,
+    )
+
+
+def closed_parameter_call_argument_spans(
+    snapshot: CodemodSourceSnapshot,
+    parsed: ParsedModule,
+    name_node: ast.Name,
+) -> tuple[ReceiverSpan, ...] | None:
+    """When `name_node` reads an unannotated positional parameter of a closed-caller
+    nested function or method, return the `ReceiverSpan`s of every call-site argument."""
+
+    node_index = parsed.fact(ModuleNodeIndex)
+    parents = node_index.parents
+    fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    current: ast.AST | None = parents.get(name_node)
+    while current is not None:
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn = current
+            break
+        if isinstance(current, (ast.ClassDef, ast.Lambda)):
+            return None
+        current = parents.get(current)
+    if fn is None or not node_index.bound_once(name_node):
+        return None
+    full_pos = (*fn.args.posonlyargs, *fn.args.args)
+    raw_idx = next(
+        (idx for idx, arg in enumerate(full_pos) if arg.arg == name_node.id),
+        None,
+    )
+    if raw_idx is None or full_pos[raw_idx].annotation is not None:
+        return None
+    defaults = fn.args.defaults
+    first_default_idx = len(full_pos) - len(defaults)
+    default_expr = (
+        defaults[raw_idx - first_default_idx]
+        if raw_idx >= first_default_idx
+        else None
+    )
+    # Locate the lexical parent container (enclosing function or enclosing class).
+    container = parents.get(fn)
+    while container is not None and not isinstance(
+        container, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
+    ):
+        container = parents.get(container)
+    if isinstance(container, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        # Nested function: every load of `fn.name` in `container` must be a direct call.
+        spans: list[ReceiverSpan] = []
+        pending: list[ast.AST] = [stmt for stmt in container.body if stmt is not fn]
+        while pending:
+            item = pending.pop()
+            if item is fn:
+                continue
+            if isinstance(item, ast.Name) and item.id == fn.name and isinstance(item.ctx, ast.Load):
+                parent = parents.get(item)
+                if not isinstance(parent, ast.Call) or parent.func is not item:
+                    return None
+                arg_expr = _call_argument_for_parameter(
+                    parent, raw_idx, name_node.id, default_expr
+                )
+                if arg_expr is None:
+                    return None
+                spans.append(ReceiverSpan.of(parsed.file_path, arg_expr))
+                continue
+            pending.extend(ast.iter_child_nodes(item))
+        return tuple(dict.fromkeys(spans)) if spans else None
+    if not isinstance(container, ast.ClassDef):
+        return None
+    if fn.name.startswith("__") and fn.name.endswith("__"):
+        return None
+    is_static = any(
+        isinstance(dec, ast.Name) and dec.id == "staticmethod"
+        for dec in fn.decorator_list
+    )
+    if any(
+        isinstance(dec, ast.Name) and dec.id in ("property", "abstractmethod")
+        for dec in fn.decorator_list
+    ):
+        return None
+    if not is_static and raw_idx == 0:
+        return None
+    call_arg_idx = raw_idx if is_static else raw_idx - 1
+    # Subcase 2a: module-local `*DispatchCase` subclass dispatched via `Base.__registry__`.
+    dispatch_base = _module_local_dispatch_base(parsed, container)
+    if dispatch_base is not None:
+        base_name = dispatch_base.name
+        owner_name = container.name
+        mod_fact = parsed.fact(_ModuleMethodCallIndexFact)
+        dispatch_vars = mod_fact.dispatch_vars_by_base.get(base_name, frozenset())
+        if dispatch_vars and all(
+            mod.file_path == parsed.file_path
+            or (base_name not in mod.source and owner_name not in mod.source)
+            for mod in snapshot.parsed_modules
+        ):
+            allowed_receivers = dispatch_vars | {base_name, owner_name}
+            local_spans: list[ReceiverSpan] = []
+            for call in mod_fact.calls_by_attr.get(fn.name, ()):
+                if not isinstance(call.func, ast.Attribute):
+                    continue
+                recv = call.func.value
+                is_dispatch_recv = (
+                    (
+                        isinstance(recv, ast.Call)
+                        and isinstance(recv.func, ast.Name)
+                        and recv.func.id in allowed_receivers
+                    )
+                    or (isinstance(recv, ast.Name) and recv.id in allowed_receivers)
+                )
+                if not is_dispatch_recv:
+                    continue
+                arg_expr = _call_argument_for_parameter(
+                    call, call_arg_idx, name_node.id, default_expr
+                )
+                if arg_expr is None:
+                    return None
+                local_spans.append(ReceiverSpan.of(parsed.file_path, arg_expr))
+            if local_spans:
+                return tuple(dict.fromkeys(local_spans))
+    # Subcase 2b: O(1) lookup of globally closed method calls across the snapshot.
+    closed_entries = _snapshot_closed_method_calls(snapshot).get(fn.name)
+    if not closed_entries:
+        return None
+    global_spans: list[ReceiverSpan] = []
+    for mod_file_path, call in closed_entries:
+        arg_expr = _call_argument_for_parameter(
+            call, call_arg_idx, name_node.id, default_expr
+        )
+        if arg_expr is None:
+            return None
+        global_spans.append(ReceiverSpan.of(mod_file_path, arg_expr))
+    return tuple(dict.fromkeys(global_spans)) if global_spans else None
 
 
 def _dynamic_access(node: ast.AST, name: str) -> bool:
