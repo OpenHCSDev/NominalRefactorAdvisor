@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import keyword
+import tomllib
 from dataclasses import dataclass
 from importlib.util import resolve_name
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path, PurePath
 
 from nominal_refactor_advisor.source_identity import (
@@ -102,7 +103,7 @@ class PythonModulePathIdentity(SourceFileIdentity):
             import_root = package_directory.parent
             package_directory = package_directory.parent
         if import_root is not None:
-            return import_root
+            return _namespace_package_import_root(import_root)
         try:
             parts = path.parent.resolve().relative_to(analysis_root.resolve()).parts
         except ValueError:
@@ -158,12 +159,47 @@ def _is_project_root(directory: Path) -> bool:
     return any((directory / marker).exists() for marker in _PROJECT_ROOT_MARKERS)
 
 
+@lru_cache(maxsize=256)
+def _declared_package_container_roots(project_root: Path) -> frozenset[Path]:
+    """Non-namespace source containers declared by `project_root/pyproject.toml`
+    (for example `src/` or `scripts/` from `[tool.setuptools.package-dir]` or
+    `[tool.setuptools.packages.find].where`)."""
+
+    pyproject_path = project_root / "pyproject.toml"
+    if not pyproject_path.is_file():
+        return frozenset()
+    try:
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return frozenset()
+    roots: set[Path] = set()
+    match data:
+        case {"tool": {"setuptools": {**setuptools_cfg}}}:
+            match setuptools_cfg.get("packages"):
+                case {"find": {"where": [*where_entries]}}:
+                    for entry in where_entries:
+                        match entry:
+                            case str() if entry:
+                                roots.add((project_root / entry).resolve())
+            match setuptools_cfg.get("package-dir"):
+                case {**package_dir}:
+                    for pkg_name, rel_dir in package_dir.items():
+                        match rel_dir:
+                            case str() if rel_dir:
+                                target = (project_root / rel_dir).resolve()
+                                if pkg_name == "":
+                                    roots.add(target)
+                                elif target != project_root:
+                                    roots.add(target.parent)
+    return frozenset(roots)
+
+
 def _namespace_package_import_root(analysis_root: Path) -> Path:
     """When `analysis_root` is a PEP 420 namespace package (no `__init__.py`)
     nested under a project root (`pyproject.toml` / `setup.py` / `setup.cfg` /
     `.git`, optionally via `src/`), return the project's import root so modules
-    keep their full dotted names (`pkg.mod`, not `mod`) during single-file or
-    subpackage scans."""
+    keep their full dotted names (`pkg.mod`, not `mod`) during single-file,
+    subpackage, or regular-subpackage-under-namespace-package scans."""
 
     resolved = analysis_root.resolve()
     if _is_project_root(resolved) or (
@@ -178,6 +214,9 @@ def _namespace_package_import_root(analysis_root: Path) -> Path:
         if parent.name == "src" and _is_project_root(parent.parent):
             return parent
         if _is_project_root(parent):
+            declared_roots = _declared_package_container_roots(parent)
+            if resolved in declared_roots:
+                return analysis_root
             return parent
         cursor = parent
     return analysis_root

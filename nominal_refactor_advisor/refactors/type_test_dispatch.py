@@ -131,6 +131,17 @@ class DispatchKind(ABC):
         """Decorators for subclass overrides when splitting `function` on `base_node` in place."""
         raise NotImplementedError
 
+    def direct_subject_symbol(
+        self,
+        resolver: AnsweredMethod,
+        source_path: str,
+        subject: ast.expr,
+        parents: AstParentIndex,
+    ) -> str | None:
+        """Scanned class symbol when `subject` itself denotes a class object (`issubclass(Sub, Base)`)."""
+        del resolver, source_path, subject, parents
+        return None
+
 
 @dataclass(frozen=True)
 class InstanceDispatchKind(DispatchKind):
@@ -220,6 +231,17 @@ class ClassDispatchKind(DispatchKind):
         if self.matches_method_decorators(function.decorator_list):
             return self.decorators
         return None
+
+    def direct_subject_symbol(
+        self,
+        resolver: AnsweredMethod,
+        source_path: str,
+        subject: ast.expr,
+        parents: AstParentIndex,
+    ) -> str | None:
+        return resolver.class_symbol(
+            source_path, subject, cast(dict[ast.AST, ast.AST], parents)
+        )
 
 
 @dataclass(frozen=True)
@@ -514,6 +536,15 @@ class DispatchSite(ABC):
         del geometry
         return None
 
+    def with_tautological_conjunction(self) -> DispatchSite:
+        """Fold consecutive same-subject `and`-chained positive type tests for tautological unwrapping."""
+        return self
+
+    @property
+    def extra_conjunctive_tested_exprs(self) -> tuple[ast.expr, ...]:
+        """Additional tested class expressions proved alongside `arms[0].tested_exprs` in an `and`-chain."""
+        return ()
+
     def with_assigning_target(
         self,
         target_name: str,
@@ -617,6 +648,75 @@ class BooleanPredicateDispatchSite(DispatchSite):
     """`return isinstance(x, Sub)` replaced by `return x.method()`."""
 
     predicate_expr: ast.expr
+    conjunctive_tested_exprs: tuple[ast.expr, ...] = field(default=(), kw_only=True)
+
+    @property
+    def extra_conjunctive_tested_exprs(self) -> tuple[ast.expr, ...]:
+        return self.conjunctive_tested_exprs
+
+    @property
+    def constant_tautological_obsolete_nodes(self) -> tuple[ast.AST, ...]:
+        return (self.predicate_expr,)
+
+    def with_tautological_conjunction(self) -> DispatchSite:
+        if (
+            len(self.arms) != 1
+            or not self.arms[0].is_plain_tautological_arm()
+            or not isinstance(self.predicate_expr, ast.BoolOp)
+            or not isinstance(self.predicate_expr.op, ast.And)
+            or len(self.test_nodes) != 1
+            or self.predicate_expr.values[0] is not self.test_nodes[0]
+        ):
+            return self
+        first_parsed = _parse_type_test(self.predicate_expr.values[0])
+        if first_parsed is None or first_parsed.negated or first_parsed.exact:
+            return self
+        subject_dump = ast.dump(self.subject)
+        extra_tested: list[ast.expr] = []
+        collected_nodes: list[ast.AST] = [self.test_nodes[0]]
+        consumed = 1
+        for value in self.predicate_expr.values[1:]:
+            candidate = _parse_type_test(value)
+            if (
+                candidate is None
+                or candidate.negated
+                or candidate.exact
+                or len(candidate.tested_exprs) != 1
+                or candidate.kind != self.kind
+                or ast.dump(candidate.subject) != subject_dump
+            ):
+                break
+            extra_tested.append(candidate.tested_exprs[0])
+            collected_nodes.append(candidate.test_node)
+            consumed += 1
+        if not extra_tested:
+            return self
+        rest_values = self.predicate_expr.values[consumed:]
+        arm_value: ast.expr = (
+            ast.Constant(value=True)
+            if not rest_values
+            else (
+                rest_values[0]
+                if len(rest_values) == 1
+                else ast.BoolOp(op=ast.And(), values=rest_values)
+            )
+        )
+        return BooleanPredicateDispatchSite(
+            subject=self.subject,
+            kind=self.kind,
+            arms=(
+                TypeTestArm(
+                    self.arms[0].tested_exprs,
+                    (ast.Return(value=arm_value),),
+                    self.arms[0].exact,
+                ),
+            ),
+            default_body=self.default_body,
+            is_whole_function=self.is_whole_function,
+            test_nodes=tuple(collected_nodes),
+            predicate_expr=self.predicate_expr,
+            conjunctive_tested_exprs=tuple(extra_tested),
+        )
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         return geometry.required_node_offsets(self.predicate_expr)
@@ -640,12 +740,52 @@ class BooleanPredicateDispatchSite(DispatchSite):
             for body in (*(arm.body for arm in self.arms), self.default_body)
         )
 
+    def tautological_unwrap_edit(
+        self, geometry: SourceTextGeometry
+    ) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
+        if len(self.arms) != 1:
+            return None
+        arm_body = self.arms[0].body
+        if (
+            len(arm_body) != 1
+            or not isinstance(arm_body[0], ast.Return)
+            or arm_body[0].value is None
+        ):
+            return None
+        start, end = self.replaced_offsets(geometry)
+        if SourceTextSpan(start, end).contains_comment(geometry.source):
+            return None
+        value = arm_body[0].value
+        match value:
+            case ast.Constant(value=bool() as flag):
+                replacement = repr(flag)
+                obsolete = self.constant_tautological_obsolete_nodes
+            case ast.BoolOp(values=[first_val, *_, last_val]):
+                first_start, _ = geometry.required_node_offsets(first_val)
+                _, last_end = geometry.required_node_offsets(last_val)
+                replacement = geometry.source[first_start:last_end]
+                obsolete = self.test_nodes
+            case _:
+                segment = geometry.segment_for_node(value)
+                if segment is None:
+                    return None
+                replacement = segment
+                obsolete = self.test_nodes
+        return start, end, replacement, obsolete
+
 
 @dataclass(frozen=True)
 class BoolOpSuffixDispatchSite(BooleanPredicateDispatchSite):
     """Suffix `isinstance(x, Sub) and/or REST` inside a longer `BoolOp`."""
 
     end_expr: ast.expr
+
+    @property
+    def constant_tautological_obsolete_nodes(self) -> tuple[ast.AST, ...]:
+        return self.test_nodes
+
+    def with_tautological_conjunction(self) -> DispatchSite:
+        return self
 
     @property
     def covers_whole_expression(self) -> bool:
@@ -4572,6 +4712,34 @@ class OuterReceiverAlias:
     param_name: str
 
 
+def _site_comprehension_locals(
+    function: FunctionNode,
+    site: DispatchSite,
+) -> frozenset[str]:
+    """Target names bound by comprehensions enclosing `site.test_nodes` inside `function`."""
+
+    if not site.test_nodes:
+        return frozenset()
+    target_ids = frozenset(id(node) for node in site.test_nodes)
+    names: set[str] = set()
+    for node in ast.walk(function):
+        match node:
+            case (
+                ast.ListComp(generators=gens)
+                | ast.SetComp(generators=gens)
+                | ast.DictComp(generators=gens)
+                | ast.GeneratorExp(generators=gens)
+            ):
+                if any(id(sub) in target_ids for sub in ast.walk(node)):
+                    for gen in gens:
+                        for target_node in ast.walk(gen.target):
+                            if isinstance(target_node, ast.Name) and isinstance(
+                                target_node.ctx, ast.Store
+                            ):
+                                names.add(target_node.id)
+    return frozenset(names)
+
+
 def _outer_receiver_aliases(
     function: FunctionNode,
     site: DispatchSite,
@@ -4582,7 +4750,11 @@ def _outer_receiver_aliases(
 
     receiver = site.kind.receiver
     subject_name = site.subject.id if isinstance(site.subject, ast.Name) else None
-    fn_locals = _function_local_names(function) | enclosing_locals
+    fn_locals = (
+        _function_local_names(function)
+        | enclosing_locals
+        | _site_comprehension_locals(function, site)
+    )
     opposite = "cls" if receiver == "self" else "self"
     candidates = tuple(
         src
@@ -4667,7 +4839,11 @@ def _analyze_arm_bodies(
 ) -> tuple[tuple[CapturedArgument, ...], bool]:
     """Validate purity of rewritten bodies and return `(captured_args, is_async)`."""
 
-    fn_locals = _function_local_names(function) | enclosing_locals
+    fn_locals = (
+        _function_local_names(function)
+        | enclosing_locals
+        | _site_comprehension_locals(function, site)
+    )
     global_names, nonlocal_names = _function_declared_outer_scope_names(function)
     declared_outer_scope = global_names | nonlocal_names
     receiver = site.kind.receiver
@@ -5075,6 +5251,12 @@ def _resolve_subject_roots(
     first_param = positional[0].arg if positional else None
     annotations: tuple[ast.expr, ...] = ()
     branches: list[tuple[str, ...]] = []
+
+    direct_symbol = site.kind.direct_subject_symbol(
+        resolver, source_path, site.subject, parents
+    )
+    if direct_symbol is not None:
+        return ((direct_symbol,),)
 
     match site.subject:
         case ast.Name(id=name) if name == first_param:
@@ -8476,6 +8658,7 @@ class TautologicalTypeTestProof:
                 f"type test at {source_path}:{test_line} is not a tautological guard",
                 NeededInput.PROOF,
             )
+        site = site.with_tautological_conjunction()
         arm = site.arms[0]
         if not arm.is_plain_tautological_arm() or not _is_pure_subject(site.subject):
             raise NeedsInput(
@@ -8497,18 +8680,22 @@ class TautologicalTypeTestProof:
         resolver = AnsweredMethod(
             snapshot, SharedAncestorBaseSelection().resolver_class(snapshot), function
         )
-        tested_symbol = resolver.class_symbol(
-            source_path,
-            arm.tested_exprs[0],
-            cast(dict[ast.AST, ast.AST], parents),
-        )
-        if tested_symbol is None or tested_symbol not in classes_by_symbol:
-            raise NeedsInput(
-                f"`{ast.unparse(arm.tested_exprs[0])}` is not a class declared in the scan",
-                NeededInput.SOURCE_CHANGE,
+        all_tested_exprs = (*arm.tested_exprs, *site.extra_conjunctive_tested_exprs)
+        tested_symbols: list[str] = []
+        for tested_expr in all_tested_exprs:
+            resolved_symbol = resolver.class_symbol(
+                source_path,
+                tested_expr,
+                cast(dict[ast.AST, ast.AST], parents),
             )
+            if resolved_symbol is None or resolved_symbol not in classes_by_symbol:
+                raise NeedsInput(
+                    f"`{ast.unparse(tested_expr)}` is not a class declared in the scan",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            tested_symbols.append(resolved_symbol)
         if required_tested_symbols and not frozenset(required_tested_symbols).issubset(
-            (tested_symbol,)
+            tested_symbols
         ):
             raise NeedsInput(
                 f"type test at {source_path}:{test_line} does not match required tested class",
@@ -8528,14 +8715,15 @@ class TautologicalTypeTestProof:
                 for branch in subject_roots
             )
         )
-        if not subject_family or not all(
-            tested_symbol in (member, *index.ancestor_symbols(member))
-            for member in subject_family
-        ):
-            raise NeedsInput(
-                f"`{ast.unparse(site.subject)}` is not proved to inhabit `{classes_by_symbol[tested_symbol].qualname}`",
-                NeededInput.PROOF,
-            )
+        for tested_symbol in tested_symbols:
+            if not subject_family or not all(
+                tested_symbol in (member, *index.ancestor_symbols(member))
+                for member in subject_family
+            ):
+                raise NeedsInput(
+                    f"`{ast.unparse(site.subject)}` is not proved to inhabit `{classes_by_symbol[tested_symbol].qualname}`",
+                    NeededInput.PROOF,
+                )
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
         unwrap = site.tautological_unwrap_edit(geometry)
         if unwrap is None:
@@ -8547,7 +8735,7 @@ class TautologicalTypeTestProof:
         return cls(
             source_path=source_path,
             function_name=function.name,
-            tested_qualname=classes_by_symbol[tested_symbol].qualname,
+            tested_qualname=classes_by_symbol[tested_symbols[0]].qualname,
             replace_start=replace_start,
             replace_end=replace_end,
             replacement_text=replacement_text,

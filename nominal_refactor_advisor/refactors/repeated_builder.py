@@ -2000,21 +2000,24 @@ class RepeatedBuilderAuthorityDerivation(
         authority.require_complete_owned_schema(context)
         derivations = cls.proven_derivations(context, authority)
         if not derivations:
-            raise ValueError(
+            raise NeedsInput(
                 "Repeated-builder authority extraction requires a source projection "
-                "or invariant selector axis"
+                "or invariant selector axis",
+                NeededInput.SOURCE_CHANGE,
             )
         if len(derivations) > 1:
-            raise ValueError(
+            raise NeedsInput(
                 f"Authority {authority.target.qualname!r} has {len(derivations)} "
-                "current proven repeated-builder families"
+                "current proven repeated-builder families",
+                NeededInput.OWNER_PICK,
             )
         derivation = derivations[0]
         method = derivation.method
         if authority.family_defines_method(context, method.method_name):
-            raise ValueError(
+            raise NeedsInput(
                 "Repeated-builder authority extraction will not overwrite or shadow "
-                f"{method.method_name}"
+                f"{method.method_name}",
+                NeededInput.SOURCE_CHANGE,
             )
         return derivation
 

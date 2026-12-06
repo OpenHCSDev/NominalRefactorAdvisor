@@ -1432,9 +1432,10 @@ def require_verdict(
         judged = verdicts.requested_as(first, second, move)
         matches = () if judged is None or judged.move is not move else (judged,)
     if not matches or (owner_symbol is None and len(matches) != 1):
-        raise ValueError(
+        raise NeedsInput(
             f"The current source has {len(matches)} `{move.value}` verdicts over "
-            f"{sorted(wanted)}"
+            f"{sorted(wanted)}",
+            NeededInput.PROOF,
         )
     blocking = tuple(receipt for candidate in matches for receipt in candidate.refusals)
     if blocking:
