@@ -3579,6 +3579,18 @@ class PythonSourcePathPolicy:
             fnmatchcase(file_name, pattern) for pattern in ("test_*.py", "*_test.py")
         )
 
+    @classmethod
+    def crosses_test_to_production_boundary(
+        cls,
+        source_path: str | Path,
+        target_path: str | Path,
+    ) -> bool:
+        """Whether a test module would push declarations or methods into a production module."""
+
+        return cls.is_test_path(Path(source_path)) and not cls.is_test_path(
+            Path(target_path)
+        )
+
 
 @dataclass(frozen=True)
 class DomainSourcePathPolicy(PythonSourcePathPolicy):

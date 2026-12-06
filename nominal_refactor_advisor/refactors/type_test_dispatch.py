@@ -36,7 +36,11 @@ from nominal_refactor_advisor.ast_field_decoders import (
     vararg_parameters,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    AstParentIndex,
+    ParsedModule,
+    PythonSourcePathPolicy,
+)
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     ModuleNominalBindingWitness,
@@ -1781,7 +1785,20 @@ def _has_non_continue_loop_escape(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 
-class _LoopContinueToReturnRewriter(ast.NodeTransformer):
+class _LocalScopeNodeTransformer(ast.NodeTransformer):
+    """AST transformer that stops at nested function and class scope boundaries."""
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        return node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        return node
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        return node
+
+
+class _LoopContinueToReturnRewriter(_LocalScopeNodeTransformer):
     """Replace `continue` targeting the current loop with `return <value>`."""
 
     def __init__(self, return_value: ast.expr | None = None) -> None:
@@ -1804,15 +1821,6 @@ class _LoopContinueToReturnRewriter(ast.NodeTransformer):
     def visit_While(self, node: ast.While) -> ast.AST:
         return node
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-        return node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
-        return node
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
-        return node
-
 
 def _rewrite_loop_continues_to_returns(
     statements: Sequence[ast.stmt],
@@ -1824,6 +1832,44 @@ def _rewrite_loop_continues_to_returns(
         cast(ast.stmt, rewriter.visit(copy.deepcopy(stmt)))
         for stmt in statements
     )
+
+
+class _BareReturnToExprRewriter(_LocalScopeNodeTransformer):
+    """Replace top-level bare `return` with `return <expr>`, refusing value returns."""
+
+    def __init__(self, return_value: ast.expr) -> None:
+        self._return_value = return_value
+        self.saw_value_return = False
+
+    def visit_Return(self, node: ast.Return) -> ast.AST:
+        match node:
+            case ast.Return(value=None):
+                return ast.copy_location(
+                    ast.Return(value=copy.deepcopy(self._return_value)), node
+                )
+            case _:
+                self.saw_value_return = True
+                return node
+
+
+def _rewrite_bare_returns_for_assigning_target(
+    statements: Sequence[ast.stmt],
+    target_name: str,
+) -> tuple[ast.stmt, ...] | None:
+    """Rewrite bare `return` statements (originating from loop `continue`) to `return target_name`.
+
+    Returns `None` if any top-level `return <value>` exists, since assigning-target
+    promotion cannot preserve an enclosing value return.
+    """
+
+    rewriter = _BareReturnToExprRewriter(ast.Name(id=target_name, ctx=ast.Load()))
+    rewritten = tuple(
+        cast(ast.stmt, rewriter.visit(copy.deepcopy(stmt)))
+        for stmt in statements
+    )
+    if rewriter.saw_value_return:
+        return None
+    return rewritten
 
 
 def _has_loop_break_or_yield(statements: Sequence[ast.stmt]) -> bool:
@@ -1987,17 +2033,8 @@ def _uniform_pure_return_expr(statements: Sequence[ast.stmt]) -> ast.expr | None
     return uniform
 
 
-class _ReturnToTrueRewriter(ast.NodeTransformer):
+class _ReturnToTrueRewriter(_LocalScopeNodeTransformer):
     """Replace non-nested `return <expr>` statements with `return True`."""
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
-        return node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AsyncFunctionDef:
-        return node
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
-        return node
 
     def visit_Return(self, node: ast.Return) -> ast.Return:
         return ast.copy_location(ast.Return(value=ast.Constant(value=True)), node)
@@ -6760,7 +6797,7 @@ def _super_precedence_statement(
     return ast.Expr(value=call) if is_void else ast.Return(value=call)
 
 
-class _AlphaRenameParameters(ast.NodeTransformer):
+class _AlphaRenameParameters(_LocalScopeNodeTransformer):
     """Alpha-rename free parameter references without entering nested scopes."""
 
     def __init__(self, rename_map: dict[str, str]) -> None:
@@ -6772,16 +6809,7 @@ class _AlphaRenameParameters(ast.NodeTransformer):
             return node
         return ast.copy_location(ast.Name(id=mapped, ctx=node.ctx), node)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-        return node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
-        return node
-
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
-        return node
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
         return node
 
 
@@ -7576,11 +7604,20 @@ def _rewrite_body_for_assigning_target(
     target_name: str,
     *,
     allow_target_store: bool,
+    allow_bare_return_rewrite: bool = False,
 ) -> tuple[ast.stmt, ...] | None:
     """Transform one arm/default body to return the computed or preserved `target_name`."""
 
     if _is_pass_only(body):
         return (ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())),)
+    has_return = _has_any_return(body)
+    if has_return:
+        if not allow_bare_return_rewrite:
+            return None
+        rewritten_returns = _rewrite_bare_returns_for_assigning_target(body, target_name)
+        if rewritten_returns is None:
+            return None
+        body = rewritten_returns
     if _always_terminates(body):
         if not allow_target_store and target_name in _names_stored_in(body):
             return None
@@ -7636,12 +7673,18 @@ def _upgrade_dispatch_site_to_assigning(
         return None
 
     def build(
-        *, allow_target_store: bool, reassigned_target: str | None
+        *,
+        allow_target_store: bool,
+        reassigned_target: str | None,
+        allow_bare_return_rewrite: bool,
     ) -> DispatchSite | None:
         new_arms: list[TypeTestArm] = []
         for arm in site.arms:
             rewritten = _rewrite_body_for_assigning_target(
-                arm.body, target_name, allow_target_store=allow_target_store
+                arm.body,
+                target_name,
+                allow_target_store=allow_target_store,
+                allow_bare_return_rewrite=allow_bare_return_rewrite,
             )
             if rewritten is None:
                 return None
@@ -7656,7 +7699,10 @@ def _upgrade_dispatch_site_to_assigning(
                 )
             )
         new_default = _rewrite_body_for_assigning_target(
-            site.default_body, target_name, allow_target_store=allow_target_store
+            site.default_body,
+            target_name,
+            allow_target_store=allow_target_store,
+            allow_bare_return_rewrite=allow_bare_return_rewrite,
         )
         if new_default is None:
             return None
@@ -7679,13 +7725,20 @@ def _upgrade_dispatch_site_to_assigning(
             _reads_before_assign_in_block(body, target_name) for body in all_bodies
         )
     ):
-        return build(allow_target_store=True, reassigned_target=None)
+        return build(
+            allow_target_store=True,
+            reassigned_target=None,
+            allow_bare_return_rewrite=False,
+        )
 
     # Conditional rebind or augassign on an already-bound local (including subject self-rebind).
     if _is_definitely_bound_before(function, replaced[0], target_name):
+        if _has_any_return(replaced):
+            return None
         return build(
             allow_target_store=not is_subject_name,
             reassigned_target=None if is_subject_name else target_name,
+            allow_bare_return_rewrite=True,
         )
     return None
 
@@ -7898,6 +7951,19 @@ class TypeTestDispatchProof:
             resolved_arm_symbols,
             ast.unparse(site.subject),
         )
+        if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+            source_path, base.file_path
+        ) or any(
+            PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                source_path, classes_by_symbol[sym].file_path
+            )
+            for sym in all_tested_symbols
+        ):
+            raise NeedsInput(
+                f"test module {source_path} cannot push dispatch `{method_name}` onto "
+                f"production class `{base.qualname}` in {base.file_path}",
+                NeededInput.SOURCE_CHANGE,
+            )
 
         # When the sole non-exact arm tests `base_symbol` itself AND already embeds
         # `default_body` (e.g. a conditional `match` arm with `case _: <default>`),
