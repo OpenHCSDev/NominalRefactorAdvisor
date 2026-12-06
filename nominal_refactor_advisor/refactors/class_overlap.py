@@ -1019,7 +1019,44 @@ class KeywordBinders:
             return parent, argument
         return None
 
+    def _is_unreferenced_module_alias(self, site: ClassReferenceSite) -> bool:
+        """True when `site` is the RHS of a top-level `Alias = Cls` statement whose
+        alias name has no read, attribute lookup, or import anywhere in the scanned tree."""
+
+        module = site.source.parsed_module
+        parent = module.syntax_index.parent_index.get(site.node)
+        if not (
+            isinstance(parent, ast.Assign)
+            and parent.value is site.node
+            and len(parent.targets) == 1
+            and isinstance(parent.targets[0], ast.Name)
+            and parent in module.module.body
+        ):
+            return False
+        alias_name = parent.targets[0].id
+        for parsed in self.snapshot.parsed_modules:
+            if alias_name not in parsed.source and parsed.file_path != module.file_path:
+                continue
+            for node in ast.walk(parsed.module):
+                match node:
+                    case ast.Name(id=name, ctx=ast.Load()) if name == alias_name:
+                        return False
+                    case ast.Attribute(attr=attr) if attr == alias_name:
+                        return False
+                    case ast.ImportFrom(names=names):
+                        if any(imported.name in (alias_name, "*") for imported in names):
+                            return False
+                    case ast.Constant(value=val) if (
+                        parsed.file_path == module.file_path
+                        and isinstance(val, str)
+                        and val == alias_name
+                    ):
+                        return False
+        return True
+
     def binds_by_keyword(self, site: ClassReferenceSite) -> bool:
+        if self._is_unreferenced_module_alias(site):
+            return True
         received = self.receiving_call(site)
         return received is not None and self.call_binds_by_keyword(site.source.parsed_module, *received, 0)
 
@@ -4440,7 +4477,7 @@ def require_owner_candidate(
         raise refused
     if issubclass(HoistingMixinOwner, owner_kind):
         anchor_class = verdicts.class_index.class_for(anchor_symbol)
-        if anchor_class is not None and subject == (anchor_class.module_name,):
+        if anchor_class is not None:
             family = frozenset((anchor_symbol, *verdicts.class_index.descendant_symbols(anchor_symbol)))
             for verdict in verdicts.candidates_touching(family):
                 if verdict.move is not ExtractMixin:
@@ -4449,6 +4486,7 @@ def require_owner_candidate(
                     if (
                         isinstance(owner, HoistingMixinOwner)
                         and owner.base == anchor_symbol
+                        and subject == (owner.hoist_subject(anchor_class.module_name),)
                         and wanted <= frozenset(owner.hoisted)
                         and owner.permitted
                     ):
@@ -5479,6 +5517,7 @@ class ClassOverlapFindingRecipeSynthesizer(
                         for symbol in owner.hoist_composers
                         if (composer := verdicts.class_index.class_for(symbol)) is not None
                     ),
+                    home_module=owner.hoist_module_name,
                 )
                 rest = ClassOverlapFindingRecipeSynthesizer.new_mixin(owner, pick, composers, verdicts)
                 return (

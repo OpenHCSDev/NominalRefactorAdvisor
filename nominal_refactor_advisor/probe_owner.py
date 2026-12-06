@@ -31,6 +31,10 @@ from nominal_refactor_advisor.declared_receivers import (
     ReceiverPath,
     ReceiverPathBuilder,
 )
+from nominal_refactor_advisor.lexical_bindings import (
+    LEXICAL_SCOPE_BINDING_AUTHORITY,
+    ScopeBindingCollector,
+)
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
@@ -484,6 +488,103 @@ class MethodOwnerReceiverProof:
         self._nominal_cache[qualified_name] = result
         return result
 
+    @staticmethod
+    def _name_shadowed_in_enclosing_scopes(
+        parsed_module: ParsedModule, node: ast.AST, name: str
+    ) -> bool:
+        parents = parsed_module.syntax_index.parent_index
+        current = parents.get(node)
+        while current is not None and not isinstance(current, ast.Module):
+            match current:
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
+                    if name in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(current):
+                        return True
+                    body = current.body if isinstance(current.body, list) else [current.body]
+                    collector = ScopeBindingCollector()
+                    for statement in body:
+                        collector.visit(statement)
+                    if name in collector.binding_nodes:
+                        return True
+                case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+                    collector = ScopeBindingCollector()
+                    for generator in current.generators:
+                        collector.visit(generator.target)
+                    if name in collector.binding_nodes:
+                        return True
+                case ast.ClassDef():
+                    collector = ScopeBindingCollector()
+                    for statement in current.body:
+                        collector.visit(statement)
+                    if name in collector.binding_nodes:
+                        return True
+            current = parents.get(current)
+        return False
+
+    @classmethod
+    def _is_unshadowed_imported_module(
+        cls, parsed_module: ParsedModule, receiver_expr: ast.expr
+    ) -> bool:
+        """True when `receiver_expr` is an unshadowed `import`-bound module (or submodule
+        chain such as `email.message`), which can never be an instance of a scanned class."""
+
+        root: ast.expr = receiver_expr
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(root, ast.Name):
+            return False
+        name = root.id
+        imported_roots: set[str] = set()
+        for statement in parsed_module.module.body:
+            if isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    imported_roots.add(alias.asname or alias.name.split(".", 1)[0])
+        if name not in imported_roots:
+            return False
+        non_import_collector = ScopeBindingCollector()
+        for statement in parsed_module.module.body:
+            if not isinstance(statement, ast.Import):
+                non_import_collector.visit(statement)
+        if name in non_import_collector.binding_nodes:
+            return False
+        return not cls._name_shadowed_in_enclosing_scopes(parsed_module, receiver_expr, name)
+
+    def _is_disjoint_super_receiver(
+        self, parsed_module: ParsedModule, receiver_expr: ast.expr
+    ) -> bool:
+        """True when `receiver_expr` is an unshadowed zero-arg `super()` inside a scanned
+        class whose own and descendant MROs are completely disjoint from `reaching_symbols`."""
+
+        match receiver_expr:
+            case ast.Call(func=ast.Name(id="super"), args=[], keywords=[]):
+                pass
+            case _:
+                return False
+        module_collector = ScopeBindingCollector()
+        for statement in parsed_module.module.body:
+            module_collector.visit(statement)
+        if "super" in module_collector.binding_nodes:
+            return False
+        if self._name_shadowed_in_enclosing_scopes(parsed_module, receiver_expr, "super"):
+            return False
+        parents = parsed_module.syntax_index.parent_index
+        class_names: list[str] = []
+        current = parents.get(receiver_expr)
+        while current is not None:
+            if isinstance(current, ast.ClassDef):
+                class_names.append(current.name)
+            current = parents.get(current)
+        if not class_names:
+            return False
+        enclosing_symbol = f"{parsed_module.module_name}.{'.'.join(reversed(class_names))}"
+        if self.class_index.class_for(enclosing_symbol) is None:
+            return False
+        for symbol in (enclosing_symbol, *self.class_index.descendant_symbols(enclosing_symbol)):
+            if symbol in self.reaching_symbols:
+                return False
+            if self.reaching_symbols.intersection(self.class_index.ancestor_symbols(symbol)):
+                return False
+        return True
+
     def reaches(
         self,
         answer: ReceiverType | None,
@@ -518,6 +619,10 @@ class MethodOwnerReceiverProof:
             )
             if verdict is not None:
                 return verdict
+            if self._is_unshadowed_imported_module(parsed_module, receiver_expr):
+                return False
+            if self._is_disjoint_super_receiver(parsed_module, receiver_expr):
+                return False
             raise
 
 
