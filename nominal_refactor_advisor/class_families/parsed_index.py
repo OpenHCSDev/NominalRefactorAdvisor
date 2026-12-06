@@ -219,6 +219,11 @@ class ModuleClassReferenceResolver:
         collector.visit(node)
         return sorted_tuple(collector.symbols)
 
+    def collection_symbols_for_node(self, node: ast.AST) -> tuple[str, ...]:
+        collector = _CollectionAttributeClassReferenceCollector(self)
+        collector.visit(node)
+        return sorted_tuple(collector.symbols)
+
     def symbol_for_reference(self, node: ast.AST) -> str | None:
         if isinstance(node, ast.Call):
             return self._direct_constructor_symbol(node)
@@ -257,6 +262,17 @@ class ClassReferenceSymbolCollector(ast.NodeVisitor):
     def _add_symbol(self, symbol: str | None) -> None:
         if symbol is not None:
             self.symbols.add(symbol)
+
+
+class _CollectionAttributeClassReferenceCollector(ClassReferenceSymbolCollector):
+    """Also collect class qualifiers of `Class.attr` items inside collection literals."""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        symbol = self.resolver.reference_resolution.symbol_for_node(node)
+        if symbol is not None:
+            self._add_symbol(symbol)
+            return
+        self.visit(node.value)
 
 
 @dataclass(frozen=True)

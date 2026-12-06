@@ -859,6 +859,19 @@ class PatternId(IntEnum):
             CapabilityTag.ENUMERATION,
         ),
     )
+    OMITTED_OPTIONAL_CAPABILITY_ARG = _pattern(
+        stable_id=72,
+        display_name="Omitted Optional Capability Keyword Argument",
+        required_relation=(
+            "A call to a class capability helper omits an optional keyword-only "
+            "argument defaulting to `None` even though the caller already holds that "
+            "exact binding in local scope or on `self` (IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     def __new__(
         cls,

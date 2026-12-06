@@ -385,6 +385,8 @@ class DataclassInstanceFieldProjection:
         authority: DataclassPayloadAuthorityTarget,
         field_values: tuple[ReturnFieldValue, ...],
     ) -> DataclassInstanceFieldProjection | None:
+        if tuple(field.field_name for field in field_values) != authority.field_names:
+            return None
         resolved = cls.from_field_values_with_overrides(authority, field_values)
         if resolved is None:
             return None
@@ -401,8 +403,9 @@ class DataclassInstanceFieldProjection:
     ) -> tuple[DataclassInstanceFieldProjection, tuple[ReturnFieldValue, ...]] | None:
         if (
             not field_values
-            or tuple(field.field_name for field in field_values)
-            != authority.field_names
+            or len(field_values) != len(authority.field_names)
+            or frozenset(field.field_name for field in field_values)
+            != frozenset(authority.field_names)
         ):
             return None
         owner_nodes: list[ast.expr] = []
@@ -678,13 +681,36 @@ class DataclassInstanceFieldRunProjection:
             for index, value_node in enumerate(projection.dict_node.values)
             if id(value_node) in selected_value_ids
         )
-        if not matched_indices or matched_indices != tuple(
-            range(matched_indices[0], matched_indices[-1] + 1)
-        ):
+        if not matched_indices:
             return None
+        is_contiguous = matched_indices == tuple(
+            range(matched_indices[0], matched_indices[-1] + 1)
+        )
         first_key_node = projection.dict_node.keys[matched_indices[0]]
         if not isinstance(first_key_node, ast.expr):
             return None
+        if not is_contiguous:
+            if any(key_node is None for key_node in projection.dict_node.keys):
+                return None
+            matched_index_set = frozenset(matched_indices)
+            trailing_entries: list[tuple[ast.expr, ast.expr]] = []
+            for index, (key_node, value_node) in enumerate(
+                zip(projection.dict_node.keys, projection.dict_node.values, strict=True)
+            ):
+                if not isinstance(key_node, ast.expr):
+                    return None
+                if (
+                    index not in matched_index_set
+                    or id(value_node) in override_value_ids
+                ):
+                    trailing_entries.append((key_node, value_node))
+            return ReorderedDataclassPayloadProjection(
+                instance=instance,
+                first_key_node=first_key_node,
+                last_value_node=projection.dict_node.values[matched_indices[-1]],
+                dict_node=projection.dict_node,
+                override_entries=tuple(trailing_entries),
+            )
         override_entries: list[tuple[ast.expr, ast.expr]] = []
         for index in matched_indices:
             value_node = projection.dict_node.values[index]
@@ -708,6 +734,57 @@ class DataclassInstanceFieldRunProjection:
             override_entries=tuple(override_entries),
         )
 
+    def render_replacement_source(
+        self,
+        geometry: SourceTextGeometry,
+        authority: DataclassPayloadAuthorityTarget,
+        dataclasses_reference: DataclassesModuleReference,
+        owner_source: str,
+    ) -> str | None:
+        indentation = " " * self.first_key_node.col_offset
+        return self._render_entries(
+            geometry,
+            authority,
+            dataclasses_reference,
+            owner_source,
+            indentation,
+        )
+
+    def _render_entries(
+        self,
+        geometry: SourceTextGeometry,
+        authority: DataclassPayloadAuthorityTarget,
+        dataclasses_reference: DataclassesModuleReference,
+        owner_source: str,
+        indentation: str,
+    ) -> str | None:
+        continuation_indentation = f"{indentation}    "
+        nested_indentation = f"{continuation_indentation}    "
+        replacement_source = (
+            f"{self.comprehension_prefix}{{\n"
+            f"{continuation_indentation}field.name: getattr(\n"
+            f"{nested_indentation}{owner_source},\n"
+            f"{nested_indentation}field.name,\n"
+            f"{continuation_indentation})\n"
+            f"{continuation_indentation}for field in "
+            f"{dataclasses_reference.expression}.fields(\n"
+            f"{nested_indentation}{authority.name}\n"
+            f"{continuation_indentation})\n"
+            f"{indentation}}}"
+        )
+        if self.override_entries:
+            override_lines: list[str] = []
+            for key_node, value_node in self.override_entries:
+                key_source = geometry.segment_for_node(key_node)
+                value_source = geometry.segment_for_node(value_node)
+                if key_source is None or value_source is None:
+                    return None
+                override_lines.append(f"{indentation}{key_source}: {value_source}")
+            replacement_source = (
+                f"{replacement_source},\n" + ",\n".join(override_lines)
+            )
+        return replacement_source
+
 
 @dataclass(frozen=True)
 class WholeDataclassPayloadProjection(DataclassInstanceFieldRunProjection):
@@ -720,6 +797,39 @@ class WholeDataclassPayloadProjection(DataclassInstanceFieldRunProjection):
         if offsets is None:
             return None
         return SourceTextSpan(start_offset=offsets[0], end_offset=offsets[1])
+
+
+@dataclass(frozen=True)
+class ReorderedDataclassPayloadProjection(WholeDataclassPayloadProjection):
+    """Non-contiguous exhaustive dict projection rebuilt as one whole dict literal."""
+
+    comprehension_prefix: ClassVar[str] = "**"
+
+    def render_replacement_source(
+        self,
+        geometry: SourceTextGeometry,
+        authority: DataclassPayloadAuthorityTarget,
+        dataclasses_reference: DataclassesModuleReference,
+        owner_source: str,
+    ) -> str | None:
+        offsets = geometry.node_offsets(self.dict_node)
+        if offsets is None:
+            return None
+        line_start = geometry.source.rfind("\n", 0, offsets[0]) + 1
+        line_prefix = geometry.source[line_start : offsets[0]]
+        leading_spaces = len(line_prefix) - len(line_prefix.lstrip(" "))
+        outer_indent = " " * leading_spaces
+        entry_indent = f"{outer_indent}    "
+        body = self._render_entries(
+            geometry,
+            authority,
+            dataclasses_reference,
+            owner_source,
+            entry_indent,
+        )
+        if body is None:
+            return None
+        return f"{{\n{entry_indent}{body},\n{outer_indent}}}"
 
 
 @dataclass(frozen=True)
