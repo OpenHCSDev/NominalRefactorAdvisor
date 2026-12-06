@@ -5798,6 +5798,204 @@ def _import_source_for_binding(
     )
 
 
+def _imported_file_for_binding(
+    snapshot: CodemodSourceSnapshot,
+    expected: ModuleNominalBindingWitness,
+    scanned_module_names: frozenset[str],
+) -> str | None:
+    """Return the scanned source file a cross-module import of `expected` would read."""
+
+    import_graph = snapshot.module_import_graph
+    targets = snapshot.source_index.targets_matching_repository_symbol(
+        expected.qualified_name
+    )
+    if len(targets) == 1:
+        target = targets[0]
+        if target.node_kind is AstTargetNodeKind.MODULE or "." not in target.qualname:
+            return target.file_path
+        return None
+    module_name, sep, attr_name = expected.qualified_name.rpartition(".")
+    if sep and module_name in scanned_module_names and attr_name.isidentifier():
+        imported_file = import_graph.unique_source_file_for_module_name(module_name)
+        if imported_file is not None:
+            imported_parsed = snapshot.parsed_module_for_source_path(
+                imported_file.file_path
+            )
+            if _module_binds_top_level(imported_parsed.module, attr_name):
+                return imported_file.file_path
+    return None
+
+
+def _annotation_loaded_names(body: tuple[ast.stmt, ...]) -> frozenset[str]:
+    """Return loaded `ast.Name` identifiers appearing inside type annotations in `body`."""
+
+    names: set[str] = set()
+    for stmt in body:
+        for node in ast.walk(stmt):
+            annotation_nodes: tuple[ast.expr, ...] = ()
+            match node:
+                case ast.AnnAssign(annotation=ann):
+                    annotation_nodes = (ann,)
+                case ast.arg(annotation=ann) if ann is not None:
+                    annotation_nodes = (ann,)
+                case ast.FunctionDef(returns=ret) | ast.AsyncFunctionDef(returns=ret) if (
+                    ret is not None
+                ):
+                    annotation_nodes = (ret,)
+            for ann_expr in annotation_nodes:
+                names.update(_names_loaded_in((ann_expr,)))
+    return frozenset(names)
+
+
+def _strip_cyclic_local_annotations(
+    body: tuple[ast.stmt, ...], cyclic_names: frozenset[str]
+) -> tuple[ast.stmt, ...]:
+    """Drop local-variable annotations referencing `cyclic_names` inside a pushed method body.
+
+    Local variable annotations inside function bodies have zero runtime effect (PEP 526);
+    stripping a cyclic annotation preserves exact runtime semantics without adding a cycle.
+    """
+
+    if not cyclic_names:
+        return body
+
+    class _LocalAnnotationStripper(ast.NodeTransformer):
+        def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+            return node
+
+        def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST:
+            self.generic_visit(node)
+            value = node.value
+            if not value:
+                return node
+            if _names_loaded_in((node.annotation,)) & cyclic_names:
+                return ast.copy_location(
+                    ast.Assign(targets=[node.target], value=value),
+                    node,
+                )
+            return node
+
+    stripper = _LocalAnnotationStripper()
+    return tuple(
+        cast(ast.stmt, stripper.visit(copy.deepcopy(stmt))) for stmt in body
+    )
+
+
+def _cycle_breaking_global_captures(
+    snapshot: CodemodSourceSnapshot,
+    source_module: ParsedModule,
+    source_line: int,
+    function: FunctionNode,
+    receiver: str,
+    enclosing_locals: frozenset[str],
+    captured_args: tuple[CapturedArgument, ...],
+    base: ResolvedClassTarget,
+    mro_plan: DispatchMroPlan,
+    rewritten_arms: list[ResolvedTargetArm],
+    rewritten_default: tuple[ast.stmt, ...],
+) -> tuple[tuple[CapturedArgument, ...], list[ResolvedTargetArm], tuple[ast.stmt, ...]]:
+    """Forward cycle-causing consumer-module globals as explicit parameters on pushed methods.
+
+    When pushing a dispatch from a higher-layer consumer module onto a lower-layer class
+    family, importing a consumer-module helper/class back into the lower layer would close
+    an import cycle. Passing that unshadowed module-level value from the consumer call site
+    eliminates the cycle while preserving exact runtime behavior.
+    """
+
+    bindings = snapshot.module_binding_proof
+    import_graph = snapshot.module_import_graph
+    scanned_module_names = frozenset(import_graph.source_files_by_module_name)
+    base_body = mro_plan.base_body_for(rewritten_arms, rewritten_default)
+    targets_and_bodies: list[tuple[ResolvedClassTarget, tuple[ast.stmt, ...]]] = [
+        (base, base_body),
+        *(
+            (target_cls, resolved_arm.body)
+            for arm_idx, resolved_arm in enumerate(rewritten_arms)
+            for target_cls in mro_plan.arm_override_targets(arm_idx, resolved_arm, base)
+        ),
+        *(
+            (target_cls, rewritten_default)
+            for target_cls in mro_plan.default_override_targets
+        ),
+    ]
+    existing_params = frozenset((receiver, *(arg.param_name for arg in captured_args)))
+    all_body_bound = frozenset().union(
+        *(_body_bound_names(body) for _, body in targets_and_bodies)
+    )
+    function_locals = enclosing_locals | _body_bound_names(tuple(function.body))
+    cyclic_names: set[str] = set()
+    for destination, body in targets_and_bodies:
+        if destination.file_path == source_module.file_path:
+            continue
+        dest_module = snapshot.parsed_module_for_source_path(destination.file_path)
+        dest_module_name = import_graph.module_name_for_file_path(destination.file_path)
+        dest_end_line = (
+            max(
+                (stmt.end_lineno or stmt.lineno for stmt in dest_module.module.body),
+                default=destination.node.lineno,
+            )
+            + 1
+        )
+        excluded = existing_params | _body_bound_names(body)
+        loaded_names = _names_loaded_in(body) - excluded
+        for name in loaded_names:
+            reference = ast.Name(id=name, ctx=ast.Load())
+            expected = bindings.reference_or_builtin_witness_at(
+                source_module, reference, line=source_line
+            )
+            if expected is None:
+                continue
+            actual = bindings.reference_or_builtin_witness_at(
+                dest_module, reference, line=dest_end_line
+            )
+            if actual is not None:
+                continue
+            if (
+                dest_module_name is not None
+                and expected.qualified_name == f"{dest_module_name}.{name}"
+                and _module_binds_top_level(dest_module.module, name)
+            ):
+                continue
+            imported_file = _imported_file_for_binding(
+                snapshot, expected, scanned_module_names
+            )
+            if imported_file is not None and import_graph.import_would_create_cycle(
+                importing_file_path=destination.file_path,
+                imported_file_path=imported_file,
+            ):
+                cyclic_names.add(name)
+
+    if not cyclic_names:
+        return captured_args, rewritten_arms, rewritten_default
+
+    frozen_cyclic = frozenset(cyclic_names)
+    stripped_arms = [
+        replace(arm, body=_strip_cyclic_local_annotations(arm.body, frozen_cyclic))
+        for arm in rewritten_arms
+    ]
+    stripped_default = _strip_cyclic_local_annotations(rewritten_default, frozen_cyclic)
+    stripped_bodies = (
+        *(arm.body for arm in stripped_arms),
+        stripped_default,
+    )
+    remaining_annotations = frozenset().union(
+        *(_annotation_loaded_names(body) for body in stripped_bodies)
+    )
+    remaining_loads = frozenset().union(
+        *(_names_loaded_in(body) for body in stripped_bodies)
+    )
+    extra_captures = tuple(
+        CapturedArgument(call_expr=name, param_name=name)
+        for name in sorted(cyclic_names)
+        if name in remaining_loads
+        and name not in existing_params
+        and name not in all_body_bound
+        and name not in function_locals
+        and name not in remaining_annotations
+    )
+    return (*captured_args, *extra_captures), stripped_arms, stripped_default
+
+
 def _cross_module_imports_for_body(
     snapshot: CodemodSourceSnapshot,
     source_module: ParsedModule,
@@ -8148,6 +8346,23 @@ class TypeTestDispatchProof:
             allow_existing_base_binding=is_in_place_base_method,
         )
         super_safe_arms = mro_plan.super_safe_arms
+
+        if not is_in_place_base_method:
+            captured_args, rewritten_arms, rewritten_default = (
+                _cycle_breaking_global_captures(
+                    snapshot,
+                    parsed_module,
+                    test_line,
+                    function,
+                    receiver,
+                    enclosing_locals,
+                    captured_args,
+                    base,
+                    mro_plan,
+                    rewritten_arms,
+                    rewritten_default,
+                )
+            )
 
         if not folds_onto_base:
             param_names = tuple(arg.param_name for arg in captured_args)

@@ -2912,6 +2912,25 @@ class CodemodScanCliCommand(CliCommand, ABC):
     semantic_descent_source: SemanticDescentGraphAnalysisSource
     execution_request: CodemodPlanExecutionRequest
 
+    def _existing_declared_names(self) -> set[str]:
+        names: set[str] = set()
+        for module in self.modules:
+            for stmt in module.module.body:
+                match stmt:
+                    case ast.ClassDef(name=class_name, body=class_body):
+                        names.add(class_name)
+                        for member in class_body:
+                            match member:
+                                case ast.FunctionDef(name=method_name) | ast.AsyncFunctionDef(
+                                    name=method_name
+                                ):
+                                    names.add(method_name)
+                    case ast.FunctionDef(name=func_name) | ast.AsyncFunctionDef(
+                        name=func_name
+                    ):
+                        names.add(func_name)
+        return names
+
 
 class CodemodValidatePlanCliCommand(
     CodemodPlanConsumingCliCommand,
@@ -3712,14 +3731,6 @@ class CodemodSynthesisExecutionCliCommand(
 ):
     """Shared execution surface for finding-backed synthesis commands."""
 
-    def _existing_declared_names(self) -> set[str]:
-        names: set[str] = set()
-        for module in self.modules:
-            for stmt in module.module.body:
-                if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                    names.add(stmt.name)
-        return names
-
     def picked_findings(self) -> tuple[RefactorFinding, ...]:
         explicit = (
             None
@@ -4220,6 +4231,7 @@ class CodemodRefactorGoalCliCommand(
                         if self.args.codemod_owner_picks is None
                         else OwnerPicks.read(self.args.codemod_owner_picks)
                     ),
+                    used_names=self._existing_declared_names(),
                 )
             ),
         ).run()

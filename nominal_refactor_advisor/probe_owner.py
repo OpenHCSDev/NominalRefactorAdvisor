@@ -24,6 +24,7 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactRepositoryPublicExposureIndex,
     InstalledClassDeclarations,
+    PROPERTY_DECORATORS,
     module_import_aliases,
 )
 from nominal_refactor_advisor.declared_receivers import (
@@ -585,6 +586,53 @@ class MethodOwnerReceiverProof:
                 return False
         return True
 
+    def _is_order_compared_non_call(
+        self, parsed_module: ParsedModule, receiver_expr: ast.expr, method_name: str
+    ) -> bool:
+        """True when `receiver_expr.<method_name>` is directly compared with `<`, `<=`,
+        `>`, or `>=` (never called) while every reaching declaration of `method_name` is
+        a plain method (Python bound methods do not support ordering comparisons)."""
+
+        parents = parsed_module.syntax_index.parent_index
+        parent = parents.get(receiver_expr)
+        match parent:
+            case ast.Attribute(value=value, attr=attr) if (
+                value is receiver_expr and attr == method_name
+            ):
+                pass
+            case _:
+                return False
+        grandparent = parents.get(parent)
+        match grandparent:
+            case ast.Compare(ops=ops) if any(
+                isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in ops
+            ):
+                pass
+            case _:
+                return False
+        found_method = False
+        checked: set[str] = set()
+        for symbol in self.reaching_symbols:
+            for owner_symbol in (symbol, *self.class_index.ancestor_symbols(symbol)):
+                if owner_symbol in checked:
+                    continue
+                checked.add(owner_symbol)
+                indexed = self.class_index.class_for(owner_symbol)
+                if indexed is None:
+                    continue
+                for decl in indexed.body_declarations:
+                    if decl.name != method_name:
+                        continue
+                    if not decl.kind.is_method:
+                        return False
+                    if any(
+                        qualified in PROPERTY_DECORATORS
+                        for _, qualified in decl.bindings
+                    ):
+                        return False
+                    found_method = True
+        return found_method
+
     def reaches(
         self,
         answer: ReceiverType | None,
@@ -622,6 +670,8 @@ class MethodOwnerReceiverProof:
             if self._is_unshadowed_imported_module(parsed_module, receiver_expr):
                 return False
             if self._is_disjoint_super_receiver(parsed_module, receiver_expr):
+                return False
+            if self._is_order_compared_non_call(parsed_module, receiver_expr, method_name):
                 return False
             raise
 
