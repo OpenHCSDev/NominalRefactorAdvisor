@@ -314,6 +314,8 @@ class StatementValueQuestion(ABC, Generic[AnswerT]):
     the arm, so no caller tests for a missing value.
     """
 
+    __slots__ = ()
+
     @abstractmethod
     def supplied(self, value: SuppliedValue) -> AnswerT:
         raise NotImplementedError

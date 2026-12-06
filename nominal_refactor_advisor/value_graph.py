@@ -50,11 +50,17 @@ class StoredDataclassState:
     their existing native pickle behavior.
     """
 
+    __slots__ = ()
+
     def __getstate__(self) -> dict[str, object]:
         return {
             declaration.name: getattr(self, declaration.name)
             for declaration in fields(self)
         }
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        for name, value in state.items():
+            object.__setattr__(self, name, value)
 
 
 class CachedDataclassRepresentation(StoredDataclassState):
@@ -86,6 +92,8 @@ class DataclassGraphNode(ABC):
     Shared identities and cycles are visited once, without invoking equality.
     """
 
+    __slots__ = ()
+
     @property
     def graph_children(self) -> tuple[object, ...]:
         """Declared edges; dataclass fields supply the default projection."""
@@ -116,6 +124,8 @@ class DataclassGraphValue(DataclassGraphNode):
     during traversal raise ValueError; cyclic values are outside this contract.
     No derived hashes or traversal state are retained on values.
     """
+
+    __slots__ = ()
 
     def __eq__(self, other: object) -> bool:
         if type(self) is not type(other):

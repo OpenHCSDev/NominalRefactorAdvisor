@@ -53,15 +53,11 @@ def toolkit(tmp_path: Path, monkeypatch):
         },
     )
     monkeypatch.syspath_prepend(str(installed))
-    for cached in (InstalledModule.located_source, InstalledModule.parsed,
-                   InstalledClassDeclarations.module, InstalledClassDeclarations.stub,
-                   InstalledClassDeclarations.lazy_getattr_aliases):
-        cached.cache_clear()
+    InstalledModule.clear_caches()
+    InstalledClassDeclarations.clear_caches()
     yield installed
-    for cached in (InstalledModule.located_source, InstalledModule.parsed,
-                   InstalledClassDeclarations.module, InstalledClassDeclarations.stub,
-                   InstalledClassDeclarations.lazy_getattr_aliases):
-        cached.cache_clear()
+    InstalledModule.clear_caches()
+    InstalledClassDeclarations.clear_caches()
     for name in [name for name in sys.modules if name == "toolkit" or name.startswith("toolkit.")]:
         del sys.modules[name]
 
@@ -146,15 +142,8 @@ def test_installed_star_reexport_and_pep562_type_checking_reexport_are_resolved(
         },
     )
     monkeypatch.syspath_prepend(str(installed))
-    caches = (
-        InstalledModule.located_source,
-        InstalledModule.parsed,
-        InstalledClassDeclarations.module,
-        InstalledClassDeclarations.stub,
-        InstalledClassDeclarations.lazy_getattr_aliases,
-    )
-    for cached in caches:
-        cached.cache_clear()
+    InstalledModule.clear_caches()
+    InstalledClassDeclarations.clear_caches()
     try:
         scanned = tmp_path / "scan"
         _write(
@@ -202,5 +191,5 @@ def test_installed_star_reexport_and_pep562_type_checking_reexport_are_resolved(
         assert "is not proved" not in finding.summary
         assert "`Scope` already exists to hold it" in finding.summary
     finally:
-        for cached in caches:
-            cached.cache_clear()
+        InstalledModule.clear_caches()
+        InstalledClassDeclarations.clear_caches()

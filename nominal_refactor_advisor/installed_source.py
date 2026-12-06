@@ -7,7 +7,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import cache
+from functools import lru_cache
 from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import ClassVar, TypeVar
@@ -121,6 +121,7 @@ class InstalledModule:
         return None
 
     @staticmethod
+    @lru_cache(maxsize=32)
     def _linked_worktree_main_root(repo_root: Path) -> Path | None:
         git_entry = repo_root / ".git"
         if not git_entry.is_file():
@@ -144,6 +145,7 @@ class InstalledModule:
         return common_git.parent if common_git.name == ".git" else None
 
     @staticmethod
+    @lru_cache(maxsize=32)
     def _repo_venv_site_packages(repo_root: Path) -> tuple[str, ...]:
         roots = [repo_root]
         main_root = InstalledModule._linked_worktree_main_root(repo_root)
@@ -224,7 +226,7 @@ class InstalledModule:
         return stub if stub.is_file() else None
 
     @staticmethod
-    @cache
+    @lru_cache(maxsize=128)
     def _located_source(
         module_name: str, stub: bool, repo_root: Path | None
     ) -> tuple[Path, str] | None:
@@ -243,6 +245,21 @@ class InstalledModule:
 
         effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
         return InstalledModule._located_source(module_name, stub, effective_root)
+
+    @staticmethod
+    def parse_located(
+        path: Path, module_name: str, source: str
+    ) -> ParsedModule | None:
+        """Parse one located external source transiently without retaining its AST."""
+
+        try:
+            module = ast.parse(source, filename=str(path))
+        except SyntaxError:
+            return None
+        return SourceModule.from_path_identity(
+            PythonModulePathIdentity(path=path, import_name=module_name),
+            source,
+        ).parsed_module(module)
 
     @classmethod
     def family_items(
@@ -269,7 +286,7 @@ class InstalledModule:
         cached = context.load_items(family)
         if cached is not None:
             return cached
-        parsed = cls.parsed(module_name, stub, repo_root=effective_root)
+        parsed = cls.parse_located(path, module_name, source)
         if parsed is None:
             return None
         items = tuple(family.collect(parsed))
@@ -277,7 +294,7 @@ class InstalledModule:
         return items
 
     @staticmethod
-    @cache
+    @lru_cache(maxsize=64)
     def _parsed(
         module_name: str, stub: bool, repo_root: Path | None
     ) -> ParsedModule | None:
@@ -285,14 +302,7 @@ class InstalledModule:
         if located is None:
             return None
         path, source = located
-        try:
-            module = ast.parse(source, filename=str(path))
-        except SyntaxError:
-            return None
-        return SourceModule.from_path_identity(
-            PythonModulePathIdentity(path=path, import_name=module_name),
-            source,
-        ).parsed_module(module)
+        return InstalledModule.parse_located(path, module_name, source)
 
     @staticmethod
     def parsed(
@@ -302,3 +312,12 @@ class InstalledModule:
 
         effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
         return InstalledModule._parsed(module_name, stub, effective_root)
+
+    @classmethod
+    def clear_caches(cls) -> None:
+        """Clear all process-wide installed-module lookup and parse caches."""
+
+        cls._linked_worktree_main_root.cache_clear()
+        cls._repo_venv_site_packages.cache_clear()
+        cls._located_source.cache_clear()
+        cls._parsed.cache_clear()

@@ -104,6 +104,8 @@ class ValueExpressionResolverABC(ABC, Generic[ResolutionContextT, TargetResoluti
 class ValueExpressionShapeABC(ABC):
     """Retained lexical shape, independent of interpreter requirements."""
 
+    __slots__ = ()
+
     @property
     @abstractmethod
     def lexical_reference(self) -> LexicalValueReference | None:
@@ -113,6 +115,8 @@ class ValueExpressionShapeABC(ABC):
 class NonLexicalValueShape(ValueExpressionShapeABC):
     """A value without an exact lexical reference."""
 
+    __slots__ = ()
+
     @property
     def lexical_reference(self) -> None:
         return None
@@ -120,6 +124,8 @@ class NonLexicalValueShape(ValueExpressionShapeABC):
 
 class CompactValueExpression(ValueExpressionShapeABC):
     """AST-free value shape used by signatures and call projections."""
+
+    __slots__ = ()
 
     def require_mapping_key(self) -> Hashable:
         """Require native literal equality; lexical spelling supplies no such proof."""
@@ -165,7 +171,7 @@ class CompactValueExpression(ValueExpressionShapeABC):
         return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LexicalValueReference(CompactValueExpression):
     """An exact Name/Attribute chain rooted in one lexical binding."""
 
@@ -250,7 +256,7 @@ class LexicalValueReference(CompactValueExpression):
         return self.parts in owner._accepted_reference_parts
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpaqueValueExpression(NonLexicalValueShape, CompactValueExpression):
     """A value whose identity is transformed or dynamically computed."""
 
@@ -262,7 +268,7 @@ class OpaqueValueExpression(NonLexicalValueShape, CompactValueExpression):
         return resolver._unproved_value_resolution(context)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class UnassignedValueExpression(OpaqueValueExpression):
     """A declaration that assigns nothing (a bare annotation): no key, no write."""
 
@@ -280,7 +286,7 @@ class UnassignedValueExpression(OpaqueValueExpression):
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EmptyDictionaryExpression(OpaqueValueExpression):
     """Original empty dictionary syntax, not its activation or resulting object."""
 
@@ -292,7 +298,7 @@ class EmptyDictionaryExpression(OpaqueValueExpression):
         return resolver._empty_dictionary_resolution(context)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LiteralKeyExpression(OpaqueValueExpression):
     """Exact literal key semantics, not the identity of an analyzed runtime object.
 
@@ -314,7 +320,7 @@ class LiteralKeyExpression(OpaqueValueExpression):
         return self.value is None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FunctionExpression(OpaqueValueExpression):
     """Function-creating syntax; neither invocation nor installation is implied."""
 
