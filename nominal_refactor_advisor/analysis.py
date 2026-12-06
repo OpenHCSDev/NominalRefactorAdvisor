@@ -446,17 +446,22 @@ def prewarm_compact_families_and_analyze_per_module(
         return []
     module_tuple = tuple(modules)
     total_bytes = sum(len(module.source) for module in module_tuple)
+    worker_plan = DetectorAnalysisWorkerPlan(
+        requested_worker_count=analysis_workers,
+        work_item_count=len(module_tuple),
+        minimum_auto_work_items=2,
+    )
     if (
         len(module_tuple) >= 2
         and total_bytes >= 60_000
-        and analysis_workers >= 2
+        and worker_plan.uses_process_pool
         and _analysis_process_pool_mp_context() is not None
     ):
         indices = sorted(
             range(len(module_tuple)),
             key=lambda idx: -len(module_tuple[idx].source),
         )
-        fork_workers = min(analysis_workers, 3, len(indices))
+        fork_workers = min(worker_plan.effective_worker_count, 3, len(indices))
         bins: list[list[int]] = [[] for _ in range(fork_workers)]
         loads = [0] * fork_workers
         for idx in indices:

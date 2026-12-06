@@ -506,6 +506,18 @@ class DispatchSite(ABC):
         return False
 
     @property
+    def is_yielding(self) -> bool:
+        return False
+
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        del arms, default_body
+        return None
+
+    @property
     def returns_constant_bool(self) -> bool:
         return False
 
@@ -734,6 +746,18 @@ class BooleanPredicateDispatchSite(DispatchSite):
         return None
 
     @property
+    def is_yielding(self) -> bool:
+        return False
+
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        del arms, default_body
+        return None
+
+    @property
     def returns_constant_bool(self) -> bool:
         return all(
             len(body) == 1
@@ -859,6 +883,18 @@ class ElifDispatchSite(DispatchSite):
     @property
     def is_void_method(self) -> bool:
         return self.inner.is_void_method
+
+    @property
+    def is_yielding(self) -> bool:
+        return False
+
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        del arms, default_body
+        return None
 
     @property
     def returns_constant_bool(self) -> bool:
@@ -1000,6 +1036,62 @@ class StatementDispatchSite(DispatchSite):
         )
 
 
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        return YieldingStatementDispatchSite(
+            subject=self.subject,
+            kind=self.kind,
+            arms=arms,
+            default_body=default_body,
+            is_whole_function=self.is_whole_function,
+            test_nodes=self.test_nodes,
+            replaced_nodes=self.replaced_nodes,
+        )
+
+
+@dataclass(frozen=True)
+class YieldingStatementDispatchSite(StatementDispatchSite):
+    """Synchronous generator type-test branch replaced by `yield from x.method(...)`."""
+
+    @property
+    def is_yielding(self) -> bool:
+        return True
+
+    @property
+    def propagates_function_return_type(self) -> bool:
+        return self.is_whole_function
+
+    @property
+    def is_void_method(self) -> bool:
+        return False
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        return f"yield from {call_expr}"
+
+    def with_assigning_target(
+        self,
+        target_name: str,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+        *,
+        reassigned_target: str | None = None,
+    ) -> DispatchSite | None:
+        del target_name, arms, default_body, reassigned_target
+        return None
+
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        del arms, default_body
+        return None
+
+
 @dataclass(frozen=True)
 class AssigningStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
     """Type-test branch computing or updating one local, replaced by `target = x.method(...)`."""
@@ -1036,6 +1128,14 @@ class AssigningStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDisp
         reassigned_target: str | None = None,
     ) -> DispatchSite | None:
         del target_name, arms, default_body, reassigned_target
+        return None
+
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        del arms, default_body
         return None
 
 
@@ -1084,6 +1184,14 @@ class ReturningStatementDispatchSite(StatementDispatchSite):
         del target_name, arms, default_body, reassigned_target
         return None
 
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        del arms, default_body
+        return None
+
 
 @dataclass(frozen=True)
 class PrefixGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
@@ -1093,6 +1201,14 @@ class PrefixGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, Statement
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}"
+
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        del arms, default_body
+        return None
 
     def with_assigning_target(
         self,
@@ -1258,6 +1374,18 @@ class LoopBoolReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatch
     @property
     def is_void_method(self) -> bool:
         return False
+
+    @property
+    def is_yielding(self) -> bool:
+        return False
+
+    def with_yielding_arms(
+        self,
+        arms: tuple[TypeTestArm, ...],
+        default_body: tuple[ast.stmt, ...],
+    ) -> DispatchSite | None:
+        del arms, default_body
+        return None
 
     @property
     def returns_constant_bool(self) -> bool:
@@ -2068,8 +2196,12 @@ def _names_loaded_in_source(source: str) -> frozenset[str]:
 
 
 def _super_fallback_return(
-    method_name: str, param_names: Sequence[str], *, is_async: bool
-) -> ast.Return:
+    method_name: str,
+    param_names: Sequence[str],
+    *,
+    is_async: bool,
+    is_yielding: bool = False,
+) -> ast.stmt:
     call: ast.expr = ast.Call(
         func=ast.Attribute(
             value=ast.Call(func=ast.Name(id="super", ctx=ast.Load()), args=[], keywords=[]),
@@ -2079,6 +2211,8 @@ def _super_fallback_return(
         args=[ast.Name(id=name, ctx=ast.Load()) for name in param_names],
         keywords=[],
     )
+    if is_yielding:
+        return ast.Expr(value=ast.YieldFrom(value=call))
     if is_async:
         call = ast.Await(value=call)
     return ast.Return(value=call)
@@ -4833,6 +4967,74 @@ def _rewrite_subject_to_receiver(
     return tuple(cast(ast.stmt, rewriter.visit(copy.deepcopy(stmt))) for stmt in statements)
 
 
+def _iter_arm_scope_nodes(body: Sequence[ast.stmt]) -> list[tuple[ast.AST, bool]]:
+    """Walk statements in an arm's own function scope without descending into nested
+    function/class/lambda/generator-expression bodies, tracking enclosing inner loops."""
+
+    result: list[tuple[ast.AST, bool]] = []
+    stack: list[tuple[ast.AST, bool]] = [(stmt, False) for stmt in reversed(body)]
+    while stack:
+        node, in_loop = stack.pop()
+        result.append((node, in_loop))
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                for child in (*node.decorator_list, *node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)):
+                    stack.append((child, in_loop))
+                if node.returns is not None:
+                    stack.append((node.returns, in_loop))
+            case ast.ClassDef():
+                for child in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)):
+                    stack.append((child, in_loop))
+            case ast.Lambda():
+                for child in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)):
+                    stack.append((child, in_loop))
+            case ast.GeneratorExp():
+                if node.generators:
+                    stack.append((node.generators[0].iter, in_loop))
+            case ast.For() | ast.AsyncFor():
+                for child in reversed(node.orelse):
+                    stack.append((child, in_loop))
+                for child in reversed(node.body):
+                    stack.append((child, True))
+                stack.append((node.iter, in_loop))
+                stack.append((node.target, in_loop))
+            case ast.While():
+                for child in reversed(node.orelse):
+                    stack.append((child, in_loop))
+                for child in reversed(node.body):
+                    stack.append((child, True))
+                stack.append((node.test, in_loop))
+            case _:
+                for child in reversed(list(ast.iter_child_nodes(node))):
+                    stack.append((child, in_loop))
+    return result
+
+
+def _has_top_level_yield(body: Sequence[ast.stmt]) -> bool:
+    return any(
+        isinstance(node, (ast.Yield, ast.YieldFrom))
+        for node, _in_loop in _iter_arm_scope_nodes(body)
+    )
+
+
+def _has_top_level_value_return(body: Sequence[ast.stmt]) -> bool:
+    return any(
+        isinstance(node, ast.Return) and node.value is not None
+        for node, _in_loop in _iter_arm_scope_nodes(body)
+    )
+
+
+def _ensure_generator_body(body: tuple[ast.stmt, ...]) -> tuple[ast.stmt, ...]:
+    if _has_top_level_yield(body):
+        return body
+    empty_yield = ast.Expr(
+        value=ast.YieldFrom(value=ast.Tuple(elts=[], ctx=ast.Load()))
+    )
+    if len(body) == 1 and isinstance(body[0], ast.Pass):
+        return (empty_yield,)
+    return (*body, empty_yield)
+
+
 def _analyze_arm_bodies(
     function: FunctionNode,
     site: DispatchSite,
@@ -4870,29 +5072,36 @@ def _analyze_arm_bodies(
         local_stores: set[str] = set(_body_bound_names(body))
         if reassigned is not None:
             local_stores.discard(reassigned)
-        for stmt in body:
-            for node in ast.walk(stmt):
-                if isinstance(node, (ast.Yield, ast.YieldFrom, ast.Break, ast.Continue)):
+        for node, in_loop in _iter_arm_scope_nodes(body):
+            if isinstance(node, (ast.Break, ast.Continue)) and not in_loop:
+                raise NeedsInput(
+                    f"`{function.name}` uses `{type(node).__name__}` inside a type-test "
+                    "arm, which cannot be moved into a separate method",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            if isinstance(node, (ast.Yield, ast.YieldFrom)) and not site.is_yielding:
+                raise NeedsInput(
+                    f"`{function.name}` uses `{type(node).__name__}` inside a type-test "
+                    "arm, which cannot be moved into a separate method",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            if isinstance(node, ast.Await):
+                uses_await = True
+            match node:
+                case ast.Call(func=ast.Name(id="super")):
                     raise NeedsInput(
-                        f"`{function.name}` uses `{type(node).__name__}` inside a type-test "
-                        "arm, which cannot be moved into a separate method",
+                        f"`{function.name}` calls `super()` inside a type-test arm",
                         NeededInput.SOURCE_CHANGE,
                     )
+                case ast.Name(id=name, ctx=ast.Del()):
+                    local_stores.add(name)
+        for stmt in body:
+            for node in ast.walk(stmt):
                 if isinstance(node, (ast.Global, ast.Nonlocal)):
                     raise NeedsInput(
                         f"`{function.name}` uses `global`/`nonlocal` inside a type-test arm",
                         NeededInput.SOURCE_CHANGE,
                     )
-                if isinstance(node, ast.Await):
-                    uses_await = True
-                match node:
-                    case ast.Call(func=ast.Name(id="super")):
-                        raise NeedsInput(
-                            f"`{function.name}` calls `super()` inside a type-test arm",
-                            NeededInput.SOURCE_CHANGE,
-                        )
-                    case ast.Name(id=name, ctx=ast.Del()):
-                        local_stores.add(name)
         for stmt in body:
             for node in ast.walk(stmt):
                 match node:
@@ -4952,6 +5161,11 @@ def _analyze_arm_bodies(
         raise NeedsInput(
             f"`{function.name}` uses `await` outside an async function",
             NeededInput.PROOF,
+        )
+    if site.is_yielding and (uses_await or isinstance(function, ast.AsyncFunctionDef)):
+        raise NeedsInput(
+            f"`{function.name}` is an async generator; `yield from` is not valid in async def",
+            NeededInput.SOURCE_CHANGE,
         )
     return tuple(captured), uses_await
 
@@ -6686,6 +6900,7 @@ def _matching_existing_dispatch_methods(
     rewritten_arm_bodies: Sequence[tuple[ast.stmt, ...]],
     captured_args: tuple[CapturedArgument, ...],
     is_async: bool,
+    site_is_yielding: bool = False,
 ) -> tuple[str, ...]:
     """Find non-dunder methods already declared on `base` whose family-wide C3 dispatch
     matches the exact generated bodies for every member of `subject_family`."""
@@ -6812,7 +7027,12 @@ def _matching_existing_dispatch_methods(
                     if next_decl_sym == base_symbol:
                         super_body = (
                             *rewritten_arm_bodies[expected_arm],
-                            _super_fallback_return(cand, param_names, is_async=is_async),
+                            _super_fallback_return(
+                                cand,
+                                param_names,
+                                is_async=is_async,
+                                is_yielding=site_is_yielding,
+                            ),
                         )
                         super_dump = _normalized_body_dumps(super_body, generated_params)
                         expected_options = (
@@ -7706,6 +7926,27 @@ class TypeTestDispatchProof:
                     )
                     if upgraded is not None:
                         site = upgraded
+        if (
+            not folds_onto_base
+            and not isinstance(function, ast.AsyncFunctionDef)
+            and any(
+                _has_top_level_yield(body)
+                for body in (*(arm.body for arm in site.arms), site.default_body)
+            )
+            and not any(
+                _has_top_level_value_return(body)
+                for body in (*(arm.body for arm in site.arms), site.default_body)
+            )
+        ):
+            upgraded_yielding = site.with_yielding_arms(
+                tuple(
+                    replace(arm, body=_ensure_generator_body(arm.body))
+                    for arm in site.arms
+                ),
+                _ensure_generator_body(site.default_body),
+            )
+            if upgraded_yielding is not None:
+                site = upgraded_yielding
         checked_arms = () if folds_onto_base else site.arms
         checked_arm_symbols: list[tuple[str, ...]] = (
             [] if folds_onto_base else resolved_arm_symbols
@@ -7789,6 +8030,7 @@ class TypeTestDispatchProof:
             tuple(arm.body for arm in rewritten_arms),
             captured_args,
             is_async,
+            site.is_yielding,
         )
         if method_name in matching_existing:
             return cls(
@@ -7867,15 +8109,21 @@ class TypeTestDispatchProof:
                             args=copy.deepcopy(fwd_args),
                             keywords=copy.deepcopy(fwd_keywords),
                         )
-                        if is_async:
-                            super_call = ast.Await(value=super_call)
-                        fallback_stmts: tuple[ast.stmt, ...] = (
-                            ast.Return(value=super_call),
-                        )
+                        if site.is_yielding:
+                            fallback_stmts: tuple[ast.stmt, ...] = (
+                                ast.Expr(value=ast.YieldFrom(value=super_call)),
+                            )
+                        else:
+                            if is_async:
+                                super_call = ast.Await(value=super_call)
+                            fallback_stmts = (ast.Return(value=super_call),)
                     else:
                         fallback_stmts = (
                             _super_fallback_return(
-                                method_name, param_names, is_async=is_async
+                                method_name,
+                                param_names,
+                                is_async=is_async,
+                                is_yielding=site.is_yielding,
                             ),
                         )
                 else:

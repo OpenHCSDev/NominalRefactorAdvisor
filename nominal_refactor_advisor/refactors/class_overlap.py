@@ -5215,7 +5215,7 @@ class ClassOverlapFindingRecipeSynthesizer(
 
         keys = self.action_keys_for_finding(finding)
         metrics = finding.metrics
-        recipe = evaluation.executable_recipe
+        recipe = evaluation.recipe
         if (
             not isinstance(metrics, ClassOverlapMetrics)
             or metrics.move is not ComposeExisting

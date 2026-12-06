@@ -551,9 +551,9 @@ def _extract_compound_answer_if(
             if stmt.orelse:
                 if (
                     _is_pure_subject(matched.subject)
-                    and (root_name := _subject_root_name(matched.subject)) is not None
+                    and _subject_root_name(matched.subject) is not None
                     and all(
-                        _is_pure_independent_guard(val, root_name)
+                        _is_pure_independent_guard(val, matched.subject)
                         for val in prefix_values
                     )
                 ):
@@ -625,9 +625,9 @@ def _extract_compound_answer_if(
                     )
                 if (
                     _is_pure_subject(matched.subject)
-                    and (root_name := _subject_root_name(matched.subject)) is not None
+                    and _subject_root_name(matched.subject) is not None
                     and all(
-                        _is_pure_independent_guard(val, root_name)
+                        _is_pure_independent_guard(val, matched.subject)
                         for val in prefix_values
                     )
                 ):
@@ -1255,24 +1255,39 @@ def _extract_answer_if(
     return None
 
 
-def _is_pure_independent_guard(expr: ast.expr, subject_root_name: str) -> bool:
-    """Whether `expr` is side-effect-free and does not reference `subject_root_name`
-    (so evaluating the subject before `expr` preserves short-circuit semantics)."""
+def _is_sibling_attribute(expr: ast.Attribute, subject: ast.expr) -> bool:
+    """Whether `expr` reads a different attribute off the same receiver as `subject`."""
 
+    return (
+        isinstance(subject, ast.Attribute)
+        and expr.attr != subject.attr
+        and ast.dump(expr.value) == ast.dump(subject.value)
+    )
+
+
+def _is_pure_independent_guard(expr: ast.expr, subject: ast.expr) -> bool:
+    """Whether `expr` is side-effect-free and does not guard `subject`
+    (so evaluating `subject` before `expr` preserves short-circuit semantics)."""
+
+    subject_root_name = _subject_root_name(subject)
+    if subject_root_name is None:
+        return False
     match expr:
         case ast.Constant():
             return True
         case ast.Name(id=name):
             return name != subject_root_name
         case ast.Attribute(value=value):
-            return _is_pure_independent_guard(value, subject_root_name)
+            if _is_sibling_attribute(expr, subject):
+                return True
+            return _is_pure_independent_guard(value, subject)
         case ast.UnaryOp(op=ast.Not(), operand=operand):
-            return _is_pure_independent_guard(operand, subject_root_name)
+            return _is_pure_independent_guard(operand, subject)
         case ast.BoolOp(values=values):
-            return all(_is_pure_independent_guard(v, subject_root_name) for v in values)
+            return all(_is_pure_independent_guard(v, subject) for v in values)
         case ast.Compare(left=left, comparators=comparators):
-            return _is_pure_independent_guard(left, subject_root_name) and all(
-                _is_pure_independent_guard(c, subject_root_name) for c in comparators
+            return _is_pure_independent_guard(left, subject) and all(
+                _is_pure_independent_guard(c, subject) for c in comparators
             )
     return False
 
@@ -1325,9 +1340,8 @@ def _extract_answer_ternary(
         if match_idx is None or matched is None:
             return None
         if match_idx > 0:
-            root_name = _subject_root_name(matched.subject)
-            if root_name is None or not all(
-                _is_pure_independent_guard(val, root_name)
+            if _subject_root_name(matched.subject) is None or not all(
+                _is_pure_independent_guard(val, matched.subject)
                 for val in node.test.values[:match_idx]
             ):
                 return None

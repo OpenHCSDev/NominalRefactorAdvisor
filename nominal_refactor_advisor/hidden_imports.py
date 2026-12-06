@@ -620,31 +620,41 @@ def _forbidden_edges_for_paths(
     return tuple(edges)
 
 
+def _applicable_forbidden_edge_candidates(
+    known: frozenset[str],
+    edges: tuple[ForbiddenImportEdge, ...],
+) -> tuple[tuple[str, tuple[ForbiddenImportEdge, ...]], ...]:
+    if not edges:
+        return ()
+    result: list[tuple[str, tuple[ForbiddenImportEdge, ...]]] = []
+    for candidate in sorted(known):
+        matched = tuple(edge for edge in edges if edge.applies_to(candidate))
+        if matched:
+            result.append((candidate, matched))
+    return tuple(result)
+
+
 def _forbidden_edge_violation(
     importing_module: str,
     targets: frozenset[str],
     bindings: tuple[ImportedBinding, ...],
     known: frozenset[str],
     reachable_from: Callable[[str], frozenset[str]],
+    reaches: Callable[[str, str], bool],
     top_level_by_module: Mapping[str, tuple[str, ...]],
-    edges: tuple[ForbiddenImportEdge, ...],
+    applicable_candidates: tuple[tuple[str, tuple[ForbiddenImportEdge, ...]], ...],
 ) -> tuple[str, str, ForbiddenImportEdge] | None:
     """Return ``(importer, loaded, edge)`` if promoting ``targets`` into
     ``importing_module`` would make ``importer`` (``importing_module`` or a
     module that already loads it) transitively load ``loaded`` across ``edge``."""
 
-    if not edges:
+    if not applicable_candidates:
         return None
-    affected_importers = {importing_module}
-    for candidate in known:
-        if candidate != importing_module and importing_module in reachable_from(candidate):
-            affected_importers.add(candidate)
-    active_edges = tuple(
-        (importer, edge)
-        for importer in sorted(affected_importers)
-        for edge in edges
-        if edge.applies_to(importer)
-    )
+    active_edges: list[tuple[str, ForbiddenImportEdge]] = []
+    for candidate, matched_edges in applicable_candidates:
+        if candidate == importing_module or reaches(candidate, importing_module):
+            for edge in matched_edges:
+                active_edges.append((candidate, edge))
     if not active_edges:
         return None
     triggered = known_import_targets(targets, known) - {importing_module}
@@ -819,6 +829,10 @@ class HiddenImportPlan(ParsedModuleSetFact):
         forbidden_edges = _forbidden_edges_for_paths(
             module.file_path for module in modules
         )
+        applicable_forbidden_candidates = _applicable_forbidden_edge_candidates(
+            known,
+            forbidden_edges,
+        )
         accepted: list[HiddenImport] = []
         refused: list[HiddenImportRefusal] = []
         scopes: dict[str, RuntimeBindings] = {}
@@ -862,8 +876,9 @@ class HiddenImportPlan(ParsedModuleSetFact):
                     hidden.bindings,
                     known,
                     graph.reachable_modules,
+                    lambda src, dst: dst in graph.reachable_modules(src),
                     top_level_by_module,
-                    forbidden_edges,
+                    applicable_forbidden_candidates,
                 )
                 if violation is not None:
                     refused.append(CrossesForbiddenImportEdge(hidden, *violation))
@@ -1251,6 +1266,18 @@ class CompactHiddenImportPlan:
                 rem ^= lsb
             return frozenset(names)
 
+        def reaches_module(src_module: str, dst_module: str) -> bool:
+            src_idx = mod_to_idx.get(src_module)
+            dst_idx = mod_to_idx.get(dst_module)
+            if src_idx is None or dst_idx is None:
+                return False
+            return bool(reachable_mask(src_idx) & (1 << dst_idx))
+
+        applicable_forbidden_candidates = _applicable_forbidden_edge_candidates(
+            known,
+            forbidden_edges,
+        )
+
         def reaching_back(importing_module: str, importing_bit: int, imported_module: str) -> str | None:
             if importing_module == imported_module:
                 return None
@@ -1352,14 +1379,15 @@ class CompactHiddenImportPlan:
                     ):
                         unpromotable_count += 1
                         continue
-                if forbidden_edges and _forbidden_edge_violation(
+                if applicable_forbidden_candidates and _forbidden_edge_violation(
                     mod,
                     targets,
                     hidden.bindings,
                     known,
                     reachable_from,
+                    reaches_module,
                     top_level_by_module,
-                    forbidden_edges,
+                    applicable_forbidden_candidates,
                 ) is not None:
                     unpromotable_count += 1
                     continue
