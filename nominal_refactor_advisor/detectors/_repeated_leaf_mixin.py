@@ -1,0 +1,56 @@
+"""Detect capability mixins repeated across leaf subclasses of a shared base."""
+
+from __future__ import annotations
+
+from nominal_refactor_advisor.detectors._base import (
+    CandidateFindingRenderer,
+    CompactClassRepositoryCandidateDetector,
+    CompactClassRepositoryContext,
+    DetectorConfig,
+    finding_spec_template,
+)
+from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
+    RepeatedLeafMixinCandidate,
+    RepeatedLeafMixinFindingRecipeSynthesizer,
+    repeated_leaf_mixin_candidates,
+)
+from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+
+
+class RepeatedLeafMixinDetector(
+    CompactClassRepositoryCandidateDetector[RepeatedLeafMixinCandidate],
+    RepeatedLeafMixinFindingRecipeSynthesizer,
+):
+    """A capability mixin manually repeated on sibling leaf subclasses instead of their shared base."""
+
+    finding_spec = finding_spec_template(
+        PatternId.REPEATED_LEAF_MIXIN,
+        "Leaf subclasses repeat a capability mixin that belongs on their shared base",
+        "Subclasses of a shared base manually repeat the same non-conflicting mixin parent in their base lists instead of inheriting it once on the owning base (Proposition 4.2, Theorem 4.14).",
+        "the shared owning base inheriting the mixin once, with redundant leaf base entries removed",
+        "resolved class-hierarchy graph where sibling leaves under a shared base repeat a non-conflicting mixin (either 100% leaf coverage or a non-discriminating read-only capability mixin)",
+        (
+            CapabilityTag.MRO_ORDERING,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+        (
+            ObservationTag.CLASS_FAMILY,
+        ),
+    )
+    finding_renderer = CandidateFindingRenderer(
+        summary=lambda candidate: candidate.summary(),
+        evidence=lambda candidate: candidate.evidence,
+        metrics=lambda candidate: candidate.metrics(),
+    )
+
+    def _candidates_from_compact_context(
+        self,
+        context: CompactClassRepositoryContext,
+        config: DetectorConfig,
+    ) -> tuple[RepeatedLeafMixinCandidate, ...]:
+        del config
+        return repeated_leaf_mixin_candidates(context.class_index, context.projections)
+
+
+__all__ = ("RepeatedLeafMixinDetector",)
