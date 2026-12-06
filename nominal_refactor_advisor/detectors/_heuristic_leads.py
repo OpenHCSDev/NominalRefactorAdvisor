@@ -13,6 +13,7 @@ from typing import Self, TypeVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.models import (
@@ -26,7 +27,6 @@ from nominal_refactor_advisor.observation_families import (
 )
 from nominal_refactor_advisor.observation_shapes import (
     DeclaredClassScope,
-    TypeTestModule,
     TypeTestShape,
     ModuleExpressionShape,
 )
@@ -44,8 +44,9 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
     CANDIDATE_COLLECTION_AUTHORITY,
     CompactGroupedShapeIssueDetector,
+    CompactMultiModuleProjectionDetectorMixin,
+    CompactProjectionGroups,
     DetectorConfig,
-    CompactModuleProjectionDetectorMixin,
     IssueDetector,
     PerModuleIssueDetector,
     finding_spec_template,
@@ -245,7 +246,7 @@ class RepeatedModuleExpressionLeadDetector(
 
 
 class ForeignTypeSwitchDetector(
-    CompactModuleProjectionDetectorMixin[TypeTestModule],
+    CompactMultiModuleProjectionDetectorMixin,
     IssueDetector,
     SourceDesignLeadRecipeSynthesizer,
 ):
@@ -264,7 +265,10 @@ class ForeignTypeSwitchDetector(
         "and assign an owner in source"
     )
 
-    module_projection_family = TypeTestModuleFamily
+    module_projection_families = (
+        TypeTestModuleFamily,
+        CompactModuleClassProjectionFamily,
+    )
 
     finding_spec = finding_spec_template(
         PatternId.FOREIGN_TYPE_SWITCH_LEAD,
@@ -276,23 +280,29 @@ class ForeignTypeSwitchDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def _findings_from_compact_projections(
+    def _findings_from_compact_projection_groups_context(
         self,
-        projections: Sequence[TypeTestModule],
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
         config: DetectorConfig,
     ) -> list[RefactorFinding]:
+        del context
+        type_test_modules = TypeTestModuleFamily.modules_in(projections_by_family)
+        class_modules = CompactModuleClassProjectionFamily.modules_in(
+            projections_by_family
+        )
         scope = DeclaredClassScope(
-            tuple(projection.module_name for projection in projections)
+            tuple(projection.module_name for projection in class_modules)
         )
         repo_roots = {
             root
-            for projection in projections
+            for projection in type_test_modules
             for shape in projection.sites[:1]
             if (root := DeclaredRoot.enclosing_repo_root(Path(shape.file_path)))
             is not None
         }
         groups: dict[str, list[TypeTestShape]] = defaultdict(list)
-        for projection in projections:
+        for projection in type_test_modules:
             for shape in projection.sites:
                 if len(shape.owners) == 1 and shape.is_foreign_to(scope):
                     (owner,) = shape.owners

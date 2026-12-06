@@ -56,3 +56,13 @@ class FindingRecipeActionKey(FindingRecipeActionIdentity):
             )
             for file_path, subject_name in file_subjects
         )
+
+
+@dataclass(frozen=True)
+class ReadOnlyFindingRecipeActionKey(FindingRecipeActionKey):
+    """A provider read without mutating it: composes with peer readers, conflicts with writers."""
+
+    def conflicts_with(self, other: FindingRecipeActionIdentity) -> bool:
+        if isinstance(other, ReadOnlyFindingRecipeActionKey):
+            return False
+        return super().conflicts_with(other)

@@ -321,6 +321,43 @@ class ModuleLexicalDependencyProjection:
             )
 
     @classmethod
+    def external_name_ids_for_statement(
+        cls,
+        statement: ast.stmt,
+    ) -> list[str]:
+        """Collect external name IDs referenced by one standalone statement
+        without polluting the module-level WeakKeyDictionary cache."""
+
+        if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            names: set[str] = set()
+            for node in ast.walk(statement):
+                if isinstance(
+                    node,
+                    (
+                        ast.Lambda,
+                        ast.ListComp,
+                        ast.SetComp,
+                        ast.DictComp,
+                        ast.GeneratorExp,
+                        ast.NamedExpr,
+                    ),
+                ):
+                    break
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    names.add(node.id)
+            else:
+                return sorted(names)
+        collector = _DeclarationDependencyCollector()
+        collector.visit(ast.Module(body=[statement], type_ignores=[]))
+        return sorted(
+            {
+                surface.required_reference.id
+                for surface in collector.name_surfaces
+                if surface.reference is not None
+            }
+        )
+
+    @classmethod
     def from_module(
         cls,
         module: ast.Module,

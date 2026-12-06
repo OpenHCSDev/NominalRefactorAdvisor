@@ -42,6 +42,7 @@ from nominal_refactor_advisor.ast_tools import (
     AttributeAccessCall,
     BuiltinCall,
     BuiltinCallName,
+    FocusedSiteModuleFamilyMixin,
     ModuleSyntaxIndex,
     ParsedModule,
 )
@@ -80,7 +81,9 @@ class RestatingSiteModule:
 RestatingSiteModuleT = TypeVar("RestatingSiteModuleT", bound=RestatingSiteModule)
 
 
-class RestatingSiteFamily(ShapeFamily[RestatingSiteModuleT], ABC):
+class RestatingSiteFamily(
+    FocusedSiteModuleFamilyMixin, ShapeFamily[RestatingSiteModuleT], ABC
+):
     """A family of restating sites; subclasses declare only what they match."""
 
     _registry_skip = True

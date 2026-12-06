@@ -7,6 +7,7 @@ import difflib
 import inspect
 import keyword as keyword_module
 import tokenize
+import typing
 from abc import (
     ABC,
     abstractmethod,
@@ -42,6 +43,10 @@ from nominal_refactor_advisor.refactors.class_member_authority import (
     ClassMemberMoveProofContext,
     ClassMemberPromotionStatement,
     ModuleDeclarationRelocation,
+)
+from nominal_refactor_advisor.finding_recipe_actions import (
+    FindingRecipeActionKey,
+    ReadOnlyFindingRecipeActionKey,
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
@@ -984,9 +989,10 @@ class KeywordBinders:
         (
             f"{dataclasses.__name__}.{dataclasses.fields.__name__}",
             f"{dataclasses.__name__}.{dataclasses.is_dataclass.__name__}",
+            f"{typing.__name__}.{typing.get_type_hints.__name__}",
         )
     )
-    """Stdlib dataclass introspection functions that inspect `C` without constructing it."""
+    """Stdlib introspection functions that inspect `C` without constructing it."""
 
     @staticmethod
     def receiving_call(site: ClassReferenceSite) -> tuple[ast.Call, ast.expr] | None:
@@ -994,9 +1000,7 @@ class KeywordBinders:
         directly, inside a type form (`tuple[X, ...]`), or by keyword."""
 
         module = site.source.parsed_module
-        parents = {
-            child: parent for parent in ast.walk(module.module) for child in ast.iter_child_nodes(parent)
-        }
+        parents = module.syntax_index.parent_index
         argument: ast.AST = site.node
         parent = parents.get(argument)
         while isinstance(parent, ast.Tuple) or (
@@ -1012,6 +1016,68 @@ class KeywordBinders:
     def binds_by_keyword(self, site: ClassReferenceSite) -> bool:
         received = self.receiving_call(site)
         return received is not None and self.call_binds_by_keyword(site.source.parsed_module, *received, 0)
+
+    def _scanned_callable(
+        self, qualified_name: str
+    ) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool] | None:
+        """Resolve a scanned top-level function or classmethod/staticmethod.
+
+        Returns `(declaring_module, function_node, skips_first_parameter)`.
+        """
+
+        owner, _, name = qualified_name.rpartition(".")
+        if not owner or not name:
+            return None
+        for parsed in self.snapshot.parsed_modules:
+            if parsed.module_name == owner:
+                for statement in parsed.module.body:
+                    if (
+                        isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and statement.name == name
+                    ):
+                        return parsed, statement, False
+                break
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        if class_index.class_for(owner) is None:
+            return None
+        declaring = class_index.declared_member(owner, name).answer(DeclaringClass())
+        if len(declaring) != 1:
+            return None
+        declaring_symbol = declaring[0]
+        declaring_class = class_index.class_for(declaring_symbol)
+        if declaring_class is None:
+            return None
+        parsed_by_path = {
+            parsed.file_path: parsed for parsed in self.snapshot.parsed_modules
+        }
+        declaring_module = parsed_by_path.get(declaring_class.file_path)
+        if declaring_module is None:
+            return None
+        class_node = next(
+            (
+                node
+                for node in ast.walk(declaring_module.module)
+                if isinstance(node, ast.ClassDef)
+                and node.name == declaring_class.simple_name
+                and node.lineno == declaring_class.line
+            ),
+            None,
+        )
+        if class_node is None:
+            return None
+        for statement in class_node.body:
+            if (
+                isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and statement.name == name
+            ):
+                decorators = {
+                    dec.id for dec in statement.decorator_list if isinstance(dec, ast.Name)
+                }
+                if classmethod.__name__ in decorators:
+                    return declaring_module, statement, True
+                if staticmethod.__name__ in decorators:
+                    return declaring_module, statement, False
+        return None
 
     def call_binds_by_keyword(
         self, module: ParsedModule, call: ast.Call, argument: ast.expr, depth: int
@@ -1029,30 +1095,23 @@ class KeywordBinders:
         if witness.qualified_name in self.DATACLASS_READERS and (
             call.args[:1] == [argument]
             or any(
-                kw.arg == "class_or_instance" and kw.value is argument
+                kw.arg in ("class_or_instance", "obj") and kw.value is argument
                 for kw in call.keywords
             )
         ):
             return True
         if self.declared_binder(module, call.func, witness.qualified_name):
             return True
-        callee_module, _, name = witness.qualified_name.rpartition(".")
-        function = next(
-            (
-                statement
-                for parsed in self.snapshot.parsed_modules
-                if parsed.module_name == callee_module
-                for statement in parsed.module.body
-                if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and statement.name == name
-            ),
-            None,
-        )
-        parameter = self.parameter(function, call, argument) if function is not None else None
-        if function is None or parameter is None:
+        resolved = self._scanned_callable(witness.qualified_name)
+        if resolved is None:
             return False
-        reader = next(parsed for parsed in self.snapshot.parsed_modules if parsed.module_name == callee_module)
-        parents = {child: parent for parent in ast.walk(function) for child in ast.iter_child_nodes(parent)}
+        reader, function, skips_first = resolved
+        parameter = self.parameter(
+            function, call, argument, skip_first_positional=skips_first
+        )
+        if parameter is None:
+            return False
+        parents = reader.syntax_index.parent_index
         for node in ast.walk(function):
             if not (isinstance(node, ast.Name) and node.id == parameter):
                 continue
@@ -1121,11 +1180,17 @@ class KeywordBinders:
 
     @staticmethod
     def parameter(
-        function: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, argument: ast.expr
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+        call: ast.Call,
+        argument: ast.expr,
+        *,
+        skip_first_positional: bool = False,
     ) -> str | None:
-        """The parameter of a plain function that `argument` binds at `call`."""
+        """The parameter of a function or classmethod that `argument` binds at `call`."""
 
         positional = [item.arg for item in (*function.args.posonlyargs, *function.args.args)]
+        if skip_first_positional:
+            positional = positional[1:]
         if argument in call.args:
             index = call.args.index(argument)
             return positional[index] if index < len(positional) else None
@@ -5139,6 +5204,51 @@ class ClassOverlapFindingRecipeSynthesizer(
     """
 
     prefers_parallel_synthesis = True
+
+    def action_keys_for_evaluation(
+        self,
+        finding: RefactorFinding,
+        evaluation: FindingRecipeEvaluation,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        """Mark the untouched provider read-only when composing into an existing
+        class without moving or mutating it, so disjoint restaters fold in one pass."""
+
+        keys = self.action_keys_for_finding(finding)
+        metrics = finding.metrics
+        recipe = evaluation.executable_recipe
+        if (
+            not isinstance(metrics, ClassOverlapMetrics)
+            or metrics.move is not ComposeExisting
+            or recipe is None
+            or not recipe.operations
+            or not all(
+                isinstance(operation, ComposeExistingClassOperation)
+                for operation in recipe.operations
+            )
+        ):
+            return keys
+        owner_targets = {
+            (operation.owner.file_path, operation.owner.qualname)
+            for operation in recipe.operations
+            if isinstance(operation, ComposeExistingClassOperation)
+        }
+        return tuple(
+            ReadOnlyFindingRecipeActionKey(
+                detector_id=key.detector_id,
+                file_path=key.file_path,
+                subject_name=key.subject_name,
+            )
+            if any(
+                key.file_path == owner_file_path
+                and (
+                    key.subject_name == owner_name
+                    or key.subject_name.startswith(f"{owner_name}.")
+                )
+                for owner_file_path, owner_name in owner_targets
+            )
+            else key
+            for key in keys
+        )
 
     @classmethod
     def prewarm_parallel_synthesis(

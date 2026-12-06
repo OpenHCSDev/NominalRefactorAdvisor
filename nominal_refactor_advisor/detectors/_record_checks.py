@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
+    CompactClassReferenceResolver,
+    CompactModuleClassHeader,
     CompactModuleClassProjection,
 )
 from nominal_refactor_advisor.models import ProbeCountMetrics, RefactorFinding
@@ -11,7 +17,10 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SourceDesignLeadRecipeSynthesizer,
 )
-from nominal_refactor_advisor.record_checks import DeclaredAttributeContractResolver
+from nominal_refactor_advisor.record_checks import (
+    DeclaredAttributeContractResolver,
+    DeclaredTypeCheckModule,
+)
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_descent import CompactSemanticModuleProjection
 from nominal_refactor_advisor.detectors._base import (
@@ -39,11 +48,78 @@ def _base_redundant_type_checks_slot() -> list[
     return [None]
 
 
+class _LazyTypeCheckModules(dict[str, DeclaredTypeCheckModule]):
+    """Load non-target module bindings on demand without collecting their checks."""
+
+    def __init__(
+        self,
+        initial: dict[str, DeclaredTypeCheckModule],
+        modules_by_name: dict[str, ParsedModule],
+    ) -> None:
+        super().__init__(initial)
+        self._modules_by_name = modules_by_name
+
+    def __missing__(self, module_name: str) -> DeclaredTypeCheckModule:
+        parsed = self._modules_by_name[module_name]
+        loaded = DeclaredTypeCheckModule.collect(parsed, include_checks=False)
+        self[module_name] = loaded
+        return loaded
+
+
 class RedundantTypeCheckDetector(
     SemanticProjectionDetector,
     SourceDesignLeadRecipeSynthesizer,
 ):
     """Source-backed leads for rechecking an already declared attribute type."""
+
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(
+            module for module in modules if includes_path(module.path)
+        )
+        if not target_modules:
+            return []
+        target_checks = {
+            module.module_name: DeclaredTypeCheckModule.collect(module)
+            for module in target_modules
+        }
+        if not any(tc.checks for tc in target_checks.values()):
+            return []
+        projections = CompactModuleClassHeader.from_modules(tuple(modules))
+        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
+        class_resolver = CompactClassReferenceResolver.from_projections(
+            projections,
+            class_index,
+        )
+        modules_by_name = {module.module_name: module for module in modules}
+        resolver = DeclaredAttributeContractResolver(
+            class_index,
+            class_resolver,
+            _LazyTypeCheckModules(target_checks, modules_by_name),
+        )
+        findings: list[RefactorFinding] = []
+        for module in target_modules:
+            for check in target_checks[module.module_name].checks:
+                resolved = resolver.resolve(module.module_name, check)
+                if resolved is None:
+                    continue
+                declaration, annotation = resolved
+                findings.append(
+                    self.build_finding(
+                        f"`{check.expression}` repeats declared attribute type `{annotation}`. "
+                        "Boundary validation and exact-type/subclass intent remain to be checked before removal.",
+                        (check.location, declaration),
+                        metrics=ProbeCountMetrics(1),
+                    )
+                )
+        return findings
 
     source_change_reason = (
         "verify whether this check enforces a runtime boundary contract or "

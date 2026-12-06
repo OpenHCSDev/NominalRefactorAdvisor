@@ -93,6 +93,10 @@ from nominal_refactor_advisor.calibration import (
     format_calibration_markdown,
     run_calibration_manifest,
 )
+from nominal_refactor_advisor.diff_base import (
+    DiffBaseReport,
+    run_diff_base_analysis,
+)
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeClassPlanReport,
     FindingRecipeSynthesizer,
@@ -425,6 +429,25 @@ _CLI_ARGUMENT_SPECS = (
             dest="use_parse_cache",
             default=True,
             help="Disable the AST parse cache for this run.",
+        ),
+        CliArgumentSpec(
+            flags=("--diff-base",),
+            dest="diff_base",
+            value_type=str,
+            default=None,
+            help=(
+                "Compare findings on changed Python files against this git ref "
+                "(e.g. origin/main or HEAD~1) and report NEW, GONE, and UNCHANGED."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--fail-on-new",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --diff-base, exit 1 when any NEW finding is introduced "
+                "relative to the base ref."
+            ),
         ),
         CliArgumentSpec(
             flags=("--include-plans",),
@@ -2676,6 +2699,40 @@ class CalibrationCliCommand(CliReportCommand):
             self.report,
             self.args.fail_on_calibration_regression,
         ).exit_code()
+
+
+class DiffBaseCliCommand(CliReportCommand):
+    """Compare findings on changed Python files against a git base ref."""
+
+    command_id = "diff_base"
+
+    @classmethod
+    def requested(cls, args: argparse.Namespace) -> bool:
+        return args.diff_base is not None
+
+    @cached_property
+    def report(self) -> DiffBaseReport:
+        requested_paths = tuple(Path(item) for item in (self.args.paths or ()))
+        return run_diff_base_analysis(
+            requested_paths,
+            base_ref=self.args.diff_base,
+            config=self.detector_config,
+            source_policy=self.source_policy,
+            cache_dir=self.configured_parse_cache_dir,
+            use_parse_cache=self.args.use_parse_cache,
+            analysis_workers=self.args.analysis_workers,
+            auto_context_root=self.args.auto_context_root,
+        )
+
+    @property
+    def markdown(self) -> str:
+        return self.report.format_markdown()
+
+    @property
+    def exit_code(self) -> int:
+        if self.args.fail_on_new and self.report.new_findings:
+            return 1
+        return 0
 
 
 class SingleRootReportCliCommand(CliReportCommand, ABC):

@@ -3638,10 +3638,13 @@ class FindingRecipeSynthesisAttempt:
             evaluation: FindingRecipeEvaluation = MissingRecipeEvaluatorEvaluation()
             action_keys: tuple[FindingRecipeActionKey, ...] = ()
         else:
-            action_keys = evaluator.action_keys_for_finding(self.finding)
             evaluation = evaluator.evaluate_recipe_for_finding(
                 self.finding,
                 self.selector_context,
+            )
+            action_keys = evaluator.action_keys_for_evaluation(
+                self.finding,
+                evaluation,
             )
         evaluation = (
             evaluation.gated_by_action_keys(action_keys)
@@ -3965,6 +3968,14 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
         finding: RefactorFinding,
     ) -> tuple[FindingRecipeActionKey, ...]:
         return ()
+
+    def action_keys_for_evaluation(
+        self,
+        finding: RefactorFinding,
+        evaluation: FindingRecipeEvaluation,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        del evaluation
+        return self.action_keys_for_finding(finding)
 
     def matches_concept(self, finding, concept_type, selector_context):
         """Return whether this evaluator's declaration matches concept_type."""

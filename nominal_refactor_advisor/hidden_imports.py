@@ -1065,6 +1065,7 @@ class CompactHiddenImportPlan:
             and known == base.known
             and len(projections) == len(base.by_path)
             and forbidden_edges == base.forbidden_edges
+            and all(p.file_path in base.by_path for p in projections)
         ):
             changed = [
                 p

@@ -25,9 +25,10 @@ import ast
 import collections.abc
 import typing
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from functools import cached_property
 from types import SimpleNamespace
 from unittest.mock import (
@@ -1644,6 +1645,38 @@ class FakeStandInDetector(
     FakeStandInFindingRecipeSynthesizer,
 ):
     """A fake object standing in for a production object in a test."""
+
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(
+            module for module in modules if includes_path(module.path)
+        )
+        if not target_modules:
+            return []
+        scope = _ProductionScope.of(modules)
+        target_tests = tuple(
+            module
+            for module in target_modules
+            if module.module_name not in scope.modules_by_name
+        )
+        if not target_tests:
+            return []
+        candidates = sorted(
+            (
+                candidate
+                for module in target_tests
+                for candidate in _TestModuleFakeFlow(module, scope).candidates()
+            ),
+            key=lambda item: (item.file_path, item.line, item.fake),
+        )
+        return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     finding_spec = finding_spec_template(
         PatternId.TEST_FAKE_STAND_IN,

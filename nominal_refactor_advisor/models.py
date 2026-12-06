@@ -1748,6 +1748,36 @@ class RefactorFinding(FindingSemantics):
 
         return tuple(stable_source_location_id(item) for item in self.evidence)
 
+    def with_normalized_paths(
+        self,
+        normalize: Callable[[str], str],
+    ) -> RefactorFinding:
+        """Return a copy whose evidence paths are mapped through `normalize`."""
+
+        return replace(
+            self,
+            evidence=tuple(
+                replace(item, file_path=normalize(item.file_path))
+                for item in self.evidence
+            ),
+            projection_evidence=(
+                None
+                if self.projection_evidence is None
+                else replace(
+                    self.projection_evidence,
+                    file_path=normalize(self.projection_evidence.file_path),
+                )
+            ),
+            authority_evidence=(
+                None
+                if self.authority_evidence is None
+                else replace(
+                    self.authority_evidence,
+                    file_path=normalize(self.authority_evidence.file_path),
+                )
+            ),
+        )
+
 @dataclass(frozen=True)
 class FindingSpec(FindingSemantics):
     """Reusable finding template shared by detector implementations."""

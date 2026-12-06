@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.detectors._base import (
     CrossModuleCandidateDetector,
@@ -44,6 +45,8 @@ class DottedClassRosterDetector(
 ):
     """Detect `frozenset`/`set`/`tuple`/`list` literals of dotted class-path strings (MEMB-2)."""
 
+    supports_focused_report_scope = True
+
     finding_spec = finding_spec_template(
         PatternId.DOTTED_CLASS_ROSTER,
         "Dotted class-name string roster restates capability membership (MEMB-2)",
@@ -54,16 +57,47 @@ class DottedClassRosterDetector(
         (ObservationTag.CAPABILITY_MARKER, ObservationTag.CLASS_FAMILY),
     )
 
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(
+            module for module in modules if includes_path(module.path)
+        )
+        if not target_modules:
+            return []
+        return [
+            self._finding_for_candidate(candidate)
+            for candidate in self._candidates_in(target_modules, modules)
+        ]
+
     def _candidate_items(
         self,
         modules: ParsedModuleSet,
         config: DetectorConfig,
     ) -> Sequence[DottedClassRosterCandidate]:
         del config
-        index = CompactClassFamilyIndex.from_modules(modules)
+        return self._candidates_in(tuple(modules), modules)
+
+    @staticmethod
+    def _candidates_in(
+        target_modules: Sequence[ParsedModule],
+        all_modules: ParsedModuleSet,
+    ) -> tuple[DottedClassRosterCandidate, ...]:
+        rosters_by_module = [
+            (module, rosters)
+            for module in target_modules
+            if (rosters := extract_dotted_class_rosters(module))
+        ]
+        if not rosters_by_module:
+            return ()
+        index = CompactClassFamilyIndex.from_modules(all_modules)
         candidates: list[DottedClassRosterCandidate] = []
-        for module in modules:
-            for roster in extract_dotted_class_rosters(module):
+        for module, rosters in rosters_by_module:
+            for roster in rosters:
                 resolved = tuple(
                     dict.fromkeys(
                         entry

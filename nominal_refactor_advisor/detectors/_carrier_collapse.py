@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import ast
+from collections.abc import Callable
+from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModule,
+    ParsedModuleSet,
+    ScanCache,
+    collect_family_items,
+)
 from nominal_refactor_advisor.carrier_collapse import ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
@@ -41,6 +50,30 @@ from nominal_refactor_advisor.detectors._base import (
 )
 
 
+@ScanCache.cached
+def _focused_product_flow_repository(
+    focused_modules: tuple[ParsedModule, ...],
+) -> CompactProductFlowRepository:
+    return CompactProductFlowRepository.from_projection_groups(
+        {
+            CompactProductFlowModuleProjectionFamily: tuple(
+                item
+                for module in focused_modules
+                for item in collect_family_items(
+                    module, CompactProductFlowModuleProjectionFamily
+                )
+            ),
+            CompactModuleClassProjectionFamily: tuple(
+                item
+                for module in focused_modules
+                for item in collect_family_items(
+                    module, CompactModuleClassProjectionFamily
+                )
+            ),
+        }
+    )
+
+
 class CarrierCollapseCandidateDetector(
     CarrierCollapseFindingRecipeSynthesizer,
     CompactMultiProjectionCandidateDetector[ClosedCarrierCollapseComponent],
@@ -52,9 +85,113 @@ class CarrierCollapseCandidateDetector(
         CompactProductFlowModuleProjectionFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(
         CompactProductFlowRepository.from_projection_groups
     )
+
+    @staticmethod
+    def _focused_product_flow_modules(
+        modules: ParsedModuleSet,
+        includes_path: Callable[[Path], bool],
+    ) -> tuple[ParsedModule, ...]:
+        mod_by_name = {module.module_name: module for module in modules}
+        target_modules = tuple(
+            module for module in modules if includes_path(module.path)
+        )
+        if not target_modules:
+            return ()
+        target_names = frozenset(module.module_name for module in target_modules)
+        target_symbols: set[str] = set()
+        for module in target_modules:
+            for node in ast.walk(module.module):
+                if isinstance(node, ast.ClassDef):
+                    has_fields = sum(
+                        1
+                        for stmt in node.body
+                        if isinstance(stmt, ast.AnnAssign)
+                        and isinstance(stmt.target, ast.Name)
+                    ) >= 2 or any(
+                        isinstance(stmt, ast.FunctionDef)
+                        and stmt.name == "__init__"
+                        and len(stmt.args.args) + len(stmt.args.kwonlyargs) >= 3
+                        for stmt in node.body
+                    )
+                    if has_fields:
+                        target_symbols.add(node.name)
+                elif (
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name.startswith("_")
+                    and not (node.name.startswith("__") and node.name.endswith("__"))
+                ):
+                    target_symbols.add(node.name)
+
+        def direct_imports(module: ParsedModule) -> set[str]:
+            imported: set[str] = set()
+            for statement in module.module.body:
+                if isinstance(statement, ast.ImportFrom):
+                    resolved = (
+                        module.module_path_identity.resolve_import_from_module(
+                            imported_module=statement.module,
+                            level=statement.level,
+                        )
+                    )
+                    if resolved:
+                        imported.add(resolved)
+                        for alias in statement.names:
+                            candidate = f"{resolved}.{alias.name}"
+                            if candidate in mod_by_name:
+                                imported.add(candidate)
+                elif isinstance(statement, ast.Import):
+                    for alias in statement.names:
+                        if alias.name in mod_by_name:
+                            imported.add(alias.name)
+            return imported
+
+        selected_names: set[str] = set(target_names)
+        for module in target_modules:
+            selected_names.update(direct_imports(module) & mod_by_name.keys())
+        if target_symbols:
+            for module in modules:
+                if module.module_name in selected_names:
+                    continue
+                if (direct_imports(module) & target_names) and any(
+                    symbol in module.source for symbol in target_symbols
+                ):
+                    selected_names.add(module.module_name)
+        return tuple(
+            module for module in modules if module.module_name in selected_names
+        )
+
+    @classmethod
+    def focused_prewarm_plan(
+        cls,
+        modules: ParsedModuleSet,
+        includes_path: Callable[[Path], bool],
+    ) -> tuple[ParsedModuleSet, tuple[type[CollectedFamily], ...]] | None:
+        focused = cls._focused_product_flow_modules(modules, includes_path)
+        if not focused:
+            return None
+        return (
+            ParsedModuleSet.of(focused),
+            (CompactProductFlowModuleProjectionFamily,),
+        )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        focused_modules = self._focused_product_flow_modules(modules, includes_path)
+        if not focused_modules:
+            return []
+        repository = _focused_product_flow_repository(focused_modules)
+        return [
+            self._finding_for_candidate(component)
+            for component in self._proven_components(repository)
+        ]
 
     def _candidate_items(
         self,

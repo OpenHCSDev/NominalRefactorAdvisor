@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 from abc import ABC
-from collections.abc import Hashable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequence
+from pathlib import Path
 from typing import ClassVar, cast
 
-from nominal_refactor_advisor.ast_tools import CollectedFamily
-from nominal_refactor_advisor.class_index import ModuleClassOverlapProjection
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModuleSet,
+    ScanCache,
+)
+from nominal_refactor_advisor.class_index import (
+    CompactModuleClassProjectionFamily,
+    ModuleClassOverlapProjection,
+)
 
 from nominal_refactor_advisor.refactors.class_overlap import (
     ClassOverlapFindingRecipeSynthesizer,
@@ -30,6 +38,21 @@ from nominal_refactor_advisor.detectors._base import (
 )
 
 
+@ScanCache.cached
+def _focused_class_overlap_verdicts(
+    modules: ParsedModuleSet,
+    config: DetectorConfig,
+) -> tuple[CompactClassRepositoryContext, ClassOverlapVerdicts]:
+    projections = tuple(
+        CompactModuleClassProjectionFamily._required_module_projection(module)
+        if module.has_family_batch(CompactModuleClassProjectionFamily)
+        else module.fact(ModuleClassOverlapProjection).projection
+        for module in modules
+    )
+    context = CompactClassRepositoryContext.from_projections(projections, config)
+    return context, ClassOverlapVerdicts(tuple(context.projections), context.class_index)
+
+
 class ClassOverlapDetectorABC(
     CompactClassRepositoryCandidateDetector[ClassOverlapCandidate],
     ClassOverlapFindingRecipeSynthesizer,
@@ -39,6 +62,29 @@ class ClassOverlapDetectorABC(
 
     shape: ClassVar[ClassOverlapShape]
     compact_class_projection_fact = ModuleClassOverlapProjection
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        context, verdicts = _focused_class_overlap_verdicts(modules, config)
+        target_symbols = frozenset(
+            cls_info.symbol
+            for projection in context.projections
+            if includes_path(Path(projection.file_path))
+            for cls_info in projection.classes
+        )
+        if not target_symbols:
+            return []
+        candidates = tuple(
+            candidate
+            for candidate in verdicts.candidates_touching(target_symbols)
+            if candidate.shape is type(self).shape and candidate.offered is None
+        )
+        return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     @classmethod
     def prebuild_in_memory_shared_context(

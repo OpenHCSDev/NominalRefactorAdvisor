@@ -542,6 +542,29 @@ class IssueDetector(
         process and should run there concurrently with any worker pool."""
         return False
 
+    supports_focused_report_scope: ClassVar[bool] = False
+
+    @classmethod
+    def focused_prewarm_plan(
+        cls,
+        modules: ParsedModuleSet,
+        includes_path: Callable[[Path], bool],
+    ) -> tuple[ParsedModuleSet, tuple[type[CollectedFamily], ...]] | None:
+        """Optional `(subset_modules, families)` to prewarm across workers before focused detection."""
+
+        del cls, modules, includes_path
+        return None
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        """Run detection scoped to modules matching `includes_path` while keeping full repo context."""
+        del includes_path
+        return self.detect(modules, config)
+
     @classmethod
     def registered_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         detector_registry = cast("dict[str, type[IssueDetector]]", cls.__registry__)
