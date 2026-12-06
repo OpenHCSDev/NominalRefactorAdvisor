@@ -2600,8 +2600,10 @@ class ClassComposition:
             owner_fields,
             restating,
         )
-        if before == after and (
-            not owner_fields or self.owner.option("kw_only") == restating.option("kw_only")
+        if (
+            before == after
+            and not restating.facts.dataclass_declaration.moves_keyword_only_field(owner_fields)
+            and (not owner_fields or self.owner.option("kw_only") == restating.option("kw_only"))
         ):
             return None
         if self.owner.option("kw_only") != "True":
@@ -2820,13 +2822,16 @@ class CoveringComposition:
         """Dataclass collection walks the bases last first, so the owners' fields
         come in that order, then the composer's remaining own fields."""
 
+        moved_fields = tuple(name for owner in reversed(self.owners) for name in owner.own_field_names)
         before, after = composed_field_order(
             self.snapshot,
-            tuple(name for owner in reversed(self.owners) for name in owner.own_field_names),
+            moved_fields,
             composer,
         )
-        if before != after or any(
-            owner.option("kw_only") != composer.option("kw_only") for owner in self.owners
+        if (
+            before != after
+            or composer.facts.dataclass_declaration.moves_keyword_only_field(moved_fields)
+            or any(owner.option("kw_only") != composer.option("kw_only") for owner in self.owners)
         ):
             raise NeedsInput(
                 f"Composing {', '.join(f'`{owner.qualname}`' for owner in self.owners)} "
@@ -3298,6 +3303,7 @@ class FieldOrderDigest:
             "builtins.repr",
             "builtins.str",
             "dataclasses.asdict",
+            "dataclasses.fields",
             "pickle.dumps",
         )
     )
@@ -4374,8 +4380,11 @@ class MixinCreation:
         )
         keyword_only = holds_fields and (
             anchor.option("kw_only") == "True"
+            or anchor.facts.dataclass_declaration.moves_keyword_only_field(mixin_fields)
             or any(
-                before != after or composer.option("kw_only") == "True"
+                before != after
+                or composer.option("kw_only") == "True"
+                or composer.facts.dataclass_declaration.moves_keyword_only_field(mixin_fields)
                 for composer in composers
                 for before, after in (composed_field_order(snapshot, mixin_fields, composer),)
             )

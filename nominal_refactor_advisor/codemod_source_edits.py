@@ -316,6 +316,17 @@ class NominalSourceEdit(ABC):
     contributors: tuple[SourceRewriteContributor, ...] = ()
     origins: tuple[SourceEditOrigin, ...] = ()
 
+    @property
+    def affected_file_paths(self) -> tuple[str, ...]:
+        """File paths this semantic edit touches before physical lowering."""
+        return ()
+
+    @classmethod
+    def peer_coalescence_conflicts(cls, left: Self, right: Self) -> bool:
+        """Whether two peers of this exact declaration conflict when coalesced."""
+        del left, right
+        return False
+
     @classmethod
     def projected_peers(
         cls,
@@ -523,6 +534,10 @@ class PhysicalSourceEdit(SourceEditWindowABC, NominalSourceEdit, ABC):
         """Project this physical declaration's original character interval."""
 
     @property
+    def affected_file_paths(self) -> tuple[str, ...]:
+        return (self.file_path,)
+
+    @property
     def physical_edit(self) -> PhysicalSourceEdit:
         return self
 
@@ -690,6 +705,16 @@ class KeyedSourceEdit(NominalSourceEdit, ABC):
 
 class KeyedSourceEditCoalescence(KeyedSourceEdit, ABC):
     """Retain actual keyed peers and derive their declaration-owned merge."""
+
+    @classmethod
+    def peer_coalescence_conflicts(cls, left: Self, right: Self) -> bool:
+        if left.coalescence_key != right.coalescence_key:
+            return False
+        try:
+            cls._coalesced_group((left, right))
+        except PhysicalSourceEditConflictError:
+            return True
+        return False
 
     @classmethod
     def _coalesced_owned_group(cls, peers: tuple[Self, ...]) -> Self:
@@ -1009,6 +1034,14 @@ class SourceFileCreation(NominalSourceEdit):
     operation_type: type[RefactorRecipeOperation]
     file_path: str
     source: str = ""
+
+    @property
+    def affected_file_paths(self) -> tuple[str, ...]:
+        return (self.file_path,)
+
+    @classmethod
+    def peer_coalescence_conflicts(cls, left: Self, right: Self) -> bool:
+        return left.file_path == right.file_path and left.source != right.source
 
     @classmethod
     def from_operation(

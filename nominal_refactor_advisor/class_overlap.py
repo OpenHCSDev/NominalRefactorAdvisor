@@ -2334,15 +2334,30 @@ class ClassOverlapVerdicts(DeclaredC3):
         return self.resolved_declarations(symbol)[name].declaration
 
     def block_fields(self, symbol: str, block: Iterable[str]) -> frozenset[str]:
-        """The names of the block that the class declares as fields, own or
+        """The names of the block that the class declares as dataclass fields, own or
         inherited: only a block with one needs a dataclass to hold it."""
 
         resolved = self.resolved_declarations(symbol)
-        return frozenset(
-            name
-            for name in block
-            if (found := resolved.get(name)) is not None and found.declaration.kind.is_field
-        )
+        field_names: set[str] = set()
+        for name in block:
+            found = resolved.get(name)
+            if found is None or not found.declaration.kind.is_field:
+                continue
+            owner_dc = found.owner.dataclass_declaration
+            if not owner_dc.generates_construction:
+                continue
+            field_decl = next(
+                (item for item in owner_dc.fields if item.name == name),
+                None,
+            )
+            if (
+                field_decl is not None
+                and not field_decl.role.contributes_semantic_field
+                and field_decl.role.has_known_field_position
+            ):
+                continue
+            field_names.add(name)
+        return frozenset(field_names)
 
     def _inheriting_pairs_of(self, symbols: Iterable[str]) -> frozenset[tuple[str, str]]:
         """Pairs where one of `symbols` inherits a declaration another class makes itself.

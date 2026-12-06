@@ -1587,7 +1587,10 @@ class BlockOwnerQuestion:
                 unknown.append(composer.qualname)
                 continue
             kept = [name for name in own if name in moved]
-            if tuple(own[: len(kept)]) != tuple(name for name in owner_fields if name in kept):
+            if (
+                tuple(own[: len(kept)]) != tuple(name for name in owner_fields if name in kept)
+                or composer.dataclass_declaration.moves_keyword_only_field(moved)
+            ):
                 reordered.append(symbol)
         reordered_names = [
             indexed_class.qualname

@@ -202,6 +202,7 @@ class SiblingOverrideCandidate:
             RestatedOverrideDeletion.require_plain_decorators(proof, child)
             proof.require_unchanged()
             NamespaceReaders(snapshot).require_unread(child.facts, names)
+        _require_intermediate_init_subclass_safe(snapshot, rebase.parent, creation_keywords)
         return cls(candidate=self, rebase=rebase, placement=placement, parent_spelling=parent_spelling, base_name=base_name, docstring=docstring.strip(), creation_keywords=creation_keywords, children=children, restated=restated, lifted_index=lifted_index, annotation_plan=annotation_plan)
 
     def existing_home_note(self):
@@ -2012,6 +2013,101 @@ def _creation_keywords_for_intermediate(
                 NeededInput.PROOF,
             )
     return ()
+
+
+def _is_super_init_subclass_call(statement: ast.stmt) -> bool:
+    match statement:
+        case ast.Pass():
+            return True
+        case ast.Expr(value=ast.Constant(value=str())):
+            return True
+        case ast.Expr(
+            value=ast.Call(
+                func=ast.Attribute(
+                    value=ast.Call(func=ast.Name(id="super")),
+                    attr="__init_subclass__",
+                )
+            )
+        ):
+            return True
+        case _:
+            return False
+
+
+def _init_subclass_skips_indirect_intermediate(
+    ancestor_node: ast.ClassDef,
+    ancestor_name: str,
+    *,
+    is_direct_parent: bool,
+) -> bool:
+    """Whether `ancestor_node.__init_subclass__` is a proved no-op on a new intermediate subclass."""
+
+    hook = next(
+        (
+            stmt
+            for stmt in ancestor_node.body
+            if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init_subclass__"
+        ),
+        None,
+    )
+    if hook is None:
+        return True
+    cls_param = hook.args.args[0].arg if hook.args.args else None
+    for statement in hook.body:
+        if _is_super_init_subclass_call(statement):
+            continue
+        if is_direct_parent or cls_param is None:
+            return False
+        match statement:
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=tested),
+                    ops=[ast.In()],
+                    comparators=[
+                        ast.Attribute(value=ast.Name(id=param), attr="__bases__")
+                    ],
+                ),
+                orelse=[],
+            ) if tested == ancestor_name and param == cls_param:
+                continue
+            case _:
+                return False
+    return True
+
+
+def _require_intermediate_init_subclass_safe(
+    snapshot: CodemodSourceSnapshot,
+    parent: OverlapClass,
+    creation_keywords: tuple[str, ...],
+) -> None:
+    """Refuse inserting an unnamed intermediate subclass when an ancestor's custom
+    `__init_subclass__` would run on it without an opt-out creation keyword."""
+
+    if creation_keywords:
+        return
+    index = snapshot.class_overlap_verdicts.class_index
+    verdicts = snapshot.class_overlap_verdicts
+    order = verdicts.linearized(parent.symbol)
+    for symbol in order:
+        indexed = index.class_for(symbol)
+        if indexed is None or "__init_subclass__" not in indexed.method_names:
+            continue
+        ancestor = (
+            parent
+            if symbol == parent.symbol
+            else OverlapClass.for_symbol(snapshot, symbol)
+        )
+        if _init_subclass_skips_indirect_intermediate(
+            ancestor.node,
+            ancestor.qualname.rsplit(".", 1)[-1],
+            is_direct_parent=(symbol == parent.symbol),
+        ):
+            continue
+        raise NeedsInput(
+            f"`{indexed.qualname}` declares `__init_subclass__` and `{parent.qualname}` "
+            "declares no `None` creation keyword that keeps an unnamed intermediate out of it",
+            NeededInput.PROOF,
+        )
 
 
 @dataclass(frozen=True)

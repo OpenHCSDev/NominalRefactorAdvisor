@@ -17,16 +17,137 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterable, Mapping
-from dataclasses import astuple, dataclass, fields
+from dataclasses import Field, astuple, dataclass, fields
 
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex
 
+FIELDS_READER: str = f"{fields.__module__}.{fields.__name__}"
 READERS: frozenset[str] = frozenset(
     f"{reader.__module__}.{reader.__name__}" for reader in (fields, astuple)
 )
 """The calls that read a dataclass's fields in their declared order."""
+FIELD_METADATA_ATTRIBUTES: frozenset[str] = frozenset(Field.__slots__)
+SEQUENCE_APPEND_METHODS: frozenset[str] = frozenset(("append", "extend", "insert"))
+UNORDERED_COLLECTION_FACTORIES: frozenset[str] = frozenset((set.__name__, frozenset.__name__))
 TABLE = "__dataclass_fields__"
+
+
+def _only_reads_field_metadata(
+    root: ast.AST,
+    variable: str,
+    parents: Mapping[ast.AST, ast.AST],
+) -> bool:
+    """Whether every occurrence of `variable` inside `root` reads a `Field` metadata attribute."""
+
+    for node in ast.walk(root):
+        match node:
+            case ast.Name(id=name, ctx=ctx) if name == variable:
+                if not isinstance(ctx, ast.Load):
+                    return False
+                match parents.get(node):
+                    case ast.Attribute(value=value, attr=attr) if (
+                        value is node and attr in FIELD_METADATA_ATTRIBUTES
+                    ):
+                        continue
+                    case _:
+                        return False
+    return True
+
+
+def _is_field_name_read(node: ast.AST, variable: str) -> bool:
+    match node:
+        case ast.Attribute(value=ast.Name(id=name), attr="name") if name == variable:
+            return True
+        case _:
+            return False
+
+
+def _loop_body_is_name_keyed(
+    body: Iterable[ast.stmt],
+    variable: str,
+    parents: Mapping[ast.AST, ast.AST],
+) -> bool:
+    """Whether a loop body only reads `Field` metadata and stores into `mapping[var.name]`."""
+
+    has_name_keyed_store = False
+    for statement in body:
+        if not _only_reads_field_metadata(statement, variable, parents):
+            return False
+        for node in ast.walk(statement):
+            match node:
+                case (
+                    ast.Yield()
+                    | ast.YieldFrom()
+                    | ast.Global()
+                    | ast.Nonlocal()
+                    | ast.FunctionDef()
+                    | ast.AsyncFunctionDef()
+                    | ast.ClassDef()
+                    | ast.Lambda()
+                ):
+                    return False
+                case ast.Call(func=ast.Attribute(attr=method)) if (
+                    method in SEQUENCE_APPEND_METHODS
+                ):
+                    return False
+                case ast.Subscript(value=target, slice=key, ctx=ast.Store()):
+                    if not (
+                        isinstance(target, ast.Name)
+                        and _is_field_name_read(key, variable)
+                    ):
+                        return False
+                    has_name_keyed_store = True
+    return has_name_keyed_store
+
+
+def _is_order_independent_fields_call(
+    call: ast.Call,
+    parents: Mapping[ast.AST, ast.AST],
+) -> bool:
+    """Whether a `dataclasses.fields(x)` call only builds a set or name-keyed mapping.
+
+    `asdict` keys its result by field name and is not an ordered read; the same holds
+    for a set/frozenset comprehension over `fields(x)`, a dict comprehension keyed by
+    `field.name`, or a plain `for field in fields(x):` loop that only reads `Field`
+    metadata attributes and writes into `mapping[field.name] = ...` without yielding
+    or appending to an ordered sequence.
+    """
+
+    match parents.get(call):
+        case ast.comprehension(iter=iter_node, target=ast.Name(id=variable), ifs=ifs) if (
+            iter_node is call
+        ):
+            match parents.get(parents[call]):
+                case ast.SetComp(generators=[_]):
+                    return True
+                case ast.GeneratorExp(generators=[_]) as gen_exp:
+                    match parents.get(gen_exp):
+                        case ast.Call(
+                            func=ast.Name(id=factory),
+                            args=[arg],
+                            keywords=[],
+                        ) if arg is gen_exp and factory in UNORDERED_COLLECTION_FACTORIES:
+                            return True
+                        case _:
+                            return False
+                case ast.DictComp(key=key, value=value, generators=[_]):
+                    return (
+                        _is_field_name_read(key, variable)
+                        and _only_reads_field_metadata(value, variable, parents)
+                        and all(
+                            _only_reads_field_metadata(guard, variable, parents)
+                            for guard in ifs
+                        )
+                    )
+                case _:
+                    return False
+        case ast.For(iter=iter_node, target=ast.Name(id=variable), body=body, orelse=[]) if (
+            iter_node is call
+        ):
+            return _loop_body_is_name_keyed(body, variable, parents)
+        case _:
+            return False
 
 
 @dataclass(frozen=True)
@@ -203,6 +324,7 @@ class FunctionOrderSummary:
         receiver = None if bare_static or not positional else positional[0]
         reads: list[tuple[str, str]] = []
         handed: list[HandedParameter] = []
+        parents: dict[ast.AST, ast.AST] | None = None
         for node in nodes:
             if (
                 isinstance(node, ast.Attribute)
@@ -228,6 +350,15 @@ class FunctionOrderSummary:
                 continue
             target = cls.resolved(node.func, module_name, aliases, local)
             if target in READERS:
+                if target == FIELDS_READER:
+                    if parents is None:
+                        parents = {
+                            child: parent
+                            for parent in ast.walk(function)
+                            for child in ast.iter_child_nodes(parent)
+                        }
+                    if _is_order_independent_fields_call(node, parents):
+                        continue
                 for index, _keyword, parameter in arguments:
                     if index == 0:
                         reads.append((parameter, target))

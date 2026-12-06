@@ -25,6 +25,7 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_source_edits import (
     KeyedSourceEditCoalescence,
     PhysicalSourceEdit,
+    PhysicalSourceEditConflictError,
     SourceInsertion,
     SourceLineSpan,
     SourceSpanDeletion,
@@ -400,6 +401,10 @@ class ModuleImportMutation(KeyedSourceEditCoalescence):
     bound_name_removals: tuple[ImportBoundNameRemoval, ...] = ()
 
     @property
+    def affected_file_paths(self) -> tuple[str, ...]:
+        return (self.file_path,)
+
+    @property
     def coalescence_key(self) -> str:
         return self.file_path
 
@@ -513,7 +518,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence):
             )
         )
         if conflicts or bound_name_conflicts:
-            raise ValueError(
+            raise PhysicalSourceEditConflictError(
                 "Import mutations both add and remove names: "
                 f"{(*conflicts, *bound_name_conflicts)!r}"
             )

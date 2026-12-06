@@ -1137,9 +1137,11 @@ class _TestModuleFakeFlow:
             if fake in blocked_fakes or len(contract_symbols) != 1:
                 continue
             (contract_symbol,) = contract_symbols
-            required = self._protocol_required_members(contract_symbol)
+            required = self._abc_required_members(contract_symbol)
             provided = self._declared_class_members(fake.func)
-            if not required or not (required <= provided):
+            if not (required <= provided):
+                continue
+            if not required and not (provided & self._protocol_required_members(contract_symbol)):
                 continue
             test_symbol = self.class_symbol(fake.func)
             if test_symbol is not None:
@@ -1243,6 +1245,38 @@ class _TestModuleFakeFlow:
                 if ancestor_names.qualified(base_expr) in _PROTOCOL_QUALIFIED_BASES:
                     return True
         return False
+
+    def _abc_required_members(self, symbol: str) -> frozenset[str]:
+        """Unimplemented `@abstractmethod` members a concrete subclass of `symbol` must define."""
+
+        abstract: set[str] = set()
+        concrete: set[str] = set()
+        for ancestor_symbol in (symbol, *self.scope.index.ancestor_symbols(symbol)):
+            ancestor_record = self.scope.index.classes_by_symbol.get(ancestor_symbol)
+            if ancestor_record is None:
+                continue
+            ancestor_module = self.scope.all_modules_by_name.get(ancestor_record.module_name)
+            ancestor_names = (
+                ancestor_module.fact(QualifiedNames) if ancestor_module is not None else None
+            )
+            for statement in ancestor_record.node.body:
+                if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                is_abstract = any(
+                    (
+                        ancestor_names is not None
+                        and ancestor_names.qualified(decorator) == "abc.abstractmethod"
+                    )
+                    or (isinstance(decorator, ast.Name) and decorator.id == "abstractmethod")
+                    or (isinstance(decorator, ast.Attribute) and decorator.attr == "abstractmethod")
+                    for decorator in statement.decorator_list
+                )
+                if is_abstract:
+                    if statement.name not in concrete:
+                        abstract.add(statement.name)
+                else:
+                    concrete.add(statement.name)
+        return frozenset(abstract)
 
     def _protocol_required_members(self, symbol: str) -> frozenset[str]:
         required: set[str] = set()
