@@ -999,6 +999,13 @@ class KeywordBinders:
     """`dataclasses.field(default_factory=C)` invokes `C()` with zero arguments."""
     DEFAULTDICT: ClassVar[str] = f"{collections.__name__}.{collections.defaultdict.__name__}"
     """`collections.defaultdict(C)` invokes `C()` with zero arguments on missing keys."""
+    KEYWORD_DECODERS: ClassVar[frozenset[str]] = frozenset(
+        (
+            "agent_comms.nominal.field_codec.FieldCodec.decode",
+            "agent_comms.nominal.FieldCodec.decode",
+        )
+    )
+    """External nominal decoders whose `decode(target, data)` constructs dataclasses strictly by keyword."""
 
     @staticmethod
     def receiving_call(site: ClassReferenceSite) -> tuple[ast.Call, ast.expr] | None:
@@ -1278,6 +1285,14 @@ class KeywordBinders:
             call.args[:1] == [argument]
             or any(
                 kw.arg == "default_factory" and kw.value is argument
+                for kw in call.keywords
+            )
+        ):
+            return True
+        if witness.qualified_name in self.KEYWORD_DECODERS and (
+            call.args[:1] == [argument]
+            or any(
+                kw.arg == "target" and kw.value is argument
                 for kw in call.keywords
             )
         ):

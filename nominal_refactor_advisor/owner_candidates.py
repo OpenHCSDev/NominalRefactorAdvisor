@@ -63,6 +63,7 @@ from nominal_refactor_advisor.models import (
     ConsumerMethodPick,
     DeclaredBasePick,
     DeclaredBasePickMetrics,
+    DefaultSynthesizedBasePick,
     SourceLocation,
 )
 from nominal_refactor_advisor.needed_input import NeededInput
@@ -484,6 +485,8 @@ class OwnerPick(SemanticRecord):
     """One picker's choice of owner for one finding, with the receipt it rests on
     and, for a new mixin, the class name."""
 
+    DEFAULT_SYNTHESIZED_BECAUSE: ClassVar[str] = "default_synthesized"
+
     finding: str
     owner: str | None
     """The chosen `candidate_id`; None declines the finding."""
@@ -541,10 +544,15 @@ class OwnerPick(SemanticRecord):
                     ),
                     None,
                 )
+            pick_cls = (
+                DefaultSynthesizedBasePick
+                if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE
+                else DeclaredBasePick
+            )
             names = ', '.join(method.name for method in self.consumer_methods)
             return (
                 OwnerPickOutcome(finding.stable_id, 'picked', f'methods `{names}`'),
-                DeclaredBasePick(
+                pick_cls(
                     self.name or self.consumer_methods[0].name,
                     self.judgement or self.consumer_methods[0].judgement,
                     hoisted_name=self.hoisted_name,
@@ -554,9 +562,14 @@ class OwnerPick(SemanticRecord):
             )
         if not self.name or not self.judgement:
             return (OwnerPickOutcome(finding.stable_id, 'rejected', 'a new base needs its class name and one-line judgement'), None)
+        pick_cls = (
+            DefaultSynthesizedBasePick
+            if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE
+            else DeclaredBasePick
+        )
         return (
             OwnerPickOutcome(finding.stable_id, 'picked', f'base `{self.name}`'),
-            DeclaredBasePick(
+            pick_cls(
                 self.name,
                 self.judgement,
                 hoisted_name=self.hoisted_name,

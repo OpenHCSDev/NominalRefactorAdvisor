@@ -854,6 +854,9 @@ class CompactCallableMemberDeclaration(ABC):
 
     name: str
     line: int
+    parameter_annotations: tuple[tuple[int, str, str], ...] = field(
+        default=(), kw_only=True
+    )
 
     @abstractmethod
     def answer(
@@ -8693,18 +8696,44 @@ def _compact_callable_member_declarations(
         if reads_as_property:
             property_names.add(statement.name)
         is_async = isinstance(statement, ast.AsyncFunctionDef)
+        all_params = (
+            *statement.args.posonlyargs,
+            *statement.args.args,
+            *statement.args.kwonlyargs,
+        )
+        parameter_annotations = tuple(
+            (idx, param.arg, ast.unparse(ann))
+            for idx, param in enumerate(all_params)
+            for ann in declared_annotations(param)
+        )
         declared = tuple(
             (
-                CompactAnnotatedProperty(statement.name, statement.lineno, ast.unparse(returns))
+                CompactAnnotatedProperty(
+                    statement.name,
+                    statement.lineno,
+                    ast.unparse(returns),
+                    parameter_annotations=parameter_annotations,
+                )
                 if reads_as_property
                 else CompactAnnotatedMethod(
-                    statement.name, statement.lineno, ast.unparse(returns), is_async=is_async
+                    statement.name,
+                    statement.lineno,
+                    ast.unparse(returns),
+                    is_async=is_async,
+                    parameter_annotations=parameter_annotations,
                 )
             )
             for returns in declared_annotations(statement)
         )
         declarations.extend(
-            declared or (CompactUnannotatedCallable(statement.name, statement.lineno),)
+            declared
+            or (
+                CompactUnannotatedCallable(
+                    statement.name,
+                    statement.lineno,
+                    parameter_annotations=parameter_annotations,
+                ),
+            )
         )
     return tuple(declarations)
 

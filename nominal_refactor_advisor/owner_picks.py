@@ -148,7 +148,7 @@ class OwnerPicks:
                     OwnerPick(
                         finding=finding.stable_id,
                         owner=spec.owner,
-                        because="default_synthesized",
+                        because=OwnerPick.DEFAULT_SYNTHESIZED_BECAUSE,
                         name=spec.name,
                         judgement=spec.judgement,
                         hoisted_name=spec.hoisted_name,
