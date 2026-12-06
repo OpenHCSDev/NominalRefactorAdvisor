@@ -160,14 +160,22 @@ def _has_lineage_member_conflict(
     base_symbol: str,
     covered_symbols: frozenset[str],
 ) -> bool:
+    """Return True if hoisting `mixin_members` onto `base_symbol` conflicts with `base_symbol`,
+    its ancestors, or any uncovered descendant's full resolved ancestor MRO (Paper 1 Theorem 4.11)."""
+
     if not mixin_members:
         return False
     classes = class_index.classes_by_symbol
+    uncovered_descendants = (
+        set(class_index.descendant_symbols(base_symbol)) - covered_symbols
+    )
     checked = (
         set(class_index.ancestor_symbols(base_symbol))
         | {base_symbol}
-        | (set(class_index.descendant_symbols(base_symbol)) - covered_symbols)
+        | uncovered_descendants
     )
+    for descendant in uncovered_descendants:
+        checked.update(class_index.ancestor_symbols(descendant))
     for symbol in checked:
         cls = classes.get(symbol)
         if cls is not None and (mixin_members & _class_member_names(cls)):
@@ -322,6 +330,8 @@ def repeated_leaf_mixin_candidates(
                 for child in class_index.children_by_symbol.get(base_sym, ())
                 if child in classes
             )
+            if len(base_children) < 2:
+                continue
             all_covered = len(covered) >= 2 and set(base_children).issubset(set(covered))
             if _has_lineage_member_conflict(
                 class_index, mixin_members, base_sym, frozenset(covered)
@@ -642,6 +652,18 @@ class RepeatedLeafMixinHoistProof:
             )
 
         covered_tuple = tuple(covered_overlaps)
+        covered_symbols = frozenset(leaf.symbol for leaf in covered_tuple)
+        if _has_lineage_member_conflict(
+            index,
+            _class_member_names(mixin.facts),
+            base.symbol,
+            covered_symbols,
+        ):
+            raise NeedsInput(
+                f"hoisting `{mixin.qualname}` onto `{base.qualname}` overrides a member "
+                "inherited by an uncovered descendant (Paper 1 Theorem 4.11)",
+                NeededInput.SOURCE_CHANGE,
+            )
         if _c3_order_is_consistent(snapshot, base, mixin, covered_tuple, prepend=True):
             prepend_base = True
         elif _c3_order_is_consistent(snapshot, base, mixin, covered_tuple, prepend=False):
