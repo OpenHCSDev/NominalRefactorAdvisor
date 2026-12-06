@@ -15,6 +15,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
@@ -67,6 +68,8 @@ from nominal_refactor_advisor.refactors.optional_ast_field import (
 from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AnalysisDispatchSiteAdapter,
+    CompOffsetsMixin,
+    ComprehensionFlatteningRenderMixin,
     CapturedArgument,
     ClassDispatchKind,
     DispatchKind,
@@ -355,6 +358,8 @@ class AbsenceBranchSite(ABC):
     def returns_bool(self) -> bool:
         return False
 
+    yields_items: ClassVar[bool] = False
+
     @property
     def reassigned_targets(self) -> frozenset[str]:
         return frozenset()
@@ -400,6 +405,7 @@ class AbsenceBranchSite(ABC):
             is_whole_function=self.is_whole_function,
             test_nodes=self.probe_nodes,
             _reassigned_targets=self.reassigned_targets,
+            _is_yielding=self.yields_items,
         )
 
 
@@ -952,14 +958,24 @@ class PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(TernaryAbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class GeneratorComprehensionAbsenceBranchSite(AbsenceBranchSite):
-    """1-arg reduction over a generator expression (`sum`/`any`/`all`) pushed onto the loop element."""
+class _ComprehensionAbsenceBranchSite(CompOffsetsMixin, AbsenceBranchSite):
+    """Shared base for comprehension-based absence sites."""
 
-    comp: ast.GeneratorExp
+    comp: ast.GeneratorExp | ast.ListComp | ast.SetComp
     remaining_last_ifs: tuple[ast.expr, ...]
 
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.comp)
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return (self.comp,)
+
+    def guard_exprs(self) -> tuple[ast.expr, ...]:
+        return self.remaining_last_ifs
+
+
+@dataclass(frozen=True)
+class GeneratorComprehensionAbsenceBranchSite(_ComprehensionAbsenceBranchSite):
+    """Comprehension absence check pushed onto the comprehension target."""
+
+    comp: ast.GeneratorExp
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
@@ -967,12 +983,6 @@ class GeneratorComprehensionAbsenceBranchSite(AbsenceBranchSite):
         new_comp.elt = ast.parse(call_expr, mode="eval").body
         new_comp.generators[-1].ifs = [copy.deepcopy(expr) for expr in self.remaining_last_ifs]
         return ast.unparse(ast.fix_missing_locations(new_comp))
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.comp,)
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return self.remaining_last_ifs
 
 
 @dataclass(frozen=True)
@@ -985,6 +995,189 @@ class AnyAllComprehensionAbsenceBranchSite(
     _BoolReturningAbsenceSiteMixin, GeneratorComprehensionAbsenceBranchSite
 ):
     """Boolean `any/all(x.attr is [not] None for x in xs [if ...])` pushed onto `x`."""
+
+
+@dataclass(frozen=True)
+class _ComprehensionFilterAbsenceBranchSite(_ComprehensionAbsenceBranchSite):
+    """Shared base for comprehension-filter absence sites with trailing `if` clauses."""
+
+    trailing_ifs: tuple[ast.expr, ...] = ()
+
+    def guard_exprs(self) -> tuple[ast.expr, ...]:
+        return (*self.remaining_last_ifs, *self.trailing_ifs)
+
+
+@dataclass(frozen=True)
+class PredicateComprehensionFilterAbsenceBranchSite(
+    _BoolReturningAbsenceSiteMixin, _ComprehensionFilterAbsenceBranchSite
+):
+    """Filtered comprehension whose `elt` does not read probed attrs: `[elt for x in xs if x.method(...)]`."""
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        new_comp = copy.deepcopy(self.comp)
+        new_comp.generators[-1].ifs = [
+            *(copy.deepcopy(expr) for expr in self.remaining_last_ifs),
+            ast.parse(call_expr, mode="eval").body,
+            *(copy.deepcopy(expr) for expr in self.trailing_ifs),
+        ]
+        return ast.unparse(ast.fix_missing_locations(new_comp))
+
+
+@dataclass(frozen=True)
+class YieldingComprehensionFilterAbsenceBranchSite(
+    ComprehensionFlatteningRenderMixin, _ComprehensionFilterAbsenceBranchSite
+):
+    """Filtered comprehension whose `elt` reads probed attrs: flattened via yielding owner method."""
+
+    yields_items: ClassVar[bool] = True
+    item_name: str = "_item"
+
+
+def _fresh_comp_item_name(function: FunctionNode, comp: ast.AST) -> str:
+    used = {
+        node.id
+        for root in (function, comp)
+        for node in ast.walk(root)
+        if isinstance(node, ast.Name)
+    }
+    for candidate in ("_item", "_value", "_elem", "_yielded"):
+        if candidate not in used:
+            return candidate
+    idx = 2
+    while f"_item_{idx}" in used:
+        idx += 1
+    return f"_item_{idx}"
+
+
+def _expr_reads_subject_attrs(
+    nodes: Sequence[ast.expr], subject_dump: str, attrs: frozenset[str]
+) -> bool:
+    for root in nodes:
+        for sub in ast.walk(root):
+            if (
+                isinstance(sub, ast.Attribute)
+                and sub.attr in attrs
+                and ast.dump(sub.value) == subject_dump
+            ):
+                return True
+    return False
+
+
+def _extract_comprehension_filter_absence_site(
+    function: FunctionNode,
+    target_lines: frozenset[int],
+    *,
+    subject_source: str | None = None,
+) -> GeneratorComprehensionAbsenceBranchSite | None:
+    """Locate a `ListComp`/`SetComp`/`GeneratorExp` whose last generator filters on `subject.attr is [not] None`."""
+
+    for node in ast.walk(function):
+        if not isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+            continue
+        if not node.generators or any(gen.is_async for gen in node.generators):
+            continue
+        if any(isinstance(sub, _UNPUSHABLE_EXPR_NODES) for sub in ast.walk(node)):
+            continue
+        last_gen = node.generators[-1]
+        if not last_gen.ifs:
+            continue
+        for idx, if_expr in enumerate(last_gen.ifs):
+            probes = _unconditional_absence_probes_in(
+                if_expr, target_lines, subject_source=subject_source
+            )
+            remaining_test: ast.expr | None = None
+            prefix_expr: ast.expr | None = None
+            if probes:
+                remaining_test = if_expr
+            else:
+                split = _split_prefix_guarded_boolop(
+                    if_expr, target_lines, subject_source=subject_source
+                )
+                if split is None:
+                    continue
+                op, guard_expr, rem_test, split_probes = split
+                if not isinstance(op, ast.And):
+                    continue
+                probes = split_probes
+                prefix_expr = guard_expr
+                remaining_test = rem_test
+            assert remaining_test is not None
+            subject = probes[0].subject
+            subject_dump = ast.dump(subject)
+            # Ensure no other `if` clause on the same generator also probes the same subject.
+            if any(
+                other_idx != idx
+                and any(
+                    (parsed := _parse_absence_probe(child)) is not None
+                    and ast.dump(parsed.subject) == subject_dump
+                    for child in ast.walk(other_if)
+                )
+                for other_idx, other_if in enumerate(last_gen.ifs)
+            ):
+                continue
+            remaining_ifs: list[ast.expr] = list(last_gen.ifs[:idx])
+            if prefix_expr is not None:
+                remaining_ifs.append(prefix_expr)
+            trailing_ifs = tuple(last_gen.ifs[idx + 1 :])
+            probed_attrs = frozenset(probe.attr_name for probe in probes)
+            # If elt or trailing_ifs reads any probed attr (needing mypy narrowing) or probes
+            # the same subject in elt, emit a yielding generator method on the owner; otherwise
+            # push a clean bool predicate right into the `if` clause.
+            needs_yield = _expr_reads_subject_attrs(
+                (node.elt, *trailing_ifs), subject_dump, probed_attrs
+            ) or any(
+                (parsed := _parse_absence_probe(child)) is not None
+                and ast.dump(parsed.subject) == subject_dump
+                for child in ast.walk(node.elt)
+            )
+            probe_nodes = tuple(probe.node for probe in probes)
+            if needs_yield:
+                # If trailing_ifs reference subject directly, fold them into the yielded guard too.
+                yield_test: ast.expr = copy.deepcopy(remaining_test)
+                kept_trailing: list[ast.expr] = []
+                for t_if in trailing_ifs:
+                    if any(
+                        isinstance(sub, ast.expr) and ast.dump(sub) == subject_dump
+                        for sub in ast.walk(t_if)
+                    ):
+                        yield_test = ast.BoolOp(
+                            op=ast.And(),
+                            values=[yield_test, copy.deepcopy(t_if)],
+                        )
+                    else:
+                        kept_trailing.append(t_if)
+                site: _ComprehensionFilterAbsenceBranchSite = (
+                    YieldingComprehensionFilterAbsenceBranchSite(
+                        subject=subject,
+                        probe_nodes=probe_nodes,
+                        method_body=(
+                            ast.If(
+                                test=yield_test,
+                                body=[ast.Expr(value=ast.Yield(value=copy.deepcopy(node.elt)))],
+                                orelse=[],
+                            ),
+                        ),
+                        is_whole_function=False,
+                        comp=node,
+                        remaining_last_ifs=tuple(remaining_ifs),
+                        trailing_ifs=tuple(kept_trailing),
+                        item_name=_fresh_comp_item_name(function, node),
+                    )
+                )
+            else:
+                site = PredicateComprehensionFilterAbsenceBranchSite(
+                    subject=subject,
+                    probe_nodes=probe_nodes,
+                    method_body=(ast.Return(value=copy.deepcopy(remaining_test)),),
+                    is_whole_function=False,
+                    comp=node,
+                    remaining_last_ifs=tuple(remaining_ifs),
+                    trailing_ifs=trailing_ifs,
+                )
+            if site.subject_allowed():
+                return site
+    return None
 
 
 def _extract_any_all_comprehension_absence_site(
@@ -2290,6 +2483,11 @@ def find_absence_branch_site(
     )
     if any_all_comp is not None:
         return any_all_comp
+    comp_filter = _extract_comprehension_filter_absence_site(
+        function, target_lines, subject_source=subject_source
+    )
+    if comp_filter is not None:
+        return comp_filter
     return _extract_boolop_absence_site(
         function, body, target_lines, subject_source=subject_source
     )

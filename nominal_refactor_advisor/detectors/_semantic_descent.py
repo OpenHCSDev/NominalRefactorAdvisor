@@ -8,7 +8,10 @@ from typing import Callable, ClassVar, Iterator
 
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SemanticMirrorFindingRecipeEvaluator,
-    SourceDesignLeadRecipeSynthesizer,
+)
+from nominal_refactor_advisor.refactors.mapping_read_decode import (
+    MappingReadDecodeRecipeBuilder,
+    UnmodeledRecordShapeFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
@@ -390,14 +393,9 @@ class SemanticMirrorWithoutDescentDetector(
 
 class UnmodeledRecordShapeDetector(
     SemanticProjectionDetector,
-    SourceDesignLeadRecipeSynthesizer,
+    UnmodeledRecordShapeFindingRecipeSynthesizer,
 ):
     """Aggregate raw key sets which have no declared schema owner."""
-
-    source_change_reason = (
-        "declare a nominal dataclass schema for this unmodeled raw key set "
-        "and decode it at the boundary"
-    )
 
     finding_spec = high_confidence_spec(
         PatternId.NOMINAL_BOUNDARY,

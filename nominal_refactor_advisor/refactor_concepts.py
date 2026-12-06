@@ -265,6 +265,14 @@ class ExactKeySetConcept(NominalBoundaryConcept):
     """Derive a literal key-set comparison directly from its owning dataclass or DeclaredFamily."""
 
 
+class UnmodeledRecordShapeConcept(NominalBoundaryConcept):
+    """Extract a declared frozen dataclass for closed read-only raw mapping accesses."""
+
+
+class MappingReadDecodeConcept(NominalBoundaryConcept):
+    """Decode raw mapping reads into the already-declared nominal dataclass at the boundary."""
+
+
 class RepeatedLiteralRosterConcept(NominalBoundaryConcept):
     """Derive or hoist an immutable repeated string literal roster into one declaration."""
 
