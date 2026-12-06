@@ -9,6 +9,9 @@ from typing import Callable, ClassVar, Iterator
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SemanticMirrorFindingRecipeEvaluator,
 )
+from nominal_refactor_advisor.refactors.registration_collection_mirror import (
+    FamilyCollectionMirrorRecipeBuilder,
+)
 from nominal_refactor_advisor.refactors.mapping_read_decode import (
     MappingReadDecodeRecipeBuilder,
     UnmodeledRecordShapeFindingRecipeSynthesizer,
