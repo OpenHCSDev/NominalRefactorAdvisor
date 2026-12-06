@@ -315,11 +315,11 @@ def _declared_class_scope(
 ) -> DeclaredClassScope:
     """The scan's module names and its family classes (`family_class_symbols`)."""
 
+    class_projections = CompactModuleClassProjectionFamily.modules_in(
+        projections_by_family
+    )
     return DeclaredClassScope(
-        tuple(
-            module.module_name
-            for module in TypeTestModuleFamily.modules_in(projections_by_family)
-        ),
+        tuple(projection.module_name for projection in class_projections),
         family_class_symbols(projections_by_family),
     )
 

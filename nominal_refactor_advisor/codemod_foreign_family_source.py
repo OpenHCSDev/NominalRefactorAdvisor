@@ -10,7 +10,11 @@ from functools import cached_property
 from importlib import import_module
 from typing import ClassVar, Self
 
-from nominal_refactor_advisor.ast_tools import BuiltinCallName, ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    BuiltinCallName,
+    FocusedSiteModuleFamilyMixin,
+    ParsedModule,
+)
 from nominal_refactor_advisor.refactors.cases_family import handback
 from nominal_refactor_advisor.codemod_declaration_source import (
     PythonExpressionSourceFormatter,
@@ -326,7 +330,9 @@ class ForeignFamilyFilterAuthority(FunctionRewriteAuthority):
         return tuple(sorted(replacements, key=lambda item: item.start_offset))
 
 
-class ForeignFamilyFilterModuleFamily(ShapeFamily[ForeignFamilySiteModule]):
+class ForeignFamilyFilterModuleFamily(
+    FocusedSiteModuleFamilyMixin, ShapeFamily[ForeignFamilySiteModule]
+):
     """Filters testing exactly the members of a declared concrete family."""
 
     item_type = ForeignFamilySiteModule

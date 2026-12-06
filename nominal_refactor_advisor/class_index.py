@@ -4889,13 +4889,8 @@ class ClassBodyNormalForm:
         scope: ClassBodyModuleScope,
         class_bound_names: frozenset[str],
     ) -> ClassBodyNormalForm:
-        free_names = sorted(
-            {
-                reference.id
-                for reference in ModuleLexicalDependencyProjection.from_module(
-                    ast.Module(body=[normalized], type_ignores=[])
-                ).external_name_references
-            }
+        free_names = ModuleLexicalDependencyProjection.external_name_ids_for_statement(
+            normalized
         )
         global_bindings: list[ModuleNominalBindingWitness] = []
         class_scope_names: list[str] = []
@@ -4914,16 +4909,21 @@ class ClassBodyNormalForm:
                 deferred_names.append(deferred)
             else:
                 unresolved_names.append(free_name)
+        syntax = ast.dump(normalized, include_attributes=False)
+        may_read_class = bool(class_scope_names) or (
+            ("__" in syntax or "super" in syntax)
+            and reads_class_cell_or_private_name(statement)
+        )
         return cls(
             kind=kind,
             name=name,
             line=statement.lineno,
-            syntax=ast.dump(normalized, include_attributes=False),
+            syntax=syntax,
             global_bindings=tuple(global_bindings),
             class_scope_names=tuple(class_scope_names),
             deferred_names=tuple(deferred_names),
             unresolved_names=tuple(unresolved_names),
-            reads_its_class=bool(class_scope_names) or reads_class_cell_or_private_name(statement),
+            reads_its_class=may_read_class,
         )
 
     _ANNOTATION_INDEPENDENT_METHOD_DECORATORS = frozenset(
@@ -5947,7 +5947,9 @@ def _compact_indexed_classes(
             ),
         )
         for registry_methods in (
-            _registry_method_names(node) if include_body_facets else ((), (), ()),
+            _registry_method_names(node)
+            if include_body_facets and "registry" in parsed_module.source
+            else ((), (), ()),
         )
     )
 
@@ -7760,11 +7762,15 @@ def _collect_module_field_declaration_constants(
     collector = ScopeBindingCollector()
     for statement in parsed_module.module.body:
         collector.visit(statement)
-    global_names = frozenset(
-        name
-        for node in ast.walk(parsed_module.module)
-        if isinstance(node, ast.Global)
-        for name in node.names
+    global_names = (
+        frozenset(
+            name
+            for node in ast.walk(parsed_module.module)
+            if isinstance(node, ast.Global)
+            for name in node.names
+        )
+        if "global " in parsed_module.source
+        else frozenset()
     )
     fold = _FieldDeclarationFold(snapshot, frozenset())
     known_literals: set[str] = set()
@@ -7835,12 +7841,30 @@ def _collect_module_field_declaration_constants(
     return tuple(constants), frozenset(known_literals)
 
 
+@dataclass(frozen=True)
+class _ModuleFieldDeclarationConstantsFact(ParsedModuleFact):
+    """Cached field-declaration constants and literal names for one parsed module."""
+
+    constants: tuple[CompactFieldDeclarationConstant, ...]
+    literal_names: frozenset[str]
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> Self:
+        snapshot = parsed_module.fact(ClassLineBindingSnapshots).snapshots[None]
+        constants, literal_names = _collect_module_field_declaration_constants(
+            parsed_module, snapshot
+        )
+        return cls(constants=constants, literal_names=literal_names)
+
+
 def _module_literal_constant_names(
     parsed_module: ParsedModule,
     snapshot: ModuleNominalBindingSnapshot,
 ) -> frozenset[str]:
     """Top-level names bound once in the module to a literal or constant expression."""
 
+    if snapshot is parsed_module.fact(ClassLineBindingSnapshots).snapshots[None]:
+        return parsed_module.fact(_ModuleFieldDeclarationConstantsFact).literal_names
     return _collect_module_field_declaration_constants(parsed_module, snapshot)[1]
 
 
@@ -7851,6 +7875,8 @@ def module_field_declaration_constants(
     """Top-level constants bound once in the module to one direct call, a literal/constant
     expression, or an undecorated function (never a `dataclasses.Field`)."""
 
+    if snapshot is parsed_module.fact(ClassLineBindingSnapshots).snapshots[None]:
+        return parsed_module.fact(_ModuleFieldDeclarationConstantsFact).constants
     return _collect_module_field_declaration_constants(parsed_module, snapshot)[0]
 
 
@@ -8334,65 +8360,84 @@ def _field_member_collision_lines(
     return tuple(sorted(collision_lines))
 
 
+class _DynamicSchemaVisitor(ast.NodeVisitor):
+    """Collect class-body lines that dynamically mutate `__annotations__` or execute code."""
+
+    _ANNOTATION_MUTATORS = frozenset(
+        (
+            ("__annotations__", "clear"),
+            ("__annotations__", "pop"),
+            ("__annotations__", "popitem"),
+            ("__annotations__", "setdefault"),
+            ("__annotations__", "update"),
+        )
+    )
+
+    def __init__(self, lines: set[int]) -> None:
+        self._lines = lines
+
+    def visit_ClassDef(self, child: ast.ClassDef) -> None:
+        return None
+
+    def visit_FunctionDef(self, child: ast.FunctionDef) -> None:
+        return None
+
+    def visit_AsyncFunctionDef(self, child: ast.AsyncFunctionDef) -> None:
+        return None
+
+    def visit_Lambda(self, child: ast.Lambda) -> None:
+        return None
+
+    def visit_AnnAssign(self, child: ast.AnnAssign) -> None:
+        self._lines.add(child.lineno)
+
+    def visit_Name(self, child: ast.Name) -> None:
+        if child.id == "__annotations__" and isinstance(child.ctx, ast.Store):
+            self._lines.add(child.lineno)
+
+    def visit_Subscript(self, child: ast.Subscript) -> None:
+        if (
+            isinstance(child.ctx, ast.Store | ast.Del)
+            and isinstance(child.value, ast.Name)
+            and child.value.id == "__annotations__"
+        ):
+            self._lines.add(child.lineno)
+        self.generic_visit(child)
+
+    def visit_Call(self, child: ast.Call) -> None:
+        called_parts = ExpressionReference.decoded(child.func).attribute_chain
+        if called_parts == ("exec",) or called_parts in self._ANNOTATION_MUTATORS:
+            self._lines.add(child.lineno)
+        elif (
+            len(called_parts or ()) == 2
+            and called_parts[-1] in {"setdefault", "update"}
+            and isinstance(child.func, ast.Attribute)
+            and isinstance(child.func.value, ast.Call)
+            and ExpressionReference.decoded(child.func.value.func).attribute_chain
+            in {("locals",), ("vars",)}
+        ):
+            self._lines.add(child.lineno)
+        self.generic_visit(child)
+
+
 def _dynamic_dataclass_schema_lines(node: ast.ClassDef) -> tuple[int, ...]:
     """Return class-execution sites that can change the direct field schema."""
 
     lines: set[int] = set()
-
-    class DynamicSchemaVisitor(ast.NodeVisitor):
-        def visit_ClassDef(self, child: ast.ClassDef) -> None:
-            return None
-
-        def visit_FunctionDef(self, child: ast.FunctionDef) -> None:
-            return None
-
-        def visit_AsyncFunctionDef(self, child: ast.AsyncFunctionDef) -> None:
-            return None
-
-        def visit_Lambda(self, child: ast.Lambda) -> None:
-            return None
-
-        def visit_AnnAssign(self, child: ast.AnnAssign) -> None:
-            lines.add(child.lineno)
-
-        def visit_Name(self, child: ast.Name) -> None:
-            if child.id == "__annotations__" and isinstance(child.ctx, ast.Store):
-                lines.add(child.lineno)
-
-        def visit_Subscript(self, child: ast.Subscript) -> None:
-            if (
-                isinstance(child.ctx, ast.Store | ast.Del)
-                and isinstance(child.value, ast.Name)
-                and child.value.id == "__annotations__"
-            ):
-                lines.add(child.lineno)
-            self.generic_visit(child)
-
-        def visit_Call(self, child: ast.Call) -> None:
-            called_parts = ExpressionReference.decoded(child.func).attribute_chain
-            if called_parts == ("exec",) or called_parts in {
-                ("__annotations__", "clear"),
-                ("__annotations__", "pop"),
-                ("__annotations__", "popitem"),
-                ("__annotations__", "setdefault"),
-                ("__annotations__", "update"),
-            }:
-                lines.add(child.lineno)
-            elif (
-                len(called_parts or ()) == 2
-                and called_parts[-1] in {"setdefault", "update"}
-                and isinstance(child.func, ast.Attribute)
-                and isinstance(child.func.value, ast.Call)
-                and ExpressionReference.decoded(child.func.value.func).attribute_chain
-                in {("locals",), ("vars",)}
-            ):
-                lines.add(child.lineno)
-            self.generic_visit(child)
-
-    visitor = DynamicSchemaVisitor()
+    visitor: _DynamicSchemaVisitor | None = None
     for statement in node.body:
-        if isinstance(statement, ast.AnnAssign):
-            continue
+        match statement:
+            case (
+                ast.AnnAssign()
+                | ast.FunctionDef()
+                | ast.AsyncFunctionDef()
+                | ast.ClassDef()
+                | ast.Pass()
+                | ast.Expr(value=ast.Constant())
+            ):
+                continue
+        if visitor is None:
+            visitor = _DynamicSchemaVisitor(lines)
         visitor.visit(statement)
     return tuple(sorted(lines))
 

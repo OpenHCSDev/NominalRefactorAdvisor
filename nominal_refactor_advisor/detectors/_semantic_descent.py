@@ -21,7 +21,13 @@ from nominal_refactor_advisor.detectors._base import (
     high_confidence_spec,
     high_confidence_certified_spec,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModule,
+    ParsedModuleSet,
+    ScanCache,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactModuleClassProjectionFamily,
@@ -110,6 +116,40 @@ class SemanticMirrorClassKeySourceResolver(AliasOverlapClassKeySourceResolver):
         return super().key_source_for(fact, projection, matched_token_set)
 
 
+@ScanCache.cached
+def _focused_semantic_descent_bundle(
+    modules: ParsedModuleSet,
+    target_paths: frozenset[str],
+) -> tuple[CompactProjectionGroups, CompactSemanticDescentRepository]:
+    semantic_projections = tuple(
+        item
+        for module in modules
+        for item in (
+            collect_family_items(module, CompactSemanticModuleProjectionFamily)
+            if module.has_family_batch(CompactSemanticModuleProjectionFamily)
+            else CompactSemanticModuleProjectionFamily._collect(
+                module,
+                include_presentations=module.file_path in target_paths,
+            )
+        )
+    )
+    class_projections = tuple(
+        item
+        for module in modules
+        for item in collect_family_items(module, CompactModuleClassProjectionFamily)
+    )
+    projections_by_family: CompactProjectionGroups = {
+        CompactSemanticModuleProjectionFamily: semantic_projections,
+        CompactModuleClassProjectionFamily: class_projections,
+    }
+    class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+    repository = CompactSemanticDescentRepository.from_projection_groups(
+        projections_by_family,
+        class_index=class_index,
+    )
+    return projections_by_family, repository
+
+
 class SemanticProjectionDetector(
     CompactClassIndexMultiProjectionDetector,
     ContextualGlobalCacheContract,
@@ -121,9 +161,30 @@ class SemanticProjectionDetector(
         CompactSemanticModuleProjectionFamily,
         CompactModuleClassProjectionFamily,
     )
+    supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(
         CompactSemanticDescentRepository.from_projection_groups_with_index
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        target_paths = frozenset(
+            module.file_path for module in modules if includes_path(module.path)
+        )
+        if not target_paths:
+            return []
+        projections_by_family, repository = _focused_semantic_descent_bundle(
+            modules, target_paths
+        )
+        return self._findings_from_compact_projection_groups_context(
+            projections_by_family,
+            repository,
+            config,
+        )
 
     @staticmethod
     def _semantic_repository(

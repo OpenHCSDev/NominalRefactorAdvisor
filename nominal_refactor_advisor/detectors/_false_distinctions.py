@@ -6,12 +6,20 @@ same, the fact that distinction restates, and the factoring that removes it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from pathlib import Path
 
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
     ModuleClassTypingProjection,
 )
+from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactors.false_distinctions import (
     CollapseIdenticalArmsOperation,
     EnumFoldFindingRecipeSynthesizer,
@@ -99,7 +107,55 @@ class UndistinguishedTypeTestDetector(
         return f"`{sites[0].symbol}` tests classes whose arms run the same code: {groups}."
 
 
+class _FocusedNamedSiteDetectorMixin:
+    """Focus whole-repo site scans onto modules mentioning locally declared targets."""
+
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        site_family = type(self).module_projection_families[0]
+        local_items = [
+            item
+            for module in modules
+            if includes_path(module.path)
+            for item in collect_family_items(module, site_family)
+        ]
+        watched = frozenset(
+            site.group for item in local_items for site in item.sites
+        )
+        if not watched:
+            return []
+        all_site_items = list(local_items)
+        for module in modules:
+            if includes_path(module.path):
+                continue
+            source = module.source
+            if any(name in source for name in watched):
+                all_site_items.extend(collect_family_items(module, site_family))
+        class_projections = tuple(
+            CompactModuleClassProjectionFamily._required_module_projection(module)
+            if module.has_family_batch(CompactModuleClassProjectionFamily)
+            else module.fact(ModuleClassTypingProjection).projection
+            for module in modules
+        )
+        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
+            site_family: tuple(all_site_items),
+            CompactModuleClassProjectionFamily: class_projections,
+        }
+        builder = type(self).compact_shared_group_context_builder
+        context = builder(projections_by_family) if builder is not None else None
+        return self._findings_from_compact_projection_groups_context(
+            projections_by_family, context, config
+        )
+
+
 class NameOnlySubclassDetector(
+    _FocusedNamedSiteDetectorMixin,
     JoinedRestatedFactDetector[EmptySubclassIndex, RestatingSite],
     EmptySubclassFindingRecipeSynthesizer,
 ):
@@ -146,6 +202,7 @@ class NameOnlySubclassDetector(
 
 
 class UndistinguishedEnumMembersDetector(
+    _FocusedNamedSiteDetectorMixin,
     JoinedRestatedFactDetector[EnumMemberIndex, RestatingSite],
     EnumFoldFindingRecipeSynthesizer,
 ):

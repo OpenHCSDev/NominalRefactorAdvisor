@@ -98,6 +98,13 @@ class ScanCache:
         if cls._active.get() is not None:
             yield
             return
+        with cls.isolated_scope():
+            yield
+
+    @classmethod
+    @contextmanager
+    def isolated_scope(cls) -> Iterator[None]:
+        """Open a fresh cache scope even when nested inside an outer scan scope."""
         token = cls._active.set(cls())
         try:
             yield

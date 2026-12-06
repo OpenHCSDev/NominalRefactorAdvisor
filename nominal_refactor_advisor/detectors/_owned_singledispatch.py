@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_families.parsed_index import (
@@ -190,6 +191,29 @@ class OwnedSingleDispatchDetector(
     OwnedSingleDispatchFindingRecipeSynthesizer,
 ):
     """Detect `@singledispatch` / `@singledispatchmethod` dispatching over owned classes."""
+
+    supports_focused_report_scope = True
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        del config
+        target_modules = tuple(
+            module
+            for module in modules
+            if includes_path(module.path) and "singledispatch" in module.source
+        )
+        if not target_modules:
+            return []
+        index = build_class_family_index(modules)
+        candidates: list[OwnedSingleDispatchCandidate] = []
+        for module in target_modules:
+            candidates.extend(_collect_module_singledispatch_candidates(module, index))
+        candidates.sort(key=lambda item: (item.file_path, item.line, item.dispatcher_name))
+        return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     finding_spec = finding_spec_template(
         PatternId.OWNED_SINGLEDISPATCH,

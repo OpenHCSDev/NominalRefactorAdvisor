@@ -2355,6 +2355,17 @@ class AutoRegisteredModuleShapeSpec(
         )
 
 
+class FocusedSiteModuleFamilyMixin:
+    """Local-only site-module family: active only when target modules have sites."""
+
+    focused_report_local_only: ClassVar[bool] = True
+
+    @classmethod
+    def has_focused_report_targets(cls, items: Sequence[object]) -> bool:
+        del cls
+        return any(bool(item.sites) for item in items)  # type: ignore[attr-defined]
+
+
 class CollectedFamily(
     SharedRegistryRootBase,
     Generic[ShapeItemT],
@@ -2384,6 +2395,14 @@ class CollectedFamily(
         Callable[[tuple[object, ...], object], bool] | None
     ] = None
     report_demand_context_predicate: ClassVar[Callable[[object], bool] | None] = None
+    focused_report_local_only: ClassVar[bool] = False
+
+    @classmethod
+    def has_focused_report_targets(cls, items: Sequence[object]) -> bool:
+        """Return whether collected local-only items contain any target site."""
+
+        del cls
+        return bool(items)
 
     @classmethod
     def modules_in(

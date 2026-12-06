@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
+from nominal_refactor_advisor.ast_tools import (
+    CollectedFamily,
+    ParsedModuleSet,
+    collect_family_items,
+)
 from nominal_refactor_advisor.class_identity_observations import (
     DeclaredIdentities,
     DeclaredIdentityFamily,
@@ -84,9 +90,48 @@ class StringKeyedFamilyDetector(
     )
 
     module_projection_families = (StringKeySiteFamily, DeclaredIdentityFamily)
+    supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(
         DeclaredIdentities.from_projection_groups
     )
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        local_site_items = [
+            item
+            for module in modules
+            if includes_path(module.path)
+            for item in collect_family_items(module, StringKeySiteFamily)
+        ]
+        local_keys = frozenset(
+            site.key for item in local_site_items for site in item.sites
+        )
+        if not local_keys:
+            return []
+        all_site_items = list(local_site_items)
+        for module in modules:
+            if includes_path(module.path):
+                continue
+            source = module.source
+            if any(key in source for key in local_keys):
+                all_site_items.extend(collect_family_items(module, StringKeySiteFamily))
+        declared_items = tuple(
+            item
+            for module in modules
+            for item in collect_family_items(module, DeclaredIdentityFamily)
+        )
+        projections_by_family: dict[type[CollectedFamily], Sequence[object]] = {
+            StringKeySiteFamily: tuple(all_site_items),
+            DeclaredIdentityFamily: declared_items,
+        }
+        context = DeclaredIdentities.from_projection_groups(projections_by_family)
+        return self._findings_from_compact_projection_groups_context(
+            projections_by_family, context, config
+        )
     finding_spec = finding_spec_template(
         PatternId.STRING_KEYED_FAMILY,
         "A string key restates a family at several sites",
