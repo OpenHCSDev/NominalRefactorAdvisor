@@ -954,6 +954,98 @@ class PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(TernaryAbsenceBranchSite):
         )
 
 
+@dataclass(frozen=True)
+class SumComprehensionAbsenceBranchSite(AbsenceBranchSite):
+    """Numeric `sum(elt for x in xs if [prefix and] x.attr is [not] None)` pushed onto `x`."""
+
+    comp: ast.GeneratorExp
+    remaining_last_ifs: tuple[ast.expr, ...]
+
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        return geometry.required_node_offsets(self.comp)
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        new_comp = copy.deepcopy(self.comp)
+        new_comp.elt = ast.parse(call_expr, mode="eval").body
+        new_comp.generators[-1].ifs = [copy.deepcopy(expr) for expr in self.remaining_last_ifs]
+        return ast.unparse(ast.fix_missing_locations(new_comp))
+
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return (self.comp,)
+
+    def guard_exprs(self) -> tuple[ast.expr, ...]:
+        return self.remaining_last_ifs
+
+
+def _extract_sum_comprehension_absence_site(
+    function: FunctionNode,
+    target_lines: frozenset[int],
+    *,
+    subject_source: str | None = None,
+) -> SumComprehensionAbsenceBranchSite | None:
+    """Locate a 1-arg `sum(elt for ... if [prefix and] subject.attr is [not] None)` on `target_lines`."""
+
+    for node in ast.walk(function):
+        match node:
+            case ast.Call(
+                func=ast.Name(id="sum"),
+                args=[ast.GeneratorExp(elt=elt, generators=gens) as comp],
+                keywords=[],
+            ) if gens and not any(gen.is_async for gen in gens):
+                last_gen = gens[-1]
+                if not last_gen.ifs:
+                    continue
+                if any(
+                    isinstance(sub, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Lambda))
+                    for expr in (elt, *last_gen.ifs)
+                    for sub in ast.walk(expr)
+                ):
+                    continue
+                last_if = last_gen.ifs[-1]
+                probes = _unconditional_absence_probes_in(
+                    last_if, target_lines, subject_source=subject_source
+                )
+                prefix_expr: ast.expr | None = None
+                pushed_cond: ast.expr | None = None
+                if probes:
+                    pushed_cond = last_if
+                else:
+                    split = _split_prefix_guarded_boolop(
+                        last_if, target_lines, subject_source=subject_source
+                    )
+                    if split is not None:
+                        op, guard_expr, remaining_test, split_probes = split
+                        if isinstance(op, ast.And):
+                            probes = split_probes
+                            prefix_expr = guard_expr
+                            pushed_cond = remaining_test
+                if not probes or pushed_cond is None:
+                    continue
+                remaining_ifs = list(last_gen.ifs[:-1])
+                if prefix_expr is not None:
+                    remaining_ifs.append(prefix_expr)
+                method_body: tuple[ast.stmt, ...] = (
+                    ast.If(
+                        test=copy.deepcopy(pushed_cond),
+                        body=[ast.Return(value=copy.deepcopy(elt))],
+                        orelse=[],
+                    ),
+                    ast.Return(value=ast.Constant(value=0)),
+                )
+                site = SumComprehensionAbsenceBranchSite(
+                    subject=probes[0].subject,
+                    probe_nodes=tuple(probe.node for probe in probes),
+                    method_body=method_body,
+                    is_whole_function=False,
+                    comp=comp,
+                    remaining_last_ifs=tuple(remaining_ifs),
+                )
+                if site.subject_allowed():
+                    return site
+    return None
+
+
 def _has_break_or_yield(statements: Sequence[ast.stmt]) -> bool:
     """True when `statements` contain loop `break`, `yield`, or `yield from` outside nested defs/loops."""
     stack: list[ast.AST] = list(statements)
@@ -2117,6 +2209,11 @@ def find_absence_branch_site(
             )
             if extracted is not None and extracted.subject_allowed():
                 return extracted
+    sum_comp = _extract_sum_comprehension_absence_site(
+        function, target_lines, subject_source=subject_source
+    )
+    if sum_comp is not None:
+        return sum_comp
     return _extract_boolop_absence_site(
         function, body, target_lines, subject_source=subject_source
     )
@@ -3051,28 +3148,61 @@ class ForeignAbsenceProbeFindingRecipeSynthesizer(
             subject_source=subject_source,
             non_none_callees=non_none_callees,
         )
-        if site is None or not site.covers_lines(probe_lines):
-            return self.stopped_evaluation(
-                NeedsInput(
-                    f"absence probe at {primary.file_path}:{probe_lines[0]} is not a pushable branch shape",
-                    NeededInput.SOURCE_CHANGE,
+        disjoint_sites: list[tuple[int, AbsenceBranchSite]] = []
+        if site is not None and site.covers_lines(probe_lines):
+            disjoint_sites.append((probe_lines[0], site))
+        else:
+            geometry = SourceTextGeometry(source_text)
+            covered_lines: set[int] = set()
+            used_spans: list[tuple[int, int]] = []
+            for line in probe_lines:
+                if line in covered_lines:
+                    continue
+                candidate = find_absence_branch_site(
+                    function,
+                    source_text,
+                    line,
+                    subject_source=subject_source,
+                    non_none_callees=non_none_callees,
                 )
-            )
+                if candidate is None:
+                    return self.stopped_evaluation(
+                        NeedsInput(
+                            f"absence probe at {primary.file_path}:{line} is not a pushable branch shape",
+                            NeededInput.SOURCE_CHANGE,
+                        )
+                    )
+                try:
+                    c_start, c_end = candidate.replaced_offsets(geometry)
+                except ValueError as error:
+                    return self.stopped_evaluation(error)
+                if any(not (c_end <= s or c_start >= e) for s, e in used_spans):
+                    return self.stopped_evaluation(
+                        NeedsInput(
+                            f"absence probe at {primary.file_path}:{line} overlaps another branch in `{primary.symbol}`",
+                            NeededInput.SOURCE_CHANGE,
+                        )
+                    )
+                used_spans.append((c_start, c_end))
+                disjoint_sites.append((line, candidate))
+                for p_line in probe_lines:
+                    if candidate.covers_lines((p_line,)):
+                        covered_lines.add(p_line)
 
         pick = finding.metrics.picked_base
         owner_decl = classes[owner_symbol]
         owner_target = source_rewrite_target(owner_decl)
         is_dunder = function.name.startswith("__") and function.name.endswith("__")
-        if pick is not None:
-            method_name = pick.name
-            docstring: str | None = pick.judgement
-        else:
+
+        planned_sites: list[tuple[int, str, str | None, ForeignAbsenceBranchProof]] = []
+        new_method_count = 0
+        for site_line, site_item in disjoint_sites:
             probe_name = "__nra_probe_absence_method"
             try:
                 probe_proof = ForeignAbsenceBranchProof.proved(
                     snapshot,
                     target,
-                    probe_lines[0],
+                    site_line,
                     owner_target,
                     probe_name,
                     None,
@@ -3081,49 +3211,61 @@ class ForeignAbsenceProbeFindingRecipeSynthesizer(
             except ValueError as error:
                 return self.stopped_evaluation(error)
             if len(probe_proof.matching_existing_methods) == 1:
-                method_name = probe_proof.matching_existing_methods[0]
-                docstring = None
-            elif site.is_whole_function and not is_dunder:
-                method_name = function.name
-                docstring = ast.get_docstring(function)
+                chosen_name = probe_proof.matching_existing_methods[0]
+                chosen_doc: str | None = None
+            elif pick is not None:
+                new_method_count += 1
+                chosen_name = (
+                    pick.name
+                    if len(disjoint_sites) == 1 or new_method_count == 1
+                    else f"{pick.name}_{new_method_count}"
+                )
+                chosen_doc = pick.judgement
+            elif len(disjoint_sites) == 1 and site_item.is_whole_function and not is_dunder:
+                chosen_name = function.name
+                chosen_doc = ast.get_docstring(function)
             else:
                 return self.stopped_evaluation(
                     NeedsInput(
-                        f"embedded absence probe in `{primary.symbol}` can push onto "
+                        f"embedded absence probe in `{primary.symbol}` ({len(disjoint_sites)} branch(es)) can push onto "
                         f"`{probe_proof.owner.qualname}`; supply `owner` `{primary.symbol}` with a "
                         "method name and one-line judgement in `--codemod-owner-picks`",
                         NeededInput.OWNER_PICK,
                     )
                 )
+            try:
+                proved_site = ForeignAbsenceBranchProof.proved(
+                    snapshot,
+                    target,
+                    site_line,
+                    owner_target,
+                    chosen_name,
+                    chosen_doc,
+                    subject_source=subject_source,
+                )
+            except ValueError as error:
+                return self.stopped_evaluation(error)
+            planned_sites.append((site_line, chosen_name, chosen_doc, proved_site))
 
-        try:
-            proof = ForeignAbsenceBranchProof.proved(
-                snapshot,
-                target,
-                probe_lines[0],
-                owner_target,
-                method_name,
-                docstring,
-                subject_source=subject_source,
-            )
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-
-        operation = PushForeignAbsenceBranchOperation(
-            target=target,
-            test_line=probe_lines[0],
-            owner=SourceRewriteTarget(
-                file_path=proof.owner.file_path, qualname=proof.owner.qualname
-            ),
-            method_name=method_name,
-            docstring=docstring,
-            subject_source=subject_source,
+        first_proof = planned_sites[0][3]
+        recipe = RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-{PushForeignAbsenceBranchOperation.operation_key_value}",
+            reason=first_proof.rationale(),
         )
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, context)
+            for site_line, chosen_name, chosen_doc, proved_site in planned_sites:
+                operation = PushForeignAbsenceBranchOperation(
+                    target=target,
+                    test_line=site_line,
+                    owner=SourceRewriteTarget(
+                        file_path=proved_site.owner.file_path,
+                        qualname=proved_site.owner.qualname,
+                    ),
+                    method_name=chosen_name,
+                    docstring=chosen_doc,
+                    subject_source=subject_source,
+                )
+                recipe = recipe.with_proved_operation(operation, context)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

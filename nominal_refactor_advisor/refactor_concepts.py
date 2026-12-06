@@ -249,6 +249,10 @@ class SubclassLookupFamilyConcept(ClassFamilyAuthorityConcept):
     """Migrate a `__subclasses__()` key-scanning class family to `DeclaredFamily`."""
 
 
+class HandRolledRegistrationConcept(ClassFamilyAuthorityConcept):
+    """Replace hand-rolled `__init_subclass__` mapping/list registries with `AutoRegisterMeta` or `DeclaredFamily`."""
+
+
 class TestContractInheritanceConcept(NominalBoundaryConcept):
     """Declare nominal inheritance of a stateless production contract on a conforming test class."""
 
