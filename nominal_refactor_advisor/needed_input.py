@@ -91,6 +91,14 @@ class NeededInput(StrEnum):
         present = frozenset(needs)
         return tuple(member for member in cls if member in present) or (cls.UNTYPED,)
 
+    @classmethod
+    def priority_rank(cls, needs: Iterable[NeededInput]) -> int:
+        """Return declaration-order rank of the most actionable needed input."""
+
+        members = tuple(cls)
+        ranks = [members.index(need) for need in needs]
+        return min(ranks) if ranks else len(members)
+
 
 class NeedsInput(ValueError):
     """A check that stops a change, naming the kinds of input it needs."""

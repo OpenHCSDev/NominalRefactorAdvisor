@@ -184,6 +184,10 @@ class ReceiverType(ABC):
         """Whether the type checker proved this receiver cannot be `None` or `Any`/`Unknown`."""
         return False
 
+    def inferred_instance_classes(self) -> tuple[str, ...]:
+        """Inferred class symbols when every runtime value of this receiver is an instance."""
+        return ()
+
     def reaches_method_owner(
         self,
         reaching_symbols: frozenset[str],
@@ -252,6 +256,9 @@ class InferredReceiverType(ReceiverType):
     def record_single_inferred_class(self, candidate_symbols):
         if len(self.classes) == 1:
             candidate_symbols.add(self.classes[0])
+
+    def inferred_instance_classes(self) -> tuple[str, ...]:
+        return self.classes if self.instances else ()
 
     def is_provably_non_none(self) -> bool:
         return bool(self.spelled) and not re.search(

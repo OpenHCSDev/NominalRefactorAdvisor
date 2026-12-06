@@ -443,10 +443,20 @@ def _standalone_candidate_for(
     if not _is_standalone_capability_root(indexed):
         return None
     direct_subclasses = tuple(
-        sub for sub in class_index.children_by_symbol.get(symbol, ()) if sub in classes
+        sub
+        for sub in class_index.children_by_symbol.get(symbol, ())
+        if sub in classes
+        and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
+            classes[sub].file_path, indexed.file_path
+        )
     )
     all_descendants = tuple(
-        desc for desc in class_index.descendant_symbols(symbol) if desc in classes
+        desc
+        for desc in class_index.descendant_symbols(symbol)
+        if desc in classes
+        and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
+            classes[desc].file_path, indexed.file_path
+        )
     )
     if len(all_descendants) < 2:
         return None
@@ -476,16 +486,36 @@ def _standalone_candidate_for(
         # Contrasting `<OtherPrefix><Core>` siblings in the same module (or multiple
         # across the repository) prove `<Prefix>` is a semantic discriminator rather
         # than a redundant consumer prefix.
-        same_module_contrasts = (
-            structural.module_core_suffixes.get((indexed.module_name, core_tokens), set())
-            - {symbol}
-        )
+        same_module_contrasts = {
+            other
+            for other in structural.module_core_suffixes.get(
+                (indexed.module_name, core_tokens), set()
+            )
+            if other != symbol
+            and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                classes[other].file_path, indexed.file_path
+            )
+        }
         if same_module_contrasts:
             continue
-        repo_contrasts = structural.repo_core_suffixes.get(core_tokens, set()) - {symbol}
+        repo_contrasts = {
+            other
+            for other in structural.repo_core_suffixes.get(core_tokens, set())
+            if other != symbol
+            and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                classes[other].file_path, indexed.file_path
+            )
+        }
         if len(repo_contrasts) >= 2:
             continue
-        witnesses = structural.prefix_family_witnesses.get(prefix, set()) - {symbol}
+        witnesses = {
+            other
+            for other in structural.prefix_family_witnesses.get(prefix, set())
+            if other != symbol
+            and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                classes[other].file_path, indexed.file_path
+            )
+        }
         if not witnesses:
             continue
         prefix_descs = tuple(
@@ -597,6 +627,8 @@ def _repeated_suffixed_sibling_candidates(
                 ) or right_sym in class_index.ancestor_symbols(left_sym):
                     continue
                 right_cls = classes[right_sym]
+                if left_cls.simple_name == right_cls.simple_name:
+                    continue
                 if PythonSourcePathPolicy.crosses_test_to_production_boundary(
                     left_cls.file_path, right_cls.file_path
                 ) or PythonSourcePathPolicy.crosses_test_to_production_boundary(
