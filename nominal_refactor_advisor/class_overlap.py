@@ -245,7 +245,18 @@ class ClassOverlapMove(Case):
         if not extractable:
             return judged
         extraction = caller._candidate(overlap, shape, PairRepair(ExtractMixin, first, second, None), extractable, members, shared_receipts, (*axis_receipts, *differing_receipts))
-        own = frozenset(((receipt.kind, receipt.detail) for receipt in extraction.refusals))
+        has_hoist_owner = any(
+            owner.tolerates_inherited_declarations and (owner.permitted or owner.keyword_cure)
+            for owner in extraction.owner_candidates
+        )
+        own = frozenset(
+            (receipt.kind, receipt.detail)
+            for receipt in extraction.refusals
+            if not (
+                has_hoist_owner
+                and receipt.kind is OverlapReceiptKind.INHERITED_DECLARATION
+            )
+        )
         if not own.isdisjoint(((receipt.kind, receipt.detail) for receipt in judged.refusals)) or not any((owner.permitted or owner.keyword_cure for owner in extraction.owner_candidates)):
             return judged
         return replace(judged, offered=replace(extraction, receipts=(*extraction.receipts, Receipt(OverlapReceiptKind.STRONGER_MOVE_NEEDS, f'`{cls.value}` would need: ' + '; '.join((receipt.detail for receipt in judged.refusals)) + ', so the pair shares a mixin and keeps both identities', tuple((location for receipt in judged.refusals for location in receipt.evidence))))))

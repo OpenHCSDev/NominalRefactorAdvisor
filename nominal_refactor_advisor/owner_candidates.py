@@ -181,6 +181,7 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord, ABC):
     receipts: tuple[Receipt, ...]
     cost: OwnerCost
     confidence: float = 0.0
+    tolerates_inherited_declarations: ClassVar[bool] = False
 
     @property
     @abstractmethod
@@ -364,6 +365,8 @@ class NewMixinOwner(BlockOwnerCandidate):
     mixin's unless declaring it there closes an import cycle; then the mixin
     moves to a module every composer imports."""
 
+    uses_existing_module: ClassVar[bool] = True
+
     @property
     def subject(self) -> tuple[str, ...]:
         return (self.module_name,)
@@ -400,6 +403,8 @@ class NewModuleMixinOwner(NewMixinOwner):
     """A mixin NRA would create in a new module of package `module_name`, named
     for the mixin: no module every composer imports avoids an import cycle."""
 
+    uses_existing_module: ClassVar[bool] = False
+
     def describe(self) -> str:
         return f"new mixin in a new module of `{self.module_name}`"
 
@@ -423,6 +428,14 @@ class HoistingMixinOwner(NewMixinOwner):
     hoist_composers: tuple[str, ...]
     """The classes that compose the hoisted mixin: the ancestor, the restater,
     and every other class that declares all the hoisted names itself."""
+    hoist_module_name: str | None = None
+    """The existing module the hoisted mixin moves to when declaring it beside
+    `base` would close an import cycle; `None` when it stays beside `base`."""
+    tolerates_inherited_declarations: ClassVar[bool] = True
+
+    def hoist_subject(self, base_module: str) -> str:
+        """The module subject that owns the hoisted mixin."""
+        return self.hoist_module_name or base_module
 
     def pick_refusals(self, pick: OwnerPick) -> Iterator[str]:
         yield from super().pick_refusals(pick)
@@ -1460,32 +1473,14 @@ class BlockOwnerQuestion:
                         if (indexed_class := self.class_for(symbol)) is not None
                     )
                 )
-                hoist_cycle_receipts: tuple[Receipt, ...] = ()
-                if module_name != base.module_name:
-                    hoist_importers = tuple(
-                        mod for mod in hoist_composer_modules if mod != base.module_name
-                    )
-                    rest_importers = tuple(
-                        mod for mod in composer_modules if mod != module_name
-                    )
-                    if any(
-                        (
-                            (rest_mod == base.module_name or self.imports.reaches(rest_mod, base.module_name))
-                            and (module_name == hoist_mod or self.imports.reaches(module_name, hoist_mod))
-                        )
-                        for rest_mod in rest_importers
-                        for hoist_mod in hoist_importers
-                    ):
-                        hoist_cycle_receipts = (
-                            Receipt(
-                                OwnerReceiptKind.CYCLE_CREATED,
-                                f"hoisting out of `{base.module_name}` makes "
-                                + ", ".join(f"`{mod}`" for mod in hoist_importers)
-                                + f" import `{base.module_name}`, so declaring the second mixin in "
-                                f"`{module_name}` would close an import cycle",
-                                (_location(base),),
-                            ),
-                        )
+                hoist_module_name, hoist_cycle_receipts = self._hoist_placement(
+                    base,
+                    hoist_composer_modules,
+                    hoisted,
+                    outer_module=module_name,
+                    outer_is_existing_module=kind.uses_existing_module,
+                    composer_modules=composer_modules,
+                )
                 yield HoistingMixinOwner(
                     module_name=module_name,
                     anchor=anchor.symbol,
@@ -1521,6 +1516,7 @@ class BlockOwnerQuestion:
                     restater=restater.symbol,
                     hoisted=hoisted,
                     hoist_composers=hoist_composers,
+                    hoist_module_name=hoist_module_name,
                 )
             if not hoists:
                 yield kind(
@@ -2061,6 +2057,117 @@ class BlockOwnerQuestion:
             (),
         )
         return anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced)
+
+    def _hoist_reads(
+        self, base: CompactIndexedClass, hoisted: tuple[str, ...]
+    ) -> frozenset[str]:
+        """The scanned modules read by `base`'s declarations of `hoisted`."""
+
+        hoisted_set = frozenset(hoisted)
+        return frozenset(
+            module
+            for declaration in base.body_declarations
+            if declaration.name in hoisted_set
+            for _name, qualified in declaration.bindings
+            if (module := self.imports.module_of(qualified)) is not None
+        )
+
+    def _hoist_placement(
+        self,
+        base: CompactIndexedClass,
+        hoist_composer_modules: tuple[str, ...],
+        hoisted: tuple[str, ...],
+        *,
+        outer_module: str,
+        outer_is_existing_module: bool,
+        composer_modules: tuple[str, ...],
+    ) -> tuple[str | None, tuple[Receipt, ...]]:
+        """Choose an existing module for the hoisted mixin when placing it beside
+        `base` would close a direct or cross-step import cycle."""
+
+        hoist_users = tuple(dict.fromkeys((base.module_name, *hoist_composer_modules)))
+        rest_importers = tuple(mod for mod in composer_modules if mod != outer_module)
+
+        def direct_cycles_for(candidate: str) -> tuple[str, ...]:
+            return tuple(
+                mod
+                for mod in hoist_users
+                if mod != candidate and self.imports.reaches(candidate, mod)
+            )
+
+        def cross_step_cycle_for(candidate: str) -> bool:
+            if candidate == outer_module:
+                return False
+            importers = tuple(mod for mod in hoist_users if mod != candidate)
+            return any(
+                (rest_mod == candidate or self.imports.reaches(rest_mod, candidate))
+                and (outer_module == hoist_mod or self.imports.reaches(outer_module, hoist_mod))
+                for rest_mod in rest_importers
+                for hoist_mod in importers
+            )
+
+        base_direct = direct_cycles_for(base.module_name)
+        base_cross = cross_step_cycle_for(base.module_name)
+        if not base_direct and not base_cross:
+            return None, ()
+
+        hoist_reads = self._hoist_reads(base, hoisted)
+
+        def candidate_is_cycle_free(candidate: str) -> bool:
+            if direct_cycles_for(candidate) or cross_step_cycle_for(candidate):
+                return False
+            return not any(
+                read_mod != candidate and self.imports.reaches(read_mod, candidate)
+                for read_mod in hoist_reads
+            )
+
+        if (
+            outer_is_existing_module
+            and outer_module != base.module_name
+            and candidate_is_cycle_free(outer_module)
+        ):
+            return outer_module, (
+                Receipt(
+                    OwnerReceiptKind.PLACED_BELOW,
+                    f"hoisted mixin moves from `{base.module_name}` to `{outer_module}` "
+                    "to avoid closing an import cycle",
+                    (_location(base),),
+                ),
+            )
+
+        lower = self.imports.shared_lower_module(hoist_users, hoist_reads)
+        if lower is not None and candidate_is_cycle_free(lower.module):
+            return lower.module, (
+                Receipt(
+                    OwnerReceiptKind.PLACED_BELOW,
+                    f"hoisted mixin moves from `{base.module_name}` to `{lower.module}` "
+                    "to avoid closing an import cycle",
+                    (_location(base),),
+                ),
+            )
+
+        if base_direct:
+            return None, (
+                Receipt(
+                    OwnerReceiptKind.CYCLE_CREATED,
+                    f"hoisting out of `{base.module_name}` makes "
+                    + ", ".join(f"`{mod}`" for mod in base_direct)
+                    + f" import `{base.module_name}`, which already reaches them, "
+                    "and no shared lower module avoids the cycle",
+                    (_location(base),),
+                ),
+            )
+        hoist_importers = tuple(mod for mod in hoist_users if mod != base.module_name)
+        return None, (
+            Receipt(
+                OwnerReceiptKind.CYCLE_CREATED,
+                f"hoisting out of `{base.module_name}` makes "
+                + ", ".join(f"`{mod}`" for mod in hoist_importers)
+                + f" import `{base.module_name}`, so declaring the second mixin in "
+                f"`{outer_module}` would close an import cycle",
+                (_location(base),),
+            ),
+        )
 
     def _block_reads(self, anchor_module: str) -> frozenset[str]:
         """The scanned modules the block's declarations, as the anchor in
