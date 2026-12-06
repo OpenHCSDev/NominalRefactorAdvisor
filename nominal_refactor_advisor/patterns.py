@@ -872,6 +872,33 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    SEVERED_COOPERATIVE_SUPER = _pattern(
+        stable_id=73,
+        display_name="Severed Cooperative Mixin super() Chain",
+        required_relation=(
+            "A subclass inherits a cooperative capability mixin whose method chains "
+            "through `super()` and overrides that method without calling `super()` "
+            "(directly or through a helper) or delegating to the mixin, silently "
+            "dropping the mixin from C3 MRO (IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.MRO_ORDERING,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    SIBLING_OVERRIDE_BLOCK = _pattern(
+        stable_id=74,
+        display_name="Repeated Chained Block Across Sibling Overrides",
+        required_relation=(
+            "Two or more independent subclasses overriding the same inherited method "
+            "repeat an identical chained multi-statement computation producing one local "
+            "output from method parameters, restating a shared capability helper (IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.MRO_ORDERING,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     def __new__(
         cls,

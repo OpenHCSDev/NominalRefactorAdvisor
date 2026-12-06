@@ -277,6 +277,14 @@ class OmittedOptionalCapabilityArgConcept(NominalBoundaryConcept):
     """Forward an already-bound capability argument omitted at a class helper call site."""
 
 
+class SeveredCooperativeSuperConcept(NominalBoundaryConcept):
+    """Restore cooperative `super()` chaining when a subclass override severs an inherited cooperative mixin."""
+
+
+class SiblingOverrideBlockConcept(NominalBoundaryConcept):
+    """Extract a repeated chained computation block across sibling method overrides into one shared helper."""
+
+
 class RepeatedLiteralRosterConcept(NominalBoundaryConcept):
     """Derive or hoist an immutable repeated string literal roster into one declaration."""
 

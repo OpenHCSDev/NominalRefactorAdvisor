@@ -209,26 +209,88 @@ def _require_method_names(schema_specs: Sequence[_KeyDecodeSpec]) -> dict[str, s
     return methods
 
 
+_NONE_CONST_AST = ast.Constant(value=None)
+
+
 class _ReadAccessStrategy(ABC):
     """Nominal strategy for rendering decoded attribute reads (direct, method-require, or helper-require)."""
 
     @abstractmethod
-    def render_source(self, decoded_var: str, key: str) -> str:
+    def render_source(
+        self,
+        decoded_var: str,
+        occ: _ReadOccurrence,
+        *,
+        default_source: str = "None",
+    ) -> str:
         raise NotImplementedError
 
     @abstractmethod
-    def render_ast(self, decoded_var: str, key: str) -> ast.expr:
+    def render_ast(
+        self,
+        decoded_var: str,
+        occ: _ReadOccurrence,
+        *,
+        default_ast: ast.expr = _NONE_CONST_AST,
+    ) -> ast.expr:
         raise NotImplementedError
 
 
-class _DirectReadAccess(_ReadAccessStrategy):
-    def render_source(self, decoded_var: str, key: str) -> str:
-        return f"{decoded_var}.{_field_name_for_key(key)}"
+def _lazy_get_source(
+    decoded_var: str,
+    field_name: str,
+    sentinel_name: str,
+    default_source: str,
+) -> str:
+    return f"({decoded_var}.{field_name} if {decoded_var}.{field_name} is not {sentinel_name} else {default_source})"
 
-    def render_ast(self, decoded_var: str, key: str) -> ast.expr:
+
+def _lazy_get_ast(
+    decoded_var: str,
+    field_name: str,
+    sentinel_name: str,
+    default_ast: ast.expr,
+) -> ast.expr:
+    def _attr() -> ast.Attribute:
         return ast.Attribute(
             value=ast.Name(id=decoded_var, ctx=ast.Load()),
-            attr=_field_name_for_key(key),
+            attr=field_name,
+            ctx=ast.Load(),
+        )
+
+    return ast.IfExp(
+        test=ast.Compare(
+            left=_attr(),
+            ops=[ast.IsNot()],
+            comparators=[ast.Name(id=sentinel_name, ctx=ast.Load())],
+        ),
+        body=_attr(),
+        orelse=copy.deepcopy(default_ast),
+    )
+
+
+class _DirectReadAccess(_ReadAccessStrategy):
+    def render_source(
+        self,
+        decoded_var: str,
+        occ: _ReadOccurrence,
+        *,
+        default_source: str = "None",
+    ) -> str:
+        del default_source
+        return f"{decoded_var}.{_field_name_for_key(occ.key)}"
+
+    def render_ast(
+        self,
+        decoded_var: str,
+        occ: _ReadOccurrence,
+        *,
+        default_ast: ast.expr = _NONE_CONST_AST,
+    ) -> ast.expr:
+        del default_ast
+        return ast.Attribute(
+            value=ast.Name(id=decoded_var, ctx=ast.Load()),
+            attr=_field_name_for_key(occ.key),
             ctx=ast.Load(),
         )
 
@@ -236,51 +298,107 @@ class _DirectReadAccess(_ReadAccessStrategy):
 @dataclass(frozen=True)
 class _MethodRequireReadAccess(_DirectReadAccess):
     require_methods: dict[str, str]
+    sentinel_name: str
 
-    def render_source(self, decoded_var: str, key: str) -> str:
-        if key in self.require_methods:
-            return f"{decoded_var}.{self.require_methods[key]}()"
-        return super().render_source(decoded_var, key)
+    def render_source(
+        self,
+        decoded_var: str,
+        occ: _ReadOccurrence,
+        *,
+        default_source: str = "None",
+    ) -> str:
+        if occ.key in self.require_methods:
+            if occ.is_get:
+                return _lazy_get_source(
+                    decoded_var,
+                    _field_name_for_key(occ.key),
+                    self.sentinel_name,
+                    default_source,
+                )
+            return f"{decoded_var}.{self.require_methods[occ.key]}()"
+        return super().render_source(decoded_var, occ, default_source=default_source)
 
-    def render_ast(self, decoded_var: str, key: str) -> ast.expr:
-        if key in self.require_methods:
+    def render_ast(
+        self,
+        decoded_var: str,
+        occ: _ReadOccurrence,
+        *,
+        default_ast: ast.expr = _NONE_CONST_AST,
+    ) -> ast.expr:
+        if occ.key in self.require_methods:
+            if occ.is_get:
+                return _lazy_get_ast(
+                    decoded_var,
+                    _field_name_for_key(occ.key),
+                    self.sentinel_name,
+                    default_ast,
+                )
             return ast.Call(
                 func=ast.Attribute(
                     value=ast.Name(id=decoded_var, ctx=ast.Load()),
-                    attr=self.require_methods[key],
+                    attr=self.require_methods[occ.key],
                     ctx=ast.Load(),
                 ),
                 args=[],
                 keywords=[],
             )
-        return super().render_ast(decoded_var, key)
+        return super().render_ast(decoded_var, occ, default_ast=default_ast)
 
 
 @dataclass(frozen=True)
 class _HelperRequireReadAccess(_DirectReadAccess):
     conditional_keys: frozenset[str]
     helper_name: str
+    sentinel_name: str
 
-    def render_source(self, decoded_var: str, key: str) -> str:
-        if key in self.conditional_keys:
-            return f"{self.helper_name}({decoded_var}.{key}, {key!r})"
-        return super().render_source(decoded_var, key)
+    def render_source(
+        self,
+        decoded_var: str,
+        occ: _ReadOccurrence,
+        *,
+        default_source: str = "None",
+    ) -> str:
+        if occ.key in self.conditional_keys:
+            field_name = _field_name_for_key(occ.key)
+            if occ.is_get:
+                return _lazy_get_source(
+                    decoded_var,
+                    field_name,
+                    self.sentinel_name,
+                    default_source,
+                )
+            return f"{self.helper_name}({decoded_var}.{field_name}, {occ.key!r})"
+        return super().render_source(decoded_var, occ, default_source=default_source)
 
-    def render_ast(self, decoded_var: str, key: str) -> ast.expr:
-        if key in self.conditional_keys:
+    def render_ast(
+        self,
+        decoded_var: str,
+        occ: _ReadOccurrence,
+        *,
+        default_ast: ast.expr = _NONE_CONST_AST,
+    ) -> ast.expr:
+        if occ.key in self.conditional_keys:
+            field_name = _field_name_for_key(occ.key)
+            if occ.is_get:
+                return _lazy_get_ast(
+                    decoded_var,
+                    field_name,
+                    self.sentinel_name,
+                    default_ast,
+                )
             return ast.Call(
                 func=ast.Name(id=self.helper_name, ctx=ast.Load()),
                 args=[
                     ast.Attribute(
                         value=ast.Name(id=decoded_var, ctx=ast.Load()),
-                        attr=key,
+                        attr=field_name,
                         ctx=ast.Load(),
                     ),
-                    ast.Constant(value=key),
+                    ast.Constant(value=occ.key),
                 ],
                 keywords=[],
             )
-        return super().render_ast(decoded_var, key)
+        return super().render_ast(decoded_var, occ, default_ast=default_ast)
 
 
 class _ExprGuardStep(ABC):
@@ -426,14 +544,68 @@ class _StatementDecodeSite(_DecodeScopeSite):
             declared_member_names=(scope_plan.decoded_var,),
             rationale=rationale,
         )
+        occ_spans = [
+            (geometry.required_node_offsets(occ.node), occ)
+            for occ in scope_plan.occurrences
+        ]
+
+        def _render_occ(occ: _ReadOccurrence) -> str:
+            default_src = "None"
+            def_offsets = occ.default_expr_offsets(geometry)
+            if def_offsets is not None:
+                def_start, def_end = def_offsets
+                nested = [
+                    (c_span, c_occ)
+                    for c_span, c_occ in occ_spans
+                    if c_occ is not occ
+                    and c_span[0] >= def_start
+                    and c_span[1] <= def_end
+                ]
+                direct_children = [
+                    (c_span, c_occ)
+                    for c_span, c_occ in nested
+                    if not any(
+                        o_occ is not c_occ
+                        and o_span[0] <= c_span[0]
+                        and o_span[1] >= c_span[1]
+                        and o_span != c_span
+                        for o_span, o_occ in nested
+                    )
+                ]
+                raw_def = geometry.source[def_start:def_end]
+                for c_span, c_occ in sorted(
+                    direct_children,
+                    key=lambda item: item[0][0],
+                    reverse=True,
+                ):
+                    rel_start = c_span[0] - def_start
+                    rel_end = c_span[1] - def_start
+                    raw_def = raw_def[:rel_start] + _render_occ(c_occ) + raw_def[rel_end:]
+                default_src = raw_def
+            return read_access.render_source(
+                scope_plan.decoded_var,
+                occ,
+                default_source=default_src,
+            )
+
+        top_level_occs = [
+            (span, occ)
+            for span, occ in occ_spans
+            if not any(
+                o_occ is not occ
+                and o_span[0] <= span[0]
+                and o_span[1] >= span[1]
+                and o_span != span
+                for o_span, o_occ in occ_spans
+            )
+        ]
         replacements: list[SourceTextSpanReplacement] = []
-        for occ in scope_plan.occurrences:
-            start, end = geometry.required_node_offsets(occ.node)
+        for (start, end), occ in top_level_occs:
             replacements.append(
                 SourceTextSpanReplacement.from_offsets(
                     start_offset=start,
                     end_offset=end,
-                    replacement_source=read_access.render_source(scope_plan.decoded_var, occ.key),
+                    replacement_source=_render_occ(occ),
                 )
             )
         return [insertion], replacements
@@ -522,6 +694,15 @@ class _ReadOccurrence(_KeyDecodeSpec):
     is_expr_default: bool
     binding_comp: tuple[_ComprehensionNode, int] | None
     binding_for: ast.For | ast.AsyncFor | None = None
+    lazy_default: bool = False
+
+    def default_expr_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int] | None:
+        if not self.is_get:
+            return None
+        match self.default_expr_node:
+            case ast.expr() as def_node:
+                return geometry.required_node_offsets(def_node)
+        return None
 
 
 @dataclass(frozen=True)
@@ -922,11 +1103,11 @@ def _subject_proved_mapping(
 
 def _expr_constructs_mapping(expr: ast.expr) -> bool:
     match expr:
-        case ast.Dict():
+        case ast.Dict() | ast.DictComp():
             return True
         case ast.Call(func=ast.Name(id="dict")):
             return True
-        case ast.BoolOp(op=ast.Or(), values=[*_, ast.Dict()]):
+        case ast.BoolOp(op=ast.Or(), values=[*_, ast.Dict() | ast.DictComp()]):
             return True
     return False
 
@@ -996,6 +1177,7 @@ def _collect_mapping_reads(
                 failure.append(f"mapping key {key!r} is not a valid dataclass field name")
                 return
             is_expr_default = False
+            lazy_default = False
             if not is_get:
                 default_repr = ""
                 mutable_empty = False
@@ -1013,10 +1195,9 @@ def _collect_mapping_reads(
                     mutable_empty = True
                     is_expr_default = True
                 else:
-                    failure.append(
-                        f"`{canonical_subject}.get({key!r}, ...)` default contains unsupported control flow or nested subject reads"
-                    )
-                    return
+                    default_repr = ast.unparse(default_expr)
+                    mutable_empty = True
+                    lazy_default = True
             comp_bind = comp_bindings.get(root_name)
             occurrences.append(
                 _ReadOccurrence(
@@ -1032,8 +1213,11 @@ def _collect_mapping_reads(
                     is_expr_default=is_expr_default,
                     binding_comp=comp_bind,
                     binding_for=None if comp_bind is not None else for_binding,
+                    lazy_default=lazy_default,
                 )
             )
+            if lazy_default and default_expr is not None:
+                _visit_expr(default_expr, chain, expr_chain, comp_bindings, for_binding)
             return
 
         match node:
@@ -1347,21 +1531,33 @@ def _node_span_key(node: ast.expr) -> tuple[int, int, int | None, int | None]:
 
 def _replace_ast_read_nodes(
     root: ast.AST,
-    span_to_key: dict[tuple[int, int, int, int], str],
+    span_to_occ: dict[tuple[int, int, int, int], _ReadOccurrence],
     read_access: _ReadAccessStrategy,
     decoded_var: str,
 ) -> ast.AST:
     class _ReadRewriter(ast.NodeTransformer):
         def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
-            key = span_to_key.get(_node_span_key(node))
-            if key is not None:
-                return read_access.render_ast(decoded_var, key)
+            occ = span_to_occ.get(_node_span_key(node))
+            if occ is not None:
+                return read_access.render_ast(decoded_var, occ)
             return self.generic_visit(node)
 
         def visit_Call(self, node: ast.Call) -> ast.AST:
-            key = span_to_key.get(_node_span_key(node))
-            if key is not None:
-                return read_access.render_ast(decoded_var, key)
+            occ = span_to_occ.get(_node_span_key(node))
+            if occ is not None:
+                default_ast: ast.expr = _NONE_CONST_AST
+                if len(node.args) >= 2:
+                    visited = self.visit(copy.deepcopy(node.args[1]))
+                    if isinstance(visited, ast.expr):
+                        default_ast = visited
+                else:
+                    for kw in node.keywords:
+                        if kw.arg == "default":
+                            visited = self.visit(copy.deepcopy(kw.value))
+                            if isinstance(visited, ast.expr):
+                                default_ast = visited
+                            break
+                return read_access.render_ast(decoded_var, occ, default_ast=default_ast)
             return self.generic_visit(node)
 
     return _ReadRewriter().visit(root)
@@ -1668,6 +1864,44 @@ def _prove_comp_site(
     return comp_site, uncond_sub_keys, uncond_ids
 
 
+def _stmt_reads_subject_on_all_paths(
+    insert_stmt: ast.stmt,
+    container_body: Sequence[ast.stmt],
+    first_idx: int,
+    occurrences: Sequence[_ReadOccurrence],
+) -> bool:
+    """Return True when every branch leaving `insert_stmt` unconditionally reads `subject`."""
+
+    match insert_stmt:
+        case ast.If(body=if_body, orelse=if_orelse):
+            occ_ids = {id(occ.node) for occ in occurrences}
+            body_uncond: set[int] = set()
+            for stmt in if_body:
+                if not _unconditional_node_ids_for_stmt(stmt, body_uncond):
+                    if _stmt_can_exit_or_yield(stmt):
+                        break
+            if not (body_uncond & occ_ids):
+                return False
+            else_uncond: set[int] = set()
+            else_falls_through = True
+            for stmt in if_orelse:
+                if not _unconditional_node_ids_for_stmt(stmt, else_uncond):
+                    if _stmt_can_exit_or_yield(stmt):
+                        else_falls_through = False
+                        break
+            if else_uncond & occ_ids:
+                return True
+            if not else_falls_through:
+                return False
+            tail_uncond: set[int] = set()
+            for stmt in container_body[first_idx + 1 :]:
+                if not _unconditional_node_ids_for_stmt(stmt, tail_uncond):
+                    if _stmt_can_exit_or_yield(stmt):
+                        break
+            return bool(tail_uncond & occ_ids)
+    return False
+
+
 def _first_statement_permits_decode(
     function_node: ast.FunctionDef | ast.AsyncFunctionDef,
     container_body: Sequence[ast.stmt],
@@ -1687,6 +1921,13 @@ def _first_statement_permits_decode(
         not guards_subject
         and not _stmt_can_exit_or_yield(insert_stmt)
         and any(id(occ.node) in uncond_all_ids for occ in occurrences)
+    ):
+        return True
+    if not guards_subject and _stmt_reads_subject_on_all_paths(
+        insert_stmt,
+        container_body,
+        first_idx,
+        occurrences,
     ):
         return True
     if _stmt_unconditionally_checks_key_in_subject(
@@ -1740,22 +1981,38 @@ def _unify_key_specs_for_site(
                 resolved.append(_KeyDecodeSpec.required(key))
                 continue
             if not all(decode_site.is_occ_presence_guarded(occ, canonical_subject) for occ in sub_occs):
+                if allow_conditional_required:
+                    resolved.append(_KeyDecodeSpec.conditional_subscript(key))
+                    continue
                 raise NeedsInput(
                     f"key {key!r} on `{spec.subject_expr}` mixes subscript/get or conflicting defaults",
                     NeededInput.SOURCE_CHANGE,
                 )
 
+        if any(occ.lazy_default for occ in get_occs):
+            if allow_conditional_required:
+                resolved.append(_KeyDecodeSpec.conditional_subscript(key))
+                continue
+            raise NeedsInput(
+                f"`{spec.subject_expr}.get({key!r}, ...)` default contains unsupported control flow or nested subject reads",
+                NeededInput.SOURCE_CHANGE,
+            )
+
         first_get = get_occs[0]
-        for occ in get_occs[1:]:
-            if (
-                occ.default_repr != first_get.default_repr
-                or occ.mutable_empty_default != first_get.mutable_empty_default
-                or occ.is_expr_default != first_get.is_expr_default
-            ):
-                raise NeedsInput(
-                    f"key {key!r} on `{spec.subject_expr}` mixes subscript/get or conflicting defaults",
-                    NeededInput.SOURCE_CHANGE,
-                )
+        conflicting_defaults = any(
+            occ.default_repr != first_get.default_repr
+            or occ.mutable_empty_default != first_get.mutable_empty_default
+            or occ.is_expr_default != first_get.is_expr_default
+            for occ in get_occs[1:]
+        )
+        if conflicting_defaults:
+            if allow_conditional_required:
+                resolved.append(_KeyDecodeSpec.conditional_subscript(key))
+                continue
+            raise NeedsInput(
+                f"key {key!r} on `{spec.subject_expr}` mixes subscript/get or conflicting defaults",
+                NeededInput.SOURCE_CHANGE,
+            )
 
         if first_get.is_expr_default:
             default_node = first_get.default_expr_node
@@ -1765,19 +2022,31 @@ def _unify_key_specs_for_site(
                     NeededInput.PROOF,
                 )
             if len(get_occs) > 1 and not _is_pure_name_or_attr_expr(default_node):
+                if allow_conditional_required:
+                    resolved.append(_KeyDecodeSpec.conditional_subscript(key))
+                    continue
                 raise NeedsInput(
                     f"key {key!r} on `{spec.subject_expr}` evaluates expression default at multiple reads",
                     NeededInput.SOURCE_CHANGE,
                 )
-            decode_site.validate_expr_default_hoist(
-                spec=spec,
-                key=key,
-                first_get=first_get,
-                default_node=default_node,
-                loaded_names=_expr_loaded_names(default_node),
-                uncond_all_ids=uncond_all_ids,
-            )
+            try:
+                decode_site.validate_expr_default_hoist(
+                    spec=spec,
+                    key=key,
+                    first_get=first_get,
+                    default_node=default_node,
+                    loaded_names=_expr_loaded_names(default_node),
+                    uncond_all_ids=uncond_all_ids,
+                )
+            except NeedsInput:
+                if allow_conditional_required:
+                    resolved.append(_KeyDecodeSpec.conditional_subscript(key))
+                    continue
+                raise
         elif first_get.mutable_empty_default and len(get_occs) > 1:
+            if allow_conditional_required:
+                resolved.append(_KeyDecodeSpec.conditional_subscript(key))
+                continue
             raise NeedsInput(
                 f"key {key!r} on `{spec.subject_expr}` uses mutable default `{first_get.default_repr}` at multiple reads",
                 NeededInput.SOURCE_CHANGE,
@@ -2194,7 +2463,7 @@ def _render_comp_decode_source(
     subject_expr: str,
     occurrences: Sequence[_ReadOccurrence],
 ) -> str:
-    span_to_key = {_node_span_key(occ.node): occ.key for occ in occurrences}
+    span_to_occ = {_node_span_key(occ.node): occ for occ in occurrences}
     decode_args = ", ".join(
         f"{ks.field_name}={ks.decode_value_expr(subject_expr, sentinel_name)}"
         for ks in ordered_decode_specs
@@ -2203,22 +2472,22 @@ def _render_comp_decode_source(
     rewritten = copy.deepcopy(comp_site.comp_node)
     pre_ifs = [copy.deepcopy(expr) for expr in comp_site.pre_ifs]
     post_ifs = [
-        _replace_ast_read_nodes(copy.deepcopy(expr), span_to_key, read_access, decoded_var)
+        _replace_ast_read_nodes(copy.deepcopy(expr), span_to_occ, read_access, decoded_var)
         for expr in comp_site.post_ifs
     ]
     g_idx = comp_site.generator_index
     rewritten.generators[g_idx].ifs = pre_ifs
     for later in rewritten.generators[g_idx + 1 :]:
-        later.iter = _replace_ast_read_nodes(later.iter, span_to_key, read_access, decoded_var)
+        later.iter = _replace_ast_read_nodes(later.iter, span_to_occ, read_access, decoded_var)
         later.ifs = [
-            _replace_ast_read_nodes(if_expr, span_to_key, read_access, decoded_var)
+            _replace_ast_read_nodes(if_expr, span_to_occ, read_access, decoded_var)
             for if_expr in later.ifs
         ]
     if isinstance(rewritten, ast.DictComp):
-        rewritten.key = _replace_ast_read_nodes(rewritten.key, span_to_key, read_access, decoded_var)
-        rewritten.value = _replace_ast_read_nodes(rewritten.value, span_to_key, read_access, decoded_var)
+        rewritten.key = _replace_ast_read_nodes(rewritten.key, span_to_occ, read_access, decoded_var)
+        rewritten.value = _replace_ast_read_nodes(rewritten.value, span_to_occ, read_access, decoded_var)
     else:
-        rewritten.elt = _replace_ast_read_nodes(rewritten.elt, span_to_key, read_access, decoded_var)
+        rewritten.elt = _replace_ast_read_nodes(rewritten.elt, span_to_occ, read_access, decoded_var)
 
     decode_gen = ast.comprehension(
         target=ast.Name(id=decoded_var, ctx=ast.Store()),
@@ -2563,13 +2832,11 @@ def _unify_multi_site_schema(
         else:
             get_defaults = {item.default_repr for item in per_site}
             if len(get_defaults) != 1:
-                raise NeedsInput(
-                    f"key {key!r} has conflicting `.get` defaults across sites",
-                    NeededInput.SOURCE_CHANGE,
+                defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
+            else:
+                defaulted_specs.append(
+                    _KeyDecodeSpec.optional_get(key, next(iter(get_defaults)), False)
                 )
-            defaulted_specs.append(
-                _KeyDecodeSpec.optional_get(key, next(iter(get_defaults)), False)
-            )
     return (*no_default_specs, *defaulted_specs)
 
 
@@ -2817,7 +3084,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                     if k in scope_spec_by_key and scope_spec_by_key[k].conditional_required
                 }
                 read_access: _ReadAccessStrategy = (
-                    _MethodRequireReadAccess(scope_require_methods)
+                    _MethodRequireReadAccess(scope_require_methods, sentinel_name)
                     if scope_require_methods
                     else _DirectReadAccess()
                 )
@@ -3007,10 +3274,17 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
             for scope_plan in matching_scopes
             for ks in scope_plan.key_specs
         )
+        has_conditional_subscript = any(
+            ks.conditional_required
+            and any(occ.key == ks.key and not occ.is_get for occ in scope_plan.occurrences)
+            for scope_plan in matching_scopes
+            for ks in scope_plan.key_specs
+        )
         sentinel_name = _module_sentinel_name(site_module)
         helper_name = _module_require_helper_name(site_module)
         if has_conditional and (
-            sentinel_name in site_proof.local_names or helper_name in site_proof.local_names
+            sentinel_name in site_proof.local_names
+            or (has_conditional_subscript and helper_name in site_proof.local_names)
         ):
             raise NeedsInput(
                 f"helper `{sentinel_name}`/`{helper_name}` conflicts locally in `{self.site.function_name}`",
@@ -3043,22 +3317,23 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
                     rationale=rationale,
                 )
             )
-            helper_src = (
-                f"def {helper_name}(value: object, key: str) -> object:\n"
-                f"    if value is {sentinel_name}:\n"
-                f"        raise KeyError(key)\n"
-                f"    return value\n\n\n"
-            )
-            all_insertions.append(
-                SourceInsertion(
-                    file_path=self.site.file_path,
-                    insertion_line=helper_line,
-                    inserted_lines=SourceTargetEditor.source_lines(helper_src),
-                    layer=SourceInsertionLayer.MODULE_CONSTANT,
-                    declared_member_names=(helper_name,),
-                    rationale=rationale,
+            if has_conditional_subscript:
+                helper_src = (
+                    f"def {helper_name}(value: object, key: str) -> object:\n"
+                    f"    if value is {sentinel_name}:\n"
+                    f"        raise KeyError(key)\n"
+                    f"    return value\n\n\n"
                 )
-            )
+                all_insertions.append(
+                    SourceInsertion(
+                        file_path=self.site.file_path,
+                        insertion_line=helper_line,
+                        inserted_lines=SourceTargetEditor.source_lines(helper_src),
+                        layer=SourceInsertionLayer.MODULE_CONSTANT,
+                        declared_member_names=(helper_name,),
+                        rationale=rationale,
+                    )
+                )
         for scope_plan in matching_scopes:
             scope_spec_by_key = {ks.key: ks for ks in scope_plan.key_specs}
             ordered_specs = tuple(
@@ -3068,7 +3343,7 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
                 ks.key for ks in ordered_specs if ks.conditional_required
             )
             read_access: _ReadAccessStrategy = (
-                _HelperRequireReadAccess(cond_keys, helper_name)
+                _HelperRequireReadAccess(cond_keys, helper_name, sentinel_name)
                 if cond_keys
                 else _DirectReadAccess()
             )
