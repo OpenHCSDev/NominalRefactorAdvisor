@@ -43,6 +43,17 @@ _FOREIGN_STRUCTURAL_PREFIXES: tuple[str, ...] = (
     "typing.",
     "typing_extensions.",
 )
+_MODULE_BUILTIN_DUNDERS: frozenset[str] = frozenset(
+    {
+        "__doc__",
+        "__name__",
+        "__file__",
+        "__package__",
+        "__spec__",
+        "__loader__",
+        "__cached__",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -386,6 +397,149 @@ class AnsweredMethod:
             node = index.parents.get(node)
         return True
 
+    def _is_unbound_module_dunder(self, parsed: ParsedModule, read: ast.Name) -> bool:
+        """Whether `read` refers to an unbound Python module dunder (never a scanned class instance)."""
+
+        name = read.id
+        if name not in _MODULE_BUILTIN_DUNDERS or name in self._mutated_attribute_names:
+            return False
+        index = parsed.fact(ModuleNodeIndex)
+        node: ast.AST | None = index.parents.get(read)
+        while node is not None:
+            match node:
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
+                    if name in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node):
+                        return False
+                    body = node.body if isinstance(node.body, list) else [node.body]
+                    collector = ScopeBindingCollector()
+                    for statement in body:
+                        collector.visit(statement)
+                    if name in collector.binding_nodes:
+                        return False
+                case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+                    collector = ScopeBindingCollector()
+                    for generator in node.generators:
+                        collector.visit(generator.target)
+                    if name in collector.binding_nodes:
+                        return False
+                case ast.ClassDef() | ast.Module():
+                    collector = ScopeBindingCollector()
+                    for statement in node.body:
+                        collector.visit(statement)
+                    if name in collector.binding_nodes:
+                        return False
+            node = index.parents.get(node)
+        return True
+
+    @staticmethod
+    def _multi_bound_value_spans(
+        parsed: ParsedModule, read: ast.Name
+    ) -> tuple[ReceiverSpan, ...] | None:
+        """Every value span bound to local `read.id` across its defining function scope (and any
+        nested `nonlocal` writers), when every binding maps cleanly to a type-checkable expression."""
+
+        name = read.id
+        index = parsed.fact(ModuleNodeIndex)
+        parents = index.parents
+        defining_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        current: ast.AST | None = parents.get(read)
+        while current is not None and not isinstance(current, ast.Module):
+            match current:
+                case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+                    collector = ScopeBindingCollector()
+                    for generator in current.generators:
+                        collector.visit(generator.target)
+                    if name in collector.binding_nodes:
+                        return None
+                case ast.Lambda() | ast.ClassDef():
+                    return None
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    if name in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(current):
+                        return None
+                    collector = ScopeBindingCollector()
+                    for statement in current.body:
+                        collector.visit(statement)
+                    if name in collector.global_names:
+                        return None
+                    if name in collector.nonlocal_names:
+                        current = parents.get(current)
+                        continue
+                    if name in collector.binding_nodes:
+                        defining_fn = current
+                        break
+            current = parents.get(current)
+        if defining_fn is None:
+            return None
+        binding_scopes: list[ast.FunctionDef | ast.AsyncFunctionDef] = [defining_fn]
+        # Include any nested functions that write to this binding via `nonlocal`.
+        pending: list[ast.AST] = list(defining_fn.body)
+        while pending:
+            item = pending.pop()
+            match item:
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    nested_collector = ScopeBindingCollector()
+                    for statement in item.body:
+                        nested_collector.visit(statement)
+                    if name in nested_collector.global_names:
+                        return None
+                    if name in nested_collector.nonlocal_names:
+                        binding_scopes.append(item)
+                        pending.extend(item.body)
+                case ast.ClassDef() | ast.Lambda():
+                    continue
+                case _:
+                    pending.extend(ast.iter_child_nodes(item))
+        spans: list[ReceiverSpan] = []
+        for scope in binding_scopes:
+            collector = ScopeBindingCollector()
+            for statement in scope.body:
+                collector.visit(statement)
+            if name in collector.global_names:
+                return None
+            for binding_node in collector.binding_nodes.get(name, ()):
+                parent = parents.get(binding_node)
+                match parent:
+                    case ast.Assign(targets=[target], value=rhs) if target is binding_node:
+                        spans.append(ReceiverSpan.of(parsed.file_path, rhs))
+                    case ast.AnnAssign(target=target, value=rhs) if (
+                        target is binding_node and rhs is not None
+                    ):
+                        spans.append(ReceiverSpan.of(parsed.file_path, rhs))
+                    case ast.For(target=target) | ast.AsyncFor(target=target) if (
+                        target is binding_node
+                    ):
+                        spans.append(ReceiverSpan.of(parsed.file_path, binding_node))
+                    case ast.Tuple(elts=target_elts) if isinstance(
+                        parents.get(parent), ast.Assign
+                    ):
+                        assign_node = parents.get(parent)
+                        if (
+                            not isinstance(assign_node, ast.Assign)
+                            or len(assign_node.targets) != 1
+                            or assign_node.targets[0] is not parent
+                        ):
+                            return None
+                        match_pos = next(
+                            (idx for idx, elt in enumerate(target_elts) if elt is binding_node),
+                            None,
+                        )
+                        if match_pos is None:
+                            return None
+                        match assign_node.value:
+                            case ast.Tuple(elts=value_elts) if (
+                                len(value_elts) == len(target_elts)
+                                and not any(isinstance(elt, ast.Starred) for elt in target_elts)
+                                and not any(isinstance(elt, ast.Starred) for elt in value_elts)
+                            ):
+                                spans.append(ReceiverSpan.of(parsed.file_path, value_elts[match_pos]))
+                            case _ if not any(isinstance(elt, ast.Starred) for elt in target_elts):
+                                spans.append(ReceiverSpan.of(parsed.file_path, binding_node))
+                            case _:
+                                return None
+                    case _:
+                        return None
+        return tuple(dict.fromkeys(spans)) if spans else None
+
     def reaching(
         self,
         receivers: Sequence[TypedReceiver],
@@ -398,6 +552,7 @@ class AnsweredMethod:
         typing = snapshot.declared_receiver_typing
         reached: list[tuple[TypedReceiver, ReceiverBinding]] = []
         undeclared: dict[ReceiverSpan, TypedReceiver] = {}
+        multi_undeclared: list[tuple[TypedReceiver, tuple[ReceiverSpan, ...]]] = []
         blocking_needs: list[str] = []
         for receiver in receivers:
             parents = receiver.parsed.fact(ModuleNodeIndex).parents
@@ -407,6 +562,10 @@ class AnsweredMethod:
                     "function rebinds, so no annotation types it",
                     NeededInput.PROOF,
                 )
+            if isinstance(receiver.expression, ast.Name) and self._is_unbound_module_dunder(
+                receiver.parsed, receiver.expression
+            ):
+                continue
             enclosing = _enclosing_class(snapshot, receiver.parsed.file_path, receiver.anchor, parents)
             bound = self.bound_class(
                 receiver.expression, receiver.parsed.file_path, enclosing,
@@ -421,11 +580,17 @@ class AnsweredMethod:
                 if isinstance(receiver.expression, ast.Name) and not self._receiver_is_bound_once(
                     receiver.parsed, receiver.expression
                 ):
-                    raise NeedsInput(
-                        f"{receiver.where} reads `{receiver.expression.id}`, which its scope binds "
-                        "more than once, so no one type holds every value it has",
-                        NeededInput.PROOF,
+                    multi_spans = self._multi_bound_value_spans(
+                        receiver.parsed, receiver.expression
                     )
+                    if multi_spans is None:
+                        raise NeedsInput(
+                            f"{receiver.where} reads `{receiver.expression.id}`, which its scope binds "
+                            "more than once, so no one type holds every value it has",
+                            NeededInput.PROOF,
+                        )
+                    multi_undeclared.append((receiver, multi_spans))
+                    continue
                 undeclared[spans[0]] = receiver
             else:
                 symbols = tuple(getattr(owner, "class_symbols", tuple)())
@@ -446,14 +611,23 @@ class AnsweredMethod:
                     if isinstance(receiver.expression, ast.Name) and not self._receiver_is_bound_once(
                         receiver.parsed, receiver.expression
                     ):
-                        raise NeedsInput(
-                            f"{receiver.where} reads `{receiver.expression.id}`, which its scope binds "
-                            "more than once, so no one type holds every value it has",
-                            NeededInput.PROOF,
+                        multi_spans = self._multi_bound_value_spans(
+                            receiver.parsed, receiver.expression
                         )
+                        if multi_spans is None:
+                            raise NeedsInput(
+                                f"{receiver.where} reads `{receiver.expression.id}`, which its scope binds "
+                                "more than once, so no one type holds every value it has",
+                                NeededInput.PROOF,
+                            )
+                        multi_undeclared.append((receiver, multi_spans))
+                        continue
                     undeclared[ReceiverSpan.of(receiver.parsed.file_path, receiver.expression)] = receiver
-        if undeclared:
-            answers = snapshot.type_checker.receiver_types(undeclared)
+        if undeclared or multi_undeclared:
+            all_spans: list[ReceiverSpan] = list(undeclared)
+            for _receiver, extra_spans in multi_undeclared:
+                all_spans.extend(extra_spans)
+            answers = snapshot.type_checker.receiver_types(tuple(dict.fromkeys(all_spans)))
             for span, receiver in undeclared.items():
                 answer = answers.get(span)
                 if not isinstance(answer, InferredReceiverType):
@@ -470,6 +644,34 @@ class AnsweredMethod:
                         reached.append((receiver, ReceiverBinding(self.symbol)))
                 except NeedsInput as missing:
                     blocking_needs.append(str(missing))
+            for receiver, extra_spans in multi_undeclared:
+                verdicts: list[bool] = []
+                for span in extra_spans:
+                    answer = answers.get(span)
+                    if not isinstance(answer, InferredReceiverType):
+                        raise NeedsInput(
+                            f"{receiver.where}: the type checker gives no type for a binding of `{ast.unparse(receiver.expression)}`",
+                            NeededInput.PROOF,
+                        )
+                    try:
+                        verdicts.append(
+                            self.answers(
+                                answer.classes,
+                                receiver.where,
+                                non_nominal=not answer.instances and not answer.families,
+                            )
+                        )
+                    except NeedsInput as missing:
+                        blocking_needs.append(str(missing))
+                        break
+                else:
+                    if verdicts and all(verdicts):
+                        reached.append((receiver, ReceiverBinding(self.symbol)))
+                    elif any(verdicts):
+                        blocking_needs.append(
+                            f"{receiver.where} reads `{ast.unparse(receiver.expression)}`, whose "
+                            f"bindings include both `{self.symbol}` and another type"
+                        )
         if blocking_needs:
             raise NeedsInput("; ".join(blocking_needs), NeededInput.SOURCE_CHANGE)
         return reached

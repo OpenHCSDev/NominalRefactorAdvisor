@@ -43,6 +43,7 @@ from nominal_refactor_advisor.codemod_import_bindings import (
 )
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.hidden_imports import GuardedImport
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from nominal_refactor_advisor.codemod_import_scopes import (
     ModuleImportScope,
@@ -3888,9 +3889,10 @@ class _DissolvedModuleBindings:
         module = context.module_nodes_by_file_path[source_path]
         for index, statement in enumerate(module.body):
             if not stays_in_shell(statement, first=index == 0):
-                raise ValueError(
+                raise NeedsInput(
                     f"{source_path!r} still declares {ast.unparse(statement).splitlines()[0]!r} "
-                    f"at line {statement.lineno}; relocate its declarations first"
+                    f"at line {statement.lineno}; relocate its declarations first",
+                    NeededInput.SOURCE_CHANGE,
                 )
         owners: dict[str, str] = {}
         foreign: set[str] = set()

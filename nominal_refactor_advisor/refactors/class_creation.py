@@ -64,6 +64,7 @@ from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarg
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
@@ -2315,6 +2316,14 @@ class CreationReads:
                 return
             case ast.Return() | ast.Assign() | ast.Compare() | ast.AnnAssign():
                 return
+            case ast.Subscript(value=target, slice=slice_expr, ctx=ast.Store()) if (
+                slice_expr is node
+                and self.plain_class_identity()
+                and self.is_plain_module_dict(target)
+            ):
+                return
+            case ast.arguments() if self._is_deferred_lambda_default(node, parent):
+                return
             case ast.Call(func=ast.Name(id="cast" | "issubclass" | "isinstance")):
                 return
             case ast.Call(func=ast.Name() as func, args=[value, _, _], keywords=[]) if (
@@ -2354,6 +2363,108 @@ class CreationReads:
             self.proof.method(indexed, "__setattr__") is not None
             for metaclass in self.proof.metaclasses()
             for indexed in self.proof.metaclass_ancestry(metaclass)
+        )
+
+    def plain_class_identity(self) -> bool:
+        """Whether no metaclass along the ancestry overrides `__hash__` or `__eq__`."""
+
+        return not any(
+            self.proof.method(indexed, name) is not None
+            for metaclass in self.proof.metaclasses()
+            for indexed in self.proof.metaclass_ancestry(metaclass)
+            for name in ("__hash__", "__eq__")
+        )
+
+    def _is_plain_dict_value(self, value: ast.expr | None) -> bool:
+        match value:
+            case ast.Dict():
+                return True
+            case ast.Call(func=ast.Name() | ast.Attribute() as func):
+                return self.is_builtin(func, "builtins.dict")
+            case _:
+                return False
+
+    def is_plain_module_dict(self, expr: ast.expr) -> bool:
+        """Whether `expr` names a module-level plain `dict` never rebound to another type."""
+
+        match expr:
+            case ast.Name(id=name):
+                pass
+            case _:
+                return False
+        if self.code.owner is None:
+            return False
+        arguments = self.code.node.args
+        if any(
+            arg.arg == name
+            for arg in (
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+                *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
+            )
+        ):
+            return False
+        if any(
+            isinstance(inner, ast.Name)
+            and inner.id == name
+            and isinstance(inner.ctx, (ast.Store, ast.Del))
+            and self._in_own_function_scope(inner)
+            for inner in ast.walk(self.code.node)
+        ):
+            return False
+        parsed = self.proof.module(self.code.owner)
+        if any(
+            isinstance(node, ast.Global) and name in node.names
+            for node in ast.walk(parsed.module)
+        ):
+            return False
+        found_dict_binding = False
+        for stmt in parsed.module.body:
+            match stmt:
+                case ast.Assign(targets=[ast.Name(id=target_name)], value=value) if (
+                    target_name == name
+                ):
+                    if not self._is_plain_dict_value(value):
+                        return False
+                    found_dict_binding = True
+                case ast.AnnAssign(target=ast.Name(id=target_name), value=value) if (
+                    target_name == name
+                ):
+                    if value is not None:
+                        if not self._is_plain_dict_value(value):
+                            return False
+                        found_dict_binding = True
+                case _:
+                    collector = ScopeBindingCollector()
+                    collector.visit(stmt)
+                    if name in collector.binding_nodes:
+                        return False
+                    if any(
+                        isinstance(target, ast.Name) and target.id == name
+                        for inner in ast.walk(stmt)
+                        if isinstance(inner, ast.Delete)
+                        for target in inner.targets
+                    ):
+                        return False
+        return found_dict_binding
+
+    def _is_deferred_lambda_default(self, node: ast.Name, arguments: ast.arguments) -> bool:
+        """Whether `node` is bound as a default argument of a stored `lambda` not called during creation."""
+
+        if not (
+            any(default is node for default in arguments.defaults)
+            or any(default is node for default in arguments.kw_defaults)
+        ):
+            return False
+        match self.parents.get(arguments):
+            case ast.Lambda() as lam:
+                pass
+            case _:
+                return False
+        return isinstance(
+            self.parents.get(lam),
+            (ast.Assign, ast.AnnAssign, ast.Return, ast.Dict, ast.Tuple, ast.List, ast.Set),
         )
 
     def called(self, call: ast.Call, attr: str) -> tuple[CreationCode, ...]:

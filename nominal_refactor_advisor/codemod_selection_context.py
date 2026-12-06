@@ -41,6 +41,7 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     DirectClassDeclarationAuthority,
 )
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_paths import (
     SourcePathCandidateSet,
     SourcePathResolutionAuthority,
@@ -384,9 +385,10 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         target_identifier = target.required_target_id(self.source_index)
         node = self.ast_target_nodes_by_id.get(target_identifier)
         if node is None:
-            raise ValueError(
+            raise NeedsInput(
                 f"Exact source target {target_identifier!r} is absent from current "
-                "source"
+                "source",
+                NeededInput.PROOF,
             )
         return (
             target_identifier,
