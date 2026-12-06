@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Iterable
@@ -125,6 +125,9 @@ class ClassFamilyIndex(ClassDeclarationIndex[IndexedClass], ParsedModuleSetFact)
     _has_ambiguous_symbols: bool = field(
         default=False, init=False, repr=False, compare=False
     )
+    import_aliases_by_module_name: Mapping[str, Mapping[str, str]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     @classmethod
     def derive(cls, modules: ParsedModuleSet) -> ClassFamilyIndex:
@@ -208,6 +211,7 @@ class ModuleClassReferenceResolver:
             known_symbols=self.known_symbols,
             unique_symbols_by_name=self.unique_symbols_by_name,
             allow_unique_unqualified=False,
+            import_aliases_by_module_name=self.class_index.import_aliases_by_module_name,
         )
 
     def symbols_for_node(self, node: ast.AST) -> tuple[str, ...]:
@@ -519,10 +523,35 @@ class ClassFamilyIndexBuilder:
             )
             for symbol, record in metaclass_records:
                 classes_by_symbol[symbol] = record.with_registering_metaclass(authority)
-        index = ClassFamilyIndex(classes_by_symbol=classes_by_symbol)
+        index = ClassFamilyIndex(
+            classes_by_symbol=classes_by_symbol,
+            import_aliases_by_module_name=self._import_aliases_by_module_name(),
+        )
         if has_ambiguous:
             object.__setattr__(index, "_has_ambiguous_symbols", True)
         return index
+
+    def _import_aliases_by_module_name(self) -> dict[str, Mapping[str, str]]:
+        if self.previous is not None and self.previous.index.import_aliases_by_module_name:
+            aliases: dict[str, Mapping[str, str]] = dict(
+                self.previous.index.import_aliases_by_module_name
+            )
+            prev_modules = self.previous.modules_by_file_path
+            current_module_names = {module.module_name for module in self.modules}
+            for removed_name in tuple(aliases):
+                if removed_name not in current_module_names:
+                    aliases.pop(removed_name, None)
+            for module in self.modules:
+                if (
+                    prev_modules.get(module.file_path) is not module
+                    or module.module_name not in aliases
+                ):
+                    aliases[module.module_name] = module_import_aliases(module)
+            return aliases
+        return {
+            module.module_name: module_import_aliases(module)
+            for module in self.modules
+        }
 
     def moved_terminal_names(self, known_symbols: frozenset[str]) -> frozenset[str]:
         """The terminal names of symbols this build knows and the previous did

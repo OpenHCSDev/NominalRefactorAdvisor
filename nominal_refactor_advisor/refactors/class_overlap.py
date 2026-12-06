@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import collections
 import dataclasses
 import difflib
 import inspect
@@ -993,6 +994,10 @@ class KeywordBinders:
         )
     )
     """Stdlib introspection functions that inspect `C` without constructing it."""
+    DATACLASS_FIELD: ClassVar[str] = f"{dataclasses.__name__}.{dataclasses.field.__name__}"
+    """`dataclasses.field(default_factory=C)` invokes `C()` with zero arguments."""
+    DEFAULTDICT: ClassVar[str] = f"{collections.__name__}.{collections.defaultdict.__name__}"
+    """`collections.defaultdict(C)` invokes `C()` with zero arguments on missing keys."""
 
     @staticmethod
     def receiving_call(site: ClassReferenceSite) -> tuple[ast.Call, ast.expr] | None:
@@ -1096,6 +1101,19 @@ class KeywordBinders:
             call.args[:1] == [argument]
             or any(
                 kw.arg in ("class_or_instance", "obj") and kw.value is argument
+                for kw in call.keywords
+            )
+        ):
+            return True
+        if witness.qualified_name == self.DATACLASS_FIELD and any(
+            kw.arg == "default_factory" and kw.value is argument
+            for kw in call.keywords
+        ):
+            return True
+        if witness.qualified_name == self.DEFAULTDICT and (
+            call.args[:1] == [argument]
+            or any(
+                kw.arg == "default_factory" and kw.value is argument
                 for kw in call.keywords
             )
         ):

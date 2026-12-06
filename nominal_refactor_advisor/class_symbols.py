@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import ClassVar
 
@@ -224,6 +224,34 @@ def _terminal_reference_name(node: ast.AST) -> str | None:
     return None if parts is None else parts[-1]
 
 
+def followed_reexports(
+    target: str, import_aliases_by_module_name: Mapping[str, Mapping[str, str]]
+) -> str:
+    """The name `target` finally binds, through every module that re-binds it.
+
+    A package whose `__init__` says `from .a import X as Y` binds `Y` to
+    `pkg.a.X`, so `pkg.Y` names `pkg.a.X`, as Python resolves it. The longest
+    dotted prefix a module re-binds is replaced by what it binds, and the walk
+    repeats until no prefix is re-bound or a name comes round again."""
+
+    seen = {target}
+    while True:
+        segments = target.split(".")
+        for end in range(len(segments), 1, -1):
+            rebound = import_aliases_by_module_name.get(".".join(segments[: end - 1]), {}).get(
+                segments[end - 1]
+            )
+            if rebound is not None:
+                followed = ".".join((rebound, *segments[end:]))
+                break
+        else:
+            return target
+        if followed in seen:
+            return target
+        seen.add(followed)
+        target = followed
+
+
 @dataclass(frozen=True)
 class ClassSymbolResolutionAuthority:
     """Resolve AST name chains to indexed class symbols under an explicit policy."""
@@ -237,6 +265,9 @@ class ClassSymbolResolutionAuthority:
     known_symbols: frozenset[str]
     unique_symbols_by_name: dict[str, str]
     allow_unique_unqualified: bool
+    import_aliases_by_module_name: Mapping[str, Mapping[str, str]] = field(
+        default_factory=dict
+    )
 
     def symbol_for_node(self, node: ast.AST) -> str | None:
         reference = self.reference_node(node)
@@ -309,6 +340,8 @@ class ClassSymbolResolutionAuthority:
 
     def _imported_symbol(self, imported_name: str, rest: tuple[str, ...]) -> str | None:
         candidate = ".".join((imported_name, *rest)) if rest else imported_name
+        if self.import_aliases_by_module_name:
+            candidate = followed_reexports(candidate, self.import_aliases_by_module_name)
         if candidate in self.known_symbols:
             return candidate
         # A scan may start at a package subdirectory, making indexed symbols
