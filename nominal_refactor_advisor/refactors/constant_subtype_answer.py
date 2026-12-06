@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
@@ -2104,6 +2105,15 @@ class ConstantAnswerPushProof:
             owner_target = resolved_family.base
             scope_symbols = resolved_family.family_symbols
 
+        if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+            source_path, owner_target.file_path
+        ):
+            raise NeedsInput(
+                f"test module {source_path} cannot push constant-answer branch `{method_name}` "
+                f"onto production class `{owner_target.qualname}` in {owner_target.file_path}",
+                NeededInput.SOURCE_CHANGE,
+            )
+
         # Ensure the method name is free on the target sub-hierarchy (or only on owner itself when in-place).
         for sym in scope_symbols:
             indexed = classes[sym]
@@ -2738,7 +2748,13 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
                 bool,
             ]
         ] = []
+        skipped_test_consumers = 0
         for consumer in metrics.consumer_locations:
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                consumer.file_path, base_indexed.file_path
+            ):
+                skipped_test_consumers += 1
+                continue
             consumer_target = SourceRewriteTarget(
                 file_path=consumer.file_path, qualname=consumer.symbol
             )
@@ -2779,6 +2795,15 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
             )
             resolved_consumers.append(
                 (consumer, consumer_target, function, raw_site, needs_pick)
+            )
+
+        if not resolved_consumers and skipped_test_consumers > 0:
+            return self.stopped_evaluation(
+                NeedsInput(
+                    f"test-module consumer(s) cannot push `{metrics.member_name}` onto "
+                    f"production family `{base_indexed.qualname}` in {base_indexed.file_path}",
+                    NeededInput.SOURCE_CHANGE,
+                )
             )
 
         whole_name_counts = Counter(

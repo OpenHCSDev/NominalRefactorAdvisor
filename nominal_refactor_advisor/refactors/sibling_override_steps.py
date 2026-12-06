@@ -26,6 +26,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
     ClassBodyDeclarationKind,
@@ -2354,6 +2355,16 @@ class SiblingOverrideStepHoist:
         siblings, method_kind = cls._load_siblings(
             snapshot, candidate, member_name, declaring_sig, declaring_kind
         )
+        for sibling in siblings:
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                sibling.owner.file_path, declaring.file_path
+            ):
+                raise NeedsInput(
+                    f"test-module subclass `{sibling.owner.qualname}` in {sibling.owner.file_path} "
+                    f"cannot hoist `{member_name}` into production class `{declaring.qualname}` "
+                    f"in {declaring.file_path}",
+                    NeededInput.SOURCE_CHANGE,
+                )
         is_generator = any(
             _contains_node_type(sibling.statements, (ast.Yield, ast.YieldFrom))
             for sibling in siblings

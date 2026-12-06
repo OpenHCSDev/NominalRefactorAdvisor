@@ -88,6 +88,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _reads_before_assign_in_block,
     _render_indented_statements,
     _render_method,
+    _rewrite_bare_returns_for_assigning_target,
     _rewrite_loop_continues_to_returns,
     _statement_list_children,
 )
@@ -1511,6 +1512,8 @@ def _upgrade_threaded_to_assigning(
     both_definite = (
         bool(site.absent_body)
         and bool(site.held_body)
+        and not _has_any_return(site.absent_body)
+        and not _has_any_return(site.held_body)
         and _definitely_assigns_in_block(site.absent_body, target_name)
         and _definitely_assigns_in_block(site.held_body, target_name)
         and not _reads_before_assign_in_block(site.absent_body, target_name)
@@ -1524,11 +1527,23 @@ def _upgrade_threaded_to_assigning(
             reassigned_target=None,
         )
     replaced = site.replaced_ast_nodes()
-    if replaced and _is_definitely_bound_before(function, replaced[0], target_name):
+    if (
+        replaced
+        and _is_definitely_bound_before(function, replaced[0], target_name)
+        and not _has_any_return(replaced)
+    ):
+        rewritten_absent = _rewrite_bare_returns_for_assigning_target(
+            site.absent_body, target_name
+        )
+        rewritten_held = _rewrite_bare_returns_for_assigning_target(
+            site.held_body, target_name
+        )
+        if rewritten_absent is None or rewritten_held is None:
+            return None
         return site.with_assigning_target(
             target_name,
-            (*site.absent_body, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load()))),
-            (*site.held_body, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load()))),
+            (*rewritten_absent, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load()))),
+            (*rewritten_held, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load()))),
             reassigned_target=target_name,
         )
     return None

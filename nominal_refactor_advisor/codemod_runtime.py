@@ -53,6 +53,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleFact,
     ParsedModuleSourceProjection,
     PythonModulePathAuthority,
+    PythonSourcePathPolicy,
     collect_family_items,
 )
 from nominal_refactor_advisor.restated_fact_observations import (
@@ -4054,6 +4055,20 @@ class FindingRecipePlanBuilder:
                 ).evaluate()
                 for finding in scoped
             )
+        num_workers = DetectorAnalysisWorkerPlan(
+            requested_worker_count=0,
+            work_item_count=len(scoped),
+            minimum_auto_work_items=4,
+            max_auto_worker_count=4,
+        ).effective_worker_count
+        if num_workers <= 1:
+            return tuple(
+                FindingRecipeSynthesisAttempt(
+                    finding=finding,
+                    selector_context=snapshot,
+                ).evaluate()
+                for finding in scoped
+            )
         seen_prewarms: set[object] = set()
         for det in detector_by_id.values():
             prewarm_fn = det.prewarm_parallel_synthesis.__func__
@@ -4073,20 +4088,6 @@ class FindingRecipePlanBuilder:
                 idx,
             ),
         )
-        num_workers = DetectorAnalysisWorkerPlan(
-            requested_worker_count=0,
-            work_item_count=len(scoped),
-            minimum_auto_work_items=4,
-            max_auto_worker_count=4,
-        ).effective_worker_count
-        if num_workers <= 1:
-            return tuple(
-                FindingRecipeSynthesisAttempt(
-                    finding=finding,
-                    selector_context=snapshot,
-                ).evaluate()
-                for finding in scoped
-            )
         buckets = [
             tuple(prioritized_indices[worker_idx::num_workers])
             for worker_idx in range(num_workers)
@@ -5182,6 +5183,30 @@ class CurrentSnapshotRecipeBatchEvaluation:
                     ),
                 )
             )
+        if len(candidate_indices) == 1:
+            finding = self.candidates[candidate_indices[0]].record.finding
+            evidence_paths = tuple(
+                Path(item.file_path) for item in finding.evidence if item.file_path
+            )
+            if evidence_paths and all(
+                PythonSourcePathPolicy.is_test_path(path) for path in evidence_paths
+            ):
+                mutated_prod = tuple(
+                    file_path
+                    for file_path in simulation.changed_file_paths
+                    if not PythonSourcePathPolicy.is_test_path(Path(file_path))
+                )
+                if mutated_prod:
+                    return FindingRecipeSetSimulation(
+                        FindingRecipeSetAssessment(
+                            candidate_indices=candidate_indices,
+                            disposition=FindingRecipeSetDisposition.UNPROVED,
+                            reason=(
+                                "test-module finding refuses to modify production "
+                                f"module(s): {', '.join(mutated_prod)}"
+                            ),
+                        )
+                    )
         return FindingRecipeSetSimulation(
             assessment=FindingRecipeSetAssessment.from_clean_document_simulation(
                 candidate_indices,

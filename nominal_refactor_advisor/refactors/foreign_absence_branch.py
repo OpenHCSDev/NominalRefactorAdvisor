@@ -20,6 +20,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
+from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
     PayloadRecordValueCodec,
@@ -103,6 +104,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _reads_before_assign_in_block,
     _render_indented_statements,
     _render_method,
+    _rewrite_bare_returns_for_assigning_target,
     _rewrite_loop_continues_to_returns,
     _rewrite_subject_to_receiver,
     _statement_list_children,
@@ -2605,14 +2607,20 @@ def _upgrade_to_assigning_site(
 
     is_subject_name = isinstance(site.subject, ast.Name) and site.subject.id == target_name
     replaced = site.replaced_ast_nodes()
+    rebindable = (
+        bool(replaced)
+        and _is_definitely_bound_before(function, replaced[0], target_name)
+        and not _has_any_return(replaced)
+    )
     if len(site.method_body) > 1:
-        if (
-            not is_subject_name
-            and replaced
-            and _is_definitely_bound_before(function, replaced[0], target_name)
-        ):
+        if not is_subject_name and rebindable:
+            rewritten_body = _rewrite_bare_returns_for_assigning_target(
+                site.method_body, target_name
+            )
+            if rewritten_body is None:
+                return None
             new_body = (
-                *site.method_body,
+                *rewritten_body,
                 ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())),
             )
             return site.with_assigning_target(
@@ -2625,6 +2633,7 @@ def _upgrade_to_assigning_site(
     if (
         if_stmt.orelse
         and not is_subject_name
+        and not _has_any_return((if_stmt,))
         and _definitely_assigns_in_block((if_stmt,), target_name)
         and not _reads_before_assign_in_block((if_stmt,), target_name)
     ):
@@ -2632,32 +2641,36 @@ def _upgrade_to_assigning_site(
         return site.with_assigning_target(target_name, new_body, reassigned_target=None)
 
     # Single-branch conditional rebind or augassign on an already-bound local.
-    if (
-        not if_stmt.orelse
-        and replaced
-        and _is_definitely_bound_before(function, replaced[0], target_name)
-    ):
-        body = if_stmt.body
-        if (
-            body
-            and isinstance(body[-1], ast.Assign)
-            and len(body[-1].targets) == 1
-            and isinstance(body[-1].targets[0], ast.Name)
-            and body[-1].targets[0].id == target_name
-            and target_name not in _names_stored_in(body[:-1])
-        ):
-            rewritten_if = ast.If(
-                test=if_stmt.test,
-                body=[*body[:-1], ast.Return(value=body[-1].value)],
-                orelse=[],
-            )
+    if not if_stmt.orelse and rebindable:
+        rewritten_single = _rewrite_bare_returns_for_assigning_target(
+            (if_stmt,), target_name
+        )
+        if rewritten_single is None:
+            return None
+        rewritten_if_stmt = rewritten_single[0]
+        assert isinstance(rewritten_if_stmt, ast.If)
+        body = rewritten_if_stmt.body
+        match body[-1] if body else None:
+            case ast.Assign(targets=[ast.Name(id=lhs)], value=rhs) if (
+                lhs == target_name and target_name not in _names_stored_in(body[:-1])
+            ):
+                rewritten_if = ast.If(
+                    test=rewritten_if_stmt.test,
+                    body=[*body[:-1], ast.Return(value=rhs)],
+                    orelse=[],
+                )
+                new_body = (
+                    rewritten_if,
+                    ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())),
+                )
+                return site.with_assigning_target(
+                    target_name, new_body, reassigned_target=None
+                )
+        if not is_subject_name:
             new_body = (
-                rewritten_if,
+                rewritten_if_stmt,
                 ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())),
             )
-            return site.with_assigning_target(target_name, new_body, reassigned_target=None)
-        if not is_subject_name:
-            new_body = (if_stmt, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())))
             return site.with_assigning_target(
                 target_name, new_body, reassigned_target=target_name
             )
@@ -2731,6 +2744,14 @@ class ForeignAbsenceBranchProof:
         resolved_owner, dispatch_kind = _resolve_scanned_owner(
             snapshot, source_path, site.subject
         )
+        if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+            source_path, resolved_owner.file_path
+        ):
+            raise NeedsInput(
+                f"test module {source_path} cannot push absence branch `{method_name}` onto "
+                f"production class `{resolved_owner.qualname}` in {resolved_owner.file_path}",
+                NeededInput.SOURCE_CHANGE,
+            )
         resolved_symbol = resolved_owner.required_symbol(snapshot)
         _require_parameter_callers_within_owner(
             snapshot,

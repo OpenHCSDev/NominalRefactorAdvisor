@@ -30,9 +30,10 @@ import ast
 import hashlib
 import json
 import re
+import weakref
 from abc import ABC
-from collections import defaultdict
-from collections.abc import Sequence
+from collections import Counter, defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -244,34 +245,48 @@ def _enclosing_scope_bound_names(
     return bound
 
 
-def _top_level_binding_count(module_node: ast.Module, name: str) -> int:
-    count = 0
+_TOP_LEVEL_BINDING_COUNTS_CACHE: weakref.WeakKeyDictionary[
+    ast.Module, dict[str, int]
+] = weakref.WeakKeyDictionary()
+
+
+def _top_level_binding_counts(module_node: ast.Module) -> Mapping[str, int]:
+    cached = _TOP_LEVEL_BINDING_COUNTS_CACHE.get(module_node)
+    if cached is not None:
+        return cached
+    counts: Counter[str] = Counter()
     for stmt in module_node.body:
         match stmt:
             case ast.Assign(targets=targets):
                 for target in targets:
                     for sub in ast.walk(target):
-                        if isinstance(sub, ast.Name) and sub.id == name:
-                            count += 1
-            case ast.AnnAssign(target=ast.Name(id=target_name)) if target_name == name:
-                count += 1
-            case ast.AugAssign(target=ast.Name(id=target_name)) if target_name == name:
-                count += 1
+                        if isinstance(sub, ast.Name):
+                            counts[sub.id] += 1
+            case ast.AnnAssign(target=ast.Name(id=target_name)):
+                counts[target_name] += 1
+            case ast.AugAssign(target=ast.Name(id=target_name)):
+                counts[target_name] += 1
             case ast.Delete(targets=targets):
                 for target in targets:
                     for sub in ast.walk(target):
-                        if isinstance(sub, ast.Name) and sub.id == name:
-                            count += 1
-            case ast.FunctionDef(name=def_name) | ast.AsyncFunctionDef(name=def_name) | ast.ClassDef(name=def_name) if def_name == name:
-                count += 1
+                        if isinstance(sub, ast.Name):
+                            counts[sub.id] += 1
+            case ast.FunctionDef(name=def_name) | ast.AsyncFunctionDef(name=def_name) | ast.ClassDef(name=def_name):
+                counts[def_name] += 1
             case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
                 for alias in aliases:
-                    if (alias.asname or alias.name.split(".")[0]) == name:
-                        count += 1
+                    counts[alias.asname or alias.name.split(".")[0]] += 1
     for node in ast.walk(module_node):
-        if isinstance(node, ast.Global) and name in node.names:
-            count += 1
-    return count
+        if isinstance(node, ast.Global):
+            for name in node.names:
+                counts[name] += 1
+    result = dict(counts)
+    _TOP_LEVEL_BINDING_COUNTS_CACHE[module_node] = result
+    return result
+
+
+def _top_level_binding_count(module_node: ast.Module, name: str) -> int:
+    return _top_level_binding_counts(module_node).get(name, 0)
 
 
 def _existing_top_level_constant_owner(

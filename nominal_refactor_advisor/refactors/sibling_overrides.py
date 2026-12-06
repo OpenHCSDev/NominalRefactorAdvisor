@@ -20,7 +20,11 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names, optional_values
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ParsedModuleSetFact
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModuleSet,
+    ParsedModuleSetFact,
+    PythonSourcePathPolicy,
+)
 from nominal_refactor_advisor.class_body import ClassBodyDeclaration
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
@@ -164,6 +168,15 @@ class SiblingOverrideCandidate:
         require_static_c3(snapshot, rebase.parent.facts)
         rebase.require_parent_safe(snapshot)
         placement, parent_spelling = cls._select_placement(snapshot, rebase, children, base_name)
+        for child in children:
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                child.file_path, placement.anchor.file_path
+            ):
+                raise NeedsInput(
+                    f"test-module subclass `{child.qualname}` in {child.file_path} cannot declare "
+                    f"shared base `{base_name}` in production module {placement.anchor.file_path}",
+                    NeededInput.SOURCE_CHANGE,
+                )
         cls._require_base_name_unbound(snapshot, base_name, placement, children)
         creation_keywords = _creation_keywords_for_intermediate(snapshot, rebase.parent)
         lifted_index, annotation_plan = SiblingOverrideMove.select_lifted_choice(
@@ -1482,6 +1495,15 @@ class SiblingOverrideLift(SiblingOverrideMove):
             OverlapClass.for_symbol(snapshot, indexed.symbol)
             for indexed, _line in candidate.answering
         )
+        for child in children:
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                child.file_path, home.file_path
+            ):
+                raise NeedsInput(
+                    f"test-module subclass `{child.qualname}` in {child.file_path} cannot lift "
+                    f"`{member_name}` onto production class `{home.qualname}` in {home.file_path}",
+                    NeededInput.SOURCE_CHANGE,
+                )
         restated = tuple(
             RestatedDeclarations.require(snapshot, children[0], child, (member_name,))
             for child in children
