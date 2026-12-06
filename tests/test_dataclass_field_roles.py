@@ -51,9 +51,8 @@ def _installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatch: str) -
     (site / "nra_installed_text/__init__.py").write_text("from .choice import Choice\n")
     (site / "nra_installed_text/choice.py").write_text(dispatch)
     monkeypatch.syspath_prepend(str(site))
-    InstalledModule.located_source.cache_clear()
-    InstalledModule.parsed.cache_clear()
-    InstalledClassDeclarations.module.cache_clear()
+    InstalledModule.clear_caches()
+    InstalledClassDeclarations.clear_caches()
 
 
 def _field_names(tmp_path: Path, files: dict[str, str], symbol: str) -> tuple[str, ...] | None:

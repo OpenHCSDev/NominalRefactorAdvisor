@@ -88,13 +88,10 @@ MAIN = (
     "print([c.__name__ for c in Slot.__mro__], [c.__name__ for c in Slot._node_bases],"
     " sorted(Slot._marked), Slot._paint, sorted(Slot._abstract), len(Slot._scopes))\n"
 )
-CACHES = (
-    InstalledModule.located_source,
-    InstalledModule.parsed,
-    InstalledClassDeclarations.module,
-    InstalledClassDeclarations.stub,
-    InstalledPackageBaseReads.of,
-)
+def _clear_caches() -> None:
+    InstalledModule.clear_caches()
+    InstalledClassDeclarations.clear_caches()
+    InstalledPackageBaseReads.of.cache_clear()
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -112,11 +109,9 @@ def roots(tmp_path: Path, monkeypatch):
     _write(site, {"toolkit/__init__.py": "", "toolkit/meta.py": META, "toolkit/node.py": NODE})
     _write(scan, {"app/__init__.py": "", "app/views.py": VIEWS, "main.py": MAIN})
     monkeypatch.syspath_prepend(str(site))
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     yield site, scan
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     for name in [name for name in sys.modules if name == "toolkit" or name.startswith("toolkit.")]:
         del sys.modules[name]
 
@@ -134,8 +129,7 @@ def _modules(scan: Path):
 
 
 def _evaluation(detector, scan: Path, symbol: str):
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     with ScanCache.scope():
         finding = next(f for f in detector.detect(_modules(scan), DetectorConfig()) if f.primary_evidence.symbol == symbol)
     snapshot = CodemodSourceSnapshot.from_modules(parse_python_modules(scan, use_parse_cache=False))
@@ -370,8 +364,7 @@ COMPOSITION_NODE = (
 def _compose_proof(site: Path, scan: Path, app_source: str, main_source: str, composer: str, owner: str, moved: tuple[str, ...]):
     _write(site, {"toolkit/comp.py": COMPOSITION_NODE})
     _write(scan, {"app/comp.py": app_source, "main.py": main_source})
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     snap = CodemodSourceSnapshot.from_modules(parse_python_modules(scan, use_parse_cache=False))
     comp_cls = OverlapClass.for_symbol(snap, f"app.comp.{composer}")
     owner_cls = OverlapClass.for_symbol(snap, f"app.comp.{owner}")
@@ -450,8 +443,7 @@ def test_class_creation_refuses_node_subclass_or_marker_or_dir_or_moved_dict_key
     )
     _write(site, {"toolkit/comp.py": unfiltered_node})
     _write(scan, {"app/comp.py": base_app, "main.py": main_source})
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     unfiltered_snap = CodemodSourceSnapshot.from_modules(parse_python_modules(scan, use_parse_cache=False))
     with pytest.raises(Exception, match="dir"):
         ComposedAncestry(
@@ -506,8 +498,7 @@ def test_class_creation_proves_unmatched_prefix_namespace_loop_and_refuses_match
         "    def toggled(self):\n        return True\n"
     )
     _write(scan, {"app/panes.py": app_source})
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     snap = CodemodSourceSnapshot.from_modules(parse_python_modules(scan, use_parse_cache=False))
     owner_cls = OverlapClass.for_symbol(snap, "app.panes.SharedBehavior")
     compute_owner = OverlapClass.for_symbol(snap, "app.panes.SharedCompute")
@@ -771,7 +762,6 @@ def test_moved_class_value_proves_installed_namedtuple_classmethod_and_refuses_s
         assert "__set_name__" in bound_eval.rejection_reason
         assert NeededInput.PROOF in bound_eval.needs
     finally:
-        for cached in CACHES:
-            cached.cache_clear()
+        _clear_caches()
         for name in [n for n in sys.modules if n == "unit_toolkit" or n.startswith("unit_toolkit.")]:
             del sys.modules[name]

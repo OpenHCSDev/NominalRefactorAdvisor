@@ -852,7 +852,7 @@ class CompactValueDestinationKind(StrEnum):
             raise ValueError(f"{self.value} value binding does not match its use")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactFunctionIdentity:
     """Import-stable identity of one declared Python function."""
 
@@ -864,7 +864,7 @@ class CompactFunctionIdentity:
         return f"{self.module_name}.{self.qualname}"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactValueDestination:
     """Validated value destination and its declaration-owned binding payload."""
 
@@ -898,7 +898,7 @@ class CompactValueDestination:
         self.use.validate_binding(self.binding)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactCallArguments(Generic[CallValueT], DataclassGraphValue):
     """One argument list, shared by collected calls and authored call edits."""
 
@@ -1027,6 +1027,8 @@ class CompactCallTargetResolverABC(
 class CompactCallTargetReference(ABC):
     """Nominal call-target syntax with leaf-owned resolution behavior."""
 
+    __slots__ = ()
+
     def resolve_target(
         self,
         resolver: CompactCallTargetResolverABC[ResolutionContextT, TargetResolutionT],
@@ -1080,6 +1082,8 @@ class CompactCallTargetReference(ABC):
 class LexicalCallTargetReference(CompactCallTargetReference, ABC):
     """Call syntax whose target is supplied by an exact lexical path."""
 
+    __slots__ = ()
+
     @property
     @abstractmethod
     def lexical_reference(self) -> LexicalValueReference:
@@ -1109,6 +1113,8 @@ class LexicalCallTargetReference(CompactCallTargetReference, ABC):
 
 class CurrentClassCallTargetReference(CompactCallTargetReference, ABC):
     """Call target whose terminal method is selected from the current class."""
+
+    __slots__ = ()
 
     receiver_name: str
     owner_class_qualname: str
@@ -1148,7 +1154,7 @@ class CurrentClassCallTargetReference(CompactCallTargetReference, ABC):
         return None if path is None else LexicalValueReference(self.receiver_name, path)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BareCallTargetReference(LexicalCallTargetReference):
     function_name: str
 
@@ -1175,7 +1181,7 @@ class BareCallTargetReference(LexicalCallTargetReference):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CurrentClassMethodReference(CurrentClassCallTargetReference):
     receiver_name: str
     owner_class_qualname: str
@@ -1199,7 +1205,7 @@ class CurrentClassMethodReference(CurrentClassCallTargetReference):
         return (f"{module_name}.{self.owner_class_qualname}.{self.method_name}",)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
     """Method reached through an annotated member of the current class."""
 
@@ -1277,7 +1283,7 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QualifiedCallTargetReference(LexicalCallTargetReference):
     reference: LexicalValueReference
 
@@ -1298,7 +1304,7 @@ class QualifiedCallTargetReference(LexicalCallTargetReference):
         return ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReceiverAttributeCallTargetReference(CompactCallTargetReference):
     """`<expression>.name`, where the receiver is no lexical path (`f().name`, `x[0].name`).
 
@@ -1338,7 +1344,7 @@ class ReceiverAttributeCallTargetReference(CompactCallTargetReference):
         return ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DynamicCallTargetReference(CompactCallTargetReference):
     """A callee with no attribute name and no lexical path (`f()()`, `x[0]()`).
 
@@ -1363,7 +1369,7 @@ class DynamicCallTargetReference(CompactCallTargetReference):
         return ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactControlBranch:
     parent_statement_index: int
     kind: CompactControlBranchKind
@@ -1374,7 +1380,7 @@ class CompactControlBranch:
         return self.kind.is_proved_excluded(resolver, self.predicate_use)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactEvaluationBranch:
     """One unordered member within a reserved parent event slot.
 
@@ -1386,7 +1392,7 @@ class CompactEvaluationBranch:
     member_index: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactFlowPosition:
     """One event position in a typed statement-suite tree."""
 
@@ -1520,6 +1526,8 @@ class CompactMutationResolverABC(ABC, Generic[ResolutionContextT, TargetResoluti
 class CompactAssignmentTargetABC(ValueExpressionShapeABC, DataclassGraphNode):
     """An evaluated write destination, distinct from the later write event."""
 
+    __slots__ = ()
+
     imported_origin: ImportedNameOrigin | None = None
 
     @abstractmethod
@@ -1622,7 +1630,7 @@ class CompactDefinitionTarget(CompactLexicalBindingTargetABC):
         return True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactReceiverTarget(CompactAssignmentTargetABC, ABC):
     receiver_use: CompactValueUse
 
@@ -1675,7 +1683,7 @@ class CompactAttributeTarget(CompactReceiverTarget):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactItemTarget(CompactReceiverTarget):
     index_use: CompactValueUse
 
@@ -1690,7 +1698,7 @@ class CompactItemTarget(CompactReceiverTarget):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactVariableAnnotationTarget(CompactItemTarget):
     """A compiler-created ``__annotations__`` namespace write."""
 
@@ -1711,7 +1719,7 @@ class CompactVariableAnnotationTarget(CompactItemTarget):
 AssignmentTargetT = TypeVar("AssignmentTargetT", bound=CompactAssignmentTargetABC)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactMutation(DataclassGraphNode, Generic[AssignmentTargetT]):
     target: AssignmentTargetT
     kind: CompactMutationKind
@@ -1745,7 +1753,7 @@ class CompactMutation(DataclassGraphNode, Generic[AssignmentTargetT]):
             )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactEvaluatedAssignment(CompactMutation[AssignmentTargetT]):
     """One plain write owns the actual RHS, independently of destination kind."""
 
@@ -1778,7 +1786,7 @@ class CompactEvaluatedAssignment(CompactMutation[AssignmentTargetT]):
         return resolver._evaluated_binding_resolution(context, reference, self, pending)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactBindingVisit(Generic[ResolutionContextT]):
     """One original binding in its query context, retained for cycle detection.
 
@@ -1970,6 +1978,8 @@ class CompactBindingResolverABC(CompactBindingValueResolverABC[TargetResolutionT
 class CompactBindingSource(ABC):
     """Selected source evidence, with distinct value and callable projections."""
 
+    __slots__ = ()
+
     @abstractmethod
     def resolve_binding(
         self,
@@ -1996,7 +2006,7 @@ class CompactBindingSource(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExactCompactBindingMutation(CompactBindingSource):
     selected_mutation: CompactMutation
 
@@ -2047,6 +2057,8 @@ class ExactCompactBindingMutation(CompactBindingSource):
 class UnresolvedCompactBindingSource(CompactBindingSource, ABC):
     """Sources whose callable identity remains an explicit obligation."""
 
+    __slots__ = ()
+
     @property
     @abstractmethod
     def target_lookup_violation(self) -> CompactFunctionTargetResolutionViolation:
@@ -2068,7 +2080,7 @@ class UnresolvedCompactBindingSource(CompactBindingSource, ABC):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpenCompactBindingMutation(UnresolvedCompactBindingSource):
     failure: CompactFunctionTargetResolutionViolation
 
@@ -2090,7 +2102,7 @@ class OpenCompactBindingMutation(UnresolvedCompactBindingSource):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InitialCompactParameterBinding(UnresolvedCompactBindingSource):
     """The entry value of the exact parameter declared by the flow owner."""
 
@@ -2132,6 +2144,8 @@ class CompactValueOriginViolation(StrEnum):
 class CompactValueOriginResolution(ABC):
     """Nominal result of tracing one value through exact local aliases."""
 
+    __slots__ = ()
+
     def candidate_roots_within(self, roots: frozenset[str]) -> frozenset[str]:
         """Project potentially retained origins into a supplied lexical family."""
         return roots.intersection(origin.root_name for origin in self.possible_origins)
@@ -2155,7 +2169,7 @@ class CompactValueOriginResolution(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExactCompactValueOrigin(CompactValueOriginResolution):
     origin: LexicalValueReference
     alias_chain: tuple[CompactMutation, ...] = ()
@@ -2182,7 +2196,7 @@ class ExactCompactValueOrigin(CompactValueOriginResolution):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpenCompactValueOrigin(CompactValueOriginResolution):
     candidates: tuple[LexicalValueReference, ...]
     violation: CompactValueOriginViolation
@@ -2219,7 +2233,7 @@ class OpenCompactValueOrigin(CompactValueOriginResolution):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactExactValueAlias:
     """An exact binding retaining the already-collected source read."""
 
@@ -2298,6 +2312,8 @@ class CompactValueResolverABC(
 class CompactResolvableValue(ValueExpressionShapeABC):
     """A retained flow value interpreted by the complete flow resolver."""
 
+    __slots__ = ()
+
     @abstractmethod
     def resolve_value(
         self,
@@ -2307,7 +2323,7 @@ class CompactResolvableValue(ValueExpressionShapeABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactTupleValue(
     DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
 ):
@@ -2323,7 +2339,7 @@ class CompactTupleValue(
         return resolver._tuple_value_resolution(self, context)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompilerStoredValue(
     DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
 ):
@@ -2337,7 +2353,7 @@ class CompilerStoredValue(
         return resolver._compiler_stored_value_resolution(self, context)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompilerOperandValue(
     DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
 ):
@@ -2359,6 +2375,8 @@ class CompilerOperandValue(
 
 class CompactPositionedReference(DataclassGraphNode, CompactResolvableValue):
     """A captured expression/reference with its actual source flow position."""
+
+    __slots__ = ()
 
     position: CompactFlowPosition
 
@@ -2399,7 +2417,7 @@ class CompactPositionedReference(DataclassGraphNode, CompactResolvableValue):
         return flow.value_origin_for(reference, self.position)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactValueUse(DataclassGraphValue, CompactPositionedReference):
     """One evaluated expression value, retaining its source event."""
 
@@ -2434,7 +2452,7 @@ class CompactValueUse(DataclassGraphValue, CompactPositionedReference):
             raise ValueError("Value read has no unique original expression operation")
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactCompilerOperandUse(CompactValueUse):
     """An observed implicit input attached to its actual enclosing source node."""
 
@@ -2480,7 +2498,7 @@ class CompactCompilerOperandUse(CompactValueUse):
             raise ValueError("Compiler operand read requires its declared input role")
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactEvaluatedResult(DataclassGraphValue):
     """An evaluated value and its immediate disposition, not a completed path proof.
 
@@ -2501,7 +2519,7 @@ class CompactEvaluatedResult(DataclassGraphValue):
         return None if self.value_use is None else self.value_use.lexical_reference
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactCallableReferenceUse(CompactPositionedReference):
     target: CompactCallTargetReference
     position: CompactFlowPosition
@@ -2546,7 +2564,7 @@ class CompactCallableReferenceUse(CompactPositionedReference):
         )
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactFunctionCall(DataclassGraphValue):
     target_use: CompactCallableReferenceUse
     arguments: CompactCallArguments[CompactValueUse]
@@ -2585,7 +2603,7 @@ class CompactFunctionCall(DataclassGraphValue):
         )
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CompactSubscription(DataclassGraphValue):
     """One load subscription, after capturing its original receiver and argument."""
 
@@ -2597,7 +2615,7 @@ class CompactSubscription(DataclassGraphValue):
     line = AliasProperty[int]("source_span.start_line")
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class ForwardedResultValue(
     DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
 ):
@@ -2613,7 +2631,7 @@ class ForwardedResultValue(
         return resolver._forwarded_result_value_resolution(self, context)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class CallResultValue(
     DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
 ):
@@ -2629,7 +2647,7 @@ class CallResultValue(
         return resolver._call_result_value_resolution(self, context)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class SubscriptionResultValue(
     DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
 ):
@@ -2771,6 +2789,8 @@ class FlowFrameResolverABC(ABC, Generic[TargetResolutionT]):
 class CompactFlowOwner(ABC):
     """Nominal scope owner, retaining its declaration when it is a function."""
 
+    __slots__ = ()
+
     kind: type[CompactFlowOwnerKind]
     qualname: str
 
@@ -2795,6 +2815,8 @@ class CompactFlowOwner(ABC):
 class CompactDefinitionFlowOwner(CompactFlowOwner, ABC):
     """One exact source body shared by its binding event and separate flow."""
 
+    __slots__ = ()
+
     source_span: SourceByteSpan
 
     @property
@@ -2811,7 +2833,7 @@ class CompactDefinitionFlowOwner(CompactFlowOwner, ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactClassDeclaration(CompactDefinitionFlowOwner):
     """A positioned class body, independent of builder or metaclass results."""
 
@@ -2843,7 +2865,7 @@ class CompactClassDeclaration(CompactDefinitionFlowOwner):
         return resolver._selected_class_resolution(symbol, binding)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactNamespaceFlowOwner(CompactFlowOwner):
     """A module scope; definition flows retain their actual source declaration."""
 
@@ -2868,6 +2890,8 @@ class CompactNamespaceFlowOwner(CompactFlowOwner):
 
 class FunctionOwnerClass(ABC):
     """The class whose body directly defines a function, or none for a free function."""
+
+    __slots__ = ()
 
     @abstractmethod
     def admits(self, binding_kind: CompactFunctionBindingKind) -> bool:
@@ -2912,7 +2936,7 @@ class FunctionOwnerClass(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoOwnerClass(FunctionOwnerClass):
     """A free function: module-level or nested in another function."""
 
@@ -2950,7 +2974,7 @@ class NoOwnerClass(FunctionOwnerClass):
         return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OwnerClass(FunctionOwnerClass):
     """The class whose body directly defines the method."""
 
@@ -3139,7 +3163,7 @@ class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwne
         return signature.bind(positional_arguments, keyword_arguments)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactNativeCapture(DataclassGraphNode):
     """An actual native capture positioned within source header evaluation.
 
@@ -3489,7 +3513,7 @@ class CompactFunctionFlow(StoredDataclassState, DataclassGraphValue):
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactFlowContext:
     """One execution flow joined to its module and optional declaration.
 
@@ -3535,7 +3559,7 @@ CompactDefinitionSource: TypeAlias = tuple[
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactFlowValue:
     """An actual evaluated value with its canonical source-flow context."""
 
@@ -3548,7 +3572,7 @@ class CompactFlowValue:
         return source.value_operation(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompactFlowRead(CompactFlowValue):
     """A retained source read in its actual module and flow context."""
 
@@ -3648,7 +3672,7 @@ class CompactProductFlowModuleProjection(StoredDataclassState, CompactModuleIden
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _FunctionContext:
     node: ast.FunctionDef | ast.AsyncFunctionDef
     declaration: CompactFunctionDeclaration
@@ -3656,7 +3680,7 @@ class _FunctionContext:
     current_class_qualname: str | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _ClassContext:
     node: ast.ClassDef
     declaration: CompactClassDeclaration
@@ -3793,7 +3817,7 @@ class _DeclarationCollector(ast.NodeVisitor):
         self.scope_names.pop()
 
 
-@dataclass
+@dataclass(slots=True)
 class _CompactMutationTargetCollector(ast.NodeVisitor):
     """Capture legal Python target leaves through native AST dispatch."""
 
@@ -3829,7 +3853,7 @@ SourceFlowEvent: TypeAlias = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceFlowEvaluation:
     """Observed visitor interval, not an exact implicit-operation timestamp.
 
@@ -3844,7 +3868,7 @@ class SourceFlowEvaluation:
     exit: CompactFlowPosition
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class SourceFlowOperation:
     """Actual compact operation joined to its original source node and owner."""
 
@@ -4111,7 +4135,7 @@ class SourceProductFlowProjection:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _ClassHeaderCaptureProjection(NativeClassCaptureResolverABC[None]):
     """Project an admitted native class header into its actual source traversal."""
 
@@ -4132,7 +4156,7 @@ class _ClassHeaderCaptureProjection(NativeClassCaptureResolverABC[None]):
         pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _AnnotatedAssignmentFlow(StatementValueQuestion[None]):
     """A valued annotation assigns its result; a bare one only declares the target.
 

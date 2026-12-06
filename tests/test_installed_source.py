@@ -21,7 +21,7 @@ def test_an_installed_modules_classes_are_read_from_the_family_cache_once_stored
     site.mkdir()
     (site / "nra_test_cached_install.py").write_text("class Installed:\n    pass\n")
     monkeypatch.syspath_prepend(str(site))
-    InstalledModule.located_source.cache_clear()
+    InstalledModule.clear_caches()
     cache_dir = tmp_path / "collected-family"
     with InstalledModule.cached_in(cache_dir):
         (stored,) = InstalledModule.family_items(
@@ -31,7 +31,7 @@ def test_an_installed_modules_classes_are_read_from_the_family_cache_once_stored
     # Patching anything NRA's family implementation reaches (InstalledModule,
     # the family's collect) would change the family's cache key by design, so
     # the spy sits on `ast.parse`, which that dependency walk does not expand.
-    InstalledModule.parsed.cache_clear()
+    InstalledModule.clear_caches()
     real_parse = ast.parse
 
     def parse(source, filename="<unknown>", *args, **kwargs):

@@ -37,12 +37,9 @@ VIEWS = (
     "class Slot(Hidden, Widget):\n    pass\n"
 )
 PLAIN_MAIN = "from app.views import Slot\n\nprint([c.__name__ for c in Slot.__mro__], type(Slot).__name__)\n"
-CACHES = (
-    InstalledModule.located_source,
-    InstalledModule.parsed,
-    InstalledClassDeclarations.module,
-    InstalledClassDeclarations.stub,
-)
+def _clear_caches() -> None:
+    InstalledModule.clear_caches()
+    InstalledClassDeclarations.clear_caches()
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -60,11 +57,9 @@ def roots(tmp_path: Path, monkeypatch):
     _write(site, {"toolkit/__init__.py": "", "toolkit/meta.py": PLAIN_META, "toolkit/node.py": PLAIN_NODE})
     _write(scan, {"app/__init__.py": "", "app/views.py": VIEWS, "main.py": PLAIN_MAIN})
     monkeypatch.syspath_prepend(str(site))
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     yield site, scan
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     for name in [name for name in sys.modules if name == "toolkit" or name.startswith("toolkit.")]:
         del sys.modules[name]
 
@@ -82,8 +77,7 @@ def _modules(scan: Path):
 
 
 def _evaluation(detector, scan: Path, symbol: str):
-    for cached in CACHES:
-        cached.cache_clear()
+    _clear_caches()
     with ScanCache.scope():
         finding = next(f for f in detector.detect(_modules(scan), DetectorConfig()) if f.primary_evidence.symbol == symbol)
     snapshot = CodemodSourceSnapshot.from_modules(parse_python_modules(scan, use_parse_cache=False))

@@ -447,9 +447,8 @@ def _installed_site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "        return 'dispatch'\n"
     )
     monkeypatch.syspath_prepend(str(site))
-    InstalledModule.located_source.cache_clear()
-    InstalledModule.parsed.cache_clear()
-    InstalledClassDeclarations.module.cache_clear()
+    InstalledModule.clear_caches()
+    InstalledClassDeclarations.clear_caches()
     return site
 
 
