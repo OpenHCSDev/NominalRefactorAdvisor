@@ -69,8 +69,8 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjection,
     CompactRepositoryPublicExposureIndex,
     InstalledClassDeclarations,
-    followed_reexports,
 )
+from nominal_refactor_advisor.class_symbols import followed_reexports
 from nominal_refactor_advisor.class_mro import NativeMroBase, namespace_read_native
 from nominal_refactor_advisor.declared_c3 import DeclaredC3
 from nominal_refactor_advisor.needed_input import NeedsInput

@@ -53,6 +53,7 @@ from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenc
 from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
 from nominal_refactor_advisor.refactors.class_overlap import (
     OverlapClass,
+    _line_difference_edits,
     in_order_edits,
     obsolete_import_edits,
     require_static_c3,
@@ -152,6 +153,20 @@ def _is_non_discriminating_constant_mixin(
         and not (members & _LIFECYCLE_MEMBER_NAMES)
         and indexed.simple_name not in discriminated_names
     )
+
+
+def _shares_domain_ancestor(
+    class_index: CompactClassFamilyIndex,
+    mixin_symbol: str,
+    base_symbol: str,
+) -> bool:
+    """True when `mixin` and `base` share a scanned domain ancestor, indicating
+    `mixin` is a sibling/join branch rather than an orthogonal capability mixin."""
+
+    shared = set(class_index.ancestor_symbols(mixin_symbol)) & set(
+        class_index.ancestor_symbols(base_symbol)
+    )
+    return any(sym in class_index.classes_by_symbol for sym in shared)
 
 
 def _has_lineage_member_conflict(
@@ -333,6 +348,8 @@ def repeated_leaf_mixin_candidates(
             if len(base_children) < 2:
                 continue
             all_covered = len(covered) >= 2 and set(base_children).issubset(set(covered))
+            if _shares_domain_ancestor(class_index, mixin_sym, base_sym):
+                continue
             if _has_lineage_member_conflict(
                 class_index, mixin_members, base_sym, frozenset(covered)
             ):
@@ -390,6 +407,233 @@ def repeated_leaf_mixin_candidates(
             ),
         )
     )
+
+
+def _assigned_names(target: ast.expr) -> tuple[str, ...]:
+    match target:
+        case ast.Name(id=name):
+            return (name,)
+        case ast.Tuple(elts=elts) | ast.List(elts=elts):
+            return tuple(name for elt in elts for name in _assigned_names(elt))
+        case ast.Starred(value=value):
+            return _assigned_names(value)
+        case _:
+            return ()
+
+
+def _top_level_bound_names(stmt: ast.stmt) -> tuple[str, ...]:
+    match stmt:
+        case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
+            return (name,)
+        case ast.Assign(targets=targets):
+            return tuple(name for target in targets for name in _assigned_names(target))
+        case ast.AnnAssign(target=ast.Name(id=name)):
+            return (name,)
+        case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+            return tuple(
+                alias.asname or alias.name.split(".", 1)[0] for alias in aliases
+            )
+        case _:
+            return ()
+
+
+def _statement_block_span(
+    body: list[ast.stmt],
+    index: int,
+    lines: list[str],
+) -> tuple[int, int]:
+    """1-based inclusive `(start_line, end_line)` including decorators and attached comments."""
+
+    stmt = body[index]
+    match stmt:
+        case ast.stmt(end_lineno=int() as end_line):
+            pass
+        case _:
+            raise NeedsInput(
+                f"statement at line {stmt.lineno} lacks an end line number",
+                NeededInput.OPERATION,
+            )
+    start = stmt.lineno
+    match stmt:
+        case (
+            ast.ClassDef(decorator_list=decorators)
+            | ast.FunctionDef(decorator_list=decorators)
+            | ast.AsyncFunctionDef(decorator_list=decorators)
+        ) if decorators:
+            start = min((start, *(dec.lineno for dec in decorators)))
+    floor = 1
+    if index > 0:
+        match body[index - 1]:
+            case ast.stmt(end_lineno=int() as prev_end):
+                floor = prev_end + 1
+    while start > floor and lines[start - 2].lstrip().startswith("#"):
+        start -= 1
+    return start, end_line
+
+
+def _has_registration_order_sensitivity(
+    class_index: CompactClassFamilyIndex,
+    indexed: CompactIndexedClass,
+) -> bool:
+    if indexed.is_registration_authority:
+        return True
+    for anc_sym in class_index.ancestor_symbols(indexed.symbol):
+        anc = class_index.classes_by_symbol.get(anc_sym)
+        if anc is None:
+            continue
+        if anc.is_registration_authority or "__init_subclass__" in _class_member_names(anc):
+            return True
+    return False
+
+
+def _reordered_source_moving_mixin_above_base(
+    snapshot: CodemodSourceSnapshot,
+    base: OverlapClass,
+    mixin: OverlapClass,
+) -> str:
+    """Move `mixin` (and its closed transitive pure-class dependency closure declared
+    between `base` and `mixin`) immediately above `base` in the same module."""
+
+    parsed_module = snapshot.parsed_module_for_source_path(base.file_path)
+    body = parsed_module.module.body
+    base_idx = next(
+        (
+            idx
+            for idx, stmt in enumerate(body)
+            if isinstance(stmt, ast.ClassDef)
+            and stmt.name == base.node.name
+            and stmt.lineno == base.node.lineno
+        ),
+        None,
+    )
+    mixin_idx = next(
+        (
+            idx
+            for idx, stmt in enumerate(body)
+            if isinstance(stmt, ast.ClassDef)
+            and stmt.name == mixin.node.name
+            and stmt.lineno == mixin.node.lineno
+        ),
+        None,
+    )
+    if base_idx is None or mixin_idx is None or mixin_idx <= base_idx:
+        raise NeedsInput(
+            f"`{mixin.qualname}` is declared below `{base.qualname}` in `{base.file_path}`",
+            NeededInput.SOURCE_CHANGE,
+        )
+
+    name_to_idx: dict[str, int] = {}
+    for idx in range(base_idx, mixin_idx + 1):
+        for bound_name in _top_level_bound_names(body[idx]):
+            if bound_name in name_to_idx:
+                raise NeedsInput(
+                    f"`{bound_name}` is rebound between `{base.qualname}` and "
+                    f"`{mixin.qualname}` in `{base.file_path}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            name_to_idx[bound_name] = idx
+
+    move_indices: set[int] = {mixin_idx}
+    pending = [mixin_idx]
+    while pending:
+        current_idx = pending.pop()
+        stmt = body[current_idx]
+        if not isinstance(stmt, ast.ClassDef) or current_idx == base_idx:
+            raise NeedsInput(
+                f"`{mixin.qualname}` depends on `{base.qualname}` or a non-class "
+                f"declaration in `{base.file_path}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        for node in ast.walk(stmt):
+            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
+                continue
+            dep_idx = name_to_idx.get(node.id)
+            if dep_idx is None or dep_idx >= mixin_idx or dep_idx in move_indices:
+                continue
+            if dep_idx == base_idx or not isinstance(body[dep_idx], ast.ClassDef):
+                raise NeedsInput(
+                    f"`{mixin.qualname}` depends on `{node.id}` declared at or after "
+                    f"`{base.qualname}` in `{base.file_path}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            move_indices.add(dep_idx)
+            pending.append(dep_idx)
+
+    index = snapshot.overlap_class_index
+    module_name = base.facts.module_name
+    skipped_ancestors: set[str] = set()
+    for idx in range(base_idx, mixin_idx):
+        if idx in move_indices:
+            continue
+        skipped_stmt = body[idx]
+        if isinstance(skipped_stmt, ast.ClassDef):
+            skipped_sym = f"{module_name}.{skipped_stmt.name}"
+            if skipped_sym in index.classes_by_symbol:
+                skipped_ancestors.add(skipped_sym)
+                skipped_ancestors.update(index.ancestor_symbols(skipped_sym))
+
+    ordered_moves = sorted(move_indices)
+    for idx in ordered_moves:
+        moved_stmt = body[idx]
+        if not isinstance(moved_stmt, ast.ClassDef):
+            raise NeedsInput(
+                f"cannot reorder non-class statement at line {moved_stmt.lineno}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        moved_cls = index.classes_by_symbol.get(f"{module_name}.{moved_stmt.name}")
+        if moved_cls is None:
+            raise NeedsInput(
+                f"moved class `{moved_stmt.name}` is not indexed in `{base.file_path}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if _has_registration_order_sensitivity(index, moved_cls):
+            moved_ancestors = {moved_cls.symbol, *index.ancestor_symbols(moved_cls.symbol)}
+            if any(sym in index.classes_by_symbol for sym in moved_ancestors & skipped_ancestors):
+                raise NeedsInput(
+                    f"reordering `{moved_cls.qualname}` above `{base.qualname}` could change "
+                    f"registration order in `{base.file_path}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+
+    source = snapshot.sources_by_file_path[base.file_path]
+    lines = source.splitlines(keepends=True)
+    base_start, _ = _statement_block_span(body, base_idx, lines)
+    move_spans = tuple(_statement_block_span(body, idx, lines) for idx in ordered_moves)
+
+    moved_blocks: list[str] = []
+    removed_line_indices: set[int] = set()
+    for start_line, end_line in move_spans:
+        block = "".join(lines[start_line - 1 : end_line]).rstrip("\n") + "\n"
+        moved_blocks.append(block)
+        for line_idx in range(start_line - 1, end_line):
+            removed_line_indices.add(line_idx)
+        # Drop up to two immediately preceding blank lines that only separated this block.
+        blanks_before = 0
+        cursor = start_line - 2
+        while cursor >= 0 and lines[cursor].strip() == "" and blanks_before < 2:
+            if cursor < base_start - 1:
+                break
+            removed_line_indices.add(cursor)
+            blanks_before += 1
+            cursor -= 1
+
+    insertion_prefix = "\n\n\n".join(block.rstrip("\n") for block in moved_blocks) + "\n\n\n"
+    rebuilt: list[str] = []
+    for line_idx, line in enumerate(lines):
+        if line_idx == base_start - 1:
+            rebuilt.append(insertion_prefix)
+        if line_idx in removed_line_indices:
+            continue
+        rebuilt.append(line)
+    reordered_source = "".join(rebuilt)
+    try:
+        ast.parse(reordered_source)
+    except SyntaxError as error:
+        raise NeedsInput(
+            f"reordering `{mixin.qualname}` above `{base.qualname}` produced invalid syntax: {error}",
+            NeededInput.OPERATION,
+        ) from error
+    return reordered_source
 
 
 def _c3_order_is_consistent(
@@ -563,6 +807,12 @@ class RepeatedLeafMixinHoistProof:
         if base.symbol in index.ancestor_symbols(mixin.symbol):
             raise NeedsInput(
                 f"`{mixin.qualname}` already inherits `{base.qualname}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if _shares_domain_ancestor(index, mixin.symbol, base.symbol):
+            raise NeedsInput(
+                f"`{mixin.qualname}` and `{base.qualname}` share a scanned domain ancestor "
+                "(Paper 1 Proposition 4.2)",
                 NeededInput.SOURCE_CHANGE,
             )
         if not covered_targets:
@@ -750,6 +1000,60 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
                 "hoist_repeated_leaf_mixin",
                 rationale,
             )
+        if mixin.file_path == base.file_path and mixin.node.lineno >= base.node.lineno:
+            rationale = self.rationale_text(
+                f"Move `{mixin.qualname}` above `{base.qualname}`, hoist it onto "
+                f"`{base.qualname}`, and drop redundant leaf inheritance."
+            )
+            reordered_source = _reordered_source_moving_mixin_above_base(
+                snapshot,
+                base,
+                mixin,
+            )
+            reordered_snapshot = snapshot.with_virtual_sources(
+                {base.file_path: reordered_source}
+            )
+            covered_overlaps = tuple(
+                OverlapClass.require(snapshot, target)
+                for target in self.covered_targets
+            )
+            hoist_after_reorder = HoistRepeatedLeafMixinOperation(
+                target=SourceRewriteTarget(
+                    file_path=base.file_path,
+                    qualname=base.qualname,
+                ),
+                mixin_target=SourceRewriteTarget(
+                    file_path=mixin.file_path,
+                    qualname=mixin.qualname,
+                ),
+                covered_targets=tuple(
+                    SourceRewriteTarget(
+                        file_path=leaf.file_path,
+                        qualname=leaf.qualname,
+                    )
+                    for leaf in covered_overlaps
+                ),
+                rationale=rationale,
+            )
+            recipe = RefactorRecipe(
+                recipe_id="hoist_repeated_leaf_mixin"
+            ).with_operation(hoist_after_reorder)
+            sim = recipe.simulate(reordered_snapshot)
+            sim.preflight_report.require_clean()
+            step_edits = reordered_snapshot.edit_batch_for_recipes((recipe,)).edits
+            final_base_source = sim.simulation.rewritten_sources.get(
+                base.file_path, reordered_source
+            )
+            orig_base_source = snapshot.sources_by_file_path[base.file_path]
+            edits: list[NominalSourceEdit] = list(
+                _line_difference_edits(
+                    base.file_path, orig_base_source, final_base_source, rationale
+                )
+            )
+            for edit in step_edits:
+                if base.file_path not in edit.affected_file_paths:
+                    edits.append(edit)
+            return tuple(edits)
 
         proof = RepeatedLeafMixinHoistProof.proved(
             snapshot,
