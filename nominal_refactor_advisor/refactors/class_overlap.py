@@ -31,6 +31,7 @@ from typing import ClassVar, Self, cast
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
+from nominal_refactor_advisor.declared_receivers import TYPED_DECODE_METHODS
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
@@ -999,12 +1000,7 @@ class KeywordBinders:
     """`dataclasses.field(default_factory=C)` invokes `C()` with zero arguments."""
     DEFAULTDICT: ClassVar[str] = f"{collections.__name__}.{collections.defaultdict.__name__}"
     """`collections.defaultdict(C)` invokes `C()` with zero arguments on missing keys."""
-    KEYWORD_DECODERS: ClassVar[frozenset[str]] = frozenset(
-        (
-            "agent_comms.nominal.field_codec.FieldCodec.decode",
-            "agent_comms.nominal.FieldCodec.decode",
-        )
-    )
+    KEYWORD_DECODERS: ClassVar[frozenset[str]] = TYPED_DECODE_METHODS
     """External nominal decoders whose `decode(target, data)` constructs dataclasses strictly by keyword."""
 
     @staticmethod

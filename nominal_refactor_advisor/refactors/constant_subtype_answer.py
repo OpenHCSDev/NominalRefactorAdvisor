@@ -96,13 +96,16 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _cross_module_imports_for_body,
     _ends_with_continue_only,
     _expr_occurs_in_nodes,
+    _forward_unimportable_consumer_globals,
     _has_any_return,
     _has_break_or_continue,
     _has_loop_break_or_yield,
     _has_non_continue_loop_escape,
     _has_value_return,
     _is_dispatchable_match_subject,
+    _is_pure_independent_guard,
     _is_pure_subject,
+    _subject_root_name,
     _names_referenced_outside,
     _names_stored_in,
     _node_covers_line,
@@ -112,6 +115,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _rewrite_returns_to_true,
     _rewrite_subject_to_receiver,
     _statement_list_children,
+    _strip_cyclic_local_annotations,
     _strip_trailing_bare_return,
     _strip_trailing_continue,
     _trivial_pure_return,
@@ -389,11 +393,28 @@ def _extract_compound_answer_if(
     kind: DispatchKind,
     in_loop_body: bool,
 ) -> AnswerBranchSite | None:
-    if not isinstance(stmt.test, ast.BoolOp) or len(stmt.test.values) < 2:
+    test_expr: ast.expr = stmt.test
+    if (
+        isinstance(test_expr, ast.UnaryOp)
+        and isinstance(test_expr.op, ast.Not)
+        and isinstance(test_expr.operand, ast.BoolOp)
+        and len(test_expr.operand.values) >= 2
+    ):
+        de_morgan_op: ast.boolop = (
+            ast.Or() if isinstance(test_expr.operand.op, ast.And) else ast.And()
+        )
+        test_expr = ast.BoolOp(
+            op=de_morgan_op,
+            values=[
+                ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=value), value)
+                for value in test_expr.operand.values
+            ],
+        )
+    if not isinstance(test_expr, ast.BoolOp) or len(test_expr.values) < 2:
         return None
     if len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
         return None
-    first_value = stmt.test.values[0]
+    first_value = test_expr.values[0]
     first = (
         _parse_answer_test(first_value, member_name)
         if _node_covers_line(first_value, test_line)
@@ -402,7 +423,7 @@ def _extract_compound_answer_if(
     if first is None:
         match_index: int | None = None
         matched: ParsedAnswerTest | None = None
-        for idx, value in enumerate(stmt.test.values[1:], start=1):
+        for idx, value in enumerate(test_expr.values[1:], start=1):
             parsed = _parse_answer_test(value, member_name)
             if parsed is not None and _node_covers_line(value, test_line):
                 match_index = idx
@@ -410,23 +431,23 @@ def _extract_compound_answer_if(
                 break
         if match_index is None or matched is None:
             return None
-        prefix_values = stmt.test.values[:match_index]
+        prefix_values = test_expr.values[:match_index]
         guard_expr: ast.expr = (
             prefix_values[0]
             if len(prefix_values) == 1
-            else ast.BoolOp(op=stmt.test.op, values=prefix_values)
+            else ast.BoolOp(op=test_expr.op, values=prefix_values)
         )
-        suffix_values = stmt.test.values[match_index + 1 :]
+        suffix_values = test_expr.values[match_index + 1 :]
         suffix_expr: ast.expr | None = (
             None
             if not suffix_values
             else (
                 suffix_values[0]
                 if len(suffix_values) == 1
-                else ast.BoolOp(op=stmt.test.op, values=suffix_values)
+                else ast.BoolOp(op=test_expr.op, values=suffix_values)
             )
         )
-        if isinstance(stmt.test.op, ast.Or) and (stmt.orelse or _has_any_return(stmt.body) or _always_terminates(stmt.body) or (in_loop_body and _ends_with_continue_only(stmt.body))):
+        if isinstance(test_expr.op, ast.Or) and (stmt.orelse or _has_any_return(stmt.body) or _always_terminates(stmt.body) or (in_loop_body and _ends_with_continue_only(stmt.body))):
             if stmt.orelse:
                 if not (_has_any_return((stmt,)) and _always_terminates(stmt.body) and _always_terminates(stmt.orelse)):
                     return None
@@ -589,7 +610,7 @@ def _extract_compound_answer_if(
                 return None
             if _has_any_return(stmt.body):
                 return None
-        if isinstance(stmt.test.op, ast.And):
+        if isinstance(test_expr.op, ast.And):
             if stmt.orelse:
                 if (
                     _always_terminates(stmt.body)
@@ -696,6 +717,43 @@ def _extract_compound_answer_if(
                     ),
                     (matched.tested_value,),
                 )
+            if (
+                tail
+                and _always_terminates(tail)
+                and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
+                and not _has_break_or_continue(stmt.body)
+                and _is_pure_subject(matched.subject)
+                and _subject_root_name(matched.subject) is not None
+                and all(
+                    _is_pure_independent_guard(val, matched.subject)
+                    for val in prefix_values
+                )
+            ):
+                other_values = [*prefix_values, *suffix_values]
+                other_expr = (
+                    other_values[0]
+                    if len(other_values) == 1
+                    else ast.BoolOp(op=ast.And(), values=other_values)
+                )
+                cond_body = (
+                    ast.If(test=other_expr, body=list(stmt.body), orelse=[]),
+                    *tail,
+                )
+                arm_body = tuple(tail) if matched.negated else cond_body
+                default_body = cond_body if matched.negated else tuple(tail)
+                return _build_answer_statement_site(
+                    matched,
+                    kind,
+                    (_dummy_arm(arm_body),),
+                    (matched.tested_value,),
+                    default_body,
+                    tuple(container[index:]),
+                    container is whole_fn_body and index == 0,
+                    (matched.test_node,),
+                    container=container,
+                    index=index,
+                    whole_fn_body=whole_fn_body,
+                )
             if _has_any_return(stmt.body):
                 return None
             if (
@@ -747,7 +805,7 @@ def _extract_compound_answer_if(
                 ),
                 (matched.tested_value,),
             )
-        if isinstance(stmt.test.op, ast.Or):
+        if isinstance(test_expr.op, ast.Or):
             if stmt.orelse or _has_any_return(stmt.body):
                 return None
             fallback_body: tuple[ast.stmt, ...] = (
@@ -773,13 +831,13 @@ def _extract_compound_answer_if(
             )
         return None
 
-    rest_values = stmt.test.values[1:]
+    rest_values = test_expr.values[1:]
     rest_expr: ast.expr = (
         rest_values[0]
         if len(rest_values) == 1
-        else ast.BoolOp(op=stmt.test.op, values=rest_values)
+        else ast.BoolOp(op=test_expr.op, values=rest_values)
     )
-    if isinstance(stmt.test.op, ast.And):
+    if isinstance(test_expr.op, ast.And):
         if stmt.orelse:
             cond_body: tuple[ast.stmt, ...] = (
                 ast.If(test=rest_expr, body=list(stmt.body), orelse=list(stmt.orelse)),
@@ -919,7 +977,7 @@ def _extract_compound_answer_if(
                 (first.tested_value,),
             )
         return None
-    if isinstance(stmt.test.op, ast.Or) and first.negated:
+    if isinstance(test_expr.op, ast.Or) and first.negated:
         if stmt.orelse:
             arm_stmt = ast.If(
                 test=rest_expr, body=list(stmt.body), orelse=list(stmt.orelse)
@@ -1254,50 +1312,6 @@ def _extract_answer_if(
             tuple(values_list),
         )
     return None
-
-
-def _is_sibling_attribute(expr: ast.Attribute, subject: ast.expr) -> bool:
-    """Whether `expr` reads a different attribute off the same receiver as `subject`."""
-
-    return (
-        isinstance(subject, ast.Attribute)
-        and expr.attr != subject.attr
-        and ast.dump(expr.value) == ast.dump(subject.value)
-    )
-
-
-def _is_pure_independent_guard(expr: ast.expr, subject: ast.expr) -> bool:
-    """Whether `expr` is side-effect-free and does not guard `subject`
-    (so evaluating `subject` before `expr` preserves short-circuit semantics)."""
-
-    subject_root_name = _subject_root_name(subject)
-    if subject_root_name is None:
-        return False
-    match expr:
-        case ast.Constant():
-            return True
-        case ast.Name(id=name):
-            return name != subject_root_name
-        case ast.Attribute(value=value):
-            if _is_sibling_attribute(expr, subject):
-                return True
-            return _is_pure_independent_guard(value, subject)
-        case ast.UnaryOp(op=ast.Not(), operand=operand):
-            return _is_pure_independent_guard(operand, subject)
-        case ast.BoolOp(values=values):
-            return all(_is_pure_independent_guard(v, subject) for v in values)
-        case ast.Compare(left=left, comparators=comparators):
-            return _is_pure_independent_guard(left, subject) and all(
-                _is_pure_independent_guard(c, subject) for c in comparators
-            )
-    return False
-
-
-def _subject_root_name(expr: ast.expr) -> str | None:
-    current = expr
-    while isinstance(current, ast.Attribute):
-        current = current.value
-    return current.id if isinstance(current, ast.Name) else None
 
 
 def _extract_answer_ternary(
@@ -2252,6 +2266,30 @@ class ConstantAnswerPushProof:
                 outer_receiver_aliases=outer_receiver_aliases,
                 enclosing_locals=enclosing_locals,
             )
+            parsed_source = snapshot.parsed_module_for_source_path(source_path)
+            captured_args, forwarded_names = _forward_unimportable_consumer_globals(
+                snapshot,
+                parsed_source,
+                test_line,
+                function,
+                receiver,
+                enclosing_locals,
+                captured_args,
+                (
+                    (owner_target, base_body),
+                    *overrides,
+                ),
+                forward_unindexed_module_globals=True,
+            )
+            if forwarded_names:
+                base_body = _strip_cyclic_local_annotations(base_body, forwarded_names)
+                overrides = tuple(
+                    (
+                        target_cls,
+                        _strip_cyclic_local_annotations(override_body, forwarded_names),
+                    )
+                    for target_cls, override_body in overrides
+                )
             local_exclusions = frozenset(
                 (receiver, *(arg.param_name for arg in captured_args))
             )

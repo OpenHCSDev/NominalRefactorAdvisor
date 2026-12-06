@@ -21,7 +21,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
-from nominal_refactor_advisor.ast_tools import AstParentIndex
+from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
 from nominal_refactor_advisor.class_index import (
     PROPERTY_DECORATORS,
     ModuleNominalBindingAuthority,
@@ -59,7 +59,11 @@ from nominal_refactor_advisor.models import (
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.probe_owner import ReceiverSpan, ReceiverType
+from nominal_refactor_advisor.probe_owner import (
+    ProbeOwnerResolver,
+    ReceiverSpan,
+    ReceiverType,
+)
 from nominal_refactor_advisor.refactor_concepts import OwnStateBranchAnswerConcept
 from nominal_refactor_advisor.refactors.class_creation import installed_class_node
 from nominal_refactor_advisor.refactors.class_overlap import (
@@ -72,6 +76,7 @@ from nominal_refactor_advisor.refactors.constant_subtype_answer import (
     _contains_super_call,
     _indent_methods,
     _method_header_text,
+    _parse_answer_test,
     _render_in_place_override,
     _statement_full_line_span,
     _subject_allowed_for_site,
@@ -1237,6 +1242,150 @@ class _ConstantizeOwnStateMember(_MemberDisposition):
         return "constantizes"
 
 
+class _SwapNamesTransformer(ast.NodeTransformer):
+    """Simultaneously swap local variable references inside an expression."""
+
+    def __init__(self, mapping: Mapping[str, str]) -> None:
+        self._mapping = mapping
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        replacement = self._mapping.get(node.id)
+        if replacement is not None:
+            return ast.copy_location(ast.Name(id=replacement, ctx=node.ctx), node)
+        return node
+
+
+@dataclass(frozen=True)
+class _DoubleDispatchSecondStage:
+    """Second-stage dispatch method for a same-predicate two-receiver expression."""
+
+    method_name: str
+    first_param_name: str
+    remaining_args: tuple[CapturedArgument, ...]
+    false_body: tuple[ast.stmt, ...]
+    true_body: tuple[ast.stmt, ...]
+    consumed_test_node: ast.expr
+
+
+def _fold_second_stage(
+    snapshot: CodemodSourceSnapshot,
+    parsed_source: ParsedModule,
+    member_name: str,
+    receiver: str,
+    raw_body: tuple[ast.stmt, ...],
+    rewritten_body: tuple[ast.stmt, ...],
+    captured_args: tuple[CapturedArgument, ...],
+    method_name: str,
+    base_owner_target: ResolvedClassTarget,
+    record_target: ResolvedClassTarget,
+    base_owner_symbol: str,
+    record_symbol: str,
+    is_async: bool,
+) -> tuple[tuple[ast.stmt, ...], tuple[_DoubleDispatchSecondStage, ...]]:
+    """Fold a residual same-predicate test on a second receiver into a second-stage method."""
+
+    is_return_expr = False
+    orig_test: ast.expr
+    rw_test: ast.expr
+    then_stmts: tuple[ast.stmt, ...]
+    else_stmts: tuple[ast.stmt, ...]
+    match (raw_body, rewritten_body):
+        case (
+            [ast.Return(value=ast.IfExp(test=orig_t))],
+            [ast.Return(value=ast.IfExp(test=rw_t, body=rw_then, orelse=rw_else))],
+        ):
+            is_return_expr = True
+            orig_test = orig_t
+            rw_test = rw_t
+            then_stmts = (ast.Return(value=rw_then),)
+            else_stmts = (ast.Return(value=rw_else),)
+        case (
+            [ast.If(test=orig_t)],
+            [ast.If(test=rw_t, body=rw_then_list, orelse=rw_else_list)],
+        ) if rw_then_list and rw_else_list:
+            orig_test = orig_t
+            rw_test = rw_t
+            then_stmts = tuple(rw_then_list)
+            else_stmts = tuple(rw_else_list)
+        case _:
+            return rewritten_body, ()
+    orig_parsed = _parse_answer_test(orig_test, member_name)
+    rw_parsed = _parse_answer_test(rw_test, member_name)
+    if (
+        orig_parsed is None
+        or rw_parsed is None
+        or orig_parsed.tested_value is not True
+        or not isinstance(orig_parsed.subject, ast.Name)
+        or not isinstance(rw_parsed.subject, ast.Name)
+    ):
+        return rewritten_body, ()
+    other_name = rw_parsed.subject.id
+    if other_name == receiver or not any(
+        arg.param_name == other_name for arg in captured_args
+    ):
+        return rewritten_body, ()
+    # Refuse if either branch assigns or deletes `receiver` or `other_name`.
+    for stmt in (*then_stmts, *else_stmts):
+        for node in ast.walk(stmt):
+            if (
+                isinstance(node, ast.Name)
+                and not isinstance(node.ctx, ast.Load)
+                and node.id in (receiver, other_name)
+            ):
+                return rewritten_body, ()
+    owner = ProbeOwnerResolver.of(parsed_source).owner(orig_parsed.subject).resolved(
+        snapshot.declared_receiver_typing
+    )
+    allowed_symbols = frozenset((record_symbol, base_owner_symbol))
+    owner_symbols = owner.class_symbols()
+    if not owner_symbols or not all(sym in allowed_symbols for sym in owner_symbols):
+        return rewritten_body, ()
+    second_name = f"_{method_name}_other"
+    if (
+        second_name in base_owner_target.bound_names
+        or second_name in record_target.bound_names
+    ):
+        return rewritten_body, ()
+    remaining_args = tuple(arg for arg in captured_args if arg.param_name != other_name)
+    used_params = {receiver, *(arg.param_name for arg in remaining_args)}
+    first_param_name = "_first"
+    while first_param_name in used_params:
+        first_param_name = f"{first_param_name}_receiver"
+    swapper = _SwapNamesTransformer({receiver: first_param_name, other_name: receiver})
+    swapped_then = tuple(swapper.visit(copy.deepcopy(s)) for s in then_stmts)
+    swapped_else = tuple(swapper.visit(copy.deepcopy(s)) for s in else_stmts)
+    true_stmts, false_stmts = (
+        (swapped_else, swapped_then) if rw_parsed.negated else (swapped_then, swapped_else)
+    )
+    second_stage = _DoubleDispatchSecondStage(
+        method_name=second_name,
+        first_param_name=first_param_name,
+        remaining_args=remaining_args,
+        false_body=false_stmts,
+        true_body=true_stmts,
+        consumed_test_node=orig_parsed.test_node,
+    )
+    dispatch_call = ast.Call(
+        func=ast.Attribute(
+            value=ast.Name(id=other_name, ctx=ast.Load()),
+            attr=second_name,
+            ctx=ast.Load(),
+        ),
+        args=[
+            ast.Name(id=receiver, ctx=ast.Load()),
+            *(ast.Name(id=arg.param_name, ctx=ast.Load()) for arg in remaining_args),
+        ],
+        keywords=[],
+    )
+    dispatch_expr: ast.expr = (
+        ast.Await(value=dispatch_call) if is_async else dispatch_call
+    )
+    call_stmt: ast.stmt = (
+        ast.Return(value=dispatch_expr) if is_return_expr else ast.Expr(value=dispatch_expr)
+    )
+    return (call_stmt,), (second_stage,)
+
+
 @dataclass(frozen=True)
 class _OwnStateConsumerProof:
     """One proved consumer branch pushed onto `base_owner` (`False` arm) and `TrueSubtype` (`True` arm)."""
@@ -1254,11 +1403,16 @@ class _OwnStateConsumerProof:
     method_name: str
     docstring: str | None
     outer_receiver_aliases: tuple[OuterReceiverAlias, ...]
+    second_stages: tuple[_DoubleDispatchSecondStage, ...] = ()
 
     def consumed_attribute_ids(self, member_name: str) -> frozenset[int]:
+        nodes: list[ast.AST] = [
+            *self.branch_site.dispatch.test_nodes,
+            *(stage.consumed_test_node for stage in self.second_stages),
+        ]
         return frozenset(
             id(node)
-            for test_node in self.branch_site.dispatch.test_nodes
+            for test_node in nodes
             for node in ast.walk(test_node)
             if isinstance(node, ast.Attribute) and node.attr == member_name
         )
@@ -1294,15 +1448,15 @@ class _OwnStateConsumerProof:
         base_owner_target: ResolvedClassTarget,
         record_target: ResolvedClassTarget,
         rationale: str,
-    ) -> tuple[str | None, str, tuple[NominalSourceEdit, ...]]:
-        """Return `(base_method_to_append_or_none, subtype_method, cross_module_import_edits)`."""
+    ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...], tuple[NominalSourceEdit, ...]]:
+        """Return `(base_methods_to_append, subtype_methods, cross_module_import_edits)`."""
 
         source_geom = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
         parsed_source = snapshot.parsed_module_for_source_path(self.source_path)
         if self.in_place_base_method:
             header_text = _method_header_text(self.function, source_geom)
             subtype_rendered = _render_in_place_override(header_text, self.true_body)
-            return None, subtype_rendered, ()
+            return (), (subtype_rendered,), ()
 
         site = self.branch_site.dispatch
         param_names = tuple(arg.param_name for arg in self.captured_args)
@@ -1344,6 +1498,8 @@ class _OwnStateConsumerProof:
             param_annotations=resolved_anns.param_map,
             return_annotation=resolved_anns.return_annotation,
         )
+        base_methods: list[tuple[str, str]] = [(self.method_name, base_method)]
+        subtype_methods: list[str] = [subtype_method]
         local_exclusions = frozenset((site.kind.receiver, *param_names))
         imports: list[NominalSourceEdit] = [
             *resolved_anns.import_edits,
@@ -1366,7 +1522,65 @@ class _OwnStateConsumerProof:
                 rationale,
             ),
         ]
-        return base_method, subtype_method, tuple(imports)
+        for stage in self.second_stages:
+            stage_params = (
+                stage.first_param_name,
+                *(arg.param_name for arg in stage.remaining_args),
+            )
+            stage_anns: dict[str, ast.expr] = {
+                arg.param_name: resolved_anns.param_map[arg.param_name]
+                for arg in stage.remaining_args
+                if arg.param_name in resolved_anns.param_map
+            }
+            stage_anns[stage.first_param_name] = ast.parse(
+                base_owner_target.qualname, mode="eval"
+            ).body
+            stage_base = _render_method(
+                site.kind,
+                stage.method_name,
+                stage_params,
+                stage.false_body,
+                is_async=self.is_async,
+                docstring=None,
+                param_annotations=stage_anns,
+                return_annotation=resolved_anns.return_annotation,
+            )
+            stage_sub = _render_method(
+                site.kind,
+                stage.method_name,
+                stage_params,
+                stage.true_body,
+                is_async=self.is_async,
+                docstring=None,
+                param_annotations=stage_anns,
+                return_annotation=resolved_anns.return_annotation,
+            )
+            base_methods.append((stage.method_name, stage_base))
+            subtype_methods.append(stage_sub)
+            stage_exclusions = frozenset((site.kind.receiver, *stage_params))
+            imports.extend(
+                _cross_module_imports_for_body(
+                    snapshot,
+                    parsed_source,
+                    self.test_line,
+                    base_owner_target,
+                    stage.false_body,
+                    stage_exclusions,
+                    rationale,
+                )
+            )
+            imports.extend(
+                _cross_module_imports_for_body(
+                    snapshot,
+                    parsed_source,
+                    self.test_line,
+                    record_target,
+                    stage.true_body,
+                    stage_exclusions,
+                    rationale,
+                )
+            )
+        return tuple(base_methods), tuple(subtype_methods), tuple(imports)
 
 
 def _resolve_constant_false_ancestor(
@@ -1520,6 +1734,7 @@ def _prove_consumer(
         )
 
     outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
+    second_stages: tuple[_DoubleDispatchSecondStage, ...] = ()
     if in_place:
         if _contains_super_call(raw_false) or _contains_super_call(raw_true):
             raise NeedsInput(
@@ -1581,6 +1796,39 @@ def _prove_consumer(
         if forwarded_names:
             false_body = _strip_cyclic_local_annotations(false_body, forwarded_names)
             true_body = _strip_cyclic_local_annotations(true_body, forwarded_names)
+        false_body, false_stages = _fold_second_stage(
+            snapshot,
+            parsed_source,
+            member_name,
+            receiver,
+            raw_false,
+            false_body,
+            captured_args,
+            method_name,
+            base_owner_target,
+            record_target,
+            base_owner_symbol,
+            record_symbol,
+            is_async,
+        )
+        second_stages = false_stages
+        if not second_stages:
+            true_body, true_stages = _fold_second_stage(
+                snapshot,
+                parsed_source,
+                member_name,
+                receiver,
+                raw_true,
+                true_body,
+                captured_args,
+                method_name,
+                base_owner_target,
+                record_target,
+                base_owner_symbol,
+                record_symbol,
+                is_async,
+            )
+            second_stages = true_stages
         local_exclusions = frozenset(
             (receiver, *(arg.param_name for arg in captured_args))
         )
@@ -1618,6 +1866,7 @@ def _prove_consumer(
         method_name=method_name,
         docstring=consumer.docstring.strip() if consumer.docstring else None,
         outer_receiver_aliases=outer_receiver_aliases,
+        second_stages=second_stages,
     )
 
 
@@ -1943,9 +2192,8 @@ class OwnStateBranchAnswerProof:
             base_rendered, sub_rendered, imports = consumer.render_methods_and_imports(
                 snapshot, self.base_owner_target, self.record_target, rationale
             )
-            if base_rendered is not None:
-                base_methods_to_append.append((consumer.method_name, base_rendered))
-            subtype_methods.append(sub_rendered)
+            base_methods_to_append.extend(base_rendered)
+            subtype_methods.extend(sub_rendered)
             extra_edits.extend(imports)
 
         const_override = self.disposition.subtype_override_method(
@@ -2190,10 +2438,13 @@ class OwnStateBranchAnswerFindingRecipeSynthesizer(
         record_target = source_rewrite_target(record_indexed)
         pick = metrics.picked_base
 
-        # Inspect consumers to see which ones are auto-named whole functions vs embedded.
+        # Inspect consumers to see which ones are auto-named whole functions vs embedded,
+        # deduplicating two same-predicate tests that share the exact same replaced span
+        # (e.g. `self.has_weights() or other.has_weights()`).
         embedded_indices: list[int] = []
         consumer_entries: list[tuple[SourceRewriteTarget, int, str | None, str | None]] = []
-        for idx, consumer in enumerate(metrics.consumer_locations):
+        seen_spans: set[tuple[str, int, int]] = set()
+        for consumer in metrics.consumer_locations:
             consumer_target = SourceRewriteTarget(
                 file_path=consumer.file_path, qualname=consumer.symbol
             )
@@ -2214,13 +2465,21 @@ class OwnStateBranchAnswerFindingRecipeSynthesizer(
                         NeededInput.SOURCE_CHANGE,
                     )
                 )
+            span_geom = SourceTextGeometry(
+                snapshot.sources_by_file_path[consumer.file_path]
+            )
+            rep_start, rep_end = raw_site.dispatch.replaced_offsets(span_geom)
+            span_key = (consumer.file_path, rep_start, rep_end)
+            if span_key in seen_spans:
+                continue
+            seen_spans.add(span_key)
             is_dunder = function.name.startswith("__") and function.name.endswith("__")
             if raw_site.dispatch.is_whole_function and not is_dunder:
                 consumer_entries.append(
                     (consumer_target, consumer.line, function.name, ast.get_docstring(function))
                 )
             else:
-                embedded_indices.append(idx)
+                embedded_indices.append(len(consumer_entries))
                 consumer_entries.append((consumer_target, consumer.line, None, None))
 
         needs_method_name = bool(embedded_indices)

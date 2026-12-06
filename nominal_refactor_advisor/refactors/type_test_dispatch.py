@@ -534,9 +534,9 @@ class DispatchSite(ABC):
         return True
 
     @property
-    def reassigned_target(self) -> str | None:
-        """Outer local explicitly passed in, rebound/augmented, and returned by the pushed method."""
-        return None
+    def reassigned_targets(self) -> frozenset[str]:
+        """Outer locals explicitly passed in, rebound/augmented, and returned by the pushed method."""
+        return frozenset()
 
     def has_single_evaluation_subject(self) -> bool:
         """Whether evaluating `self.subject` once at the dispatch call preserves side effects."""
@@ -567,17 +567,17 @@ class DispatchSite(ABC):
         """Additional tested class expressions proved alongside `arms[0].tested_exprs` in an `and`-chain."""
         return ()
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        """Promote this void branch to return and assign `target_name` when supported."""
+        """Promote this void branch to return and assign `target_names` when supported."""
 
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
 
 
@@ -908,22 +908,22 @@ class ElifDispatchSite(DispatchSite):
         return self.inner.returns_constant_bool
 
     @property
-    def reassigned_target(self) -> str | None:
-        return self.inner.reassigned_target
+    def reassigned_targets(self) -> frozenset[str]:
+        return self.inner.reassigned_targets
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        promoted = self.inner.with_assigning_target(
-            target_name,
+        promoted = self.inner.with_assigning_targets(
+            target_names,
             arms,
             default_body,
-            reassigned_target=reassigned_target,
+            reassigned_targets=reassigned_targets,
         )
         if promoted is None:
             return None
@@ -1022,13 +1022,13 @@ class StatementDispatchSite(DispatchSite):
     def is_void_method(self) -> bool:
         return True
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
         return AssigningStatementDispatchSite(
             subject=self.subject,
@@ -1038,8 +1038,8 @@ class StatementDispatchSite(DispatchSite):
             is_whole_function=False,
             test_nodes=self.test_nodes,
             replaced_nodes=self.replaced_nodes,
-            target_name=target_name,
-            _reassigned_target=reassigned_target,
+            target_names=target_names,
+            _reassigned_targets=reassigned_targets,
         )
 
 
@@ -1079,15 +1079,15 @@ class YieldingStatementDispatchSite(StatementDispatchSite):
         del line_indent
         return f"yield from {call_expr}"
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
 
     def with_yielding_arms(
@@ -1101,10 +1101,10 @@ class YieldingStatementDispatchSite(StatementDispatchSite):
 
 @dataclass(frozen=True)
 class AssigningStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
-    """Type-test branch computing or updating one local, replaced by `target = x.method(...)`."""
+    """Type-test branch computing or updating one or more locals, replaced by `a, b = x.method(...)`."""
 
-    target_name: str
-    _reassigned_target: str | None = None
+    target_names: tuple[str, ...]
+    _reassigned_targets: frozenset[str] = frozenset()
 
     @property
     def checks_local_store_escapes(self) -> bool:
@@ -1119,22 +1119,22 @@ class AssigningStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDisp
         return False
 
     @property
-    def reassigned_target(self) -> str | None:
-        return self._reassigned_target
+    def reassigned_targets(self) -> frozenset[str]:
+        return self._reassigned_targets
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
-        return f"{self.target_name} = {call_expr}"
+        return f"{', '.join(self.target_names)} = {call_expr}"
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
 
     def with_yielding_arms(
@@ -1156,7 +1156,7 @@ class PrefixGuardedAndAssigningDispatchSite(AssigningStatementDispatchSite):
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return (
             f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    {self.target_name} = {call_expr}"
+            f"{line_indent}    {', '.join(self.target_names)} = {call_expr}"
         )
 
 
@@ -1180,15 +1180,15 @@ class ReturningStatementDispatchSite(StatementDispatchSite):
         del line_indent
         return f"return {call_expr}"
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
 
     def with_yielding_arms(
@@ -1217,13 +1217,13 @@ class PrefixGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, Statement
         del arms, default_body
         return None
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
         return PrefixGuardedAndAssigningDispatchSite(
             subject=self.subject,
@@ -1233,8 +1233,8 @@ class PrefixGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, Statement
             is_whole_function=False,
             test_nodes=self.test_nodes,
             replaced_nodes=self.replaced_nodes,
-            target_name=target_name,
-            _reassigned_target=reassigned_target,
+            target_names=target_names,
+            _reassigned_targets=reassigned_targets,
             guard_expr=self.guard_expr,
         )
 
@@ -1266,15 +1266,15 @@ class PrefixGuardedAndReturningDispatchSite(_GuardedNoTautologicalUnwrap, Statem
             f"{line_indent}{ast.unparse(self.fallback_return)}"
         )
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
 
 
@@ -1320,15 +1320,15 @@ class PrefixGuardedOrDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatc
             (f"if {ast.unparse(self.guard_expr)}:", *body_lines, call_line)
         )
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
 
 
@@ -1351,15 +1351,15 @@ class OrElseGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, Statement
             )
         )
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
 
 
@@ -1401,15 +1401,15 @@ class LoopBoolReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatch
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"if {call_expr}:\n{line_indent}    return {ast.unparse(self.return_expr)}"
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
 
 
@@ -1438,16 +1438,60 @@ class LoopNonNoneReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispa
             f"{line_indent}    return {self.result_binding}"
         )
 
-    def with_assigning_target(
+    def with_assigning_targets(
         self,
-        target_name: str,
+        target_names: tuple[str, ...],
         arms: tuple[TypeTestArm, ...],
         default_body: tuple[ast.stmt, ...],
         *,
-        reassigned_target: str | None = None,
+        reassigned_targets: frozenset[str] = frozenset(),
     ) -> DispatchSite | None:
-        del target_name, arms, default_body, reassigned_target
+        del target_names, arms, default_body, reassigned_targets
         return None
+
+
+def _is_sibling_attribute(expr: ast.Attribute, subject: ast.expr) -> bool:
+    """Whether `expr` reads a different attribute off the same receiver as `subject`."""
+
+    return (
+        isinstance(subject, ast.Attribute)
+        and expr.attr != subject.attr
+        and ast.dump(expr.value) == ast.dump(subject.value)
+    )
+
+
+def _subject_root_name(expr: ast.expr) -> str | None:
+    current = expr
+    while isinstance(current, ast.Attribute):
+        current = current.value
+    return current.id if isinstance(current, ast.Name) else None
+
+
+def _is_pure_independent_guard(expr: ast.expr, subject: ast.expr) -> bool:
+    """Whether `expr` is side-effect-free and does not guard `subject`
+    (so evaluating `subject` before `expr` preserves short-circuit semantics)."""
+
+    subject_root_name = _subject_root_name(subject)
+    if subject_root_name is None:
+        return False
+    match expr:
+        case ast.Constant():
+            return True
+        case ast.Name(id=name):
+            return name != subject_root_name
+        case ast.Attribute(value=value):
+            if _is_sibling_attribute(expr, subject):
+                return True
+            return _is_pure_independent_guard(value, subject)
+        case ast.UnaryOp(op=ast.Not(), operand=operand):
+            return _is_pure_independent_guard(operand, subject)
+        case ast.BoolOp(values=values):
+            return all(_is_pure_independent_guard(v, subject) for v in values)
+        case ast.Compare(left=left, comparators=comparators):
+            return _is_pure_independent_guard(left, subject) and all(
+                _is_pure_independent_guard(c, subject) for c in comparators
+            )
+    return False
 
 
 def _is_trivial_pure_return_expr(expr: ast.expr) -> bool:
@@ -1855,17 +1899,26 @@ class _BareReturnToExprRewriter(_LocalScopeNodeTransformer):
                 return node
 
 
-def _rewrite_bare_returns_for_assigning_target(
+def _assigning_return_expr(target_names: tuple[str, ...]) -> ast.expr:
+    if len(target_names) == 1:
+        return ast.Name(id=target_names[0], ctx=ast.Load())
+    return ast.Tuple(
+        elts=[ast.Name(id=name, ctx=ast.Load()) for name in target_names],
+        ctx=ast.Load(),
+    )
+
+
+def _rewrite_bare_returns_for_assigning_targets(
     statements: Sequence[ast.stmt],
-    target_name: str,
+    target_names: tuple[str, ...],
 ) -> tuple[ast.stmt, ...] | None:
-    """Rewrite bare `return` statements (originating from loop `continue`) to `return target_name`.
+    """Rewrite bare `return` statements (originating from loop `continue`) to return `target_names`.
 
     Returns `None` if any top-level `return <value>` exists, since assigning-target
     promotion cannot preserve an enclosing value return.
     """
 
-    rewriter = _BareReturnToExprRewriter(ast.Name(id=target_name, ctx=ast.Load()))
+    rewriter = _BareReturnToExprRewriter(_assigning_return_expr(target_names))
     rewritten = tuple(
         cast(ast.stmt, rewriter.visit(copy.deepcopy(stmt)))
         for stmt in statements
@@ -2911,6 +2964,41 @@ def _extract_compound_if_site(
                     guard_expr=guard_expr,
                     fallback_return=fallback,
                 )
+            if (
+                _is_pure_subject(matched_test.subject)
+                and _subject_root_name(matched_test.subject) is not None
+                and all(
+                    _is_pure_independent_guard(val, matched_test.subject)
+                    for val in prefix_values
+                )
+            ):
+                other_values = [*prefix_values, *suffix_values]
+                other_expr: ast.expr = (
+                    other_values[0]
+                    if len(other_values) == 1
+                    else ast.BoolOp(op=ast.And(), values=other_values)
+                )
+                cond_body: tuple[ast.stmt, ...] = (
+                    ast.If(
+                        test=other_expr,
+                        body=list(stmt.body),
+                        orelse=list(stmt.orelse),
+                    ),
+                )
+                arm_body, default_body = _polarity_bodies(
+                    matched_test.negated, cond_body, tuple(stmt.orelse)
+                )
+                return _build_statement_site(
+                    matched_test,
+                    (TypeTestArm(matched_test.tested_exprs, arm_body, matched_test.exact),),
+                    default_body,
+                    (stmt,),
+                    container is whole_fn_body and len(whole_fn_body) == 1,
+                    (matched_test.test_node,),
+                    container=container,
+                    index=index,
+                    whole_fn_body=whole_fn_body,
+                )
             return None
         tail = container[index + 1 :]
         if (
@@ -2955,6 +3043,43 @@ def _extract_compound_if_site(
                 replaced_nodes=tuple(container[index:]) if tail else (stmt,),
                 guard_expr=guard_expr,
                 fallback_return=fallback,
+            )
+        if (
+            tail
+            and _always_terminates(tail)
+            and (_always_terminates(stmt.body) or _has_any_return(stmt.body))
+            and not _has_break_or_continue(stmt.body)
+            and not _has_break_or_continue(tail)
+            and _is_pure_subject(matched_test.subject)
+            and _subject_root_name(matched_test.subject) is not None
+            and all(
+                _is_pure_independent_guard(val, matched_test.subject)
+                for val in prefix_values
+            )
+        ):
+            other_values = [*prefix_values, *suffix_values]
+            other_expr = (
+                other_values[0]
+                if len(other_values) == 1
+                else ast.BoolOp(op=ast.And(), values=other_values)
+            )
+            cond_body = (
+                ast.If(test=other_expr, body=list(stmt.body), orelse=[]),
+                *tail,
+            )
+            arm_body, default_body = _polarity_bodies(
+                matched_test.negated, cond_body, tuple(tail)
+            )
+            return _build_statement_site(
+                matched_test,
+                (TypeTestArm(matched_test.tested_exprs, arm_body, matched_test.exact),),
+                default_body,
+                tuple(container[index:]),
+                container is whole_fn_body and index == 0,
+                (matched_test.test_node,),
+                container=container,
+                index=index,
+                whole_fn_body=whole_fn_body,
             )
         if _has_any_return(stmt.body) or _has_loop_escape(stmt.body):
             return None
@@ -5099,7 +5224,7 @@ def _analyze_arm_bodies(
     seen_captured: set[str] = set()
     uses_await = False
 
-    reassigned = site.reassigned_target
+    reassigned = site.reassigned_targets
     for body in rewritten_bodies:
         if declared_outer_scope:
             rebound_outer = sorted(declared_outer_scope & _body_mutated_names(body))
@@ -5110,8 +5235,7 @@ def _analyze_arm_bodies(
                     NeededInput.SOURCE_CHANGE,
                 )
         local_stores: set[str] = set(_body_bound_names(body))
-        if reassigned is not None:
-            local_stores.discard(reassigned)
+        local_stores.difference_update(reassigned)
         for node, in_loop in _iter_arm_scope_nodes(body):
             if isinstance(node, (ast.Break, ast.Continue)) and not in_loop:
                 raise NeedsInput(
@@ -5177,7 +5301,7 @@ def _analyze_arm_bodies(
                 for node in ast.walk(stmt):
                     match node:
                         case ast.AugAssign(target=ast.Name(id=name)) if (
-                            name in fn_locals and name != reassigned
+                            name in fn_locals and name not in reassigned
                         ):
                             raise NeedsInput(
                                 f"`{function.name}` mutates outer local `{name}` inside a type-test arm",
@@ -7843,41 +7967,45 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
         )
 
 
-def _rewrite_body_for_assigning_target(
+def _rewrite_body_for_assigning_targets(
     body: tuple[ast.stmt, ...],
-    target_name: str,
+    target_names: tuple[str, ...],
     *,
     allow_target_store: bool,
     allow_bare_return_rewrite: bool = False,
 ) -> tuple[ast.stmt, ...] | None:
-    """Transform one arm/default body to return the computed or preserved `target_name`."""
+    """Transform one arm/default body to return the computed or preserved `target_names`."""
 
+    target_set = frozenset(target_names)
     if _is_pass_only(body):
-        return (ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())),)
+        return (ast.Return(value=_assigning_return_expr(target_names)),)
     has_return = _has_any_return(body)
     if has_return:
         if not allow_bare_return_rewrite:
             return None
-        rewritten_returns = _rewrite_bare_returns_for_assigning_target(body, target_name)
+        rewritten_returns = _rewrite_bare_returns_for_assigning_targets(
+            body, target_names
+        )
         if rewritten_returns is None:
             return None
         body = rewritten_returns
     if _always_terminates(body):
-        if not allow_target_store and target_name in _names_stored_in(body):
+        if not allow_target_store and bool(target_set & _names_stored_in(body)):
             return None
         return body
     if (
-        body
+        len(target_names) == 1
+        and body
         and isinstance(body[-1], ast.Assign)
         and len(body[-1].targets) == 1
         and isinstance(body[-1].targets[0], ast.Name)
-        and body[-1].targets[0].id == target_name
-        and target_name not in _names_stored_in(body[:-1])
+        and body[-1].targets[0].id == target_names[0]
+        and target_names[0] not in _names_stored_in(body[:-1])
     ):
         return (*body[:-1], ast.Return(value=body[-1].value))
     if not allow_target_store:
         return None
-    return (*body, ast.Return(value=ast.Name(id=target_name, ctx=ast.Load())))
+    return (*body, ast.Return(value=_assigning_return_expr(target_names)))
 
 
 def _upgrade_dispatch_site_to_assigning(
@@ -7885,31 +8013,35 @@ def _upgrade_dispatch_site_to_assigning(
     site: DispatchSite,
     escaping: Sequence[str],
 ) -> DispatchSite | None:
-    """Promote a void type-test branch assigning one escaping local into `target = x.method(...)`."""
+    """Promote a void type-test branch assigning escaping locals into `a, b = x.method(...)`."""
 
-    if len(escaping) != 1:
+    if not escaping:
         return None
-    target_name = escaping[0]
+    target_names = tuple(escaping)
     replaced = site.replaced_ast_nodes()
-    if len(replaced) != 1:
+    if not replaced:
         return None
     if any(arm.embeds_default or arm.falls_through_to_default for arm in site.arms):
         return None
-    is_subject_name = (
-        isinstance(site.subject, ast.Name) and site.subject.id == target_name
+    is_single_subject = (
+        len(target_names) == 1
+        and isinstance(site.subject, ast.Name)
+        and site.subject.id == target_names[0]
     )
-    if not is_subject_name and target_name in ("self", "cls"):
+    if not is_single_subject and any(name in ("self", "cls") for name in target_names):
         return None
     if any(
-        isinstance(node, (ast.Global, ast.Nonlocal)) and target_name in node.names
+        isinstance(node, (ast.Global, ast.Nonlocal))
+        and any(name in node.names for name in target_names)
         for node in ast.walk(function)
     ):
         return None
     all_bodies = (*(arm.body for arm in site.arms), site.default_body)
+    target_set = frozenset(target_names)
     if any(
         isinstance(node, ast.Name)
         and isinstance(node.ctx, ast.Del)
-        and node.id == target_name
+        and node.id in target_set
         for body in all_bodies
         for stmt in body
         for node in ast.walk(stmt)
@@ -7919,14 +8051,14 @@ def _upgrade_dispatch_site_to_assigning(
     def build(
         *,
         allow_target_store: bool,
-        reassigned_target: str | None,
+        reassigned_targets: frozenset[str],
         allow_bare_return_rewrite: bool,
     ) -> DispatchSite | None:
         new_arms: list[TypeTestArm] = []
         for arm in site.arms:
-            rewritten = _rewrite_body_for_assigning_target(
+            rewritten = _rewrite_body_for_assigning_targets(
                 arm.body,
-                target_name,
+                target_names,
                 allow_target_store=allow_target_store,
                 allow_bare_return_rewrite=allow_bare_return_rewrite,
             )
@@ -7942,49 +8074,57 @@ def _upgrade_dispatch_site_to_assigning(
                     falls_through_to_default=arm.falls_through_to_default,
                 )
             )
-        new_default = _rewrite_body_for_assigning_target(
+        new_default = _rewrite_body_for_assigning_targets(
             site.default_body,
-            target_name,
+            target_names,
             allow_target_store=allow_target_store,
             allow_bare_return_rewrite=allow_bare_return_rewrite,
         )
         if new_default is None:
             return None
-        return site.with_assigning_target(
-            target_name,
+        return site.with_assigning_targets(
+            target_names,
             tuple(new_arms),
             new_default,
-            reassigned_target=reassigned_target,
+            reassigned_targets=reassigned_targets,
         )
 
-    # Definite single-target assignment across all arms + default without pre-reads.
-    if (
-        not is_subject_name
-        and not _is_pass_only(site.default_body)
-        and all(
-            _definitely_assigns_in_block(body, target_name) or _always_terminates(body)
-            for body in all_bodies
+    def _is_definitely_fresh_target(name: str) -> bool:
+        return (
+            not _is_pass_only(site.default_body)
+            and all(
+                _definitely_assigns_in_block(body, name) or _always_terminates(body)
+                for body in all_bodies
+            )
+            and not any(
+                _reads_before_assign_in_block(body, name) for body in all_bodies
+            )
         )
-        and not any(
-            _reads_before_assign_in_block(body, target_name) for body in all_bodies
-        )
-    ):
+
+    # Definite assignment across all arms + default without pre-reads (single or multi-target).
+    if not is_single_subject and all(_is_definitely_fresh_target(name) for name in target_names):
         return build(
             allow_target_store=True,
-            reassigned_target=None,
+            reassigned_targets=frozenset(),
             allow_bare_return_rewrite=False,
         )
 
-    # Conditional rebind or augassign on an already-bound local (including subject self-rebind).
-    if _is_definitely_bound_before(function, replaced[0], target_name):
-        if _has_any_return(replaced):
+    # Conditional rebind or augassign on already-bound locals (including subject self-rebind).
+    reassigned: set[str] = set()
+    for name in target_names:
+        if not is_single_subject and _is_definitely_fresh_target(name):
+            continue
+        if not _is_definitely_bound_before(function, replaced[0], name):
             return None
-        return build(
-            allow_target_store=not is_subject_name,
-            reassigned_target=None if is_subject_name else target_name,
-            allow_bare_return_rewrite=True,
-        )
-    return None
+        if not is_single_subject:
+            reassigned.add(name)
+    if _has_any_return(replaced):
+        return None
+    return build(
+        allow_target_store=not is_single_subject,
+        reassigned_targets=frozenset(reassigned),
+        allow_bare_return_rewrite=True,
+    )
 
 
 @dataclass(frozen=True)

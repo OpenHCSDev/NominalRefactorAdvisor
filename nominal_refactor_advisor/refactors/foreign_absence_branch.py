@@ -104,7 +104,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _reads_before_assign_in_block,
     _render_indented_statements,
     _render_method,
-    _rewrite_bare_returns_for_assigning_target,
+    _rewrite_bare_returns_for_assigning_targets,
     _rewrite_loop_continues_to_returns,
     _rewrite_subject_to_receiver,
     _statement_list_children,
@@ -2614,8 +2614,8 @@ def _upgrade_to_assigning_site(
     )
     if len(site.method_body) > 1:
         if not is_subject_name and rebindable:
-            rewritten_body = _rewrite_bare_returns_for_assigning_target(
-                site.method_body, target_name
+            rewritten_body = _rewrite_bare_returns_for_assigning_targets(
+                site.method_body, (target_name,)
             )
             if rewritten_body is None:
                 return None
@@ -2642,8 +2642,8 @@ def _upgrade_to_assigning_site(
 
     # Single-branch conditional rebind or augassign on an already-bound local.
     if not if_stmt.orelse and rebindable:
-        rewritten_single = _rewrite_bare_returns_for_assigning_target(
-            (if_stmt,), target_name
+        rewritten_single = _rewrite_bare_returns_for_assigning_targets(
+            (if_stmt,), (target_name,)
         )
         if rewritten_single is None:
             return None

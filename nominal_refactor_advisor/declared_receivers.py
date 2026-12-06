@@ -2158,6 +2158,12 @@ COLLECTING_BUILTINS = frozenset(
 ENUMERATE_BUILTIN = "enumerate"
 ELEMENT_BUILTINS = frozenset(("next",))
 CAST_FUNCTIONS = frozenset(("typing.cast", "typing_extensions.cast"))
+TYPED_DECODE_METHODS = frozenset(
+    (
+        "agent_comms.nominal.field_codec.FieldCodec.decode",
+        "agent_comms.nominal.FieldCodec.decode",
+    )
+)
 
 
 @dataclass
@@ -2270,7 +2276,15 @@ class ReceiverPathBuilder:
                 return self._name(expression, name, pending)
             case ast.Attribute(value=value, attr=attribute):
                 return self._path(value, pending).attribute(attribute)
-            case ast.Call(func=ast.Attribute(value=value, attr=method)):
+            case ast.Call(func=ast.Attribute(value=value, attr=method), args=arguments):
+                if (
+                    arguments
+                    and (callee := _reference_parts(expression.func))
+                    and self._qualified_reference(callee) in TYPED_DECODE_METHODS
+                ):
+                    return ReceiverPath(
+                        AnnotatedRoot(self.module_name, ast.unparse(arguments[0]))
+                    )
                 return self._path(value, pending).method_call(method)
             case ast.Call(func=func, args=arguments):
                 return self._path(func, pending).call(self, arguments, pending)
@@ -2331,6 +2345,13 @@ class ReceiverPathBuilder:
         return unresolved(
             f"`{ast.unparse(expression)}` is a {type(expression).__name__} expression"
         )
+
+    def _qualified_reference(self, parts: tuple[str, ...]) -> str:
+        head, *rest = parts
+        target = self.aliases.get(head)
+        if target is None:
+            return ".".join(parts)
+        return ".".join((target, *rest))
 
     def _display_element(self, item: ast.expr, pending: Pending) -> ReceiverPath:
         """A display item's element type: a starred iterable contributes its elements."""
