@@ -38,9 +38,15 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SourceDesignLeadRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactors.manual_wire_codec import (
+    ManualWireCodecFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.refactors.silent_exception_fallback import (
     SilentExceptionFallbackFindingRecipeSynthesizer,
     caught_exception_names,
+)
+from nominal_refactor_advisor.refactors.subclass_lookup_family import (
+    SubclassLookupFamilyFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -654,15 +660,10 @@ def _method_scans_subclasses_by_key(func: ast.FunctionDef) -> str | None:
 
 
 class SubclassLookupFamilyDetector(
+    SubclassLookupFamilyFindingRecipeSynthesizer,
     PerModuleIssueDetector,
-    SourceDesignLeadRecipeSynthesizer,
 ):
     """Detect non-`DeclaredFamily` bases that scan `cls.__subclasses__()` by a key attribute."""
-
-    source_change_reason = (
-        "inherit `DeclaredFamily` and replace the manual `__subclasses__()` lookup "
-        "with `DeclaredFamily.member_named` / `members_with`"
-    )
 
     finding_spec = finding_spec_template(
         PatternId.SUBCLASS_LOOKUP_FAMILY,
@@ -772,6 +773,19 @@ class _ManualCoerceWireFieldRule(_WireCodecMethodRule):
     method_names = ("_coerce_wire_field",)
 
     @classmethod
+    def _switched_string_values(cls, expr: ast.expr) -> tuple[str, ...]:
+        match expr:
+            case ast.Constant(value=str() as item):
+                return (item,)
+            case ast.Tuple(elts=elts) | ast.Set(elts=elts) | ast.List(elts=elts):
+                return tuple(
+                    elt.value
+                    for elt in elts
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                )
+        return ()
+
+    @classmethod
     def describe_violation(
         cls,
         item: ast.FunctionDef,
@@ -780,13 +794,12 @@ class _ManualCoerceWireFieldRule(_WireCodecMethodRule):
     ) -> str | None:
         switched_fields = sorted(
             {
-                comp.value
+                field_name
                 for node in ast.walk(item)
                 if isinstance(node, ast.Compare)
                 for comp in node.comparators
-                if isinstance(comp, ast.Constant)
-                and isinstance(comp.value, str)
-                and (not declared_fields or comp.value in declared_fields)
+                for field_name in cls._switched_string_values(comp)
+                if not declared_fields or field_name in declared_fields
             }
         )
         if not switched_fields:
@@ -831,15 +844,10 @@ class _ManualFromWireRule(_WireCodecMethodRule):
 
 
 class ManualWireCodecDetector(
+    ManualWireCodecFindingRecipeSynthesizer,
     PerModuleIssueDetector,
-    SourceDesignLeadRecipeSynthesizer,
 ):
     """Detect dataclasses hand-rolling `to_wire`, `_coerce_wire_field`, or `from_payload`/`from_wire`."""
-
-    source_change_reason = (
-        "inherit `WireRecord` / `FieldCodec` so wire encoding and decoding derive "
-        "from the dataclass fields instead of hand-written `isinstance`/key switches"
-    )
 
     finding_spec = finding_spec_template(
         PatternId.MANUAL_WIRE_CODEC,

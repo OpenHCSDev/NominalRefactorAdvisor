@@ -34,6 +34,10 @@ from nominal_refactor_advisor.probe_owner import (
     ReceiverSpan,
     ScannedClasses,
 )
+from nominal_refactor_advisor.refactors.absent_attribute_probe import (
+    AbsentAttributeProbeFindingRecipeSynthesizer,
+    FoldAbsentAttributeProbeOperation,
+)
 from nominal_refactor_advisor.refactors.direct_attribute_access import (
     DirectAttributeAccessOperation,
     NamedAttributeFindingRecipeSynthesizer,
@@ -584,7 +588,8 @@ class NamedAttributeDetector(
 
 
 class AbsentAttributeProbeDetector(
-    JoinedRestatedFactDetector[AttributeReach, NamedAttributeSite]
+    AbsentAttributeProbeFindingRecipeSynthesizer,
+    JoinedRestatedFactDetector[AttributeReach, NamedAttributeSite],
 ):
     """getattr or hasattr by a literal name that no class the receiver can be binds or stores."""
 
@@ -597,6 +602,7 @@ class AbsentAttributeProbeDetector(
         fact="The probe asks for an attribute that no class the receiver is declared as, nor any of their subclasses, binds or stores, so its answer is fixed and the branch it guards never runs.",
         owner="The owner is the receiver's declared class family, which has no such member.",
         factoring="Delete the probe and the branch that waits for the missing attribute, or read the member the family does declare under its real name.",
+        operations=(FoldAbsentAttributeProbeOperation,),
     )
     finding_spec = restated.spec(
         PatternId.ABSENT_ATTRIBUTE_PROBE,
