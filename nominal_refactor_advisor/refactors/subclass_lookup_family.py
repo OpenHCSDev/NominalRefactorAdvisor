@@ -351,16 +351,47 @@ def _subclasses_key_comprehension_replacement(
 
 
 @dataclass(frozen=True)
-class SubclassLookupToDeclaredFamilyProof:
+class _FileMigrationProof:
+    """Shared import + per-file span-edit carrier for class-family migration codemods."""
+
+    root_file_path: str
+    import_statement: str
+    replacements_by_file: tuple[tuple[str, tuple[SourceTextSpanReplacement, ...]], ...]
+
+    def edits(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        rationale: str,
+    ) -> tuple[NominalSourceEdit, ...]:
+        result: list[NominalSourceEdit] = []
+        if self.import_statement:
+            result.append(
+                ModuleImportMutation.from_source(
+                    file_path=self.root_file_path,
+                    import_source=self.import_statement,
+                    rationale=rationale,
+                )
+            )
+        for file_path, replacements in self.replacements_by_file:
+            geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
+            result.append(
+                geometry.nominal_edit(
+                    file_path=file_path,
+                    replacements=replacements,
+                    rationale=rationale,
+                )
+            )
+        return tuple(result)
+
+
+@dataclass(frozen=True)
+class SubclassLookupToDeclaredFamilyProof(_FileMigrationProof):
     """Source-reproved migration of a `__subclasses__()` key-scanning family to `DeclaredFamily`."""
 
     root_symbol: str
     root_name: str
     lookup_method_name: str
     key_attr: str
-    declared_family_import_module: str
-    root_file_path: str
-    replacements_by_file: tuple[tuple[str, tuple[SourceTextSpanReplacement, ...]], ...]
 
     @classmethod
     def proved(
@@ -642,14 +673,19 @@ class SubclassLookupToDeclaredFamilyProof:
                 )
             )
 
+        import_stmt = (
+            f"from {import_module} import {_DECLARED_FAMILY_NAME}"
+            if import_module
+            else ""
+        )
         return cls(
+            root_file_path=root_file_path,
+            import_statement=import_stmt,
+            replacements_by_file=tuple(final_replacements),
             root_symbol=root_indexed.symbol,
             root_name=target_node.name,
             lookup_method_name=lookup_method_name,
             key_attr=key_attr,
-            declared_family_import_module=import_module,
-            root_file_path=root_file_path,
-            replacements_by_file=tuple(final_replacements),
         )
 
     def rationale(self) -> str:
@@ -657,31 +693,6 @@ class SubclassLookupToDeclaredFamilyProof:
             f"Migrate `{self.root_name}` from manual `__subclasses__()` scanning on `.{self.key_attr}` "
             f"(`{self.lookup_method_name}`) to `DeclaredFamily` (`member_named` / `names`)."
         )
-
-    def edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        result: list[NominalSourceEdit] = []
-        if self.declared_family_import_module:
-            result.append(
-                ModuleImportMutation.from_source(
-                    file_path=self.root_file_path,
-                    import_source=f"from {self.declared_family_import_module} import {_DECLARED_FAMILY_NAME}",
-                    rationale=rationale,
-                )
-            )
-        for file_path, replacements in self.replacements_by_file:
-            geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            result.append(
-                geometry.nominal_edit(
-                    file_path=file_path,
-                    replacements=replacements,
-                    rationale=rationale,
-                )
-            )
-        return tuple(result)
 
 
 @dataclass(frozen=True, kw_only=True)
