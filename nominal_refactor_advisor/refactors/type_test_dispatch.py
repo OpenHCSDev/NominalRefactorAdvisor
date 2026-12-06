@@ -87,7 +87,10 @@ from nominal_refactor_advisor.declared_receivers import (
     DeclaredClassObject,
     DeclaredInstance,
 )
-from nominal_refactor_advisor.models import OwnTypeTestMetrics, RefactorFinding
+from nominal_refactor_advisor.models import (
+    OwnTypeTestMetrics,
+    RefactorFinding,
+)
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import (
@@ -9264,7 +9267,6 @@ class OwnTypeTestFindingRecipeSynthesizer(
         target = SourceRewriteTarget(
             file_path=primary.file_path, qualname=primary.symbol
         )
-        pick = finding.metrics.picked_base
         try:
             _path, _owner, function = TypeTestDispatchProof.locate_function(
                 snapshot, target, test_line=primary.line
@@ -9279,26 +9281,67 @@ class OwnTypeTestFindingRecipeSynthesizer(
         preferred_tested_names = frozenset(
             symbol.rsplit(".", 1)[-1] for symbol in required_tested_symbols
         )
+        candidate_lines = tuple(dict.fromkeys(ev.line for ev in finding.evidence))
+        line_required_symbols = (
+            required_tested_symbols if len(candidate_lines) == 1 else ()
+        )
+        stopped_evaluations: list[FindingRecipeEvaluation] = []
+        for test_line in candidate_lines:
+            evaluation = self._evaluate_line(
+                finding=finding,
+                context=context,
+                snapshot=snapshot,
+                primary_file_path=primary.file_path,
+                primary_symbol=primary.symbol,
+                target=target,
+                function=function,
+                test_line=test_line,
+                preferred_tested_names=preferred_tested_names,
+                required_tested_symbols=line_required_symbols,
+            )
+            if evaluation.candidate_recipes:
+                return evaluation
+            stopped_evaluations.append(evaluation)
+        return min(
+            stopped_evaluations,
+            key=lambda evaluation: NeededInput.priority_rank(evaluation.needs),
+        )
+
+    def _evaluate_line(
+        self,
+        *,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+        snapshot: CodemodSourceSnapshot,
+        primary_file_path: str,
+        primary_symbol: str,
+        target: SourceRewriteTarget,
+        function: FunctionNode,
+        test_line: int,
+        preferred_tested_names: frozenset[str],
+        required_tested_symbols: tuple[str, ...],
+    ) -> FindingRecipeEvaluation:
+        pick = finding.metrics.picked_base
         site = find_dispatch_site(
-            function, primary.line, preferred_tested_names=preferred_tested_names
+            function, test_line, preferred_tested_names=preferred_tested_names
         )
         if site is None:
             return self.stopped_evaluation(
                 NeedsInput(
-                    f"type test at {primary.file_path}:{primary.line} is not a pushable dispatch shape",
+                    f"type test at {primary_file_path}:{test_line} is not a pushable dispatch shape",
                     NeededInput.SOURCE_CHANGE,
                 )
             )
         tautological = TautologicalTypeTestProof.try_proved(
             snapshot,
             target,
-            primary.line,
+            test_line,
             required_tested_symbols=required_tested_symbols,
         )
         if tautological is not None:
             taut_operation = EliminateTautologicalTypeTestOperation(
                 target=target,
-                test_line=primary.line,
+                test_line=test_line,
             )
             try:
                 taut_recipe = RefactorRecipe(
@@ -9318,7 +9361,7 @@ class OwnTypeTestFindingRecipeSynthesizer(
                 probe_proof = TypeTestDispatchProof.proved(
                     snapshot,
                     target,
-                    primary.line,
+                    test_line,
                     SharedAncestorBaseSelection(),
                     probe_name,
                     None,
@@ -9337,8 +9380,8 @@ class OwnTypeTestFindingRecipeSynthesizer(
             else:
                 return self.stopped_evaluation(
                     NeedsInput(
-                        f"embedded type test in `{primary.symbol}` can push onto "
-                        f"`{probe_proof.base.qualname}`; supply `owner` `{primary.symbol}` with a "
+                        f"embedded type test in `{primary_symbol}` can push onto "
+                        f"`{probe_proof.base.qualname}`; supply `owner` `{primary_symbol}` with a "
                         "method name and one-line judgement in `--codemod-owner-picks`",
                         NeededInput.OWNER_PICK,
                     )
@@ -9348,7 +9391,7 @@ class OwnTypeTestFindingRecipeSynthesizer(
             proof = TypeTestDispatchProof.proved(
                 snapshot,
                 target,
-                primary.line,
+                test_line,
                 SharedAncestorBaseSelection(),
                 method_name,
                 docstring,
@@ -9359,7 +9402,7 @@ class OwnTypeTestFindingRecipeSynthesizer(
 
         operation = PushTypeTestDispatchOperation(
             target=target,
-            test_line=primary.line,
+            test_line=test_line,
             base=SourceRewriteTarget(
                 file_path=proof.base.file_path, qualname=proof.base.qualname
             ),

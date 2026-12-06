@@ -33,6 +33,7 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.probe_owner import ReceiverSpan
 from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_creation import (
     ClassCreationProof,
@@ -1022,6 +1023,49 @@ class KeywordBinders:
         received = self.receiving_call(site)
         return received is not None and self.call_binds_by_keyword(site.source.parsed_module, *received, 0)
 
+    @cached_property
+    def _parsed_by_path(self) -> dict[str, ParsedModule]:
+        return {parsed.file_path: parsed for parsed in self.snapshot.parsed_modules}
+
+    @cached_property
+    def _scanned_method_names(self) -> frozenset[str]:
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        return frozenset(
+            name
+            for cls in class_index.classes_by_symbol.values()
+            for name in cls.method_names
+        )
+
+    def _method_declaration_node(
+        self, declaring_symbol: str, method_name: str
+    ) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef] | None:
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        declaring_class = class_index.class_for(declaring_symbol)
+        if declaring_class is None:
+            return None
+        declaring_module = self._parsed_by_path.get(declaring_class.file_path)
+        if declaring_module is None:
+            return None
+        class_node = next(
+            (
+                node
+                for node in ast.walk(declaring_module.module)
+                if isinstance(node, ast.ClassDef)
+                and node.name == declaring_class.simple_name
+                and node.lineno == declaring_class.line
+            ),
+            None,
+        )
+        if class_node is None:
+            return None
+        for statement in class_node.body:
+            if (
+                isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and statement.name == method_name
+            ):
+                return declaring_module, statement
+        return None
+
     def _scanned_callable(
         self, qualified_name: str
     ) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool] | None:
@@ -1048,41 +1092,113 @@ class KeywordBinders:
         declaring = class_index.declared_member(owner, name).answer(DeclaringClass())
         if len(declaring) != 1:
             return None
-        declaring_symbol = declaring[0]
-        declaring_class = class_index.class_for(declaring_symbol)
-        if declaring_class is None:
+        method_decl = self._method_declaration_node(declaring[0], name)
+        if method_decl is None:
             return None
-        parsed_by_path = {
-            parsed.file_path: parsed for parsed in self.snapshot.parsed_modules
+        declaring_module, statement = method_decl
+        decorators = {
+            dec.id for dec in statement.decorator_list if isinstance(dec, ast.Name)
         }
-        declaring_module = parsed_by_path.get(declaring_class.file_path)
-        if declaring_module is None:
-            return None
-        class_node = next(
-            (
-                node
-                for node in ast.walk(declaring_module.module)
-                if isinstance(node, ast.ClassDef)
-                and node.name == declaring_class.simple_name
-                and node.lineno == declaring_class.line
-            ),
-            None,
-        )
-        if class_node is None:
-            return None
-        for statement in class_node.body:
-            if (
-                isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and statement.name == name
-            ):
-                decorators = {
-                    dec.id for dec in statement.decorator_list if isinstance(dec, ast.Name)
-                }
-                if classmethod.__name__ in decorators:
-                    return declaring_module, statement, True
-                if staticmethod.__name__ in decorators:
-                    return declaring_module, statement, False
+        if classmethod.__name__ in decorators:
+            return declaring_module, statement, True
+        if staticmethod.__name__ in decorators:
+            return declaring_module, statement, False
         return None
+
+    def _scanned_instance_methods(
+        self, module: ParsedModule, call: ast.Call
+    ) -> tuple[tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool], ...] | None:
+        """Resolve every concrete scanned implementation of `receiver.method(...)`."""
+
+        if not isinstance(call.func, ast.Attribute):
+            return None
+        method_name = call.func.attr
+        if method_name not in self._scanned_method_names:
+            return None
+        span = ReceiverSpan.of(module.file_path, call.func.value)
+        answer = self.snapshot.type_checker.receiver_types((span,)).get(span)
+        if answer is None:
+            return None
+        receiver_classes = answer.inferred_instance_classes()
+        if not receiver_classes:
+            return None
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        declaring_symbols: list[str] = []
+        seen_declaring: set[str] = set()
+        for receiver_sym in receiver_classes:
+            if class_index.class_for(receiver_sym) is None:
+                return None
+            for target_sym in (receiver_sym, *class_index.descendant_symbols(receiver_sym)):
+                if class_index.class_for(target_sym) is None:
+                    return None
+                declaring = class_index.declared_member(target_sym, method_name).answer(
+                    DeclaringClass()
+                )
+                if len(declaring) != 1:
+                    return None
+                declaring_sym = declaring[0]
+                if declaring_sym not in seen_declaring:
+                    seen_declaring.add(declaring_sym)
+                    declaring_symbols.append(declaring_sym)
+        implementations: list[
+            tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool]
+        ] = []
+        for declaring_sym in declaring_symbols:
+            method_decl = self._method_declaration_node(declaring_sym, method_name)
+            if method_decl is None:
+                return None
+            declaring_module, statement = method_decl
+            if statement.decorator_list:
+                decorator_names = tuple(
+                    dec.id for dec in statement.decorator_list if isinstance(dec, ast.Name)
+                )
+                if len(decorator_names) != len(statement.decorator_list):
+                    return None
+                if any(
+                    dec not in (classmethod.__name__, staticmethod.__name__)
+                    for dec in decorator_names
+                ):
+                    return None
+                skips_first = staticmethod.__name__ not in decorator_names
+            else:
+                skips_first = True
+            implementations.append((declaring_module, statement, skips_first))
+        return tuple(implementations) if implementations else None
+
+    def _function_binds_parameter_by_keyword(
+        self,
+        reader: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+        call: ast.Call,
+        argument: ast.expr,
+        *,
+        skips_first: bool,
+        depth: int,
+    ) -> bool:
+        parameter = self.parameter(
+            function, call, argument, skip_first_positional=skips_first
+        )
+        if parameter is None:
+            return False
+        parents = reader.syntax_index.parent_index
+        for node in ast.walk(function):
+            if not (isinstance(node, ast.Name) and node.id == parameter):
+                continue
+            if not isinstance(node.ctx, ast.Load):
+                return False
+            parent = parents.get(node)
+            match parent:
+                case ast.arg() | ast.Compare():
+                    continue
+                case ast.Call(func=ast.Name(id="isinstance" | "issubclass")):
+                    continue
+                # Built by name alone: no position for a reordered field to shift.
+                case ast.Call(func=func, args=[]) if func is node:
+                    continue
+                case ast.Call() if self.call_binds_by_keyword(reader, parent, node, depth + 1):
+                    continue
+            return False
+        return True
 
     def call_binds_by_keyword(
         self, module: ParsedModule, call: ast.Call, argument: ast.expr, depth: int
@@ -1094,7 +1210,18 @@ class KeywordBinders:
             module, call.func, line=len(module.source.splitlines()) + 1
         )
         if witness is None:
-            return False
+            instance_methods = self._scanned_instance_methods(module, call)
+            return instance_methods is not None and all(
+                self._function_binds_parameter_by_keyword(
+                    reader,
+                    function,
+                    call,
+                    argument,
+                    skips_first=skips_first,
+                    depth=depth,
+                )
+                for reader, function, skips_first in instance_methods
+            )
         if witness.qualified_name == self.SUPER and call.args[:1] == [argument]:
             return True
         if witness.qualified_name in self.DATACLASS_READERS and (
@@ -1124,30 +1251,14 @@ class KeywordBinders:
         if resolved is None:
             return False
         reader, function, skips_first = resolved
-        parameter = self.parameter(
-            function, call, argument, skip_first_positional=skips_first
+        return self._function_binds_parameter_by_keyword(
+            reader,
+            function,
+            call,
+            argument,
+            skips_first=skips_first,
+            depth=depth,
         )
-        if parameter is None:
-            return False
-        parents = reader.syntax_index.parent_index
-        for node in ast.walk(function):
-            if not (isinstance(node, ast.Name) and node.id == parameter):
-                continue
-            if not isinstance(node.ctx, ast.Load):
-                return False
-            parent = parents.get(node)
-            match parent:
-                case ast.arg() | ast.Compare():
-                    continue
-                case ast.Call(func=ast.Name(id="isinstance" | "issubclass")):
-                    continue
-                # Built by name alone: no position for a reordered field to shift.
-                case ast.Call(func=func, args=[]) if func is node:
-                    continue
-                case ast.Call() if self.call_binds_by_keyword(reader, parent, node, depth + 1):
-                    continue
-            return False
-        return True
 
     def declared(self, module: ParsedModule) -> frozenset[str]:
         """The repository's keyword binders, each naming a function that exists: a
