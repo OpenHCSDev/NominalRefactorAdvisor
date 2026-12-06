@@ -70,6 +70,8 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     BoolOpSuffixDispatchSite,
     CapturedArgument,
     ClassEnclosure,
+    CompOffsetsMixin,
+    ComprehensionFlatteningRenderMixin,
     DispatchKind,
     DispatchSite,
     ElifDispatchSite,
@@ -168,14 +170,11 @@ def _fresh_comp_item_name(function: FunctionNode, comp: ComprehensionNode) -> st
 
 
 @dataclass(frozen=True)
-class SumComprehensionDispatchSite(DispatchSite):
+class SumComprehensionDispatchSite(CompOffsetsMixin, DispatchSite):
     """`sum(elt for ... if [PREFIX and] [not] subject.flag)` replaced by `sum(subject.method(...) for ... [if PREFIX])`."""
 
     comp: ast.GeneratorExp
     remaining_last_ifs: tuple[ast.expr, ...]
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.comp)
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
@@ -186,31 +185,13 @@ class SumComprehensionDispatchSite(DispatchSite):
 
 
 @dataclass(frozen=True)
-class ComprehensionFilterDispatchSite(DispatchSite):
+class ComprehensionFilterDispatchSite(ComprehensionFlatteningRenderMixin, DispatchSite):
     """Filtered `GeneratorExp`/`ListComp`/`SetComp` replaced by flattening `for _item in subject.method(...)`."""
 
     comp: ComprehensionNode
     remaining_last_ifs: tuple[ast.expr, ...]
     trailing_ifs: tuple[ast.expr, ...]
     item_name: str
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.comp)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        new_comp = copy.deepcopy(self.comp)
-        new_comp.elt = ast.Name(id=self.item_name, ctx=ast.Load())
-        new_comp.generators[-1].ifs = [copy.deepcopy(expr) for expr in self.remaining_last_ifs]
-        new_comp.generators.append(
-            ast.comprehension(
-                target=ast.Name(id=self.item_name, ctx=ast.Store()),
-                iter=ast.parse(call_expr, mode="eval").body,
-                ifs=[copy.deepcopy(expr) for expr in self.trailing_ifs],
-                is_async=0,
-            )
-        )
-        return ast.unparse(ast.fix_missing_locations(new_comp))
 
 
 def _is_pure_slice(expr: ast.expr) -> bool:

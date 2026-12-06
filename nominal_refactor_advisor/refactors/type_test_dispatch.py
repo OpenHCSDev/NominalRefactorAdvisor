@@ -1109,11 +1109,48 @@ class _ReassignedTargetsMixin:
         return self._reassigned_targets
 
 
+class CompOffsetsMixin:
+    """Shared offset calculation for comprehension dispatch and absence sites."""
+
+    comp: ast.GeneratorExp | ast.ListComp | ast.SetComp
+
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        return geometry.required_node_offsets(self.comp)
+
+
+class ComprehensionFlatteningRenderMixin(CompOffsetsMixin):
+    """Shared flattening render for filtered comprehensions calling a yielding method."""
+
+    remaining_last_ifs: tuple[ast.expr, ...]
+    trailing_ifs: tuple[ast.expr, ...]
+    item_name: str
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        new_comp = copy.deepcopy(self.comp)
+        new_comp.elt = ast.Name(id=self.item_name, ctx=ast.Load())
+        new_comp.generators[-1].ifs = [copy.deepcopy(expr) for expr in self.remaining_last_ifs]
+        new_comp.generators.append(
+            ast.comprehension(
+                target=ast.Name(id=self.item_name, ctx=ast.Store()),
+                iter=ast.parse(call_expr, mode="eval").body,
+                ifs=[copy.deepcopy(expr) for expr in self.trailing_ifs],
+                is_async=0,
+            )
+        )
+        return ast.unparse(ast.fix_missing_locations(new_comp))
+
+
 @dataclass(frozen=True)
 class AnalysisDispatchSiteAdapter(_ReassignedTargetsMixin, DispatchSite):
     """Minimal `DispatchSite` view so absence/threaded sites reuse body-analysis helpers."""
 
     _reassigned_targets: frozenset[str] = frozenset()
+    _is_yielding: bool = False
+
+    @property
+    def is_yielding(self) -> bool:
+        return self._is_yielding
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         raise NotImplementedError
@@ -1743,20 +1780,27 @@ def _always_terminates(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 
+def _iter_within_function(statements: Sequence[ast.stmt]) -> Iterator[ast.AST]:
+    """Yield AST nodes in `statements` without descending into nested defs or classes."""
+
+    stack: list[ast.AST] = list(statements)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
 def _has_any_return(statements: Sequence[ast.stmt]) -> bool:
-    for stmt in statements:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Return):
-                return True
-    return False
+    return any(isinstance(node, ast.Return) for node in _iter_within_function(statements))
 
 
 def _has_value_return(statements: Sequence[ast.stmt]) -> bool:
-    for stmt in statements:
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Return) and optional_values(node):
-                return True
-    return False
+    return any(
+        isinstance(node, ast.Return) and optional_values(node)
+        for node in _iter_within_function(statements)
+    )
 
 
 def _always_void_terminates(statements: Sequence[ast.stmt]) -> bool:
