@@ -389,6 +389,11 @@ class CompactDataclassFacet(ABC):
         not proved keyword-only."""
         return False
 
+    def moves_keyword_only_field(self, field_names: Iterable[str]) -> bool:
+        """Whether any named field is bound keyword-only on this declaration."""
+        del field_names
+        return False
+
     def reordered_own_fields(
         self,
         owner_fields: tuple[str, ...],
@@ -428,6 +433,13 @@ class CompactDataclassDeclaration(CompactDataclassFacet):
         if self.runtime_declaration is None:
             return "a dataclass-like decorator NRA does not know"
         return f"`{self.runtime_declaration.qualified_name}`"
+
+    def moves_keyword_only_field(self, field_names: Iterable[str]) -> bool:
+        moved = frozenset(field_names)
+        return any(
+            field.name in moved and not field.binding.allows_positional
+            for field in self.fields
+        )
 
     def refuse_inherited_fields(self, heir_qualname: str) -> None:
         raise ValueError(f"`{heir_qualname}` inherits dataclass fields")
@@ -1091,15 +1103,21 @@ class CompactDataclassFieldRole(StrEnum):
         return self.init_parameter
 
     @property
+    def is_keyword_only_sentinel(self) -> bool:
+        """Whether this annotation is a `dataclasses.KW_ONLY` syntax sentinel rather than a member."""
+
+        return self is CompactDataclassFieldRole.KEYWORD_ONLY_SENTINEL
+
+    @property
     def has_known_field_position(self) -> bool:
         """Whether this member's place in the dataclass field order is known.
 
-        A KW_ONLY sentinel turns every later field keyword-only, and an
-        unresolved annotation may or may not declare a field.
+        A `KW_ONLY` sentinel contributes no field (`contributes_semantic_field` is
+        False) while `binding_of_later_fields` records keyword-only binding on every
+        subsequent field; only unresolved annotations leave the field order unknown.
         """
 
         return self not in (
-            CompactDataclassFieldRole.KEYWORD_ONLY_SENTINEL,
             CompactDataclassFieldRole.UNRESOLVED,
             CompactDataclassFieldRole.DECLARED_BY_CALL,
         )
@@ -4697,6 +4715,17 @@ class ClassBodyNormalForm:
     ) -> tuple[ClassBodyNormalForm, ...]:
         if isinstance(statement, ast.AnnAssign):
             if not isinstance(statement.target, ast.Name):
+                return ()
+            bound_others = class_bound_names - {statement.target.id}
+            qualified_annotation = _class_scope_qualified_import_name(
+                scope.declaration, {}, statement.annotation, bound_others
+            ) or _class_scope_qualified_import_name(
+                scope.final, {}, statement.annotation, bound_others
+            )
+            semantic_role = CompactDataclassFieldRole.for_qualified_annotation(
+                qualified_annotation
+            )
+            if semantic_role is not None and semantic_role.is_keyword_only_sentinel:
                 return ()
             kind = StatementValue.of(statement).answer(AnnotatedDeclarationKind())
             if isinstance(statement.value, ast.Call):

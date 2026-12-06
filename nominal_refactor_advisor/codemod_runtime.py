@@ -3980,6 +3980,15 @@ class FindingRecipePlanBuilder:
     frontier_budget: FindingRecipeFrontierBudget = field(
         default_factory=FindingRecipeFrontierBudget
     )
+    edit_batch_cache: dict[
+        RefactorRecipe,
+        NominalEditBatch,
+    ] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
     physical_edit_cache: dict[
         RefactorRecipe,
         tuple[PhysicalSourceEdit, ...],
@@ -4221,6 +4230,32 @@ class FindingRecipePlanBuilder:
                 report=FindingRecipeSynthesisReport(synthesis_records),
             )
 
+    def edit_batch_for_recipe(
+        self,
+        recipe: RefactorRecipe,
+        selector_context: CodemodSelectorContext | None,
+    ) -> NominalEditBatch | None:
+        if selector_context is None:
+            return None
+        cached_batch = self.edit_batch_cache.get(recipe)
+        if cached_batch is not None:
+            return cached_batch
+        batch = (
+            recipe.rewrite_context(selector_context)
+            .execution_snapshot()
+            .edit_batch_for_recipes((recipe,))
+        )
+        self.edit_batch_cache[recipe] = batch
+        return batch
+
+    def nominal_edits_for_recipe(
+        self,
+        recipe: RefactorRecipe,
+        selector_context: CodemodSelectorContext | None,
+    ) -> tuple[NominalSourceEdit, ...]:
+        batch = self.edit_batch_for_recipe(recipe, selector_context)
+        return () if batch is None else batch.edits
+
     def physical_edits_for_recipe(
         self,
         recipe: RefactorRecipe,
@@ -4231,11 +4266,8 @@ class FindingRecipePlanBuilder:
         cached_edits = self.physical_edit_cache.get(recipe)
         if cached_edits is not None:
             return cached_edits
-        physical_edits = (
-            recipe.rewrite_context(selector_context)
-            .execution_snapshot()
-            .physical_edits_for_recipes((recipe,))
-        )
+        batch = self.edit_batch_for_recipe(recipe, selector_context)
+        physical_edits = () if batch is None else batch.physical_edits
         self.physical_edit_cache[recipe] = physical_edits
         return physical_edits
 
@@ -4352,6 +4384,20 @@ class CurrentSnapshotRecipeBatchEvaluation:
         )
 
     @cached_property
+    def nominal_edits_by_candidate_index(
+        self,
+    ) -> dict[int, tuple[NominalSourceEdit, ...]]:
+        if self.source_snapshot is None:
+            return {}
+        return {
+            index: self.batch_projection.nominal_edits_for_recipe(
+                self.candidates[index].record.evaluation.required_recipe,
+                self.source_snapshot,
+            )
+            for index in self.participating_candidate_indices
+        }
+
+    @cached_property
     def physical_edits_by_candidate_index(
         self,
     ) -> dict[int, tuple[PhysicalSourceEdit, ...]]:
@@ -4371,6 +4417,9 @@ class CurrentSnapshotRecipeBatchEvaluation:
         for index in self.participating_candidate_indices:
             for action_key in self.candidates[index].record.action_keys:
                 candidate_indices_by_file_path[action_key.file_path].add(index)
+            for nominal_edit in self.nominal_edits_by_candidate_index[index]:
+                for file_path in nominal_edit.affected_file_paths:
+                    candidate_indices_by_file_path[file_path].add(index)
             for source_edit in self.physical_edits_by_candidate_index[index]:
                 candidate_indices_by_file_path[source_edit.file_path].add(index)
         same_file_pairs = {
@@ -4384,7 +4433,20 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 for pair in same_file_pairs
                 if self.candidates_have_nominal_conflict(*pair)
                 or self.candidates_have_physical_interaction(*pair)
+                or self.candidates_have_coalescence_conflict(*pair)
             )
+        )
+
+    def candidates_have_coalescence_conflict(
+        self,
+        left_index: int,
+        right_index: int,
+    ) -> bool:
+        return any(
+            type(left_edit) is type(right_edit)
+            and type(left_edit).peer_coalescence_conflicts(left_edit, right_edit)
+            for left_edit in self.nominal_edits_by_candidate_index[left_index]
+            for right_edit in self.nominal_edits_by_candidate_index[right_index]
         )
 
     def candidates_have_nominal_conflict(
