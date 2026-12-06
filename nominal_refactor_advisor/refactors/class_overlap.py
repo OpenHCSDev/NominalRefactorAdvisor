@@ -4244,6 +4244,25 @@ def require_owner_candidate(
                     return verdict, owner
     if refused is not None:
         raise refused
+    if issubclass(HoistingMixinOwner, owner_kind):
+        anchor_class = verdicts.class_index.class_for(anchor_symbol)
+        if anchor_class is not None and subject == (anchor_class.module_name,):
+            family = frozenset((anchor_symbol, *verdicts.class_index.descendant_symbols(anchor_symbol)))
+            for verdict in verdicts.candidates_touching(family):
+                if verdict.move is not ExtractMixin:
+                    continue
+                for owner in verdict.owner_candidates:
+                    if (
+                        isinstance(owner, HoistingMixinOwner)
+                        and owner.base == anchor_symbol
+                        and wanted <= frozenset(owner.hoisted)
+                        and owner.permitted
+                    ):
+                        return verdict, replace(
+                            owner,
+                            composers=owner.hoist_composers,
+                            block=owner.hoisted,
+                        )
     raise NeedsInput(
         f"The current source offers no extract-mixin {owner_kind.__name__} "
         f"`{'+'.join(subject)}` for "

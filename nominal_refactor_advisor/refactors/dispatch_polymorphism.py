@@ -268,6 +268,11 @@ def _definitely_bound_names_in_order(
                     body_bound = _definitely_bound_names_in_order(body)
                     orelse_bound = frozenset(_definitely_bound_names_in_order(orelse))
                     record(name for name in body_bound if name in orelse_bound)
+            case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
+                if handlers and all(_DispatchExtractor.terminal(h.body) for h in handlers):
+                    record(_definitely_bound_names_in_order(body))
+                    record(_definitely_bound_names_in_order(orelse))
+                record(_definitely_bound_names_in_order(finalbody))
             case ast.Delete(targets=targets):
                 removed = frozenset(
                     name
@@ -469,6 +474,9 @@ class DispatchPolymorphismExtraction(ABC):
     ) -> tuple[str, ...]:
         del arm, matches_signature, rewrite_statements
         return ()
+
+    def with_scope_return(self) -> DispatchPolymorphismExtraction:
+        return self
 
     @abstractmethod
     def dispatch_call_lines(
@@ -704,6 +712,42 @@ class YieldDispatchExtraction(DispatchPolymorphismExtraction):
             f"    yield from {case_type_binding}().{method_name}({call_arguments})",
         )
 
+    def with_scope_return(self) -> DispatchPolymorphismExtraction:
+        return ReturningYieldDispatchExtraction(
+            arms=self.arms,
+            fallback_statements=self.fallback_statements,
+            replaced_statements=self.replaced_statements,
+            captured_locals=self.captured_locals,
+        )
+
+
+@dataclass(frozen=True)
+class ReturningYieldDispatchExtraction(YieldDispatchExtraction):
+    """Terminal generator dispatch inside an enclosing branch where execution must return after `yield from`."""
+
+    def with_scope_return(self) -> DispatchPolymorphismExtraction:
+        return self
+
+    def dispatch_call_lines(
+        self,
+        *,
+        case_type_binding: str,
+        base_name: str,
+        axis_source: str,
+        method_name: str,
+        call_arguments: str,
+    ) -> tuple[str, ...]:
+        return (
+            *super().dispatch_call_lines(
+                case_type_binding=case_type_binding,
+                base_name=base_name,
+                axis_source=axis_source,
+                method_name=method_name,
+                call_arguments=call_arguments,
+            ),
+            "return",
+        )
+
 
 @dataclass(frozen=True)
 class GuardedAssigningDispatchExtraction(AssigningDispatchExtraction):
@@ -759,6 +803,23 @@ class _DispatchScope:
     enclosing_outside_loads: frozenset[str]
     allows_terminal: bool
     allows_yield_loop_tail: bool = False
+
+    def finalize_extraction(
+        self,
+        extraction: DispatchPolymorphismExtraction,
+    ) -> DispatchPolymorphismExtraction:
+        return extraction
+
+
+@dataclass(frozen=True)
+class _ReturningDispatchScope(_DispatchScope):
+    """Terminal `if` scope with trailing statements after it, requiring generator dispatches to return."""
+
+    def finalize_extraction(
+        self,
+        extraction: DispatchPolymorphismExtraction,
+    ) -> DispatchPolymorphismExtraction:
+        return extraction.with_scope_return()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -959,12 +1020,40 @@ class _DispatchExtractor:
                             allows_yield_loop_tail=True,
                         )
                     )
+            elif isinstance(statement, ast.If) and not statement.orelse:
+                if (
+                    self.terminal(statement.body)
+                    and not self.selects_axis_within((ast.Expr(value=statement.test),))
+                ):
+                    if_prefix_order = _merge_ordered(
+                        (),
+                        _definitely_bound_names_in_order(before),
+                        exclude=param_set,
+                    )
+                    if_all_prefix_bound = (
+                        LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(before) - param_set
+                    )
+                    scope_cls = _ReturningDispatchScope if after else _DispatchScope
+                    scopes.append(
+                        scope_cls(
+                            statements=tuple(statement.body),
+                            enclosing_prefix_bound_order=if_prefix_order,
+                            enclosing_all_prefix_bound=if_all_prefix_bound,
+                            enclosing_outside_statements=(
+                                *before,
+                                ast.Expr(value=statement.test),
+                                *after,
+                            ),
+                            enclosing_outside_loads=_free_loaded_names(after),
+                            allows_terminal=True,
+                        )
+                    )
         return tuple(scopes)
 
     def _dispatch_index_in(self, statements: tuple[ast.stmt, ...]) -> int | None:
         for index, statement in enumerate(statements):
             if isinstance(statement, ast.If) and (
-                self.conjunctive_test_literals(statement.test)[0]
+                self.disjunctive_guarded_arms(statement.test)
                 or self.negated_test_literals(statement.test)
             ):
                 return index
@@ -1009,14 +1098,18 @@ class _DispatchExtractor:
             if not scope.allows_terminal and not scope.allows_yield_loop_tail:
                 return None
             if scope.allows_terminal:
-                extraction = self._terminal_yield_branch_extraction(
-                    dispatch_body,
-                    prefix_bound_order,
-                    prefix_definitely_bound,
-                    prefix_all_bound,
-                )
-                if extraction is not None:
-                    return extraction
+                for yield_extractor in (
+                    self._terminal_yield_branch_extraction,
+                    self._terminal_yield_sequential_guard_extraction,
+                ):
+                    extraction = yield_extractor(
+                        dispatch_body,
+                        prefix_bound_order,
+                        prefix_definitely_bound,
+                        prefix_all_bound,
+                    )
+                    if extraction is not None:
+                        return scope.finalize_extraction(extraction)
             extraction = self._terminal_yield_match_extraction(
                 dispatch_body,
                 prefix_bound_order,
@@ -1027,7 +1120,7 @@ class _DispatchExtractor:
                 allow_continue_empty=scope.allows_yield_loop_tail,
             )
             if extraction is not None:
-                return extraction
+                return scope.finalize_extraction(extraction)
             return None
         if scope.allows_terminal:
             for extractor in (
@@ -1183,28 +1276,30 @@ class _DispatchExtractor:
         chain_else: tuple[ast.stmt, ...] = ()
         fallback: tuple[ast.stmt, ...] = body[1:]
         while True:
-            literals, guard = self.conjunctive_test_literals(current.test)
+            parsed_arms = self.disjunctive_guarded_arms(current.test)
             statements = self.case_statements(
                 current.body, prefix_definitely_bound, prefix_all_bound
             )
             if (
-                not literals
+                not parsed_arms
                 or statements is None
-                or (
+                or any(
                     guard is not None
                     and not self.preserves_bindings(
                         (ast.Expr(value=guard),),
                         prefix_definitely_bound,
                         prefix_all_bound,
                     )
+                    for _literals, guard in parsed_arms
                 )
             ):
                 return None
-            arms.append(
-                GuardedDispatchPolymorphismArm(literals, statements, guard)
-                if guard is not None
-                else DispatchPolymorphismArm(literals, statements)
-            )
+            for literals, guard in parsed_arms:
+                arms.append(
+                    GuardedDispatchPolymorphismArm(literals, statements, guard)
+                    if guard is not None
+                    else DispatchPolymorphismArm(literals, statements)
+                )
             if len(current.orelse) == 1 and isinstance(current.orelse[0], ast.If):
                 current = current.orelse[0]
                 continue
@@ -1319,6 +1414,59 @@ class _DispatchExtractor:
                 consumed_negated_final = True
                 break
             break
+        if not consumed_negated_final and arms and index < len(body):
+            if not any(arm.is_guarded for arm in arms):
+                # Support trailing pure local setup followed by `if axis in (...): <body...> else: <terminal>` + `<terminal tail>`.
+                remaining = body[index:]
+                setup_end = 0
+                while setup_end < len(remaining):
+                    match remaining[setup_end]:
+                        case ast.Assign() | ast.AnnAssign():
+                            setup_end += 1
+                        case _:
+                            break
+                if setup_end < len(remaining):
+                    match remaining[setup_end]:
+                        case ast.If(orelse=[_, *_]) as final_if:
+                            setup_stmts = remaining[:setup_end]
+                            tail_stmts = remaining[setup_end + 1 :]
+                            final_literals = self.test_literals(final_if.test)
+                            setup_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(setup_stmts)
+                            setup_clean = (
+                                bool(final_literals)
+                                and not self.selects_axis_within(setup_stmts)
+                                and not _has_control_escape(setup_stmts)
+                            )
+                            fallback_clean = (
+                                setup_clean
+                                and self.terminal(final_if.orelse)
+                                and not (
+                                    setup_bound
+                                    & (
+                                        _free_loaded_names(final_if.orelse)
+                                        | _free_loaded_names((ast.Expr(value=final_if.test),))
+                                    )
+                                )
+                            )
+                            if fallback_clean and self.is_preservable_fallback(
+                                tuple(final_if.orelse),
+                                prefix_definitely_bound,
+                                prefix_all_bound,
+                            ):
+                                combined_body = self.case_statements(
+                                    (*setup_stmts, *final_if.body, *tail_stmts),
+                                    prefix_definitely_bound,
+                                    prefix_all_bound,
+                                )
+                                if (
+                                    combined_body is not None
+                                    and not self.selects_axis_within(combined_body)
+                                ):
+                                    arms.append(
+                                        DispatchPolymorphismArm(final_literals, combined_body)
+                                    )
+                                    fallback = tuple(final_if.orelse)
+                                    consumed_negated_final = True
         if not consumed_negated_final:
             fallback = body[index:]
             if not arms:
@@ -1377,20 +1525,25 @@ class _DispatchExtractor:
         current = dispatch_stmt
         fallback: tuple[ast.stmt, ...] = ()
         while True:
-            literals, guard = self.conjunctive_test_literals(current.test)
-            if not literals or not current.body:
+            parsed_arms = self.disjunctive_guarded_arms(current.test)
+            if not parsed_arms or not current.body:
                 return None
-            if guard is not None and not self.preserves_bindings(
-                (ast.Expr(value=guard),),
-                prefix_definitely_bound,
-                prefix_all_bound,
+            if any(
+                guard is not None
+                and not self.preserves_bindings(
+                    (ast.Expr(value=guard),),
+                    prefix_definitely_bound,
+                    prefix_all_bound,
+                )
+                for _literals, guard in parsed_arms
             ):
                 return None
-            arms.append(
-                GuardedDispatchPolymorphismArm(literals, tuple(current.body), guard)
-                if guard is not None
-                else DispatchPolymorphismArm(literals, tuple(current.body))
-            )
+            for literals, guard in parsed_arms:
+                arms.append(
+                    GuardedDispatchPolymorphismArm(literals, tuple(current.body), guard)
+                    if guard is not None
+                    else DispatchPolymorphismArm(literals, tuple(current.body))
+                )
             if len(current.orelse) == 1 and isinstance(current.orelse[0], ast.If):
                 current = current.orelse[0]
                 continue
@@ -1612,6 +1765,83 @@ class _DispatchExtractor:
             captured_locals=self._captured_locals_for(arms, prefix_bound_order),
         )
 
+    def _terminal_yield_sequential_guard_extraction(
+        self,
+        body: tuple[ast.stmt, ...],
+        prefix_bound_order: tuple[str, ...],
+        prefix_definitely_bound: frozenset[str],
+        prefix_all_bound: frozenset[str],
+    ) -> DispatchPolymorphismExtraction | None:
+        """Extract sequential generator guards (`if axis in (...): yield/return; if axis != ...: return; <tail>`)."""
+
+        arms: list[DispatchPolymorphismArm] = []
+        index = 0
+        fallback: tuple[ast.stmt, ...] = ()
+        consumed_negated_final = False
+        while index < len(body):
+            statement = body[index]
+            if not isinstance(statement, ast.If) or statement.orelse:
+                break
+            literals = self.test_literals(statement.test)
+            if literals:
+                normalized = self._normalized_generator_arm(
+                    statement.body,
+                    allow_return_empty=True,
+                )
+                if (
+                    normalized is None
+                    or not self.terminal(statement.body)
+                    or not self.preserves_bindings(
+                        statement.body, prefix_definitely_bound, prefix_all_bound
+                    )
+                ):
+                    return None
+                arms.append(DispatchPolymorphismArm(literals, normalized))
+                index += 1
+                continue
+            negated_literals = self.negated_test_literals(statement.test)
+            if negated_literals:
+                tail = body[index + 1 :]
+                negated_fallback = tuple(statement.body)
+                if not self.terminal(negated_fallback):
+                    return None
+                normalized_tail = self._normalized_generator_arm(
+                    tail,
+                    allow_return_empty=True,
+                )
+                if normalized_tail is None or self.selects_axis_within(tail):
+                    return None
+                if self.selects_axis_within(negated_fallback):
+                    return None
+                if not self.preserves_bindings(
+                    tail, prefix_definitely_bound, prefix_all_bound
+                ) or not self.preserves_bindings(
+                    negated_fallback, prefix_definitely_bound, prefix_all_bound
+                ):
+                    return None
+                arms.append(DispatchPolymorphismArm(negated_literals, normalized_tail))
+                fallback = negated_fallback
+                consumed_negated_final = True
+                break
+            break
+        if not consumed_negated_final:
+            fallback = body[index:]
+            if not arms:
+                return None
+            if fallback and (
+                self.selects_axis_within(fallback)
+                or not self.preserves_bindings(
+                    fallback, prefix_definitely_bound, prefix_all_bound
+                )
+            ):
+                return None
+        return YieldDispatchExtraction(
+            arms=tuple(arms),
+            fallback_statements=fallback,
+            replaced_statements=body,
+            captured_locals=self._captured_locals_for(arms, prefix_bound_order),
+        )
+
     def _terminal_yield_match_extraction(
         self,
         body: tuple[ast.stmt, ...],
@@ -1789,6 +2019,34 @@ class _DispatchExtractor:
             captured_locals=captured_with_escaped,
             assigned_names=assigned_names,
         )
+
+    def disjunctive_guarded_arms(
+        self,
+        test: ast.expr,
+    ) -> tuple[tuple[tuple[ast.Constant, ...], ast.expr | None], ...]:
+        """Match one conjunctive literal test or an `or` of disjoint literal/guarded tests."""
+
+        literals, guard = self.conjunctive_test_literals(test)
+        if literals:
+            return ((literals, guard),)
+        if not (
+            isinstance(test, ast.BoolOp)
+            and isinstance(test.op, ast.Or)
+            and len(test.values) >= 2
+        ):
+            return ()
+        parsed: list[tuple[tuple[ast.Constant, ...], ast.expr | None]] = []
+        seen_values: set[object] = set()
+        for value in test.values:
+            sub_literals, sub_guard = self.conjunctive_test_literals(value)
+            if not sub_literals:
+                return ()
+            for lit in sub_literals:
+                if lit.value in seen_values:
+                    return ()
+                seen_values.add(lit.value)
+            parsed.append((sub_literals, sub_guard))
+        return tuple(parsed)
 
     def conjunctive_test_literals(
         self,
@@ -2403,24 +2661,47 @@ class DispatchPolymorphismSource:
     )
     host: DispatchPolymorphismHost
     dispatch_function: DispatchPolymorphismFunction
+    existing_module_names: frozenset[str] = frozenset()
 
     @classmethod
     def from_host(
         cls,
         host: DispatchPolymorphismHost,
+        *,
+        existing_module_names: frozenset[str] = frozenset(),
     ) -> DispatchPolymorphismSource | None:
         candidates = DispatchPolymorphismFunction.derived_from_function(host.node)
         if len(candidates) != 1:
             return None
-        return cls(host=host, dispatch_function=candidates[0])
+        return cls(
+            host=host,
+            dispatch_function=candidates[0],
+            existing_module_names=existing_module_names,
+        )
 
     @property
     def extraction(self) -> DispatchPolymorphismExtraction:
         return self.dispatch_function.extraction
 
-    @property
+    @cached_property
     def base_name(self) -> str:
-        return dispatch_strategy_base_name(self.host.strategy_name_source)
+        default = dispatch_strategy_base_name(self.host.strategy_name_source)
+        if default not in self.existing_module_names:
+            return default
+        axis_parts = [self.dispatch_function.axis.root_name, *self.dispatch_function.axis.attribute_path]
+        if self.dispatch_function.axis.mapping_key is not None:
+            axis_parts.append(self.dispatch_function.axis.mapping_key)
+        axis_qualified = dispatch_strategy_base_name(
+            f"{self.host.strategy_name_source}_{'_'.join(axis_parts)}"
+        )
+        if axis_qualified not in self.existing_module_names:
+            return axis_qualified
+        suffix = 2
+        while True:
+            numbered = f"{axis_qualified}{suffix}"
+            if numbered not in self.existing_module_names:
+                return numbered
+            suffix += 1
 
     @cached_property
     def class_names(self) -> tuple[str, ...]:
@@ -2686,12 +2967,18 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
         target_digest: AstTargetDigest,
         node: AstTargetNode,
     ) -> DispatchPolymorphismSource:
+        module_node = context.module_nodes_by_file_path[target_digest.file_path]
         host = DispatchPolymorphismHost.for_target(
             target_digest,
             node,
-            context.module_nodes_by_file_path[target_digest.file_path],
+            module_node,
         )
-        source = DispatchPolymorphismSource.from_host(host)
+        source = DispatchPolymorphismSource.from_host(
+            host,
+            existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
+                module_node.body
+            ),
+        )
         if source is None:
             raise ValueError(
                 f"Target {target_digest.qualname!r} is not a supported literal dispatch"
@@ -2883,12 +3170,21 @@ class LiteralDispatchFindingRecipeSynthesizer(
                 NeededInput.PROOF,
             )
         (target,) = targets
+        module_node = context.module_nodes_by_file_path[target.file_path]
         host = DispatchPolymorphismHost.for_target(
             target,
             context.ast_target_nodes_by_id[target.target_id],
-            context.module_nodes_by_file_path[target.file_path],
+            module_node,
         )
-        if DispatchPolymorphismSource.from_host(host) is None:
+        if (
+            DispatchPolymorphismSource.from_host(
+                host,
+                existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
+                    module_node.body
+                ),
+            )
+            is None
+        ):
             raise NeedsInput(
                 f"{target.qualname!r} is not a mechanically supported "
                 "literal dispatch with terminal case bodies; extract the "

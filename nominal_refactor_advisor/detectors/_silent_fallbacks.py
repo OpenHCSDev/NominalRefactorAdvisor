@@ -477,9 +477,15 @@ class ClonedDeclaredFamilyCandidate:
 
 
 class ClonedDeclaredFamilyDetector(
-    CompactClassRepositoryCandidateDetector[ClonedDeclaredFamilyCandidate]
+    CompactClassRepositoryCandidateDetector[ClonedDeclaredFamilyCandidate],
+    SourceDesignLeadRecipeSynthesizer,
 ):
     """Detect parallel `DeclaredFamily` roots with the same name across modules."""
+
+    source_change_reason = (
+        "consolidate the parallel `DeclaredFamily` roots onto one authoritative "
+        "declaration and import it from every consumer module"
+    )
 
     finding_spec = finding_spec_template(
         PatternId.CLONED_DECLARED_FAMILY,

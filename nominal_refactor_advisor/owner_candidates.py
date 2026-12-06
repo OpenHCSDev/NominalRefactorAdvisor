@@ -729,7 +729,7 @@ class ModuleImportGraph:
         if any(read in readers or self.reaches(read, reader) for read in read_modules for reader in readers):
             return None
         package = common_package(importers)
-        within = package + "."
+        within = f"{package}." if package else ""
         packages = self.package_modules
         if source:
             candidates = sorted(module for module in allowed if module in self.imports)
@@ -746,7 +746,8 @@ class ModuleImportGraph:
         read_reach = {read: self.reachable(read) for read in read_modules}
         qualifying_list: list[str] = []
         for module in candidates:
-            if (module in importers and module not in allowed) or not module.startswith(within) or module in packages or module in readers:
+            in_package_scope = module.startswith(within) if package else "." in module
+            if (module in importers and module not in allowed) or not in_package_scope or module in packages or module in readers:
                 continue
             if source and not all(
                 module in self.reachable(importer) for importer in importers if importer != module
@@ -1063,6 +1064,21 @@ class BlockOwnerQuestion:
                         composer_positional[:4],
                         count=len(composer_positional),
                         constructed=tuple(composer_constructed),
+                    )
+                )
+            inherited_in_block = tuple(
+                name
+                for name in self.block
+                if not ({self.first.symbol, self.second.symbol} <= self.own_holders_of(name))
+            )
+            if inherited_in_block:
+                receipts.append(
+                    Receipt(
+                        OwnerReceiptKind.INHERITED_SHARE,
+                        f"`{base.qualname}` cannot fold inherited declaration(s) "
+                        + ", ".join(f"`{name}`" for name in inherited_in_block)
+                        + "; a fold moves only declarations both children make themselves",
+                        (_location(base),),
                     )
                 )
             if others:
@@ -1434,12 +1450,48 @@ class BlockOwnerQuestion:
                 cycles_created=cycles,
             )
             hoists = self._hoists(declared) if inherited_share else ()
+            composer_modules = self._composer_modules()
             for base, restater, hoisted in hoists:
+                hoist_composers = self._hoist_composers(base, restater, hoisted)
+                hoist_composer_modules = tuple(
+                    dict.fromkeys(
+                        indexed_class.module_name
+                        for symbol in hoist_composers
+                        if (indexed_class := self.class_for(symbol)) is not None
+                    )
+                )
+                hoist_cycle_receipts: tuple[Receipt, ...] = ()
+                if module_name != base.module_name:
+                    hoist_importers = tuple(
+                        mod for mod in hoist_composer_modules if mod != base.module_name
+                    )
+                    rest_importers = tuple(
+                        mod for mod in composer_modules if mod != module_name
+                    )
+                    if any(
+                        (
+                            (rest_mod == base.module_name or self.imports.reaches(rest_mod, base.module_name))
+                            and (module_name == hoist_mod or self.imports.reaches(module_name, hoist_mod))
+                        )
+                        for rest_mod in rest_importers
+                        for hoist_mod in hoist_importers
+                    ):
+                        hoist_cycle_receipts = (
+                            Receipt(
+                                OwnerReceiptKind.CYCLE_CREATED,
+                                f"hoisting out of `{base.module_name}` makes "
+                                + ", ".join(f"`{mod}`" for mod in hoist_importers)
+                                + f" import `{base.module_name}`, so declaring the second mixin in "
+                                f"`{module_name}` would close an import cycle",
+                                (_location(base),),
+                            ),
+                        )
                 yield HoistingMixinOwner(
                     module_name=module_name,
                     anchor=anchor.symbol,
                     receipts=(
                         *receipts,
+                        *hoist_cycle_receipts,
                         *self._declared_part(declared).refusals_of_new_mixin(module_name),
                         Receipt(
                             OwnerReceiptKind.HOISTS_INHERITED,
@@ -1456,7 +1508,7 @@ class BlockOwnerQuestion:
                         ),
                         *self._field_order_receipts(
                             base, hoisted, keyword_only_route=True,
-                            composers=self._hoist_composers(base, restater, hoisted),
+                            composers=hoist_composers,
                         ),
                     ),
                     cost=replace(
@@ -1468,7 +1520,7 @@ class BlockOwnerQuestion:
                     base=base.symbol,
                     restater=restater.symbol,
                     hoisted=hoisted,
-                    hoist_composers=self._hoist_composers(base, restater, hoisted),
+                    hoist_composers=hoist_composers,
                 )
             if not hoists:
                 yield kind(

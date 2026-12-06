@@ -709,14 +709,25 @@ class CompactNominalReference(ABC):
         """The known class symbol when the resolved candidate itself is not one."""
         raise NotImplementedError
 
+    @abstractmethod
+    def followed_past_reexports(
+        self,
+        import_aliases_by_module_name: Mapping[str, Mapping[str, str]],
+    ) -> Self:
+        """This reference with its qualified target followed through repository re-exports."""
+        raise NotImplementedError
+
 
 @dataclass(frozen=True)
 class BoundNominalReference(CompactNominalReference):
     source_parts: tuple[str, ...]
     root_binding: CompactNominalBinding
+    followed_qualified_name: str | None = None
 
     @property
     def resolved_parts(self) -> tuple[str, ...]:
+        if self.followed_qualified_name is not None:
+            return tuple(self.followed_qualified_name.split("."))
         return (
             *self.root_binding.qualified_name.split("."),
             *self.source_parts[1:],
@@ -757,6 +768,16 @@ class BoundNominalReference(CompactNominalReference):
         if self.root_binding.kind.projects_as_import_alias:
             return unique_symbols_by_suffix.root_relative_match(candidate)
         return None
+
+    def followed_past_reexports(
+        self,
+        import_aliases_by_module_name: Mapping[str, Mapping[str, str]],
+    ) -> Self:
+        current = self.qualified_name
+        followed = followed_reexports(current, import_aliases_by_module_name)
+        if followed == current:
+            return self
+        return replace(self, followed_qualified_name=followed)
 
 
 @dataclass(frozen=True)
@@ -806,6 +827,13 @@ class UnboundNominalReference(CompactNominalReference):
     ) -> str | None:
         module_local = ".".join((module_name, *self.source_parts))
         return module_local if module_local in known_symbols else None
+
+    def followed_past_reexports(
+        self,
+        import_aliases_by_module_name: Mapping[str, Mapping[str, str]],
+    ) -> Self:
+        del import_aliases_by_module_name
+        return self
 
 
 MemberAnswerT = TypeVar("MemberAnswerT")
@@ -1408,6 +1436,39 @@ class CompactIndexedClass(CompactClassHeader):
             dataclass_declaration=facets.dataclass_declaration,
             enum_declaration=facets.enum_declaration,
             star_resolution=None,
+        )
+
+    def resolved_past_reexports(
+        self,
+        import_aliases_by_module_name: Mapping[str, Mapping[str, str]],
+    ) -> Self:
+        """Follow explicit repository re-exports on base and metaclass references."""
+
+        bases = tuple(
+            ref.followed_past_reexports(import_aliases_by_module_name)
+            for ref in self.base_references
+        )
+        reg_bases = tuple(
+            ref.followed_past_reexports(import_aliases_by_module_name)
+            for ref in self.registry_facts.base_references
+        )
+        reg_metas = tuple(
+            ref.followed_past_reexports(import_aliases_by_module_name)
+            for ref in self.registry_facts.metaclass_references
+        )
+        if (
+            all(new is old for new, old in zip(bases, self.base_references))
+            and all(new is old for new, old in zip(reg_bases, self.registry_facts.base_references))
+            and all(new is old for new, old in zip(reg_metas, self.registry_facts.metaclass_references))
+        ):
+            return self
+        return replace(
+            self,
+            base_references=bases,
+            registry_facts=self.registry_facts._replace(
+                base_references=reg_bases,
+                metaclass_references=reg_metas,
+            ),
         )
 
     def with_registering_metaclass(
@@ -5941,13 +6002,50 @@ def star_resolved_projections(
     return tuple(result) if changed_any else projections
 
 
+def reexport_resolved_projections(
+    projections: tuple[ClassProjectionT, ...],
+) -> tuple[ClassProjectionT, ...]:
+    """Follow repository-wide import re-exports across every class's base and
+    metaclass references so re-exported scanned bases resolve to their true class."""
+
+    import_aliases_by_module_name = {
+        projection.module_name: dict(projection.import_aliases)
+        for projection in projections
+        if projection.import_aliases
+    }
+    if not import_aliases_by_module_name:
+        return projections
+    result: list[ClassProjectionT] = []
+    changed_any = False
+    for projection in projections:
+        if not projection.classes:
+            result.append(projection)
+            continue
+        resolved_classes = tuple(
+            indexed_class.resolved_past_reexports(import_aliases_by_module_name)
+            for indexed_class in projection.classes
+        )
+        if all(
+            resolved is original
+            for resolved, original in zip(resolved_classes, projection.classes)
+        ):
+            result.append(projection)
+        else:
+            changed_any = True
+            result.append(replace(projection, classes=resolved_classes))
+    return tuple(result) if changed_any else projections
+
+
 def repository_settled_projections(
     projections: tuple[ClassProjectionT, ...],
 ) -> tuple[ClassProjectionT, ...]:
     """Settle every module fact the repository decides: names a star import
-    may rebind, then the role of each field whose value calls a function."""
+    may rebind, explicit re-exports of scanned bases, then the role of each
+    field whose value calls a function."""
 
-    return field_declaration_settled_projections(star_resolved_projections(projections))
+    return field_declaration_settled_projections(
+        reexport_resolved_projections(star_resolved_projections(projections))
+    )
 
 
 @ScanCache.cached
