@@ -88,7 +88,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _reads_before_assign_in_block,
     _render_indented_statements,
     _render_method,
-    _rewrite_bare_returns_for_assigning_target,
+    _rewrite_bare_returns_for_assigning_targets,
     _rewrite_loop_continues_to_returns,
     _statement_list_children,
 )
@@ -1532,11 +1532,11 @@ def _upgrade_threaded_to_assigning(
         and _is_definitely_bound_before(function, replaced[0], target_name)
         and not _has_any_return(replaced)
     ):
-        rewritten_absent = _rewrite_bare_returns_for_assigning_target(
-            site.absent_body, target_name
+        rewritten_absent = _rewrite_bare_returns_for_assigning_targets(
+            site.absent_body, (target_name,)
         )
-        rewritten_held = _rewrite_bare_returns_for_assigning_target(
-            site.held_body, target_name
+        rewritten_held = _rewrite_bare_returns_for_assigning_targets(
+            site.held_body, (target_name,)
         )
         if rewritten_absent is None or rewritten_held is None:
             return None

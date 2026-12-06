@@ -1198,13 +1198,10 @@ def _enclosing_class(
         if isinstance(current, ast.ClassDef):
             names.append(current.name)
         current = parents.get(current)
-    qualname = ".".join(reversed(names))
-    return next(
-        (
-            symbol for symbol, declaration in snapshot.required_class_family_index.classes_by_symbol.items()
-            if names and declaration.file_path == file_path and declaration.qualname == qualname
-        ),
-        None,
+    if not names:
+        return None
+    return snapshot.required_class_family_index.symbol_for(
+        file_path=file_path, qualname=".".join(reversed(names))
     )
 
 
