@@ -5193,7 +5193,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
             ):
                 mutated_prod = tuple(
                     file_path
-                    for file_path in simulation.changed_file_paths
+                    for file_path in simulation.simulation.changed_file_paths
                     if not PythonSourcePathPolicy.is_test_path(Path(file_path))
                 )
                 if mutated_prod:
