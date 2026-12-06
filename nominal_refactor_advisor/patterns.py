@@ -790,6 +790,34 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    PREFIXED_CAPABILITY_CLASS = _pattern(
+        stable_id=67,
+        display_name="Prefixed Capability Class",
+        required_relation=(
+            "A general capability class glues a concrete consumer or family-member "
+            "prefix onto its name (`<Prefix><Core>`) while declaring zero prefix-specific "
+            "dependencies and serving classes outside that prefix across multiple "
+            "hierarchies, or sibling `<PrefixA><Core>`/`<PrefixB><Core>` classes repeat "
+            "the same members without deriving from one unprefixed `<Core>` base (Theorem 4.8)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+    )
+    REPEATED_LEAF_MIXIN = _pattern(
+        stable_id=68,
+        display_name="Repeated Leaf Mixin",
+        required_relation=(
+            "Multiple subclasses of a shared base manually repeat the same non-conflicting "
+            "capability mixin in their base lists instead of inheriting it once on the "
+            "owning base (Proposition 4.2, Theorem 4.14)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.MRO_ORDERING,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+    )
 
     def __new__(
         cls,

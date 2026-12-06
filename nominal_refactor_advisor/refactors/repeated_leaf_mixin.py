@@ -1,0 +1,819 @@
+"""Detect and hoist capability mixins repeated across leaf subclasses onto their shared base.
+
+Paper 1 Proposition 4.2 & Theorem 4.14: when subclasses of a shared base manually repeat
+a mixin parent, hoisting the mixin once onto the owning base removes every manual leaf
+copy and keeps future subclasses covered automatically without introducing import cycles.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactIndexedClass,
+    CompactModuleClassProjection,
+)
+from nominal_refactor_advisor.class_mro import DeclarationMroType
+from nominal_refactor_advisor.class_symbols import _referenced_bases
+from nominal_refactor_advisor.codemod_declaration_source import (
+    ClassHeaderSpanSourceAuthority,
+)
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
+from nominal_refactor_advisor.codemod_payload import (
+    PayloadRecordArrayValueCodec,
+    PayloadRecordValueCodec,
+    codemod_payload_field,
+)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_runtime import (
+    CodemodSourceSnapshot,
+    FindingRecipeEvaluation,
+    RefactorRecipe,
+)
+from nominal_refactor_advisor.codemod_selection_context import (
+    CodemodSelectorContext,
+    ResolvedClassTarget,
+)
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
+from nominal_refactor_advisor.models import (
+    MappingMetrics,
+    RefactorFinding,
+    SourceLocation,
+)
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactor_concepts import RepeatedLeafMixinConcept
+from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
+from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
+from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
+from nominal_refactor_advisor.refactors.class_overlap import (
+    OverlapClass,
+    in_order_edits,
+    obsolete_import_edits,
+    require_static_c3,
+    source_rewrite_target,
+)
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+)
+from nominal_refactor_advisor.refactors.module_move import (
+    RelocateSymbolsToModuleOperation,
+)
+
+_LIFECYCLE_MEMBER_NAMES = frozenset(
+    (
+        "__init__",
+        "__new__",
+        "__init_subclass__",
+        "__post_init__",
+        "__slots__",
+        "__call__",
+    )
+)
+_MIN_PURE_MIXIN_MEMBERS = 2
+
+
+class _PlainBaseExprCheck(ast.NodeVisitor):
+    """Verify a base expression is a plain name or dotted attribute chain."""
+
+    def __init__(self) -> None:
+        self.is_plain = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        del node
+        self.is_plain = True
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        del node
+        self.is_plain = True
+
+
+def _is_plain_base_expression(node: ast.expr) -> bool:
+    check = _PlainBaseExprCheck()
+    check.visit(node)
+    return check.is_plain
+
+
+def _class_member_names(indexed: CompactIndexedClass) -> frozenset[str]:
+    return frozenset(
+        (
+            *(decl.name for decl in indexed.direct_member_declarations),
+            *indexed.method_names,
+            *(decl.name for decl in indexed.body_declarations),
+        )
+    )
+
+
+def _identity_discriminated_names(
+    projections: Iterable[CompactModuleClassProjection],
+) -> frozenset[str]:
+    """Class simple names referenced in identity-distinguishing contexts (isinstance/issubclass/match/key)."""
+
+    names: set[str] = set()
+    for projection in projections:
+        for ref in projection.class_references:
+            if ref.role.distinguishes_identity and ref.reference_parts:
+                names.add(ref.reference_parts[-1])
+        for guard in projection.exact_type_guards:
+            if guard.type_reference_parts:
+                names.add(guard.type_reference_parts[-1])
+    return frozenset(names)
+
+
+def _is_hoistable_mixin(indexed: CompactIndexedClass) -> bool:
+    if "." in indexed.qualname or indexed.simple_name.startswith("_"):
+        return False
+    if indexed.enum_declaration.identity_reasons:
+        return False
+    if indexed.dataclass_declaration.generates_construction:
+        return False
+    return (
+        not indexed.is_abstract
+        and not indexed.abstract_method_names
+        and not indexed.is_registration_authority
+    )
+
+
+def _is_non_discriminating_constant_mixin(
+    indexed: CompactIndexedClass,
+    discriminated_names: frozenset[str],
+) -> bool:
+    members = _class_member_names(indexed)
+    return (
+        not indexed.resolved_base_symbols
+        and not indexed.method_names
+        and len(members) >= _MIN_PURE_MIXIN_MEMBERS
+        and not (members & _LIFECYCLE_MEMBER_NAMES)
+        and indexed.simple_name not in discriminated_names
+    )
+
+
+def _has_lineage_member_conflict(
+    class_index: CompactClassFamilyIndex,
+    mixin_members: frozenset[str],
+    base_symbol: str,
+    covered_symbols: frozenset[str],
+) -> bool:
+    if not mixin_members:
+        return False
+    classes = class_index.classes_by_symbol
+    checked = (
+        set(class_index.ancestor_symbols(base_symbol))
+        | {base_symbol}
+        | (set(class_index.descendant_symbols(base_symbol)) - covered_symbols)
+    )
+    for symbol in checked:
+        cls = classes.get(symbol)
+        if cls is not None and (mixin_members & _class_member_names(cls)):
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class RepeatedLeafMixinCandidate:
+    """One mixin repeated across subclasses of one shared owning base."""
+
+    mixin: CompactIndexedClass
+    base: CompactIndexedClass
+    covered_subclasses: tuple[CompactIndexedClass, ...]
+    total_direct_subclasses: int
+    all_subclasses_covered: bool
+    cross_family_count: int
+
+    @property
+    def evidence(self) -> tuple[SourceLocation, ...]:
+        return (
+            SourceLocation(self.base.file_path, self.base.line, self.base.qualname),
+            SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname),
+            *(
+                SourceLocation(sub.file_path, sub.line, sub.qualname)
+                for sub in self.covered_subclasses
+            ),
+        )
+
+    def summary(self) -> str:
+        leaves = ", ".join(f"`{sub.qualname}`" for sub in self.covered_subclasses[:4])
+        extra = (
+            f" (+{len(self.covered_subclasses) - 4} more)"
+            if len(self.covered_subclasses) > 4
+            else ""
+        )
+        scope = (
+            f"all {len(self.covered_subclasses)}/{self.total_direct_subclasses}"
+            if self.all_subclasses_covered
+            else f"{len(self.covered_subclasses)}/{self.total_direct_subclasses}"
+        )
+        cross = (
+            f" (attached across {self.cross_family_count} base families)"
+            if self.cross_family_count >= 2
+            else ""
+        )
+        return (
+            f"{scope} subclass(es) of `{self.base.qualname}` ({leaves}{extra}) manually "
+            f"repeat mixin `{self.mixin.qualname}`{cross}; hoist `{self.mixin.qualname}` "
+            f"onto `{self.base.qualname}` and remove it from the covered leaves."
+        )
+
+    def metrics(self) -> MappingMetrics:
+        return MappingMetrics.from_field_names(
+            mapping_site_count=len(self.covered_subclasses),
+            mapping_name=self.mixin.simple_name,
+            field_names=tuple(sub.simple_name for sub in self.covered_subclasses),
+        )
+
+
+def _deduplicate_co_inherited_bases(
+    class_index: CompactClassFamilyIndex,
+    entries: list[tuple[str, tuple[str, ...], bool]],
+) -> list[tuple[str, tuple[str, ...], bool]]:
+    """Keep the owning base when two candidate bases cover the exact same or subset of leaves."""
+
+    classes = class_index.classes_by_symbol
+    children = class_index.children_by_symbol
+
+    def _base_priority(
+        base_symbol: str, covered: tuple[str, ...], all_cov: bool
+    ) -> tuple[int, int, int, int, str]:
+        base_cls = classes[base_symbol]
+        return (
+            len(covered),
+            1 if (base_cls.is_abstract or base_cls.is_registration_authority) else 0,
+            len(children.get(base_symbol, ())),
+            1 if all_cov else 0,
+            base_symbol,
+        )
+
+    ordered = sorted(
+        entries,
+        key=lambda item: _base_priority(item[0], item[1], item[2]),
+        reverse=True,
+    )
+    kept: list[tuple[str, tuple[str, ...], bool]] = []
+    covered_so_far: set[str] = set()
+    for base_sym, covered, all_cov in ordered:
+        covered_set = set(covered)
+        if covered_set.issubset(covered_so_far):
+            continue
+        kept.append((base_sym, covered, all_cov))
+        covered_so_far.update(covered_set)
+    return kept
+
+
+def repeated_leaf_mixin_candidates(
+    class_index: CompactClassFamilyIndex,
+    projections: Iterable[CompactModuleClassProjection],
+) -> tuple[RepeatedLeafMixinCandidate, ...]:
+    """Collect all sound repeated-leaf-mixin hoisting candidates (Signals B1 and B2)."""
+
+    classes = class_index.classes_by_symbol
+    discriminated = _identity_discriminated_names(projections)
+    results: list[RepeatedLeafMixinCandidate] = []
+
+    for mixin_sym, mixin_cls in sorted(classes.items()):
+        if not _is_hoistable_mixin(mixin_cls):
+            continue
+        direct_subs = tuple(
+            sub for sub in class_index.children_by_symbol.get(mixin_sym, ()) if sub in classes
+        )
+        if len(direct_subs) < 2:
+            continue
+        mixin_members = _class_member_names(mixin_cls)
+        mixin_ancestors = frozenset(class_index.ancestor_symbols(mixin_sym))
+        is_pure_const = _is_non_discriminating_constant_mixin(mixin_cls, discriminated)
+
+        by_base: dict[str, list[str]] = defaultdict(list)
+        for sub_sym in direct_subs:
+            for base_sym in classes[sub_sym].resolved_base_symbols:
+                if base_sym == mixin_sym or base_sym not in classes:
+                    continue
+                if (
+                    mixin_sym in class_index.ancestor_symbols(base_sym)
+                    or base_sym in mixin_ancestors
+                ):
+                    continue
+                by_base[base_sym].append(sub_sym)
+
+        b1_entries: list[tuple[str, tuple[str, ...], bool]] = []
+        single_leaf_entries: list[tuple[str, tuple[str, ...], bool]] = []
+        for base_sym, covered_list in sorted(by_base.items()):
+            base_cls = classes[base_sym]
+            if "." in base_cls.qualname or base_cls.simple_name.startswith("_"):
+                continue
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                mixin_cls.file_path, base_cls.file_path
+            ):
+                continue
+            covered = tuple(sorted(dict.fromkeys(covered_list)))
+            if all(
+                PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                    classes[sub].file_path, base_cls.file_path
+                )
+                for sub in covered
+            ):
+                continue
+            base_children = tuple(
+                child
+                for child in class_index.children_by_symbol.get(base_sym, ())
+                if child in classes
+            )
+            all_covered = len(covered) >= 2 and set(base_children).issubset(set(covered))
+            if _has_lineage_member_conflict(
+                class_index, mixin_members, base_sym, frozenset(covered)
+            ):
+                continue
+            if all_covered:
+                b1_entries.append((base_sym, covered, True))
+            elif is_pure_const and len(covered) >= 2:
+                b1_entries.append((base_sym, covered, False))
+            elif is_pure_const and len(covered) == 1:
+                single_leaf_entries.append((base_sym, covered, False))
+
+        kept_b1 = _deduplicate_co_inherited_bases(class_index, b1_entries)
+        kept_all = list(kept_b1)
+        if is_pure_const and kept_b1 and single_leaf_entries:
+            covered_leaves = {leaf for _, cov, _ in kept_b1 for leaf in cov}
+            uncovered_singles = [
+                entry
+                for entry in single_leaf_entries
+                if not set(entry[1]).issubset(covered_leaves)
+            ]
+            if uncovered_singles:
+                kept_all.extend(
+                    _deduplicate_co_inherited_bases(class_index, uncovered_singles)
+                )
+
+        cross_family_count = len(kept_all)
+        for base_sym, covered, all_cov in kept_all:
+            base_cls = classes[base_sym]
+            total_children = len(
+                tuple(
+                    child
+                    for child in class_index.children_by_symbol.get(base_sym, ())
+                    if child in classes
+                )
+            )
+            results.append(
+                RepeatedLeafMixinCandidate(
+                    mixin=mixin_cls,
+                    base=base_cls,
+                    covered_subclasses=tuple(classes[sub] for sub in covered),
+                    total_direct_subclasses=total_children,
+                    all_subclasses_covered=all_cov,
+                    cross_family_count=cross_family_count,
+                )
+            )
+
+    return tuple(
+        sorted(
+            results,
+            key=lambda item: (
+                item.base.file_path,
+                item.base.line,
+                item.base.qualname,
+                item.mixin.qualname,
+            ),
+        )
+    )
+
+
+def _c3_order_is_consistent(
+    snapshot: CodemodSourceSnapshot,
+    base: OverlapClass,
+    mixin: OverlapClass,
+    covered: tuple[OverlapClass, ...],
+    *,
+    prepend: bool,
+) -> bool:
+    """Verify via Python's real C3 algorithm that hoisting `mixin` onto `base` and
+    dropping it from `covered` leaves a valid MRO for `base` and every descendant."""
+
+    c3 = snapshot.class_overlap_verdicts
+    index = snapshot.overlap_class_index
+    classes = index.classes_by_symbol
+    covered_symbols = frozenset(leaf.symbol for leaf in covered)
+    affected = tuple(
+        sym
+        for sym in (base.symbol, *index.descendant_symbols(base.symbol))
+        if sym in classes
+    )
+    affected_set = frozenset(affected)
+    built: dict[str, type] = {}
+
+    def _resolve_inert(sym: str) -> type:
+        if sym in built:
+            return built[sym]
+        if sym not in affected_set:
+            return c3.inert(sym)
+        current_bases = c3.bases(sym)
+        if sym == base.symbol:
+            new_bases = (
+                (mixin.symbol, *current_bases)
+                if prepend
+                else (*current_bases, mixin.symbol)
+            )
+        elif sym in covered_symbols:
+            new_bases = tuple(b for b in current_bases if b != mixin.symbol)
+        else:
+            new_bases = current_bases
+        try:
+            inert_cls = DeclarationMroType.from_declaration(
+                c3.declared(sym),
+                tuple(_resolve_inert(b) for b in new_bases),
+            )
+        except (TypeError, NeedsInput):
+            raise NeedsInput(
+                f"hoisting `{mixin.qualname}` onto `{base.qualname}` breaks C3 MRO for `{sym}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        built[sym] = inert_cls
+        return inert_cls
+
+    try:
+        for sym in affected:
+            _resolve_inert(sym)
+    except NeedsInput:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class RepeatedLeafMixinHoistProof:
+    """Proved hoist of `mixin` onto `base`, dropping `mixin` from `covered` leaves."""
+
+    base: OverlapClass
+    mixin: OverlapClass
+    covered: tuple[tuple[OverlapClass, ast.expr], ...]
+    prepend_base: bool
+    import_source: str | None
+
+    def all_edits(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        rationale: str,
+    ) -> tuple[NominalSourceEdit, ...]:
+        edits: list[NominalSourceEdit] = []
+        if self.import_source is not None:
+            edits.append(
+                ModuleImportMutation.from_source(
+                    file_path=self.base.file_path,
+                    import_source=self.import_source,
+                    rationale=rationale,
+                )
+            )
+        base_header = ClassHeaderSpanSourceAuthority(
+            self.base.node,
+            snapshot.sources_by_file_path[self.base.file_path],
+        )
+        base_name = self.mixin.facts.simple_name
+        updated_base_lines = (
+            base_header.with_prepended_base(base_name)
+            if self.prepend_base
+            else base_header.with_added_base(base_name)
+        )
+        edits.extend(
+            base_header.source_edits(
+                updated_base_lines,
+                file_path=self.base.file_path,
+                rationale=rationale,
+            )
+        )
+
+        dropped_by_file: dict[str, list[ast.expr]] = defaultdict(list)
+        for leaf, dropped_base in self.covered:
+            leaf_header = ClassHeaderSpanSourceAuthority(
+                leaf.node,
+                snapshot.sources_by_file_path[leaf.file_path],
+            )
+            kept_items = tuple(
+                leaf_header.item_source(base_node)
+                for base_node in leaf.node.bases
+                if base_node is not dropped_base
+            )
+            edits.extend(
+                leaf_header.source_edits(
+                    leaf_header.with_base_items(kept_items),
+                    file_path=leaf.file_path,
+                    rationale=rationale,
+                )
+            )
+            dropped_by_file[leaf.file_path].append(dropped_base)
+
+        for leaf_file_path, dropped_nodes in sorted(dropped_by_file.items()):
+            retained = (
+                frozenset((base_name,))
+                if leaf_file_path == self.base.file_path
+                else frozenset()
+            )
+            edits.extend(
+                obsolete_import_edits(
+                    snapshot,
+                    leaf_file_path,
+                    tuple(dropped_nodes),
+                    rationale,
+                    retained_names=retained,
+                )
+            )
+        return tuple(edits)
+
+    @classmethod
+    def proved(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        base_target: SourceRewriteTarget,
+        mixin_target: SourceRewriteTarget,
+        covered_targets: tuple[SourceRewriteTarget, ...],
+    ) -> RepeatedLeafMixinHoistProof:
+        base = OverlapClass.require(snapshot, base_target)
+        mixin = OverlapClass.require(snapshot, mixin_target)
+        if base.symbol == mixin.symbol:
+            raise NeedsInput(
+                f"`{mixin.qualname}` cannot be hoisted onto itself",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+            mixin.file_path, base.file_path
+        ):
+            raise NeedsInput(
+                f"test-module mixin `{mixin.qualname}` cannot be hoisted onto production "
+                f"base `{base.qualname}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        index = snapshot.overlap_class_index
+        if mixin.symbol in index.ancestor_symbols(base.symbol):
+            raise NeedsInput(
+                f"`{base.qualname}` already inherits `{mixin.qualname}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if base.symbol in index.ancestor_symbols(mixin.symbol):
+            raise NeedsInput(
+                f"`{mixin.qualname}` already inherits `{base.qualname}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if not covered_targets:
+            raise NeedsInput(
+                f"hoisting `{mixin.qualname}` onto `{base.qualname}` requires covered subclasses",
+                NeededInput.SOURCE_CHANGE,
+            )
+        base_header = ClassHeaderSpanSourceAuthority(
+            base.node, snapshot.sources_by_file_path[base.file_path]
+        )
+        if not base_header.can_rewrite:
+            raise NeedsInput(
+                f"`{base.qualname}` has an unrewritable class header",
+                NeededInput.OPERATION,
+            )
+        if mixin.file_path == base.file_path and mixin.node.lineno >= base.node.lineno:
+            raise NeedsInput(
+                f"`{mixin.qualname}` is declared below `{base.qualname}` in `{base.file_path}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if mixin.file_path != base.file_path and snapshot.module_import_graph.import_would_create_cycle(
+            importing_file_path=base.file_path,
+            imported_file_path=mixin.file_path,
+        ):
+            raise NeedsInput(
+                f"hoisting `{mixin.qualname}` onto `{base.qualname}` closes an import cycle "
+                f"between `{base.facts.module_name}` and `{mixin.facts.module_name}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+        covered_entries: list[tuple[OverlapClass, ast.expr]] = []
+        covered_overlaps: list[OverlapClass] = []
+        verdicts = snapshot.class_overlap_verdicts
+        for target in covered_targets:
+            leaf = OverlapClass.require(snapshot, target)
+            if base.symbol not in index.ancestor_symbols(leaf.symbol):
+                raise NeedsInput(
+                    f"`{leaf.qualname}` does not inherit `{base.qualname}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            referenced = tuple(_referenced_bases(leaf.node))
+            if len(referenced) != len(leaf.node.bases):
+                raise NeedsInput(
+                    f"`{leaf.qualname}` has a computed base",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            listed = verdicts.bases(leaf.symbol)
+            matching_indices = tuple(
+                idx
+                for idx, sym in enumerate(listed[: len(referenced)])
+                if sym == mixin.symbol and _is_plain_base_expression(referenced[idx][0])
+            )
+            if len(matching_indices) != 1:
+                raise NeedsInput(
+                    f"`{leaf.qualname}` does not list `{mixin.qualname}` as one direct plain base",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            leaf_header = ClassHeaderSpanSourceAuthority(
+                leaf.node, snapshot.sources_by_file_path[leaf.file_path]
+            )
+            if not leaf_header.can_rewrite:
+                raise NeedsInput(
+                    f"`{leaf.qualname}` has an unrewritable class header",
+                    NeededInput.OPERATION,
+                )
+            ancestry = require_static_c3(snapshot, leaf.facts)
+            creation = ClassCreationProof.dropping(
+                snapshot, leaf.facts, ancestry, (mixin.symbol,)
+            )
+            creation.require_unchanged()
+            BasesReaders(snapshot).require_unread(
+                leaf.facts, (mixin.symbol,), creation.installed_packages()
+            )
+            covered_overlaps.append(leaf)
+            covered_entries.append((leaf, referenced[matching_indices[0]][0]))
+
+        if all(
+            PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                leaf.file_path, base.file_path
+            )
+            for leaf in covered_overlaps
+        ):
+            raise NeedsInput(
+                f"test-module subclasses cannot hoist `{mixin.qualname}` onto production base "
+                f"`{base.qualname}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+        covered_tuple = tuple(covered_overlaps)
+        if _c3_order_is_consistent(snapshot, base, mixin, covered_tuple, prepend=True):
+            prepend_base = True
+        elif _c3_order_is_consistent(snapshot, base, mixin, covered_tuple, prepend=False):
+            prepend_base = False
+        else:
+            raise NeedsInput(
+                f"hoisting `{mixin.qualname}` onto `{base.qualname}` cannot preserve a valid C3 MRO",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+        mixin_digest = snapshot.source_index.targets_matching_repository_symbol(mixin.symbol)
+        if len(mixin_digest) != 1:
+            raise NeedsInput(
+                f"`{mixin.symbol}` does not resolve to one class target",
+                NeededInput.PROOF,
+            )
+        ref_proof = ClassAuthorityReferenceProof.from_context(
+            snapshot,
+            ResolvedClassTarget(mixin_digest[0], mixin.node),
+            base.file_path,
+        )
+        try:
+            import_source = ref_proof.required_import_source(snapshot)
+        except ValueError as error:
+            raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
+
+        return cls(
+            base=base,
+            mixin=mixin,
+            covered=tuple(covered_entries),
+            prepend_base=prepend_base,
+            import_source=import_source,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
+    """Hoist one repeated leaf mixin onto its owning base, drop it from covered leaves,
+    and prune obsolete leaf-module imports (relocating the mixin down first when an
+    import cycle would otherwise form)."""
+
+    mixin_target: SourceRewriteTarget = codemod_payload_field(
+        PayloadRecordValueCodec(SourceRewriteTarget)
+    )
+    covered_targets: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(SourceRewriteTarget)
+    )
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        base = OverlapClass.require(snapshot, self.target)
+        mixin = OverlapClass.require(snapshot, self.mixin_target)
+        if (
+            mixin.file_path != base.file_path
+            and snapshot.module_import_graph.import_would_create_cycle(
+                importing_file_path=base.file_path,
+                imported_file_path=mixin.file_path,
+            )
+        ):
+            rationale = self.rationale_text(
+                f"Move `{mixin.qualname}` down to `{base.facts.module_name}`, hoist it "
+                f"onto `{base.qualname}`, and drop redundant leaf inheritance."
+            )
+            move_op = RelocateSymbolsToModuleOperation(
+                target=SourceRewriteTarget(file_path=mixin.file_path),
+                symbol_qualnames=(mixin.qualname,),
+                destination_path=base.file_path,
+                rationale=rationale,
+            )
+            hoist_after_move = HoistRepeatedLeafMixinOperation(
+                target=self.target,
+                mixin_target=SourceRewriteTarget(
+                    file_path=base.file_path,
+                    qualname=mixin.qualname,
+                ),
+                covered_targets=self.covered_targets,
+                rationale=rationale,
+            )
+            return in_order_edits(
+                snapshot,
+                (move_op, hoist_after_move),
+                "hoist_repeated_leaf_mixin",
+                rationale,
+            )
+
+        proof = RepeatedLeafMixinHoistProof.proved(
+            snapshot,
+            self.target,
+            self.mixin_target,
+            self.covered_targets,
+        )
+        rationale = self.rationale_text(
+            f"Hoist `{proof.mixin.qualname}` onto `{proof.base.qualname}` and drop "
+            f"redundant leaf inheritance from {len(proof.covered)} subclass(es)."
+        )
+        return proof.all_edits(snapshot, rationale)
+
+
+class RepeatedLeafMixinFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    RepeatedLeafMixinConcept,
+):
+    """Synthesize a direct hoist or cycle-breaking relocate + hoist recipe."""
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "hoisting a repeated leaf mixin requires source context"
+            )
+        return self._evaluate_hoist(finding, finding.evidence, context)
+
+    def _evaluate_hoist(
+        self,
+        finding: RefactorFinding,
+        evidence_items: tuple[SourceLocation, ...],
+        context: CodemodSelectorContext,
+    ) -> FindingRecipeEvaluation:
+        if len(evidence_items) < 2:
+            return self.rejected_evaluation(
+                "hoisting a repeated leaf mixin requires base and mixin evidence"
+            )
+        snapshot = context.execution_snapshot()
+        index = snapshot.overlap_class_index
+        base_ev = evidence_items[0]
+        mixin_ev = evidence_items[1]
+        base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
+        mixin_sym = index.symbol_for(file_path=mixin_ev.file_path, qualname=mixin_ev.symbol)
+        if base_sym is None or mixin_sym is None:
+            return self.rejected_evaluation(
+                f"`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source"
+            )
+        base_cls = index.classes_by_symbol[base_sym]
+        mixin_cls = index.classes_by_symbol[mixin_sym]
+        covered_targets = tuple(
+            source_rewrite_target(index.classes_by_symbol[sym])
+            for ev in evidence_items[2:]
+            if (sym := index.symbol_for(file_path=ev.file_path, qualname=ev.symbol))
+            is not None
+        )
+        if not covered_targets:
+            return self.rejected_evaluation(
+                f"no covered leaf subclasses remain for `{mixin_cls.qualname}` under `{base_cls.qualname}`"
+            )
+        operation = HoistRepeatedLeafMixinOperation(
+            target=source_rewrite_target(base_cls),
+            mixin_target=source_rewrite_target(mixin_cls),
+            covered_targets=covered_targets,
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves "
+                    "inherit it once from their shared base."
+                ),
+            ).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
+
+__all__ = (
+    "HoistRepeatedLeafMixinOperation",
+    "RepeatedLeafMixinCandidate",
+    "RepeatedLeafMixinFindingRecipeSynthesizer",
+    "RepeatedLeafMixinHoistProof",
+    "repeated_leaf_mixin_candidates",
+)

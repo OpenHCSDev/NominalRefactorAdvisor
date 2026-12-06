@@ -156,6 +156,14 @@ class RestatedBaseConcept(ClassFamilyAuthorityConcept):
     """Drop a base another base of the same class already supplies."""
 
 
+class PrefixedCapabilityClassConcept(ClassFamilyAuthorityConcept):
+    """Strip a concrete consumer prefix from a general capability class so its name matches its scope."""
+
+
+class RepeatedLeafMixinConcept(ClassFamilyAuthorityConcept):
+    """Hoist a capability mixin repeated on leaf subclasses onto their shared owning base."""
+
+
 class RestatedOverrideConcept(ClassFamilyAuthorityConcept):
     """Delete a member that restates the declaration its class would inherit."""
 
