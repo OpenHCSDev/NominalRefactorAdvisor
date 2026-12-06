@@ -237,6 +237,18 @@ class TypeErasedParameterConcept(NominalBoundaryConcept):
     """Tighten a type-erased `object`/`Any` parameter annotation to its asserted nominal class."""
 
 
+class AbsentAttributeProbeConcept(NominalBoundaryConcept):
+    """Fold or remove `getattr`/`hasattr`/`vars().get` probes whose target attribute is provably absent."""
+
+
+class ManualWireCodecConcept(NominalBoundaryConcept):
+    """Derive dataclass `to_wire`/`from_wire`/`_coerce_wire_field` from `WireRecord`/`CoercedWireRecord`."""
+
+
+class SubclassLookupFamilyConcept(ClassFamilyAuthorityConcept):
+    """Migrate a `__subclasses__()` key-scanning class family to `DeclaredFamily`."""
+
+
 class TestContractInheritanceConcept(NominalBoundaryConcept):
     """Declare nominal inheritance of a stateless production contract on a conforming test class."""
 
