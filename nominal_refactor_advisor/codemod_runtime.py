@@ -3012,11 +3012,16 @@ class SynthesisActionFrontier(DataclassJsonReport):
                 finding_ids_by_need[need].append(record.finding_id)
             if record.status.covered:
                 covered_total += 1
-                carrier: FindingRecipeSynthesisRecord | None = None
-                for token in record.reason.replace("(", " ").replace(")", " ").split():
-                    if token in record_by_id:
-                        carrier = record_by_id[token]
-                        break
+                carrier: FindingRecipeSynthesisRecord | None = (
+                    record_by_id.get(record.evaluation.covering_finding_id)
+                    if record.evaluation.covering_finding_id
+                    else None
+                )
+                if carrier is None:
+                    for token in record.reason.replace("(", " ").replace(")", " ").split():
+                        if token in record_by_id:
+                            carrier = record_by_id[token]
+                            break
                 if carrier is not None:
                     key = (_record_bucket(carrier), carrier.detector_id)
                     if carrier.status.candidate:
@@ -3267,6 +3272,15 @@ class FindingRecipeEvaluation(ABC):
     planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](
         FindingRecipePlanningHorizon.NONE
     )
+    covering_finding_id = ConstantProperty[str]("")
+
+    def reconciled_against_plan(
+        self,
+        records_by_id: Mapping[str, FindingRecipeSynthesisRecord],
+    ) -> FindingRecipeEvaluation:
+        """Reconcile a covering outcome against the actual status of its carrier finding."""
+        del records_by_id
+        return self
 
     @property
     def needs(self) -> tuple[NeededInput, ...]:
@@ -3382,6 +3396,26 @@ class CoveredRecipeEvaluation(DeclaredRecipeEvaluation):
 
     status = FindingRecipeSynthesisStatus.COVERED_BY_CANDIDATE
     rejection_reason: str
+    covering_finding_id: str = ""
+
+    def reconciled_against_plan(
+        self,
+        records_by_id: Mapping[str, FindingRecipeSynthesisRecord],
+    ) -> FindingRecipeEvaluation:
+        if not self.covering_finding_id:
+            return self
+        carrier = records_by_id.get(self.covering_finding_id)
+        if (
+            carrier is None
+            or carrier.status.candidate
+            or any(need.covers_sibling_pick for need in carrier.needs)
+        ):
+            return self
+        return RejectedRecipeEvaluation(
+            reason=f"blocked with owner pick on {self.covering_finding_id}: {carrier.reason}",
+            evaluation_declaration_type=self.evaluation_declaration_type,
+            needs=carrier.needs,
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4069,10 +4103,16 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
         return self.rejected_evaluation(str(error), NeedsInput.needs_of(error))
 
 
-    def covered_evaluation(self, covering: str) -> CoveredRecipeEvaluation:
+    def covered_evaluation(
+        self,
+        covering: str,
+        *,
+        covering_finding_id: str = "",
+    ) -> CoveredRecipeEvaluation:
         return CoveredRecipeEvaluation(
             rejection_reason=f"covered by {covering}",
             evaluation_declaration_type=type(self),
+            covering_finding_id=covering_finding_id,
         )
 
     def action_keys_for_finding(
@@ -4345,6 +4385,14 @@ class FindingRecipePlanBuilder:
             )
             if next(batch_records, None) is not None:
                 raise RuntimeError("recipe batch record projection lost position")
+            records_by_id = {record.finding_id: record for record in synthesis_records}
+            synthesis_records = tuple(
+                replace(record, evaluation=reconciled)
+                if (reconciled := record.evaluation.reconciled_against_plan(records_by_id))
+                is not record.evaluation
+                else record
+                for record in synthesis_records
+            )
             return FindingRecipePlan(
                 document=CodemodPlanDocument(
                     recipes=batch_result.candidate_recipes,

@@ -78,10 +78,11 @@ from nominal_refactor_advisor.class_creation_store import (
     ABSTRACT_HOOKS_META,
     AUTO_REGISTER_META,
 )
-from nominal_refactor_advisor.refactors.class_creation import resolve_constant_str_expr
 from nominal_refactor_advisor.refactors.class_creation import (
     MroWalk,
     declared_names,
+    resolve_constant_str_expr,
+    resolve_module_call_expr,
 )
 from nominal_refactor_advisor.refactors.class_member_authority import (
     ClassMemberMoveProofContext,
@@ -235,7 +236,7 @@ class SiblingOverrideCandidate:
         try:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Every sibling overrides `{self.declaring.qualname}.{self.name}` identically; `{self.home.qualname}` already exists to hold it once.').with_proved_operation(operation, context)
         except ValueError as error:
-            if self.home.symbol != self.declaring.symbol or bool(finding.metrics.picked_base):
+            if bool(finding.metrics.picked_base):
                 return owner._evaluate_intermediate_base_recipe(finding, context, self)
             return owner.stopped_evaluation(error)
         return owner.executable_evaluation(recipe)
@@ -1992,34 +1993,37 @@ def _parse_registry_config_call(
     ancestor: OverlapClass,
     call: ast.expr,
 ) -> tuple[bool, str | None, bool] | None:
-    """Parse `RegistryConfig(...)` into `(skip_if_no_key, key_attribute, has_extractor)`."""
+    """Parse `RegistryConfig(...)` (inline or single-assigned module global) into
+    `(skip_if_no_key, key_attribute, has_extractor)`."""
 
-    if not isinstance(call, ast.Call):
+    ancestor_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
+    resolved = resolve_module_call_expr(snapshot, ancestor_mod, call)
+    if resolved is None:
         return None
+    call_node, parsed_mod = resolved
     callee_name = (
-        call.func.id
-        if isinstance(call.func, ast.Name)
-        else call.func.attr
-        if isinstance(call.func, ast.Attribute)
+        call_node.func.id
+        if isinstance(call_node.func, ast.Name)
+        else call_node.func.attr
+        if isinstance(call_node.func, ast.Attribute)
         else None
     )
     if callee_name != "RegistryConfig":
         return None
-    parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
-    kw_map = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
-    if any(kw.arg is None for kw in call.keywords):
+    kw_map = {kw.arg: kw.value for kw in call_node.keywords if kw.arg is not None}
+    if any(kw.arg is None for kw in call_node.keywords):
         return None
     key_expr = kw_map.get("key_attribute")
-    if key_expr is None and len(call.args) >= 2:
-        key_expr = call.args[1]
+    if key_expr is None and len(call_node.args) >= 2:
+        key_expr = call_node.args[1]
     key_attr = (
         resolve_constant_str_expr(snapshot, parsed_mod, key_expr)
         if key_expr is not None
         else None
     )
     skip_expr = kw_map.get("skip_if_no_key")
-    if skip_expr is None and len(call.args) >= 4:
-        skip_expr = call.args[3]
+    if skip_expr is None and len(call_node.args) >= 4:
+        skip_expr = call_node.args[3]
     if skip_expr is None:
         skip_flag = False
     elif isinstance(skip_expr, ast.Constant) and isinstance(skip_expr.value, bool):
@@ -2027,8 +2031,8 @@ def _parse_registry_config_call(
     else:
         return None
     extractor_expr = kw_map.get("key_extractor")
-    if extractor_expr is None and len(call.args) >= 3:
-        extractor_expr = call.args[2]
+    if extractor_expr is None and len(call_node.args) >= 3:
+        extractor_expr = call_node.args[2]
     has_extractor = extractor_expr is not None and not (
         isinstance(extractor_expr, ast.Constant) and extractor_expr.value is None
     )
@@ -2040,34 +2044,37 @@ def _parse_registry_family_call(
     ancestor: OverlapClass,
     call: ast.expr,
 ) -> tuple[bool, str | None] | None:
-    """Parse `RegistryFamily(...)` into `(skip_if_no_key, key_attribute)`."""
+    """Parse `RegistryFamily(...)` (inline or single-assigned module global) into
+    `(skip_if_no_key, key_attribute)`."""
 
-    if not isinstance(call, ast.Call):
+    ancestor_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
+    resolved = resolve_module_call_expr(snapshot, ancestor_mod, call)
+    if resolved is None:
         return None
+    call_node, parsed_mod = resolved
     callee_name = (
-        call.func.id
-        if isinstance(call.func, ast.Name)
-        else call.func.attr
-        if isinstance(call.func, ast.Attribute)
+        call_node.func.id
+        if isinstance(call_node.func, ast.Name)
+        else call_node.func.attr
+        if isinstance(call_node.func, ast.Attribute)
         else None
     )
     if callee_name != "RegistryFamily":
         return None
-    parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
-    kw_map = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
-    if any(kw.arg is None for kw in call.keywords):
+    kw_map = {kw.arg: kw.value for kw in call_node.keywords if kw.arg is not None}
+    if any(kw.arg is None for kw in call_node.keywords):
         return None
     key_expr = kw_map.get("key_attribute")
-    if key_expr is None and call.args:
-        key_expr = call.args[0]
+    if key_expr is None and call_node.args:
+        key_expr = call_node.args[0]
     key_attr = (
         resolve_constant_str_expr(snapshot, parsed_mod, key_expr)
         if key_expr is not None
         else None
     )
     skip_expr = kw_map.get("skip_if_no_key")
-    if skip_expr is None and len(call.args) >= 2:
-        skip_expr = call.args[1]
+    if skip_expr is None and len(call_node.args) >= 2:
+        skip_expr = call_node.args[1]
     if skip_expr is None:
         skip_flag = True  # RegistryFamily.skip_if_no_key defaults to True
     elif isinstance(skip_expr, ast.Constant) and isinstance(skip_expr.value, bool):
@@ -2089,7 +2096,8 @@ def _autoregister_skips_unkeyed_intermediate(
     whenever (1) the created intermediate still has unimplemented
     `__abstractmethods__`, or (2) its `RegistryConfig` / `RegistryFamily` /
     `__skip_if_no_key__` sets `skip_if_no_key=True` with no `key_extractor` and
-    its configured `key_attribute` is `None` (or unset) on `parent` and not moved.
+    its configured `key_attribute` is `None` (or unset / annotation-only) on
+    `parent` and not moved.
     """
 
     if _unimplemented_abstract_methods(snapshot, parent, order, moved_members):
@@ -2107,15 +2115,18 @@ def _autoregister_skips_unkeyed_intermediate(
             else OverlapClass.for_symbol(snapshot, symbol)
         )
         assignments = _direct_class_assignments(ancestor.node)
-        if "__key_extractor__" in assignments:
+        extractor_value = assignments.get("__key_extractor__")
+        if extractor_value is not None and not (
+            isinstance(extractor_value, ast.Constant) and extractor_value.value is None
+        ):
             return False
 
         # 1. `registry_config=RegistryConfig(...)` keyword or `__registry_config__ = RegistryConfig(...)`
         config_exprs = [
             kw.value for kw in ancestor.node.keywords if kw.arg == "registry_config"
         ]
-        if "__registry_config__" in assignments:
-            config_exprs.append(assignments["__registry_config__"])
+        if (config_attr := assignments.get("__registry_config__")) is not None:
+            config_exprs.append(config_attr)
         for cfg_expr in config_exprs:
             parsed_cfg = _parse_registry_config_call(snapshot, ancestor, cfg_expr)
             if parsed_cfg is None:
@@ -2129,10 +2140,8 @@ def _autoregister_skips_unkeyed_intermediate(
                 registry_key = cfg_key
 
         # 2. `__registry_family__ = RegistryFamily(...)`
-        if "__registry_family__" in assignments:
-            parsed_fam = _parse_registry_family_call(
-                snapshot, ancestor, assignments["__registry_family__"]
-            )
+        if (family_attr := assignments.get("__registry_family__")) is not None:
+            parsed_fam = _parse_registry_family_call(snapshot, ancestor, family_attr)
             if parsed_fam is None:
                 return False
             fam_skip, fam_key = parsed_fam
@@ -2142,17 +2151,15 @@ def _autoregister_skips_unkeyed_intermediate(
                 registry_key = fam_key
 
         # 3. Direct `__skip_if_no_key__` / `__registry_key__` class attributes
-        if skip_if_no_key is None and "__skip_if_no_key__" in assignments:
-            match assignments["__skip_if_no_key__"]:
+        if skip_if_no_key is None and (skip_attr := assignments.get("__skip_if_no_key__")) is not None:
+            match skip_attr:
                 case ast.Constant(value=bool() as flag):
                     skip_if_no_key = flag
                 case _:
                     return False
-        if registry_key is None and "__registry_key__" in assignments:
+        if registry_key is None and (key_attr := assignments.get("__registry_key__")) is not None:
             parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
-            resolved_key = resolve_constant_str_expr(
-                snapshot, parsed_mod, assignments["__registry_key__"]
-            )
+            resolved_key = resolve_constant_str_expr(snapshot, parsed_mod, key_attr)
             if resolved_key is None:
                 return False
             registry_key = resolved_key
@@ -2168,9 +2175,12 @@ def _autoregister_skips_unkeyed_intermediate(
             else OverlapClass.for_symbol(snapshot, symbol)
         )
         assignments = _direct_class_assignments(ancestor.node)
-        if registry_key in assignments:
-            value = assignments[registry_key]
-            return isinstance(value, ast.Constant) and value.value is None
+        if (value := assignments.get(registry_key)) is not None:
+            match value:
+                case ast.Constant(value=None):
+                    return True
+                case _:
+                    return False
     return True
 
 

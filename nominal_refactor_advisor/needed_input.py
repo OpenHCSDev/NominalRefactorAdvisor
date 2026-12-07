@@ -19,6 +19,7 @@ class NeededInput(StrEnum):
     supplied_by: str
     bucket: str
     action: str
+    covers_sibling_pick: bool
 
     OWNER_PICK = (
         "owner_pick",
@@ -29,6 +30,7 @@ class NeededInput(StrEnum):
             "names and one-line docstrings, and re-run with "
             "--codemod-owner-picks picks.json --codemod-apply."
         ),
+        True,
     )
     SOURCE_CHANGE = (
         "source_change",
@@ -76,12 +78,14 @@ class NeededInput(StrEnum):
         supplied_by: str,
         bucket: str,
         action: str,
+        covers_sibling_pick: bool = False,
     ) -> Self:
         member = str.__new__(cls, value)
         member._value_ = value
         member.supplied_by = supplied_by
         member.bucket = bucket
         member.action = action
+        member.covers_sibling_pick = covers_sibling_pick
         return member
 
     @classmethod

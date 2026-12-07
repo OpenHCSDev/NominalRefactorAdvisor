@@ -55,6 +55,7 @@ from nominal_refactor_advisor.refactors.class_creation import (
     resolve_class_constant_str,
     resolve_constant_str_expr,
     resolve_module_constant_str,
+    single_assigned_class_constant_str,
 )
 from nominal_refactor_advisor.refactors.class_overlap import (
     OverlapClass,
@@ -629,32 +630,19 @@ class NamespaceReaders(ClassAttributeReaders):
             NeededInput.PROOF,
         )
 
-    def asks_another_key(
+    def _single_local_constant_str(
         self,
         module: ParsedModule,
-        read: ast.expr,
-        parent: ast.AST | None,
-        around: ast.AST | None,
-        indexed: CompactIndexedClass,
-        deleted: frozenset[str],
-    ) -> bool:
-        """Whether the read asks only for keys no deleted name can be: one
-        constant key that is not deleted (`ns["k"]`, `ns.get("k")`, `"k" in ns`, or
-        `"k" in {name for ... in ns}`, which collects the names to ask the same),
-        `self.<attribute>` whose every write builds a text with a constant
-        prefix or suffix no deleted name has, a local the function binds once to
-        such a text (`local_text_avoids`), or a name that only holds what the
-        read class's own annotations declare (`OwnAnnotationKeys`) while the
-        class losing the members annotates none of them."""
-
-        def single_local_constant_str(name: str, depth: int = 0) -> str | None:
-            if depth > 4:
-                return None
-            scope = self._enclosing_function(module, read)
-            if scope is None:
-                return None
-            parents = module.syntax_index.parent_index
-            if self._is_comprehension_shadowed(parents, read, scope, name):
+        site: ast.AST,
+        name: str,
+        depth: int = 0,
+    ) -> str | None:
+        if depth > 4:
+            return None
+        parents = module.syntax_index.parent_index
+        scope = self._enclosing_function(module, site)
+        while scope is not None:
+            if self._is_comprehension_shadowed(parents, site, scope, name):
                 return None
             arguments = scope.args
             if any(
@@ -672,6 +660,7 @@ class NamespaceReaders(ClassAttributeReaders):
             ) or any(
                 isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
                 for node in ast.walk(scope)
+                if self._in_own_function_scope(scope, parents, node)
             ):
                 return None
             stores = [
@@ -682,6 +671,11 @@ class NamespaceReaders(ClassAttributeReaders):
                 and isinstance(node.ctx, (ast.Store, ast.Del))
                 and self._in_own_function_scope(scope, parents, node)
             ]
+            if not stores:
+                # May be captured from an enclosing function scope.
+                site = scope
+                scope = self._enclosing_function(module, scope)
+                continue
             if len(stores) != 1:
                 return None
             match parents.get(stores[0]):
@@ -695,137 +689,795 @@ class NamespaceReaders(ClassAttributeReaders):
             if direct is not None:
                 return direct
             if isinstance(rhs, ast.Name):
-                return single_local_constant_str(rhs.id, depth + 1)
+                return self._single_local_constant_str(module, stores[0], rhs.id, depth + 1)
             return None
+        return None
 
-        def other(key: ast.AST | None) -> bool:
-            if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                return key.value not in deleted
-            match key:
-                case ast.Attribute(value=ast.Name(id="self"), attr=attribute):
-                    return self.keys_avoid(module, read, attribute, deleted)
-                case ast.Attribute():
-                    resolved_attr = resolve_class_constant_str(self.snapshot, module, key)
-                    if resolved_attr is not None and resolved_attr not in deleted:
-                        return True
-                    return False
-                case ast.Name(id=name):
-                    resolved_local = single_local_constant_str(name)
-                    if resolved_local is not None and resolved_local not in deleted:
-                        return True
-                    if self.local_text_avoids(module, read, name, deleted):
-                        return True
-                    if self.private_param_avoids(module, read, name, deleted):
-                        return True
-                    resolved_constant = resolve_module_constant_str(self.snapshot, module, name)
-                    if resolved_constant is not None and resolved_constant not in deleted:
-                        return True
-                    annotated = self.own_annotations(indexed)
-                    return (
-                        annotated is not None
-                        and deleted.isdisjoint(annotated)
-                        and OwnAnnotationKeys.hold(module, read, name)
-                    )
+    def _cls_param_constant_str_avoids(
+        self,
+        module: ParsedModule,
+        read: ast.AST,
+        param_name: str,
+        attr_name: str,
+        deleted: frozenset[str],
+    ) -> bool:
+        """Whether `cls.<ATTR>` / `mcs.<ATTR>` inside `__new__`, `__init_subclass__`, or
+        `@classmethod` resolves to a constant string disjoint from `deleted` across the
+        owning class and all scanned subclasses."""
+
+        parents = module.syntax_index.parent_index
+        scope = self._enclosing_function(module, read)
+        if scope is None or self._is_comprehension_shadowed(parents, read, scope, param_name):
             return False
+        owner_cls = parents.get(scope)
+        if not isinstance(owner_cls, ast.ClassDef):
+            return False
+        is_classmethod = scope.name in ("__new__", "__init_subclass__") or any(
+            isinstance(dec, ast.Name) and dec.id == "classmethod"
+            for dec in scope.decorator_list
+        )
+        if not is_classmethod:
+            return False
+        positional = (*scope.args.posonlyargs, *scope.args.args)
+        if not positional or positional[0].arg != param_name:
+            return False
+        if any(
+            isinstance(node, ast.Name)
+            and node.id == param_name
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and self._in_own_function_scope(scope, parents, node)
+            for node in ast.walk(scope)
+        ):
+            return False
+        owner_symbol = self._class_symbol(module, owner_cls)
+        if owner_symbol is None:
+            return False
+        verdicts = self.snapshot.class_overlap_verdicts
+        owner_indexed = verdicts.class_index.class_for(owner_symbol)
+        if owner_indexed is None:
+            return False
+        base_val = single_assigned_class_constant_str(module, owner_indexed.qualname, attr_name)
+        if base_val is None or base_val in deleted:
+            return False
+        for desc_sym in verdicts.class_index.descendant_symbols(owner_symbol):
+            desc_indexed = verdicts.class_index.class_for(desc_sym)
+            if desc_indexed is None:
+                return False
+            desc_node = self._class_node(desc_indexed)
+            if desc_node is None:
+                return False
+            declares_attr = any(
+                (
+                    isinstance(stmt, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == attr_name for t in stmt.targets)
+                )
+                or (
+                    isinstance(stmt, ast.AnnAssign)
+                    and isinstance(stmt.target, ast.Name)
+                    and stmt.target.id == attr_name
+                )
+                or (
+                    isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                    and stmt.name == attr_name
+                )
+                for stmt in desc_node.body
+            )
+            if not declares_attr:
+                continue
+            desc_mod = self.snapshot.parsed_module_for_source_path(desc_indexed.file_path)
+            desc_val = single_assigned_class_constant_str(
+                desc_mod, desc_indexed.qualname, attr_name
+            )
+            if desc_val is None or desc_val in deleted:
+                return False
+        owner_mro_universe = verdicts.mro_universe_for_family(owner_symbol)
+        for entry in self.snapshot.module_set.fact(AttributeWriteIndex).writes_by_attribute.get(
+            attr_name, ()
+        ):
+            if self._write_receiver_outside_universe(entry, owner_mro_universe):
+                continue
+            if not self._write_value_avoids(entry, deleted):
+                return False
+        return True
 
-        def expr_asks_other(
-            expr_node: ast.AST,
-            expr_parent: ast.AST | None,
-            expr_around: ast.AST | None,
-        ) -> bool:
-            match expr_parent:
-                case ast.Subscript(value=value, slice=key) if value is expr_node:
-                    return other(key)
-                case ast.Compare(
-                    left=key, ops=[ast.In() | ast.NotIn()], comparators=[value]
-                ) if value is expr_node:
-                    return other(key)
-                case ast.Attribute(value=value, attr="get" | "pop" | "setdefault") if (
-                    value is expr_node
-                ):
-                    return (
-                        isinstance(expr_around, ast.Call)
-                        and expr_around.func is expr_parent
-                        and bool(expr_around.args)
-                        and other(expr_around.args[0])
-                    )
-                case ast.Match(subject=value, cases=cases) if value is expr_node:
-                    def mapping_case_asks_other(pattern: ast.pattern) -> bool:
-                        match pattern:
-                            case ast.MatchAs(pattern=None, name=None):
-                                return True
-                            case ast.MatchMapping(keys=keys, rest=None):
-                                return all(other(key) for key in keys)
-                            case ast.MatchOr(patterns=alts):
-                                return all(mapping_case_asks_other(alt) for alt in alts)
-                        return False
+    def _key_asks_other(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        key: ast.AST | None,
+        indexed: CompactIndexedClass,
+        deleted: frozenset[str],
+    ) -> bool:
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            return key.value not in deleted
+        match key:
+            case ast.Attribute(value=ast.Name(id="self"), attr=attribute):
+                return self.keys_avoid(module, read, attribute, deleted)
+            case ast.Attribute(value=ast.Name(id=param_name), attr=attribute):
+                resolved_attr = resolve_class_constant_str(self.snapshot, module, key)
+                if resolved_attr is not None and resolved_attr not in deleted:
+                    return True
+                return self._cls_param_constant_str_avoids(
+                    module, read, param_name, attribute, deleted
+                )
+            case ast.Attribute():
+                resolved_attr = resolve_class_constant_str(self.snapshot, module, key)
+                return resolved_attr is not None and resolved_attr not in deleted
+            case ast.Name(id=name):
+                resolved_local = self._single_local_constant_str(module, read, name)
+                if resolved_local is not None and resolved_local not in deleted:
+                    return True
+                if self.local_text_avoids(module, read, name, deleted):
+                    return True
+                if self.private_param_avoids(module, read, name, deleted):
+                    return True
+                resolved_constant = resolve_module_constant_str(self.snapshot, module, name)
+                if resolved_constant is not None and resolved_constant not in deleted:
+                    return True
+                annotated = self.own_annotations(indexed)
+                return (
+                    annotated is not None
+                    and deleted.isdisjoint(annotated)
+                    and OwnAnnotationKeys.hold(module, read, name)
+                )
+        return False
 
-                    return bool(cases) and all(
-                        mapping_case_asks_other(case.pattern) for case in cases
+    def _expr_asks_other(
+        self,
+        module: ParsedModule,
+        expr_node: ast.expr,
+        expr_parent: ast.AST | None,
+        expr_around: ast.AST | None,
+        indexed: CompactIndexedClass,
+        deleted: frozenset[str],
+    ) -> bool:
+        match expr_parent:
+            case ast.Subscript(value=value, slice=key) if value is expr_node:
+                return self._key_asks_other(module, expr_node, key, indexed, deleted)
+            case ast.Compare(
+                left=key, ops=[ast.In() | ast.NotIn()], comparators=[value]
+            ) if value is expr_node:
+                return self._key_asks_other(module, expr_node, key, indexed, deleted)
+            case ast.Attribute(value=value, attr="get" | "pop" | "setdefault") if (
+                value is expr_node
+            ):
+                return (
+                    isinstance(expr_around, ast.Call)
+                    and expr_around.func is expr_parent
+                    and bool(expr_around.args)
+                    and self._key_asks_other(
+                        module, expr_node, expr_around.args[0], indexed, deleted
                     )
-                case ast.comprehension(
-                    iter=iterated, target=ast.Name(id=element), ifs=[]
-                ) if iterated is expr_node:
-                    # `"k" in {name for c in order for name in vars(c)}`: the names are
-                    # collected only to ask whether one constant is among them.
-                    match expr_around:
-                        case (
-                            ast.SetComp(elt=ast.Name(id=kept))
-                            | ast.ListComp(elt=ast.Name(id=kept))
-                            | ast.GeneratorExp(elt=ast.Name(id=kept))
-                        ) if kept == element:
-                            return any(
-                                isinstance(node, ast.Compare)
-                                and len(node.ops) == 1
-                                and isinstance(node.ops[0], (ast.In, ast.NotIn))
-                                and node.comparators[0] is expr_around
-                                and other(node.left)
-                                for node in ast.walk(module.module)
+                )
+            case ast.Match(subject=value, cases=cases) if value is expr_node:
+                def mapping_case_asks_other(pattern: ast.pattern) -> bool:
+                    match pattern:
+                        case ast.MatchAs(pattern=None, name=None):
+                            return True
+                        case ast.MatchMapping(keys=keys, rest=None):
+                            return all(
+                                self._key_asks_other(module, expr_node, key, indexed, deleted)
+                                for key in keys
                             )
+                        case ast.MatchOr(patterns=alts):
+                            return all(mapping_case_asks_other(alt) for alt in alts)
+                    return False
+
+                return bool(cases) and all(
+                    mapping_case_asks_other(case.pattern) for case in cases
+                )
+            case ast.comprehension(
+                iter=iterated, target=ast.Name(id=element), ifs=[]
+            ) if iterated is expr_node:
+                # `"k" in {name for c in order for name in vars(c)}`: the names are
+                # collected only to ask whether one constant is among them.
+                match expr_around:
+                    case (
+                        ast.SetComp(elt=ast.Name(id=kept))
+                        | ast.ListComp(elt=ast.Name(id=kept))
+                        | ast.GeneratorExp(elt=ast.Name(id=kept))
+                    ) if kept == element:
+                        return any(
+                            isinstance(node, ast.Compare)
+                            and len(node.ops) == 1
+                            and isinstance(node.ops[0], (ast.In, ast.NotIn))
+                            and node.comparators[0] is expr_around
+                            and self._key_asks_other(
+                                module, expr_node, node.left, indexed, deleted
+                            )
+                            for node in ast.walk(module.module)
+                        )
+        return False
+
+    @staticmethod
+    def _is_frozen_dataclass(class_node: ast.ClassDef) -> bool:
+        for dec in class_node.decorator_list:
+            match dec:
+                case ast.Call(
+                    func=ast.Name(id="dataclass") | ast.Attribute(attr="dataclass"),
+                    keywords=keywords,
+                ):
+                    if any(
+                        kw.arg == "frozen"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value is True
+                        for kw in keywords
+                    ):
+                        return True
+        return False
+
+    @staticmethod
+    def _body_without_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
+        match body:
+            case [ast.Expr(value=ast.Constant(value=str())), *rest]:
+                return rest
+        return body
+
+    @staticmethod
+    def _extract_dict_literal_value(
+        snapshot: CodemodSourceSnapshot,
+        module: ParsedModule,
+        mapping: ast.expr,
+        meta_key: str,
+    ) -> tuple[bool, ast.expr | None]:
+        """Return `(found, value_expr)` for `meta_key` in a dict literal `mapping`,
+        or `(False, None)` when absent. Returns `(True, None)` on non-literal/unproved dicts."""
+
+        if not isinstance(mapping, ast.Dict):
+            return (True, None)
+        for k, v in zip(mapping.keys, mapping.values):
+            if k is None:
+                return (True, None)
+            resolved = resolve_constant_str_expr(snapshot, module, k)
+            if resolved is None:
+                return (True, None)
+            if resolved == meta_key:
+                return (True, v)
+        return (False, None)
+
+    def _metadata_field_key_expr(
+        self,
+        target_mod: ParsedModule,
+        rhs: ast.expr,
+        meta_key: str,
+        meta_offset: int | None,
+    ) -> tuple[bool, ast.expr | None]:
+        """Resolve one dataclass field's metadata key expression for `meta_key`.
+
+        Returns `(participates, key_expr)`: `(False, None)` means the field does not
+        carry `meta_key` and is skipped by `if meta_key in field.metadata`;
+        `(True, None)` means the field could participate but its key is not provable;
+        `(True, expr)` means `expr` is the exact key expression in `target_mod`.
+        """
+
+        if not isinstance(rhs, ast.Call):
+            return (False, None)
+
+        def _extract_from_field_call(
+            field_call: ast.Call,
+            arg_bindings: dict[str, ast.expr] | None = None,
+        ) -> tuple[bool, ast.expr | None]:
+            meta_expr: ast.expr | None = None
+            for kw in field_call.keywords:
+                match kw:
+                    case ast.keyword(arg=None):
+                        return (True, None)
+                    case ast.keyword(arg="metadata", value=val):
+                        meta_expr = val
+            if meta_expr is None:
+                return (False, None)
+            found, val_expr = self._extract_dict_literal_value(
+                self.snapshot, target_mod, meta_expr, meta_key
+            )
+            if not found:
+                return (False, None)
+            if val_expr is None:
+                return (True, None)
+            if meta_offset is not None:
+                if not isinstance(val_expr, ast.Tuple) or meta_offset >= len(val_expr.elts):
+                    return (True, None)
+                val_expr = val_expr.elts[meta_offset]
+            if arg_bindings is not None:
+                if isinstance(val_expr, ast.Name) and val_expr.id in arg_bindings:
+                    return (True, arg_bindings[val_expr.id])
+                return (True, val_expr)
+            return (True, val_expr)
+
+        callee_name = (
+            rhs.func.id
+            if isinstance(rhs.func, ast.Name)
+            else rhs.func.attr
+            if isinstance(rhs.func, ast.Attribute)
+            else None
+        )
+        if callee_name == "field":
+            return _extract_from_field_call(rhs)
+        if not isinstance(rhs.func, ast.Name):
+            return (True, None)
+        helper_fn = next(
+            (
+                stmt
+                for stmt in target_mod.module.body
+                if isinstance(stmt, ast.FunctionDef) and stmt.name == rhs.func.id
+            ),
+            None,
+        )
+        if helper_fn is None:
+            return (True, None)
+        kw_bindings: dict[str, ast.expr] = {}
+        for kw in rhs.keywords:
+            match kw:
+                case ast.keyword(arg=None):
+                    return (True, None)
+                case ast.keyword(arg=str() as kw_name, value=kw_val):
+                    kw_bindings[kw_name] = kw_val
+        effective_body = self._body_without_docstring(helper_fn.body)
+        if len(effective_body) != 1 or not isinstance(effective_body[0], ast.Return):
+            return (True, None)
+        ret_val = effective_body[0].value
+        if not isinstance(ret_val, ast.Call):
+            return (True, None)
+        ret_callee = (
+            ret_val.func.id
+            if isinstance(ret_val.func, ast.Name)
+            else ret_val.func.attr
+            if isinstance(ret_val.func, ast.Attribute)
+            else None
+        )
+        if ret_callee != "field":
+            return (True, None)
+        pos_params = (*helper_fn.args.posonlyargs, *helper_fn.args.args)
+        if len(rhs.args) > len(pos_params):
+            return (True, None)
+        bindings: dict[str, ast.expr] = {
+            param.arg: arg for param, arg in zip(pos_params, rhs.args)
+        }
+        bindings.update(kw_bindings)
+        return _extract_from_field_call(ret_val, bindings)
+
+    def _parse_metadata_fields_helper(
+        self,
+        target_mod: ParsedModule,
+        helper_name: str,
+        target_slot: int,
+    ) -> tuple[str, int | None, bool] | None:
+        """Inspect a helper `def helper(cls): return tuple((decl.name, *decl.metadata[KEY])
+        for decl in fields(cls) if KEY in decl.metadata)` and return
+        `(meta_key, meta_offset, filters_missing_meta)` for unpacked position `target_slot`."""
+
+        helper_fn = next(
+            (
+                stmt
+                for stmt in target_mod.module.body
+                if isinstance(stmt, ast.FunctionDef) and stmt.name == helper_name
+            ),
+            None,
+        )
+        if helper_fn is None:
+            return None
+        pos_params = (*helper_fn.args.posonlyargs, *helper_fn.args.args)
+        if len(pos_params) != 1:
+            return None
+        cls_param = pos_params[0].arg
+        effective_body = self._body_without_docstring(helper_fn.body)
+        if len(effective_body) != 1 or not isinstance(effective_body[0], ast.Return):
+            return None
+        ret = effective_body[0].value
+        gen: ast.GeneratorExp | ast.ListComp | None = None
+        match ret:
+            case ast.Call(
+                func=ast.Name(id="tuple" | "list"),
+                args=[ast.GeneratorExp() as inner_gen],
+                keywords=[],
+            ):
+                gen = inner_gen
+            case ast.GeneratorExp() | ast.ListComp():
+                gen = ret
+            case _:
+                return None
+        if len(gen.generators) != 1:
+            return None
+        comp = gen.generators[0]
+        if not isinstance(comp.target, ast.Name):
+            return None
+        decl_var = comp.target.id
+        match comp.iter:
+            case ast.Call(
+                func=ast.Name(id="fields") | ast.Attribute(attr="fields"),
+                args=[ast.Name(id=iter_arg)],
+                keywords=[],
+            ) if iter_arg == cls_param:
+                pass
+            case _:
+                return None
+        elt = gen.elt
+        if not isinstance(elt, ast.Tuple):
+            return None
+        meta_key_expr: ast.expr | None = None
+        meta_offset: int | None = None
+        starred_seen = False
+        for idx, item in enumerate(elt.elts):
+            if isinstance(item, ast.Starred):
+                if starred_seen:
+                    return None
+                starred_seen = True
+                match item.value:
+                    case ast.Subscript(
+                        value=ast.Attribute(value=ast.Name(id=owner), attr="metadata"),
+                        slice=k_expr,
+                    ) if owner == decl_var and target_slot >= idx:
+                        meta_key_expr = k_expr
+                        meta_offset = target_slot - idx
+                        break
+                    case _:
+                        return None
+            elif idx == target_slot:
+                match item:
+                    case ast.Subscript(
+                        value=ast.Attribute(value=ast.Name(id=owner), attr="metadata"),
+                        slice=k_expr,
+                    ) if owner == decl_var:
+                        meta_key_expr = k_expr
+                        meta_offset = None
+                        break
+                    case _:
+                        return None
+        if meta_key_expr is None:
+            return None
+        meta_key = resolve_constant_str_expr(self.snapshot, target_mod, meta_key_expr)
+        if meta_key is None:
+            return None
+        filters_missing = False
+        for cond in comp.ifs:
+            match cond:
+                case ast.Compare(
+                    left=cond_key,
+                    ops=[ast.In()],
+                    comparators=[ast.Attribute(value=ast.Name(id=owner), attr="metadata")],
+                ) if owner == decl_var:
+                    if resolve_constant_str_expr(self.snapshot, target_mod, cond_key) == meta_key:
+                        filters_missing = True
+        return (meta_key, meta_offset, filters_missing)
+
+    def _feeds_metadata_keyed_classmethod(
+        self,
+        caller_mod: ParsedModule,
+        ns_expr: ast.expr,
+        call_node: ast.AST | None,
+        deleted: frozenset[str],
+    ) -> bool:
+        """Whether passing `ns_expr` into `TargetCls.from_namespace(ns_expr, ...)` only
+        reads constant metadata keys declared on `TargetCls`'s dataclass fields, none of
+        which are in `deleted`."""
+
+        if not isinstance(call_node, ast.Call):
+            return False
+        if not isinstance(call_node.func, ast.Attribute):
+            return False
+        cls_expr = call_node.func.value
+        method_name = call_node.func.attr
+        arg_pos: int | None = None
+        kw_name: str | None = None
+        for idx, arg in enumerate(call_node.args):
+            if arg is ns_expr:
+                arg_pos = idx
+                break
+        if arg_pos is None:
+            for kw in call_node.keywords:
+                match kw:
+                    case ast.keyword(arg=str() as k_name, value=k_val) if k_val is ns_expr:
+                        kw_name = k_name
+                        break
+        if arg_pos is None and kw_name is None:
             return False
 
-        if expr_asks_other(read, parent, around):
+        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+            caller_mod, cls_expr, line=cls_expr.lineno
+        )
+        if witness is not None:
+            target_symbol = witness.qualified_name
+        elif isinstance(cls_expr, ast.Name):
+            target_symbol = f"{caller_mod.module_name}.{cls_expr.id}"
+        else:
+            return False
+        verdicts = self.snapshot.class_overlap_verdicts
+        target_indexed = verdicts.class_index.class_for(target_symbol)
+        if target_indexed is None:
+            return False
+        target_cls = self._class_node(target_indexed)
+        if target_cls is None or target_cls.bases:
+            return False
+        target_mod = self.snapshot.parsed_module_for_source_path(target_indexed.file_path)
+        method = next(
+            (
+                stmt
+                for stmt in target_cls.body
+                if isinstance(stmt, ast.FunctionDef)
+                and stmt.name == method_name
+                and any(
+                    isinstance(dec, ast.Name) and dec.id == "classmethod"
+                    for dec in stmt.decorator_list
+                )
+            ),
+            None,
+        )
+        if method is None:
+            return False
+        pos_params = (*method.args.posonlyargs, *method.args.args)
+        if not pos_params:
+            return False
+        cls_param = pos_params[0].arg
+        if arg_pos is not None:
+            if arg_pos + 1 >= len(pos_params):
+                return False
+            ns_param = pos_params[arg_pos + 1].arg
+        else:
+            assert kw_name is not None
+            all_param_names = {
+                p.arg for p in (*pos_params[1:], *method.args.kwonlyargs)
+            }
+            if kw_name not in all_param_names:
+                return False
+            ns_param = kw_name
+        parents = target_mod.syntax_index.parent_index
+        if any(
+            isinstance(node, ast.Name)
+            and node.id == ns_param
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            for node in ast.walk(method)
+        ):
+            return False
+
+        ns_loads = [
+            node
+            for node in ast.walk(method)
+            if isinstance(node, ast.Name)
+            and node.id == ns_param
+            and isinstance(node.ctx, ast.Load)
+        ]
+        if not ns_loads:
             return True
 
-        # Local variable binding inside a function (`ns = vars(x)` or
-        # `ns = vars(x) if cond else {}`): if every load of `ns` (and any local
-        # alias `ns2 = ns`) only queries keys disjoint from `deleted`, and nothing
-        # captures or exports it, deleting `deleted` cannot change what the read
-        # observes.
-        assigned_var: str | None = None
-        binding_stmt: ast.AST | None = None
-        match parent:
-            case ast.Assign(targets=[ast.Name(id=var_name)], value=value) if value is read:
-                assigned_var = var_name
-                binding_stmt = parent
-            case ast.AnnAssign(target=ast.Name(id=var_name), value=value) if value is read:
-                assigned_var = var_name
-                binding_stmt = parent
-            case ast.IfExp(body=branch_body, orelse=branch_else) if (
-                branch_body is read or branch_else is read
-            ):
-                match around:
-                    case ast.Assign(targets=[ast.Name(id=var_name)], value=value) if value is parent:
-                        assigned_var = var_name
-                        binding_stmt = around
-                    case ast.AnnAssign(target=ast.Name(id=var_name), value=value) if value is parent:
-                        assigned_var = var_name
-                        binding_stmt = around
-        if assigned_var is None or binding_stmt is None:
-            return False
+        def _extract_loop_key_source(key_node: ast.AST) -> tuple[str, int] | None:
+            if not isinstance(key_node, ast.Name):
+                return None
+            key_var = key_node.id
+            cursor: ast.AST | None = parents.get(key_node)
+            while cursor is not None and cursor is not method:
+                comps: list[ast.comprehension] = []
+                if isinstance(cursor, (ast.DictComp, ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+                    comps = list(cursor.generators)
+                elif isinstance(cursor, ast.For):
+                    match cursor.target, cursor.iter:
+                        case (
+                            ast.Tuple(elts=elts),
+                            ast.Call(
+                                func=ast.Name(id=helper_name),
+                                args=[ast.Name(id=c_arg)],
+                                keywords=[],
+                            ),
+                        ) if c_arg == cls_param:
+                            for slot, elt in enumerate(elts):
+                                if isinstance(elt, ast.Name) and elt.id == key_var:
+                                    return (helper_name, slot)
+                for comp in comps:
+                    match comp.target, comp.iter:
+                        case (
+                            ast.Tuple(elts=elts),
+                            ast.Call(
+                                func=ast.Name(id=helper_name),
+                                args=[ast.Name(id=c_arg)],
+                                keywords=[],
+                            ),
+                        ) if c_arg == cls_param:
+                            for slot, elt in enumerate(elts):
+                                if isinstance(elt, ast.Name) and elt.id == key_var:
+                                    return (helper_name, slot)
+                cursor = parents.get(cursor)
+            return None
 
-        parent_index = module.syntax_index.parent_index
-        cursor: ast.AST | None = binding_stmt
-        enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-        while cursor is not None:
-            if isinstance(cursor, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                enclosing_fn = cursor
-                break
-            if isinstance(cursor, (ast.ClassDef, ast.Module)):
+        helper_sources: set[tuple[str, int]] = set()
+        for load in ns_loads:
+            p = parents.get(load)
+            gp = parents.get(p) if p is not None else None
+            key_node: ast.AST | None = None
+            match p:
+                case ast.Subscript(value=v, slice=k) if v is load:
+                    key_node = k
+                case ast.Compare(left=k, ops=[ast.In() | ast.NotIn()], comparators=[v]) if (
+                    v is load
+                ):
+                    key_node = k
+                case ast.Attribute(value=v, attr="get" | "pop" | "setdefault") if v is load:
+                    if isinstance(gp, ast.Call) and gp.func is p and gp.args:
+                        key_node = gp.args[0]
+            if key_node is None:
                 return False
-            cursor = parent_index.get(cursor)
-        if enclosing_fn is None:
+            if isinstance(key_node, ast.expr):
+                direct = resolve_constant_str_expr(self.snapshot, target_mod, key_node)
+                if direct is not None:
+                    if direct in deleted:
+                        return False
+                    continue
+            source = _extract_loop_key_source(key_node)
+            if source is None:
+                return False
+            helper_sources.add(source)
+
+        for helper_name, target_slot in helper_sources:
+            parsed_helper = self._parse_metadata_fields_helper(
+                target_mod, helper_name, target_slot
+            )
+            if parsed_helper is None:
+                return False
+            meta_key, meta_offset, filters_missing = parsed_helper
+            for stmt in target_cls.body:
+                match stmt:
+                    case ast.AnnAssign(target=ast.Name(), annotation=ann, value=field_val):
+                        pass
+                    case _:
+                        continue
+                ann_head = ann.value if isinstance(ann, ast.Subscript) else ann
+                if isinstance(ann_head, ast.Name) and ann_head.id == "ClassVar":
+                    continue
+                if isinstance(ann_head, ast.Attribute) and ann_head.attr == "ClassVar":
+                    continue
+                if field_val is None:
+                    if not filters_missing:
+                        return False
+                    continue
+                participates, key_expr = self._metadata_field_key_expr(
+                    target_mod, field_val, meta_key, meta_offset
+                )
+                if not participates:
+                    if not filters_missing:
+                        return False
+                    continue
+                if key_expr is None:
+                    return False
+                resolved_key = resolve_constant_str_expr(self.snapshot, target_mod, key_expr)
+                if resolved_key is None or resolved_key in deleted:
+                    return False
+        return True
+
+    def _isinstance_guard_disjoint(
+        self,
+        module: ParsedModule,
+        attr_node: ast.Attribute,
+        carrier_symbol: str,
+        carrier_family: frozenset[str],
+    ) -> bool:
+        """Whether `attr_node.value` is a name narrowed by an enclosing `if isinstance(name, C):`
+        to a scanned class disjoint from `carrier_family`."""
+
+        if not isinstance(attr_node.value, ast.Name):
             return False
+        var_name = attr_node.value.id
+        parents = module.syntax_index.parent_index
+        verdicts = self.snapshot.class_overlap_verdicts
+        cursor: ast.AST | None = parents.get(attr_node)
+        prev: ast.AST = attr_node
+        while cursor is not None:
+            match cursor:
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Module():
+                    break
+                case ast.If(
+                    test=ast.Call(
+                        func=ast.Name(id="isinstance"),
+                        args=[ast.Name(id=checked), cls_expr],
+                        keywords=[],
+                    ),
+                    body=if_body,
+                ) if checked == var_name and prev in if_body:
+                    witness = (
+                        self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+                            module, cls_expr, line=cls_expr.lineno
+                        )
+                    )
+                    qname = (
+                        witness.qualified_name
+                        if witness is not None
+                        else (
+                            f"{module.module_name}.{cls_expr.id}"
+                            if isinstance(cls_expr, ast.Name)
+                            else ""
+                        )
+                    )
+                    if qname and verdicts.class_index.class_for(qname) is not None:
+                        if (
+                            qname not in carrier_family
+                            and carrier_symbol not in verdicts.class_index.ancestor_symbols(qname)
+                        ):
+                            return True
+            prev = cursor
+            cursor = parents.get(cursor)
+        return False
+
+    def _frozen_dataclass_field_asks_other(
+        self,
+        carrier_mod: ParsedModule,
+        carrier_cls: ast.ClassDef,
+        field_name: str,
+        indexed: CompactIndexedClass,
+        deleted: frozenset[str],
+    ) -> bool:
+        """Whether every read of `*.<field_name>` across the repository that can target
+        an instance of frozen dataclass `carrier_cls` only reads keys disjoint from `deleted`."""
+
+        if not self._is_frozen_dataclass(carrier_cls):
+            return False
+        carrier_symbol = self._class_symbol(carrier_mod, carrier_cls)
+        if carrier_symbol is None:
+            return False
+        verdicts = self.snapshot.class_overlap_verdicts
+        carrier_family = frozenset(
+            (carrier_symbol, *verdicts.class_index.descendant_symbols(carrier_symbol))
+        )
+        unchecked_receivers: dict[ReceiverSpan, tuple[ParsedModule, ast.expr]] = {}
+        for scanned in self.snapshot.module_set:
+            if field_name not in scanned.source:
+                continue
+            parents = scanned.syntax_index.parent_index
+            for _idx, call in scanned.syntax_index.indexed_nodes_of_type(ast.Call):
+                match call:
+                    case ast.Call(
+                        func=ast.Name(id="getattr"),
+                        args=[_, ast.Constant(value=str() as attr_val), *_],
+                    ) if attr_val == field_name:
+                        return False
+            for _idx, attr_node in scanned.syntax_index.indexed_nodes_of_type(ast.Attribute):
+                if attr_node.attr != field_name or not isinstance(attr_node.ctx, ast.Load):
+                    continue
+                recv = attr_node.value
+                if isinstance(recv, ast.Name) and recv.id == "self":
+                    encl = AttributeWriteIndex.enclosing_class(scanned, attr_node)
+                    encl_sym = None if encl is None else self._class_symbol(scanned, encl)
+                    if encl_sym is not None and encl_sym not in carrier_family:
+                        continue
+                attr_parent = parents.get(attr_node)
+                attr_around = None if attr_parent is None else parents.get(attr_parent)
+                if self._expr_asks_other(
+                    scanned, attr_node, attr_parent, attr_around, indexed, deleted
+                ):
+                    continue
+                if self._feeds_metadata_keyed_classmethod(
+                    scanned, attr_node, attr_parent, deleted
+                ):
+                    continue
+                if self._isinstance_guard_disjoint(
+                    scanned, attr_node, carrier_symbol, carrier_family
+                ):
+                    continue
+                unchecked_receivers[ReceiverSpan.of(scanned.file_path, recv)] = (scanned, recv)
+        if not unchecked_receivers:
+            return True
+        answers = self.snapshot.type_checker.receiver_types(unchecked_receivers)
+        for span, (scanned, recv) in unchecked_receivers.items():
+            if isinstance(recv, ast.Name) and not scanned.fact(ModuleNodeIndex).bound_once(recv):
+                return False
+            inferred = answers[span].inferred_instance_classes()
+            if not inferred:
+                return False
+            for sym in inferred:
+                if (
+                    sym in carrier_family
+                    or carrier_symbol in verdicts.class_index.ancestor_symbols(sym)
+                ):
+                    return False
+        return True
+
+    def _local_var_asks_other(
+        self,
+        module: ParsedModule,
+        enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        assigned_var: str,
+        binding_stmt: ast.AST,
+        indexed: CompactIndexedClass,
+        deleted: frozenset[str],
+        *,
+        allow_dataclass_store: bool = False,
+    ) -> bool:
+        parent_index = module.syntax_index.parent_index
 
         def local_nodes_and_nested_scopes(
             fn: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -909,7 +1561,9 @@ class NamespaceReaders(ClassAttributeReaders):
                     continue
                 use_parent = parent_index.get(node)
                 use_around = parent_index.get(use_parent) if use_parent is not None else None
-                if expr_asks_other(node, use_parent, use_around):
+                if self._expr_asks_other(
+                    module, node, use_parent, use_around, indexed, deleted
+                ):
                     continue
                 match use_parent:
                     case ast.Call(
@@ -922,9 +1576,181 @@ class NamespaceReaders(ClassAttributeReaders):
                         worklist.append(alias)
                     case ast.AnnAssign(target=ast.Name(id=alias), value=v) if v is node:
                         worklist.append(alias)
+                    case ast.keyword(arg=str() as field_name, value=v) if (
+                        allow_dataclass_store
+                        and v is node
+                        and isinstance(use_around, ast.Call)
+                        and isinstance(parent_index.get(use_around), ast.Return)
+                    ):
+                        encl_cls = parent_index.get(enclosing_fn)
+                        is_cls_ctor = (
+                            isinstance(encl_cls, ast.ClassDef)
+                            and any(
+                                isinstance(dec, ast.Name) and dec.id == "classmethod"
+                                for dec in enclosing_fn.decorator_list
+                            )
+                            and isinstance(use_around.func, ast.Name)
+                            and bool(enclosing_fn.args.posonlyargs or enclosing_fn.args.args)
+                            and use_around.func.id
+                            == (*enclosing_fn.args.posonlyargs, *enclosing_fn.args.args)[0].arg
+                        )
+                        if is_cls_ctor and isinstance(encl_cls, ast.ClassDef):
+                            if self._frozen_dataclass_field_asks_other(
+                                module, encl_cls, field_name, indexed, deleted
+                            ):
+                                continue
+                        return False
                     case _:
                         return False
         return True
+
+    def _private_helper_return_asks_other(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        parent: ast.AST | None,
+        indexed: CompactIndexedClass,
+        deleted: frozenset[str],
+    ) -> bool:
+        """When a private top-level helper `_helper(...)` returns `vars(x)` and is never
+        imported outside `module` or referenced except by direct calls in `module`, trace
+        every call site in `module` (including storage into a frozen dataclass field)."""
+
+        if not (isinstance(parent, ast.Return) and parent.value is read):
+            return False
+        parents = module.syntax_index.parent_index
+        helper_fn = self._enclosing_function(module, read)
+        if (
+            not isinstance(helper_fn, ast.FunctionDef)
+            or parents.get(helper_fn) is not module.module
+            or not helper_fn.name.startswith("_")
+        ):
+            return False
+        helper_name = helper_fn.name
+        for scanned in self.snapshot.module_set:
+            if scanned.module_name == module.module_name:
+                continue
+            if helper_name not in scanned.source and "*" not in scanned.source:
+                continue
+            for stmt in scanned.module.body:
+                match stmt:
+                    case ast.ImportFrom(module=mod_name, names=aliases, level=0) if (
+                        mod_name == module.module_name
+                    ):
+                        if any(alias.name in (helper_name, "*") for alias in aliases):
+                            return False
+        call_sites: list[ast.Call] = []
+        for node in ast.walk(module.module):
+            if not (isinstance(node, ast.Name) and node.id == helper_name):
+                continue
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                return False
+            if isinstance(node.ctx, ast.Load):
+                node_parent = parents.get(node)
+                if isinstance(node_parent, ast.Call) and node_parent.func is node:
+                    call_sites.append(node_parent)
+                else:
+                    return False
+        for call in call_sites:
+            call_parent = parents.get(call)
+            call_around = None if call_parent is None else parents.get(call_parent)
+            if self._expr_asks_other(module, call, call_parent, call_around, indexed, deleted):
+                continue
+            assigned_var: str | None = None
+            binding_stmt: ast.AST | None = None
+            match call_parent:
+                case ast.Assign(targets=[ast.Name(id=var_name)], value=v) if v is call:
+                    assigned_var = var_name
+                    binding_stmt = call_parent
+                case ast.AnnAssign(target=ast.Name(id=var_name), value=v) if v is call:
+                    assigned_var = var_name
+                    binding_stmt = call_parent
+            if assigned_var is None or binding_stmt is None:
+                return False
+            caller_fn = self._enclosing_function(module, binding_stmt)
+            if caller_fn is None:
+                return False
+            if not self._local_var_asks_other(
+                module,
+                caller_fn,
+                assigned_var,
+                binding_stmt,
+                indexed,
+                deleted,
+                allow_dataclass_store=True,
+            ):
+                return False
+        return True
+
+    def asks_another_key(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        parent: ast.AST | None,
+        around: ast.AST | None,
+        indexed: CompactIndexedClass,
+        deleted: frozenset[str],
+    ) -> bool:
+        """Whether the read asks only for keys no deleted name can be: one
+        constant key that is not deleted (`ns["k"]`, `ns.get("k")`, `"k" in ns`, or
+        `"k" in {name for ... in ns}`, which collects the names to ask the same),
+        `self.<attribute>` whose every write builds a text with a constant
+        prefix or suffix no deleted name has, `cls.<ATTR>` / `mcs.<ATTR>` constant
+        class strings, a local the function binds once to such a text
+        (`local_text_avoids`), a private top-level `return vars(x)` helper whose
+        every call site only queries keys disjoint from `deleted`, or a name that
+        only holds what the read class's own annotations declare (`OwnAnnotationKeys`)
+        while the class losing the members annotates none of them."""
+
+        if self._expr_asks_other(module, read, parent, around, indexed, deleted):
+            return True
+
+        if self._private_helper_return_asks_other(module, read, parent, indexed, deleted):
+            return True
+
+        # Local variable binding inside a function (`ns = vars(x)` or
+        # `ns = vars(x) if cond else {}`): if every load of `ns` (and any local
+        # alias `ns2 = ns`) only queries keys disjoint from `deleted`, and nothing
+        # captures or exports it, deleting `deleted` cannot change what the read
+        # observes.
+        assigned_var: str | None = None
+        binding_stmt: ast.AST | None = None
+        match parent:
+            case ast.Assign(targets=[ast.Name(id=var_name)], value=value) if value is read:
+                assigned_var = var_name
+                binding_stmt = parent
+            case ast.AnnAssign(target=ast.Name(id=var_name), value=value) if value is read:
+                assigned_var = var_name
+                binding_stmt = parent
+            case ast.IfExp(body=branch_body, orelse=branch_else) if (
+                branch_body is read or branch_else is read
+            ):
+                match around:
+                    case ast.Assign(targets=[ast.Name(id=var_name)], value=value) if value is parent:
+                        assigned_var = var_name
+                        binding_stmt = around
+                    case ast.AnnAssign(target=ast.Name(id=var_name), value=value) if value is parent:
+                        assigned_var = var_name
+                        binding_stmt = around
+        if assigned_var is None or binding_stmt is None:
+            return False
+
+        parent_index = module.syntax_index.parent_index
+        cursor: ast.AST | None = binding_stmt
+        enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        while cursor is not None:
+            if isinstance(cursor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                enclosing_fn = cursor
+                break
+            if isinstance(cursor, (ast.ClassDef, ast.Module)):
+                return False
+            cursor = parent_index.get(cursor)
+        if enclosing_fn is None:
+            return False
+
+        return self._local_var_asks_other(
+            module, enclosing_fn, assigned_var, binding_stmt, indexed, deleted
+        )
 
     def own_annotations(self, indexed: CompactIndexedClass) -> frozenset[str] | None:
         """The names `indexed`'s own body annotates, or None when the body also
@@ -1166,14 +1992,22 @@ class NamespaceReaders(ClassAttributeReaders):
                     matched.add(name)
                 case ast.ClassDef(name=name) if name in deleted:
                     return False
-                case ast.Assign(targets=targets):
-                    if any(
-                        isinstance(target, ast.Name) and target.id in deleted
+                case ast.Assign(targets=targets, value=value):
+                    hit = [
+                        target.id
                         for target in targets
-                    ):
+                        if isinstance(target, ast.Name) and target.id in deleted
+                    ]
+                    if hit:
+                        if isinstance(value, ast.Constant):
+                            matched.update(hit)
+                        else:
+                            return False
+                case ast.AnnAssign(target=ast.Name(id=name), value=value) if name in deleted:
+                    if isinstance(value, ast.Constant):
+                        matched.add(name)
+                    else:
                         return False
-                case ast.AnnAssign(target=ast.Name(id=name)) if name in deleted:
-                    return False
                 case (
                     ast.If()
                     | ast.For()
@@ -1264,22 +2098,38 @@ class NamespaceReaders(ClassAttributeReaders):
         indexed: CompactIndexedClass,
         deleted: frozenset[str],
     ) -> bool:
-        """`vars(X).values()` feeds only a loop or worklist that skips every non-`type`
-        element via `isinstance(v, type)`, and every deleted member is a non-`type` method
-        or property."""
+        """`vars(X).values()` or `vars(X).items()` feeds only a loop or worklist that
+        skips every non-`type` value via `isinstance(v, type)`, and every deleted member
+        is a non-`type` method, property, or literal constant."""
 
+        iter_kind: str = ""
         match parent, around:
             case (
-                ast.Attribute(value=target, attr="values"),
+                ast.Attribute(value=target, attr=("values" | "items") as kind),
                 ast.Call(func=func, args=[], keywords=[]),
             ) if target is read and func is parent:
-                pass
+                iter_kind = kind
             case _:
                 return False
         if not self.deleted_are_non_types(indexed, deleted):
             return False
         parents = module.syntax_index.parent_index
         enclosing = parents.get(around)
+        if iter_kind == "items":
+            match enclosing:
+                case ast.For(
+                    target=ast.Tuple(elts=[ast.Name(), ast.Name(id=elem)]),
+                    iter=iterated,
+                    body=[ast.If(test=test, body=[ast.Continue()], orelse=[]), *_],
+                ) if iterated is around:
+                    return self._skips_non_types(test, elem)
+                case ast.comprehension(
+                    target=ast.Tuple(elts=[ast.Name(), ast.Name(id=elem)]),
+                    iter=iterated,
+                    ifs=[first_if, *_],
+                ) if iterated is around:
+                    return self._is_isinstance_type_check(first_if, elem)
+            return False
         match enclosing:
             case ast.For(target=ast.Name(id=elem), iter=iterated, body=[ast.If(test=test, body=[ast.Continue()], orelse=[]), *_]) if iterated is around:
                 return self._skips_non_types(test, elem)

@@ -927,6 +927,25 @@ class ForeignAbsenceProbeDetector(
             config,
         )
 
+    def restates(self, site: ForeignAbsenceSite, context: ProbeOwnerContext) -> bool:
+        """A method of `C` inspecting an instance of `C` itself (for example a
+        `@classmethod` over `Iterable[C]`) reads its own class, not a foreign one."""
+
+        resolved = site.owner.resolved_in(context).class_symbols()
+        if not resolved:
+            return True
+        for symbol in resolved:
+            indexed = context.classes.by_symbol.get(symbol)
+            if indexed is None or indexed.file_path != site.file_path:
+                return True
+            prefix = f"{indexed.qualname}."
+            if not site.symbol.startswith(prefix):
+                return True
+            member_name = site.symbol.removeprefix(prefix).split(".", 1)[0]
+            if f"{symbol}.{member_name}" in context.classes.by_symbol:
+                return True
+        return False
+
     def finding_context(
         self, sites: Sequence[ForeignAbsenceSite], context: ProbeOwnerContext
     ) -> dict[str, object]:
