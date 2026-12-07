@@ -2767,6 +2767,17 @@ def _import_edit_for_class(
             f"importing `{authority_name}` into `{consumer_file_path}` would create a module cycle",
             NeededInput.SOURCE_CHANGE,
         )
+    extra_deps = snapshot.module_import_graph.introduced_external_roots(
+        importing_file_path=consumer_file_path,
+        imported_file_path=authority_file_path,
+    )
+    if extra_deps:
+        raise NeedsInput(
+            f"importing `{authority_name}` from `{authority_file_path}` into "
+            f"`{consumer_file_path}` would introduce external dependencies "
+            f"{list(extra_deps)}; move the shared declaration into a lightweight shared module first",
+            NeededInput.SOURCE_CHANGE,
+        )
     consumer_module = snapshot.module_nodes_by_file_path[consumer_file_path]
     authority_module = snapshot.module_import_graph.module_name_for_file_path(authority_file_path)
     for stmt in consumer_module.body:
@@ -3133,6 +3144,36 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
+def _pick_declaring_file(
+    snapshot: CodemodSourceSnapshot,
+    unique_specs: tuple[MappingReadSiteSpec, ...],
+) -> str:
+    """Choose a host module for an extracted record that introduces neither a cycle nor new
+    external third-party dependencies into any other consumer site."""
+
+    candidates = tuple(dict.fromkeys(spec.file_path for spec in unique_specs))
+    if len(candidates) <= 1:
+        return candidates[0]
+    graph = snapshot.module_import_graph
+    for candidate in candidates:
+        if all(
+            other == candidate
+            or (
+                not graph.import_would_create_cycle(
+                    importing_file_path=other,
+                    imported_file_path=candidate,
+                )
+                and not graph.introduced_external_roots(
+                    importing_file_path=other,
+                    imported_file_path=candidate,
+                )
+            )
+            for other in candidates
+        ):
+            return candidate
+    return candidates[0]
+
+
 class UnmodeledRecordShapeFindingRecipeSynthesizer(
     FindingRecipeSynthesizer,
     UnmodeledRecordShapeConcept,
@@ -3193,7 +3234,7 @@ class UnmodeledRecordShapeFindingRecipeSynthesizer(
                 for spec in unique_specs
             )
             _unify_multi_site_schema(site_proofs)
-            declaring_file = unique_specs[0].file_path
+            declaring_file = _pick_declaring_file(snapshot, unique_specs)
             record_name = _pick_record_name(snapshot, declaring_file, site_proofs)
             operation = ExtractUnmodeledRecordOperation(
                 target=SourceRewriteTarget(file_path=declaring_file),
@@ -3230,18 +3271,6 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
         snapshot: CodemodSourceSnapshot,
     ) -> tuple[NominalSourceEdit, ...]:
         authority = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        if authority.name.startswith("_") and authority.file_path != self.site.file_path:
-            extra_deps = snapshot.module_import_graph.introduced_external_roots(
-                importing_file_path=self.site.file_path,
-                imported_file_path=authority.file_path,
-            )
-            if extra_deps:
-                raise NeedsInput(
-                    f"importing module-private `{authority.qualname}` from `{authority.file_path}` "
-                    f"would introduce external dependencies {list(extra_deps)}; move the shared "
-                    f"record into a lightweight shared module first",
-                    NeededInput.SOURCE_CHANGE,
-                )
         schema = _resolve_dataclass_authority_schema(snapshot, authority)
         site_proof = _prove_mapping_read_site(
             snapshot,
