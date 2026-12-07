@@ -1809,7 +1809,7 @@ class SymbolQueryVerb(QueryVerb):
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "target",
-            help="Symbol name, Module.Symbol, or Module.Class.method",
+            help="Symbol name, bare method/member name, Module.Symbol, or Class.method",
         )
         parser.add_argument(
             "root",
@@ -1969,6 +1969,175 @@ class SymbolQueryVerb(QueryVerb):
         return member_line, member_line
 
     @classmethod
+    def _render_member_result(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        requested_cls: QueryClassRecord,
+        owner_cls: QueryClassRecord,
+        member_row: ClassMemberTuple,
+    ) -> QueryResult:
+        m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
+        mod_path = index.module_source_path(owner_cls.owner_module)
+        cls_file = index.relpath(mod_path)
+        refs = index.references_to(
+            f"{owner_cls.fqn}.{m_name}",
+            short_name="",
+        )
+        if requested_cls.fqn != owner_cls.fqn:
+            req_refs = index.references_to(
+                f"{requested_cls.fqn}.{m_name}",
+                short_name="",
+            )
+            seen_refs = set(refs)
+            refs = tuple((*refs, *(r for r in req_refs if r not in seen_refs)))
+        direct_keys = {(r[0], r[1]) for r in refs}
+        attr_refs: list[tuple[str, int, str, str, str]] = []
+        fields_by_path = index.field_accesses_by_path
+        for mod in index.modules:
+            for fname, lineno, scope, mode, owner_hint in fields_by_path.get(
+                mod.source_path, ()
+            ):
+                if (
+                    fname == m_name
+                    and mode != "declare"
+                    and (mod.source_path, lineno) not in direct_keys
+                ):
+                    attr_refs.append(
+                        (mod.source_path, lineno, scope, mode, owner_hint)
+                    )
+        attr_refs.sort(key=lambda item: (item[0], item[1]))
+
+        header = f"MEMBER {owner_cls.fqn}.{m_name} [{m_kind}]"
+        if requested_cls.fqn != owner_cls.fqn:
+            header = f"{header} (inherited by {requested_cls.fqn})"
+        end_line = m_line
+        source_snippet = ""
+        if args.source and mod_path:
+            raw_text = Path(mod_path).read_text(
+                encoding="utf-8", errors="replace"
+            )
+            start_line, end_line = cls._member_source_span(raw_text, m_line)
+            raw_lines = raw_text.splitlines()
+            start = max(start_line - 1, 0)
+            stop = min(end_line, len(raw_lines))
+            numbered = [
+                f"{ln:5d} | {raw_lines[ln - 1]}"
+                for ln in range(start + 1, stop + 1)
+            ]
+            source_snippet = "\n".join(numbered)
+            loc_str = (
+                f"{cls_file}:{start_line}-{end_line} "
+                f"({end_line - start_line + 1} lines)"
+            )
+        else:
+            loc_str = f"{cls_file}:{m_line}"
+
+        lines = [
+            header,
+            f"  loc: {loc_str}",
+            f"  sig: {m_sig}",
+            f"  direct qualified refs ({len(refs)}):",
+        ]
+        for r in refs[: args.limit]:
+            lines.append(
+                f"    {index.relpath(r[0])}:{r[1]}  in {r[2]}  :: {r[4]}"
+            )
+        if len(refs) > args.limit:
+            lines.append(
+                f"    ... +{len(refs) - args.limit} more (pass --limit N to expand)"
+            )
+        lines.append(f"  attribute refs across repo ({len(attr_refs)}):")
+        for a_path, a_line, a_scope, a_mode, a_owner in attr_refs[: args.limit]:
+            lines.append(
+                f"    {index.relpath(a_path)}:{a_line}  in {a_scope}  "
+                f"({a_owner}.{m_name}) [{a_mode}]"
+            )
+        if len(attr_refs) > args.limit:
+            lines.append(
+                f"    ... +{len(attr_refs) - args.limit} more (pass --limit N to expand)"
+            )
+        if args.source and source_snippet:
+            lines.append("  source:")
+            lines.extend(f"  {line}" for line in source_snippet.splitlines())
+
+        payload: dict[str, object] = {
+            "fqn": f"{owner_cls.fqn}.{m_name}",
+            "kind": m_kind,
+            "file": cls_file,
+            "line": m_line,
+            "end_line": end_line,
+            "signature": m_sig,
+            "references": [
+                {
+                    "file": index.relpath(r[0]),
+                    "line": r[1],
+                    "scope": r[2],
+                    "role": r[3],
+                    "expr": r[4],
+                }
+                for r in refs
+            ],
+            "attribute_references": [
+                {
+                    "file": index.relpath(a[0]),
+                    "line": a[1],
+                    "scope": a[2],
+                    "mode": a[3],
+                    "owner_hint": a[4],
+                }
+                for a in attr_refs
+            ],
+        }
+        if requested_cls.fqn != owner_cls.fqn:
+            payload["inherited_by"] = requested_cls.fqn
+        if args.source:
+            payload["source"] = source_snippet
+        return QueryResult(text="\n".join(lines), json_payload=payload)
+
+    @staticmethod
+    def _resolve_mro_member(
+        index: RepositoryQueryIndex,
+        requested_cls: QueryClassRecord,
+        member_name: str,
+    ) -> tuple[QueryClassRecord, ClassMemberTuple] | None:
+        for mro_fqn in index.c3_mro(requested_cls.fqn):
+            mro_cls = index.classes_by_fqn.get(mro_fqn)
+            if mro_cls is None:
+                continue
+            for entry in mro_cls.members:
+                if entry[0] == member_name:
+                    return mro_cls, entry
+        return None
+
+    @staticmethod
+    def _ambiguous_members_result(
+        index: RepositoryQueryIndex,
+        target: str,
+        matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple]],
+    ) -> QueryResult:
+        lines = [f"Multiple class members match {target!r}; qualify with Class.member:"]
+        ambiguous_items: list[dict[str, object]] = []
+        for owner_cls, member_row in matches:
+            m_name, m_kind, m_line, _m_sig, _m_abs, _m_call = member_row
+            rel_file = index.relpath(index.module_source_path(owner_cls.owner_module))
+            fqn = f"{owner_cls.fqn}.{m_name}"
+            lines.append(f"  {fqn}  [{m_kind}]  ({rel_file}:{m_line})")
+            ambiguous_items.append(
+                {
+                    "fqn": fqn,
+                    "kind": m_kind,
+                    "file": rel_file,
+                    "line": m_line,
+                }
+            )
+        return QueryResult(
+            text="\n".join(lines),
+            json_payload={"ambiguous": ambiguous_items},
+            exit_code=2,
+        )
+
+    @classmethod
     def _execute_method_fallback(
         cls,
         index: RepositoryQueryIndex,
@@ -1977,139 +2146,46 @@ class SymbolQueryVerb(QueryVerb):
         if "." in args.target:
             cls_query, method_name = args.target.rsplit(".", 1)
             cls_matches = index.find_classes(cls_query)
-            if len(cls_matches) == 1:
-                requested_cls = cls_matches[0]
-                owner_cls: ClassRecord | None = None
-                member_row: tuple[str, str, int, str, bool, bool] | None = None
-                for mro_fqn in index.c3_mro(requested_cls.fqn):
-                    mro_cls = index.classes_by_fqn.get(mro_fqn)
-                    if mro_cls is None:
-                        continue
-                    for entry in mro_cls.members:
-                        if entry[0] == method_name:
-                            owner_cls = mro_cls
-                            member_row = entry
-                            break
-                    if member_row is not None:
-                        break
-                if owner_cls is not None and member_row is not None:
-                    m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
-                    mod_path = index.module_source_path(owner_cls.owner_module)
-                    cls_file = index.relpath(mod_path)
-                    refs = index.references_to(
-                        f"{owner_cls.fqn}.{method_name}",
-                        short_name="",
-                    )
-                    if requested_cls.fqn != owner_cls.fqn:
-                        req_refs = index.references_to(
-                            f"{requested_cls.fqn}.{method_name}",
-                            short_name="",
-                        )
-                        seen_refs = set(refs)
-                        refs = tuple((*refs, *(r for r in req_refs if r not in seen_refs)))
-                    direct_keys = {(r[0], r[1]) for r in refs}
-                    attr_refs: list[tuple[str, int, str, str, str]] = []
-                    fields_by_path = index.field_accesses_by_path
-                    for mod in index.modules:
-                        for fname, lineno, scope, mode, owner_hint in fields_by_path.get(
-                            mod.source_path, ()
-                        ):
-                            if (
-                                fname == method_name
-                                and mode != "declare"
-                                and (mod.source_path, lineno) not in direct_keys
-                            ):
-                                attr_refs.append(
-                                    (mod.source_path, lineno, scope, mode, owner_hint)
-                                )
-                    attr_refs.sort(key=lambda item: (item[0], item[1]))
+            resolved: list[tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple]] = []
+            seen_owners: set[tuple[str, str]] = set()
+            for requested_cls in cls_matches:
+                hit = cls._resolve_mro_member(index, requested_cls, method_name)
+                if hit is None:
+                    continue
+                owner_cls, member_row = hit
+                key = (owner_cls.fqn, member_row[0])
+                if key not in seen_owners:
+                    seen_owners.add(key)
+                    resolved.append((requested_cls, owner_cls, member_row))
+            if len(resolved) == 1:
+                requested_cls, owner_cls, member_row = resolved[0]
+                return cls._render_member_result(
+                    index, args, requested_cls, owner_cls, member_row
+                )
+            if len(resolved) > 1:
+                return cls._ambiguous_members_result(
+                    index,
+                    args.target,
+                    [(owner_cls, member_row) for _req, owner_cls, member_row in resolved],
+                )
+            return QueryResult.not_found("symbol", args.target, index.root)
 
-                    header = f"MEMBER {owner_cls.fqn}.{m_name} [{m_kind}]"
-                    if requested_cls.fqn != owner_cls.fqn:
-                        header = f"{header} (inherited by {requested_cls.fqn})"
-                    end_line = m_line
-                    source_snippet = ""
-                    if args.source and mod_path:
-                        raw_text = Path(mod_path).read_text(
-                            encoding="utf-8", errors="replace"
-                        )
-                        start_line, end_line = cls._member_source_span(raw_text, m_line)
-                        raw_lines = raw_text.splitlines()
-                        start = max(start_line - 1, 0)
-                        stop = min(end_line, len(raw_lines))
-                        numbered = [
-                            f"{ln:5d} | {raw_lines[ln - 1]}"
-                            for ln in range(start + 1, stop + 1)
-                        ]
-                        source_snippet = "\n".join(numbered)
-                        loc_str = (
-                            f"{cls_file}:{start_line}-{end_line} "
-                            f"({end_line - start_line + 1} lines)"
-                        )
-                    else:
-                        loc_str = f"{cls_file}:{m_line}"
-
-                    lines = [
-                        header,
-                        f"  loc: {loc_str}",
-                        f"  sig: {m_sig}",
-                        f"  direct qualified refs ({len(refs)}):",
-                    ]
-                    for r in refs[: args.limit]:
-                        lines.append(
-                            f"    {index.relpath(r[0])}:{r[1]}  in {r[2]}  :: {r[4]}"
-                        )
-                    if len(refs) > args.limit:
-                        lines.append(
-                            f"    ... +{len(refs) - args.limit} more (pass --limit N to expand)"
-                        )
-                    lines.append(f"  attribute refs across repo ({len(attr_refs)}):")
-                    for a_path, a_line, a_scope, a_mode, a_owner in attr_refs[: args.limit]:
-                        lines.append(
-                            f"    {index.relpath(a_path)}:{a_line}  in {a_scope}  "
-                            f"({a_owner}.{method_name}) [{a_mode}]"
-                        )
-                    if len(attr_refs) > args.limit:
-                        lines.append(
-                            f"    ... +{len(attr_refs) - args.limit} more (pass --limit N to expand)"
-                        )
-                    if args.source and source_snippet:
-                        lines.append("  source:")
-                        lines.extend(f"  {line}" for line in source_snippet.splitlines())
-
-                    payload: dict[str, object] = {
-                        "fqn": f"{owner_cls.fqn}.{m_name}",
-                        "kind": m_kind,
-                        "file": cls_file,
-                        "line": m_line,
-                        "end_line": end_line,
-                        "signature": m_sig,
-                        "references": [
-                            {
-                                "file": index.relpath(r[0]),
-                                "line": r[1],
-                                "scope": r[2],
-                                "role": r[3],
-                                "expr": r[4],
-                            }
-                            for r in refs
-                        ],
-                        "attribute_references": [
-                            {
-                                "file": index.relpath(a[0]),
-                                "line": a[1],
-                                "scope": a[2],
-                                "mode": a[3],
-                                "owner_hint": a[4],
-                            }
-                            for a in attr_refs
-                        ],
-                    }
-                    if requested_cls.fqn != owner_cls.fqn:
-                        payload["inherited_by"] = requested_cls.fqn
-                    if args.source:
-                        payload["source"] = source_snippet
-                    return QueryResult(text="\n".join(lines), json_payload=payload)
+        member_name = args.target
+        direct_matches: list[tuple[QueryClassRecord, ClassMemberTuple]] = []
+        for owner_cls in sorted(
+            index.classes_by_fqn.values(), key=lambda c: c.fqn
+        ):
+            for entry in owner_cls.members:
+                if entry[0] == member_name:
+                    direct_matches.append((owner_cls, entry))
+                    break
+        if len(direct_matches) == 1:
+            owner_cls, member_row = direct_matches[0]
+            return cls._render_member_result(
+                index, args, owner_cls, owner_cls, member_row
+            )
+        if len(direct_matches) > 1:
+            return cls._ambiguous_members_result(index, args.target, direct_matches)
         return QueryResult.not_found("symbol", args.target, index.root)
 
 
