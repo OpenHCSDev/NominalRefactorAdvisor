@@ -216,7 +216,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             f"field {self.carrier_field_name!r}."
         )
         carrier_symbol, carrier_import_edit = self.resolve_carrier_and_import(
-            context, fields[0], target.file_path, rationale
+            context, fields[0], target.file_path, target_symbol, rationale
         )
         self.require_not_stored(context, target_class)
         geometries: dict[str, SourceTextGeometry] = {}
@@ -386,6 +386,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         context: CodemodSourceSnapshot,
         field: AnsweredField,
         file_path: str,
+        target_symbol: str,
         rationale: str,
     ) -> tuple[str | None, ModuleImportMutation | None]:
         """Resolve the declared carrier annotation in `file_path`, emit a cross-module
@@ -432,6 +433,16 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                     f"`{file_path}` would create a module import cycle",
                     NeededInput.SOURCE_CHANGE,
                 )
+            introduced = context.module_import_graph.introduced_external_roots(
+                importing_file_path=file_path,
+                imported_file_path=carrier_cls.file_path,
+            )
+            if introduced:
+                raise NeedsInput(
+                    f"importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into "
+                    f"`{file_path}` would introduce third-party dependency {introduced!r}",
+                    NeededInput.SOURCE_CHANGE,
+                )
             bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
                 context.parsed_module_for_source_path(file_path).module.body
             )
@@ -449,6 +460,13 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                     imported_name=carrier_name,
                 ),
                 rationale=rationale,
+            )
+
+        if carrier_symbol == target_symbol:
+            raise NeedsInput(
+                f"carrier type `{carrier_name}` resolves to target class `{target_symbol}` itself "
+                "(self-referential carrier or same-name cross-module collision)",
+                NeededInput.SOURCE_CHANGE,
             )
 
         compact = context.compact_class_index

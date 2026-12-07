@@ -6631,6 +6631,11 @@ class ResolvedMethodAnnotations:
                         return None
                     if import_source is None:
                         return None
+                    if snapshot.module_import_graph.introduced_external_roots_for_import_source(
+                        importing_file_path=dest.file_path,
+                        import_source=import_source,
+                    ):
+                        return None
                     key = (dest.file_path, import_source)
                     if key not in needed_imports:
                         needed_imports[key] = ModuleImportMutation.from_source(

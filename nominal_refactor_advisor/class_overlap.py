@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import ast
 import math
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from abc import ABC, abstractmethod
@@ -2723,28 +2724,47 @@ class ClassOverlapVerdicts(DeclaredC3):
                         if not changed:
                             return base_mi
                         modules = frozenset(base_mi.imports)
+                        repo_roots = frozenset(module.split(".", 1)[0] for module in modules)
+                        stdlib_roots = sys.stdlib_module_names
                         new_imports = dict(base_mi.imports)
+                        new_ext_roots = dict(base_mi.direct_external_roots)
                         dirty: set[str] = set()
                         for p in changed:
                             mod = p.module_name
                             targets: set[str] = set()
+                            ext_roots: set[str] = set()
                             for target in dict(p.import_aliases).values():
                                 parts = target.split(".")
                                 for length in range(1, len(parts) + 1):
                                     cand = ".".join(parts[:length])
                                     if cand in modules and cand != mod:
                                         targets.add(cand)
+                                if target:
+                                    root = parts[0]
+                                    if root not in stdlib_roots and root not in repo_roots:
+                                        ext_roots.add(root)
                             frozen = frozenset(targets)
-                            if frozen != base_mi.imports[mod]:
+                            frozen_ext = frozenset(ext_roots)
+                            if (
+                                frozen != base_mi.imports[mod]
+                                or frozen_ext != base_mi.direct_external_roots.get(mod, frozenset())
+                            ):
                                 new_imports[mod] = frozen
+                                new_ext_roots[mod] = frozen_ext
                                 dirty.add(mod)
                         if not dirty:
                             return base_mi
-                        graph = ModuleImportGraph(new_imports)
-                        graph._reachable.update(
-                            (k, v)
+                        graph = ModuleImportGraph(new_imports, direct_external_roots=new_ext_roots)
+                        clean_reachable = {
+                            k: v
                             for k, v in base_mi._reachable.items()
                             if v.isdisjoint(dirty)
+                        }
+                        graph._reachable.update(clean_reachable)
+                        graph._transitive_external_roots.update(
+                            (k, v)
+                            for k, v in base_mi._transitive_external_roots.items()
+                            if k in clean_reachable
                         )
                         return graph
         return ModuleImportGraph.from_aliases(

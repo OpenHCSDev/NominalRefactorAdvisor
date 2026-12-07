@@ -459,6 +459,15 @@ class SourceModuleImportGraph:
             self._transitive_external_roots_cache[module_name] = frozenset(roots)
         return self._transitive_external_roots_cache[module_name]
 
+    @cached_property
+    def repository_external_roots(self) -> frozenset[str]:
+        """All third-party package roots imported by any scanned module in this snapshot."""
+
+        roots: set[str] = set()
+        for module_name in self.known_module_names:
+            roots.update(self._direct_external_roots_by_module.get(module_name, ()))
+        return frozenset(roots)
+
     def introduced_external_roots(
         self,
         *,
