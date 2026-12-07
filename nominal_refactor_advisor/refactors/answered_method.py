@@ -70,7 +70,17 @@ class AnsweredMethod:
 
     @property
     def name(self) -> str:
-        return self.method.name
+        match self.method:
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
+                return name
+            case ast.AnnAssign(target=ast.Name(id=name)):
+                return name
+            case ast.Assign(targets=[ast.Name(id=name)]):
+                return name
+            case _:
+                raise ValueError(
+                    f"Unsupported class-body declaration for AnsweredMethod: {ast.dump(self.method)}"
+                )
 
     @cached_property
     def symbol(self) -> str:

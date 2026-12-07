@@ -2547,6 +2547,323 @@ def _walrus_bound_before_loads(expr: ast.expr) -> set[str]:
     return bound
 
 
+def _pattern_bound_names(pattern: ast.pattern) -> set[str]:
+    names: set[str] = set()
+
+    def _visit(pat: ast.pattern) -> None:
+        match pat:
+            case ast.MatchAs(pattern=inner, name=name):
+                if inner is not None:
+                    _visit(inner)
+                if name:
+                    names.add(name)
+            case ast.MatchStar(name=name):
+                if name:
+                    names.add(name)
+            case ast.MatchMapping(patterns=pats, rest=rest):
+                for p in pats:
+                    _visit(p)
+                if rest:
+                    names.add(rest)
+            case ast.MatchSequence(patterns=pats) | ast.MatchOr(patterns=pats):
+                for p in pats:
+                    _visit(p)
+            case ast.MatchClass(patterns=pats, kwd_patterns=kw_pats):
+                for p in pats:
+                    _visit(p)
+                for p in kw_pats:
+                    _visit(p)
+
+    _visit(pattern)
+    return names
+
+
+def _live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
+    """Names that may be read in `body` before being definitely assigned on every path.
+
+    Replaces naive `loads - stores` so variables that are both read and rebound inside
+    an extracted arm (`if contracts is None: contracts = {}`, `payload = f(payload)`)
+    stay captured as parameters instead of raising `UnboundLocalError`.
+    """
+
+    live_in: set[str] = set()
+
+    def _eval_target_loads(target: ast.AST, da: set[str]) -> None:
+        match target:
+            case ast.Name():
+                return
+            case ast.Attribute(value=val):
+                _eval_expr(val, da)
+            case ast.Subscript(value=val, slice=sl):
+                _eval_expr(val, da)
+                _eval_expr(sl, da)
+            case ast.Tuple(elts=elts) | ast.List(elts=elts):
+                for elt in elts:
+                    _eval_target_loads(elt, da)
+            case ast.Starred(value=inner):
+                _eval_target_loads(inner, da)
+
+    def _eval_expr(expr: ast.AST, da: set[str]) -> None:
+        match expr:
+            case ast.Name(id=name, ctx=ast.Load()):
+                if name not in da:
+                    live_in.add(name)
+                return
+            case ast.Name():
+                return
+            case ast.NamedExpr(target=ast.Name(id=name), value=val):
+                _eval_expr(val, da)
+                da.add(name)
+                return
+            case ast.Lambda(args=args, body=lbody):
+                for default in (
+                    *args.defaults,
+                    *(d for d in args.kw_defaults if d is not None),
+                ):
+                    _eval_expr(default, da)
+                param_names = {
+                    arg.arg for arg in ast.walk(args) if isinstance(arg, ast.arg)
+                }
+                _eval_expr(lbody, set(da) | param_names)
+                return
+            case ast.ListComp(elt=elt, generators=gens) | ast.SetComp(
+                elt=elt, generators=gens
+            ) | ast.GeneratorExp(elt=elt, generators=gens):
+                comp_da = set(da)
+                for idx, gen in enumerate(gens):
+                    _eval_expr(gen.iter, da if idx == 0 else comp_da)
+                    comp_da.update(_target_store_names(gen.target))
+                    for cond in gen.ifs:
+                        _eval_expr(cond, comp_da)
+                _eval_expr(elt, comp_da)
+                return
+            case ast.DictComp(key=key, value=val, generators=gens):
+                comp_da = set(da)
+                for idx, gen in enumerate(gens):
+                    _eval_expr(gen.iter, da if idx == 0 else comp_da)
+                    comp_da.update(_target_store_names(gen.target))
+                    for cond in gen.ifs:
+                        _eval_expr(cond, comp_da)
+                _eval_expr(key, comp_da)
+                _eval_expr(val, comp_da)
+                return
+            case ast.IfExp(test=test, body=b, orelse=o):
+                _eval_expr(test, da)
+                da_b, da_o = set(da), set(da)
+                _eval_expr(b, da_b)
+                _eval_expr(o, da_o)
+                da.update(da_b & da_o)
+                return
+            case ast.BoolOp(values=vals):
+                if vals:
+                    _eval_expr(vals[0], da)
+                    sub_da = set(da)
+                    for val in vals[1:]:
+                        _eval_expr(val, sub_da)
+                return
+        for child in ast.iter_child_nodes(expr):
+            _eval_expr(child, da)
+
+    def _eval_block(stmts: Sequence[ast.stmt], da: set[str]) -> bool:
+        for stmt in stmts:
+            match stmt:
+                case ast.Assign(targets=targets, value=val):
+                    _eval_expr(val, da)
+                    for target in targets:
+                        _eval_target_loads(target, da)
+                        da.update(_target_store_names(target))
+                case ast.AnnAssign(target=target, value=val):
+                    if val is not None:
+                        _eval_expr(val, da)
+                        _eval_target_loads(target, da)
+                        da.update(_target_store_names(target))
+                case ast.AugAssign(target=target, value=val):
+                    if isinstance(target, ast.Name):
+                        if target.id not in da:
+                            live_in.add(target.id)
+                    else:
+                        _eval_target_loads(target, da)
+                    _eval_expr(val, da)
+                    da.update(_target_store_names(target))
+                case ast.Delete(targets=targets):
+                    for target in targets:
+                        _eval_target_loads(target, da)
+                        da.difference_update(_target_store_names(target))
+                case ast.If(test=test, body=b, orelse=o):
+                    _eval_expr(test, da)
+                    da_b, da_o = set(da), set(da)
+                    term_b = _eval_block(b, da_b)
+                    term_o = _eval_block(o, da_o) if o else False
+                    if term_b and term_o:
+                        return True
+                    if term_b:
+                        da.clear()
+                        da.update(da_o)
+                    elif term_o:
+                        da.clear()
+                        da.update(da_b)
+                    else:
+                        da.clear()
+                        da.update(da_b & da_o)
+                case ast.For(target=target, iter=it, body=b, orelse=o) | ast.AsyncFor(
+                    target=target, iter=it, body=b, orelse=o
+                ):
+                    _eval_expr(it, da)
+                    da_loop = set(da)
+                    _eval_target_loads(target, da_loop)
+                    da_loop.update(_target_store_names(target))
+                    _eval_block(b, da_loop)
+                    if o:
+                        _eval_block(o, set(da))
+                case ast.While(test=test, body=b, orelse=o):
+                    _eval_expr(test, da)
+                    _eval_block(b, set(da))
+                    if o:
+                        _eval_block(o, set(da))
+                case ast.With(items=items, body=b) | ast.AsyncWith(
+                    items=items, body=b
+                ):
+                    for item in items:
+                        _eval_expr(item.context_expr, da)
+                        if item.optional_vars is not None:
+                            _eval_target_loads(item.optional_vars, da)
+                            da.update(_target_store_names(item.optional_vars))
+                    if _eval_block(b, da):
+                        return True
+                case ast.Try(
+                    body=b, handlers=handlers, orelse=o, finalbody=finalbody
+                ) | ast.TryStar(
+                    body=b, handlers=handlers, orelse=o, finalbody=finalbody
+                ):
+                    da_before = set(da)
+                    da_try = set(da)
+                    term_try = _eval_block(b, da_try)
+                    da_else = set(da_try)
+                    term_else = term_try or (
+                        _eval_block(o, da_else) if o else False
+                    )
+                    surviving: list[set[str]] = []
+                    if not term_else:
+                        surviving.append(da_else)
+                    for handler in handlers:
+                        if handler.type is not None:
+                            _eval_expr(handler.type, da_before)
+                        da_h = set(da_before)
+                        if handler.name:
+                            da_h.add(handler.name)
+                        if not _eval_block(handler.body, da_h):
+                            surviving.append(da_h)
+                    if surviving:
+                        merged = set(surviving[0])
+                        for other in surviving[1:]:
+                            merged &= other
+                        da.clear()
+                        da.update(merged)
+                    if finalbody:
+                        if _eval_block(finalbody, da):
+                            return True
+                    if not surviving:
+                        return True
+                case ast.Match(subject=subject, cases=cases):
+                    _eval_expr(subject, da)
+                    for case in cases:
+                        da_c = set(da) | _pattern_bound_names(case.pattern)
+                        if case.guard is not None:
+                            _eval_expr(case.guard, da_c)
+                        _eval_block(case.body, da_c)
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    for dec in stmt.decorator_list:
+                        _eval_expr(dec, da)
+                    for default in (
+                        *stmt.args.defaults,
+                        *(d for d in stmt.args.kw_defaults if d is not None),
+                    ):
+                        _eval_expr(default, da)
+                    da.add(stmt.name)
+                    inner_params = {
+                        arg.arg
+                        for arg in ast.walk(stmt.args)
+                        if isinstance(arg, ast.arg)
+                    }
+                    inner_bound = set(_body_bound_names(stmt.body)) | inner_params
+                    for inner_name in _live_in_names(stmt.body):
+                        if inner_name not in inner_bound and inner_name not in da:
+                            live_in.add(inner_name)
+                case ast.ClassDef():
+                    for dec in stmt.decorator_list:
+                        _eval_expr(dec, da)
+                    for base in stmt.bases:
+                        _eval_expr(base, da)
+                    for kw in stmt.keywords:
+                        _eval_expr(kw.value, da)
+                    da.add(stmt.name)
+                case ast.Import(names=aliases):
+                    for alias in aliases:
+                        da.add(alias.asname or alias.name.split(".", 1)[0])
+                case ast.ImportFrom(names=aliases):
+                    for alias in aliases:
+                        if alias.name != "*":
+                            da.add(alias.asname or alias.name)
+                case ast.Return() | ast.Raise() | ast.Break() | ast.Continue():
+                    for child in ast.iter_child_nodes(stmt):
+                        _eval_expr(child, da)
+                    return True
+                case _:
+                    for child in ast.iter_child_nodes(stmt):
+                        _eval_expr(child, da)
+        return False
+
+    _eval_block(body, set())
+    return frozenset(live_in)
+
+
+def _is_enclosed_in_loop(
+    function: FunctionNode, target_nodes: Sequence[ast.AST]
+) -> bool:
+    """True when any node in `target_nodes` executes inside a loop within `function`."""
+
+    target_ids = {id(node) for node in target_nodes}
+    if not target_ids:
+        return False
+
+    def _walk(node: ast.AST, in_loop: bool) -> bool:
+        if id(node) in target_ids:
+            return in_loop
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
+                return False
+            case ast.For() | ast.AsyncFor() | ast.While():
+                if any(_walk(stmt, True) for stmt in node.body):
+                    return True
+                if any(_walk(stmt, in_loop) for stmt in node.orelse):
+                    return True
+                return False
+        return any(_walk(child, in_loop) for child in ast.iter_child_nodes(node))
+
+    return any(_walk(stmt, False) for stmt in function.body)
+
+
+def _escaping_local_stores(
+    function: FunctionNode,
+    replaced_nodes: Sequence[ast.AST],
+    bodies: Sequence[tuple[ast.stmt, ...]],
+) -> list[str]:
+    """Variables assigned inside `bodies` that escape either after `replaced_nodes` or
+    across iterations of an enclosing loop (loop-carried state)."""
+
+    if not replaced_nodes:
+        return []
+    stored = _names_stored_in(tuple(stmt for body in bodies for stmt in body))
+    if not stored:
+        return []
+    used_outside = _names_referenced_outside(function, replaced_nodes)
+    escaping: set[str] = set(stored & used_outside)
+    if _is_enclosed_in_loop(function, replaced_nodes):
+        all_live_in = frozenset().union(*(_live_in_names(body) for body in bodies))
+        escaping.update(stored & all_live_in)
+    return sorted(escaping)
+
+
 def _names_referenced_outside(
     function: FunctionNode, excluded_nodes: Sequence[ast.AST]
 ) -> frozenset[str]:
@@ -5296,8 +5613,7 @@ def _analyze_arm_bodies(
                     f"{', '.join(rebound_outer)} inside a pushed arm",
                     NeededInput.SOURCE_CHANGE,
                 )
-        local_stores: set[str] = set(_body_bound_names(body))
-        local_stores.difference_update(reassigned)
+        body_live_in = _live_in_names(body) | (reassigned & _names_loaded_in(body))
         for node, in_loop in _iter_arm_scope_nodes(body):
             if isinstance(node, (ast.Break, ast.Continue)) and not in_loop:
                 raise NeedsInput(
@@ -5319,8 +5635,6 @@ def _analyze_arm_bodies(
                         f"`{function.name}` calls `super()` inside a type-test arm",
                         NeededInput.SOURCE_CHANGE,
                     )
-                case ast.Name(id=name, ctx=ast.Del()):
-                    local_stores.add(name)
         for stmt in body:
             for node in ast.walk(stmt):
                 if isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -5333,7 +5647,7 @@ def _analyze_arm_bodies(
                 match node:
                     case ast.Name(id=name, ctx=ast.Load()) if (
                         name in alias_to_source
-                        and name not in local_stores
+                        and name in body_live_in
                         and name not in seen_captured
                     ):
                         seen_captured.add(name)
@@ -5345,7 +5659,7 @@ def _analyze_arm_bodies(
                     case ast.Name(id=name, ctx=ast.Load()) if (
                         name != receiver
                         and name in fn_locals
-                        and name not in local_stores
+                        and name in body_live_in
                         and name not in seen_captured
                     ):
                         seen_captured.add(name)
@@ -5356,7 +5670,8 @@ def _analyze_arm_bodies(
                             NeededInput.SOURCE_CHANGE,
                         )
 
-    # Reject if an arm mutates or assigns a local variable read outside the replaced span.
+    # Reject if an arm mutates or assigns a local variable read outside the replaced span
+    # or carried across iterations of an enclosing loop.
     if not site.is_whole_function:
         for body in rewritten_bodies:
             for stmt in body:
@@ -5371,17 +5686,12 @@ def _analyze_arm_bodies(
                             )
     if site.checks_local_store_escapes:
         replaced_nodes = site.replaced_ast_nodes()
-        if replaced_nodes:
-            stored = _names_stored_in(
-                tuple(stmt for body in rewritten_bodies for stmt in body)
+        escaping = _escaping_local_stores(function, replaced_nodes, rewritten_bodies)
+        if escaping:
+            raise NeedsInput(
+                f"`{function.name}` assigns outer local(s) {', '.join(escaping)} inside a dispatch arm",
+                NeededInput.SOURCE_CHANGE,
             )
-            used_outside = _names_referenced_outside(function, replaced_nodes)
-            escaping = sorted(stored & used_outside)
-            if escaping:
-                raise NeedsInput(
-                    f"`{function.name}` assigns outer local(s) {', '.join(escaping)} inside a dispatch arm",
-                    NeededInput.SOURCE_CHANGE,
-                )
 
     if uses_await and not isinstance(function, ast.AsyncFunctionDef):
         raise NeedsInput(
@@ -6067,6 +6377,9 @@ def _strip_cyclic_local_annotations(
     )
 
 
+MAX_CYCLE_BREAKING_FORWARDED_GLOBALS = 2
+
+
 def _forward_unimportable_consumer_globals(
     snapshot: CodemodSourceSnapshot,
     source_module: ParsedModule,
@@ -6167,6 +6480,14 @@ def _forward_unimportable_consumer_globals(
         and name not in function_locals
         and name not in remaining_annotations
     )
+    if len(extra_captures) > MAX_CYCLE_BREAKING_FORWARDED_GLOBALS:
+        injected = ", ".join(arg.param_name for arg in extra_captures)
+        raise NeedsInput(
+            f"pushing `{function.name}` would inject {len(extra_captures)} cycle-breaking "
+            f"foreign bindings ({injected}) as positional parameters (limit "
+            f"{MAX_CYCLE_BREAKING_FORWARDED_GLOBALS}); break the module cycle first",
+            NeededInput.SOURCE_CHANGE,
+        )
     return (*captured_args, *extra_captures), frozen_forwarded
 
 
@@ -8448,22 +8769,17 @@ class TypeTestDispatchProof:
         )
         if site.checks_local_store_escapes and not folds_onto_base:
             replaced_nodes = site.replaced_ast_nodes()
-            if replaced_nodes:
-                stored = _names_stored_in(
-                    tuple(
-                        stmt
-                        for body in (*(arm.body for arm in site.arms), site.default_body)
-                        for stmt in body
-                    )
+            escaping = _escaping_local_stores(
+                function,
+                replaced_nodes,
+                (*(arm.body for arm in site.arms), site.default_body),
+            )
+            if escaping:
+                upgraded = _upgrade_dispatch_site_to_assigning(
+                    function, site, escaping
                 )
-                used_outside = _names_referenced_outside(function, replaced_nodes)
-                escaping = sorted(stored & used_outside)
-                if escaping:
-                    upgraded = _upgrade_dispatch_site_to_assigning(
-                        function, site, escaping
-                    )
-                    if upgraded is not None:
-                        site = upgraded
+                if upgraded is not None:
+                    site = upgraded
         if (
             not folds_onto_base
             and not isinstance(function, ast.AsyncFunctionDef)

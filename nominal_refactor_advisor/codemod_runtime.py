@@ -99,6 +99,10 @@ from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightReport,
     CodemodPlanPreflightReport,
 )
+from nominal_refactor_advisor.codemod_scope_validation import (
+    CodemodLexicalScopeError,
+    validate_rewritten_lexical_scopes,
+)
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteReferences
 from nominal_refactor_advisor.codemod_semantics import (
@@ -3541,6 +3545,32 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
             return self
         return self.rejected_by_preflight(preflight)
 
+    def _rejected_by_lexical_scope_error(
+        self,
+        error: CodemodLexicalScopeError | SyntaxError,
+    ) -> RejectedRecipeProposalEvaluation:
+        operation = (
+            self.executable_recipe.operations[0].operation_key
+            if self.executable_recipe.operations
+            else self.executable_recipe.recipe_id
+        )
+        return self.rejected_by_preflight(
+            CodemodPlanPreflightReport(
+                (
+                    CodemodOperationPreflightReport(
+                        operation=operation,
+                        status=CodemodPreflightStatus.FAILED,
+                        message=f"Recipe failed post-edit lexical-scope proof: {error}",
+                        detail=RecipeEditConflictPreflightDetail(
+                            recipe_id=self.executable_recipe.recipe_id,
+                            conflict_reason=str(error),
+                        ),
+                        needs=(NeededInput.OPERATION,),
+                    ),
+                )
+            )
+        )
+
     def terminal_evaluation(
         self,
         context: CodemodSelectorContext | None,
@@ -3549,6 +3579,16 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
             has_effective_rewrites = self.executable_recipe.has_effective_rewrites(
                 context
             )
+            if has_effective_rewrites and context is not None:
+                rewrite_context = self.executable_recipe.rewrite_context(context)
+                rewrite_snapshot = rewrite_context.execution_snapshot()
+                edit_batch = rewrite_snapshot.edit_batch_for_recipes(
+                    (self.executable_recipe,)
+                )
+                if edit_batch.planned_rewrites:
+                    edit_batch.compiler.simulate_rewrites(
+                        edit_batch.planned_rewrites,
+                    )
         except CodemodOperationPreflightError as error:
             return self.rejected_by_preflight(
                 CodemodPlanPreflightReport((error.report,))
@@ -3558,6 +3598,8 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
             PlannedRewriteConflictError,
         ) as error:
             return self._rejected_by_edit_conflict(error)
+        except (CodemodLexicalScopeError, SyntaxError) as error:
+            return self._rejected_by_lexical_scope_error(error)
         if has_effective_rewrites:
             return self
         return IneffectiveRecipeEvaluation(
@@ -3678,27 +3720,52 @@ class FindingRecipeSynthesisAttempt:
     selector_context: CodemodSelectorContext | None
 
     def evaluate(self) -> FindingRecipeSynthesisRecord:
-        evaluator = FindingRecipeEvaluator.for_finding(self.finding)
-        if evaluator is None:
-            evaluation: FindingRecipeEvaluation = MissingRecipeEvaluatorEvaluation()
-            action_keys: tuple[FindingRecipeActionKey, ...] = ()
-        else:
-            evaluation = evaluator.evaluate_recipe_for_finding(
-                self.finding,
-                self.selector_context,
+        evaluator: FindingRecipeEvaluator | None = None
+        try:
+            evaluator = FindingRecipeEvaluator.for_finding(self.finding)
+            if evaluator is None:
+                evaluation: FindingRecipeEvaluation = MissingRecipeEvaluatorEvaluation()
+                action_keys: tuple[FindingRecipeActionKey, ...] = ()
+            else:
+                evaluation = evaluator.evaluate_recipe_for_finding(
+                    self.finding,
+                    self.selector_context,
+                )
+                action_keys = evaluator.action_keys_for_evaluation(
+                    self.finding,
+                    evaluation,
+                )
+            evaluation = (
+                evaluation.gated_by_action_keys(action_keys)
+                .gated_by_authority_claim(
+                    self.selector_context,
+                    self.finding,
+                )
+                .terminal_evaluation(self.selector_context)
             )
-            action_keys = evaluator.action_keys_for_evaluation(
-                self.finding,
-                evaluation,
+        except Exception as error:
+            first_loc = self.finding.evidence[0] if self.finding.evidence else None
+            location = (
+                f"{first_loc.file_path}:{first_loc.line}"
+                if first_loc is not None
+                else self.finding.title
             )
-        evaluation = (
-            evaluation.gated_by_action_keys(action_keys)
-            .gated_by_authority_claim(
-                self.selector_context,
-                self.finding,
+            print(
+                f"[NRA synthesis error] {self.finding.detector_id} at {location} "
+                f"({type(error).__name__}: {error})",
+                file=sys.stderr,
             )
-            .terminal_evaluation(self.selector_context)
-        )
+            action_keys = ()
+            evaluation = RejectedRecipeEvaluation(
+                evaluation_declaration_type=(
+                    type(evaluator) if evaluator is not None else type(self)
+                ),
+                reason=(
+                    f"INTERNAL SYNTHESIS ERROR ({type(error).__name__} at {location}): "
+                    f"{error}"
+                ),
+                needs=(NeededInput.OPERATION,),
+            )
         return FindingRecipeSynthesisRecord(
             finding=self.finding,
             action_keys=action_keys,
@@ -5614,6 +5681,11 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
                 simulated.append(self.apply_resolved_rewrite(lines, resolved_rewrite))
             sources[file_path] = "".join(lines)
             self.backend.validate_source(sources[file_path], file_path)
+            validate_rewritten_lexical_scopes(
+                self.sources_by_file_path[file_path],
+                sources[file_path],
+                file_path,
+            )
 
         changed_sources = {
             file_path: sources[file_path]

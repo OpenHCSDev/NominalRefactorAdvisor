@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import sys
@@ -56,11 +56,26 @@ DEFAULT_CLOSURE_MAX_SYMBOLS = 200
 class CodemodExecutionResult:
     """Result of simulating or applying a native Python codemod plan."""
 
-    snapshot: CodemodSourceSnapshot
-    sequence: CodemodPlanSequence
-    simulation: CodemodPlanSequenceSimulation
+    snapshot: CodemodSourceSnapshot = field(repr=False)
+    sequence: CodemodPlanSequence = field(repr=False)
+    simulation: CodemodPlanSequenceSimulation = field(repr=False)
     applied: bool
     written_paths: tuple[str, ...]
+
+    def __repr__(self) -> str:
+        created = self.created_file_paths
+        deleted = self.deleted_file_paths
+        created_set = frozenset(created)
+        modified_count = sum(
+            1 for path in self.changed_file_paths if path not in created_set
+        )
+        mode = "APPLIED" if self.applied else "DRY-RUN"
+        return (
+            f"CodemodExecutionResult({mode}, is_clean={self.is_clean}, "
+            f"stages={len(self.sequence.documents)}, "
+            f"created={len(created)}, modified={modified_count}, deleted={len(deleted)}, "
+            f"written={len(self.written_paths)})"
+        )
 
     @property
     def is_clean(self) -> bool:

@@ -85,6 +85,8 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _has_value_return,
     _is_bound_before_line,
     _is_definitely_bound_before,
+    _body_bound_names,
+    _escaping_local_stores,
     _names_referenced_outside,
     _names_stored_in,
     _outer_receiver_aliases,
@@ -2096,9 +2098,11 @@ def _resolve_local_store_escapes(
 ) -> ThreadedAbsenceBranchSite:
     if not site.checks_local_store_escapes:
         return site
-    stored = _names_stored_in((*site.absent_body, *site.held_body))
-    used_outside = _names_referenced_outside(function, site.replaced_ast_nodes())
-    escaping = sorted(stored & used_outside)
+    escaping = _escaping_local_stores(
+        function,
+        site.replaced_ast_nodes(),
+        (site.absent_body, site.held_body),
+    )
     if not escaping:
         return site
     upgraded = _upgrade_threaded_to_assigning(function, site, escaping)
@@ -2939,6 +2943,74 @@ _CLOSED_METHOD_DECORATORS: frozenset[str] = frozenset(
     {"staticmethod", "classmethod", "abstractmethod", "override"}
 )
 
+_JIT_DECORATOR_NAMES: frozenset[str] = frozenset(
+    {"njit", "jit", "cfunc", "vectorize", "guvectorize"}
+)
+
+
+def _has_jit_decorator(function: FunctionNode) -> bool:
+    for dec in function.decorator_list:
+        expr = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(expr, ast.Name) and expr.id in _JIT_DECORATOR_NAMES:
+            return True
+        if isinstance(expr, ast.Attribute) and expr.attr in _JIT_DECORATOR_NAMES:
+            return True
+    return False
+
+
+def _is_unshadowed_in_enclosing_function(
+    node: ast.Name,
+    target_name: str,
+    parents: Mapping[ast.AST, ast.AST],
+) -> bool:
+    """True when `node` sits inside at least one enclosing function/lambda scope and
+    none of its enclosing scopes locally shadows `target_name`."""
+
+    in_function = False
+    cursor: ast.AST | None = parents.get(node)
+    while cursor is not None:
+        match cursor:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                in_function = True
+                params = {
+                    arg.arg for arg in ast.walk(cursor.args) if isinstance(arg, ast.arg)
+                }
+                if target_name in params:
+                    return False
+                bound = set(_body_bound_names(cursor.body))
+                if target_name in bound:
+                    has_global = any(
+                        isinstance(stmt, ast.Global) and target_name in stmt.names
+                        for stmt in cursor.body
+                    )
+                    if not has_global:
+                        return False
+            case ast.Lambda():
+                in_function = True
+                params = {
+                    arg.arg for arg in ast.walk(cursor.args) if isinstance(arg, ast.arg)
+                }
+                if target_name in params:
+                    return False
+            case (
+                ast.ListComp(generators=gens)
+                | ast.SetComp(generators=gens)
+                | ast.DictComp(generators=gens)
+                | ast.GeneratorExp(generators=gens)
+            ):
+                for gen in gens:
+                    for target_node in ast.walk(gen.target):
+                        if (
+                            isinstance(target_node, ast.Name)
+                            and isinstance(target_node.ctx, ast.Store)
+                            and target_node.id == target_name
+                        ):
+                            return False
+            case ast.Module():
+                break
+        cursor = parents.get(cursor)
+    return in_function
+
 
 def _collect_closed_call_args(
     snapshot: CodemodSourceSnapshot,
@@ -2994,6 +3066,23 @@ def _collect_closed_call_args(
                 witness = bindings.reference_or_builtin_witness_at(
                     mod, node, line=node.lineno
                 )
+                if (
+                    witness is None
+                    and mod.file_path == source_path
+                    and isinstance(node, ast.Name)
+                    and node.lineno < function.lineno
+                    and _is_unshadowed_in_enclosing_function(
+                        node, function.name, node_index.parents
+                    )
+                ):
+                    module_end_line = (
+                        (mod.module.body[-1].end_lineno or function.lineno) + 1
+                        if mod.module.body
+                        else function.lineno + 1
+                    )
+                    witness = bindings.reference_or_builtin_witness_at(
+                        mod, node, line=module_end_line
+                    )
                 if witness is None or witness.qualified_name != target_symbol:
                     continue
                 parent = node_index.parents.get(node)
@@ -3263,6 +3352,11 @@ class ThreadedAbsenceProof:
                 f"`{function.name}` is a dunder method whose signature is fixed by Python",
                 NeededInput.PROOF,
             )
+        if _has_jit_decorator(function):
+            raise NeedsInput(
+                f"`{function.name}` is a JIT-compiled kernel (`@njit`/`@jit`) that cannot accept a Presence family",
+                NeededInput.SOURCE_CHANGE,
+            )
         skip_first = enclosure.class_receiver_symbol(snapshot) is not None
         param_arg, param_ann, call_pos, default_expr = _locate_parameter(
             function, parameter_name, skip_first_receiver=skip_first
@@ -3450,6 +3544,20 @@ class ThreadedAbsenceProof:
                 call_pos,
                 default_expr is not None,
                 hierarchy,
+            )
+
+        if (
+            function.name.startswith("_")
+            and forwarded_callee is None
+            and len(primary_specs) == 1
+            and len(call_args) + len(callback_adapters) <= 1
+            and not all_passive_overrides
+            and not all_branching_overrides
+        ):
+            raise NeedsInput(
+                f"private helper `{function.name}` has at most 1 call site and 1 probe on "
+                f"`{parameter_name}`; not a threaded absence boundary",
+                NeededInput.SOURCE_CHANGE,
             )
 
         insert_before = _top_level_enclosing_stmt(source_module.module, anchor_line)
