@@ -1,0 +1,4 @@
+interface:
+  display_name: "NRA Reasoning & Refactoring"
+  short_description: "Trace Python codebases with nra query before grep/read and run proof-checked codemods"
+  default_prompt: "Use $nra-refactoring (`nra query` before `read`/`grep`) to trace MROs, callers, fields, and dependencies, then edit or run proof-checked NRA codemods."

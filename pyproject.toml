@@ -54,7 +54,12 @@ py-modules = ["nra_introspection_trace"]
 include = ["nominal_refactor_advisor*"]
 
 [tool.setuptools.package-data]
-nominal_refactor_advisor = ["py.typed"]
+nominal_refactor_advisor = [
+    "py.typed",
+    "skills/nra-refactoring/SKILL.md",
+    "skills/nra-refactoring/agents/*.yaml",
+    "skills/nra-refactoring/references/*.md",
+]
 "nominal_refactor_advisor.audit" = ["patterns/*.md"]
 
 [tool.ruff.lint.flake8-tidy-imports]

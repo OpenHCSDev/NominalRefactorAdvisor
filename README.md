@@ -41,7 +41,7 @@ The docs are intentionally code-derived where possible:
 
 Start with:
 
-- `skills/nra-refactoring/SKILL.md`
+- `nominal_refactor_advisor/skills/nra-refactoring/SKILL.md`
 - `docs/source/api/getting_started.rst`
 - `docs/source/api/codemod_catalog.rst`
 - `docs/source/api/public_api.rst`
