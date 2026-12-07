@@ -3723,15 +3723,19 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(
             - frozenset(source_table.import_bindings_by_name)
             - frozenset(moved_symbol_names)
         )
+        moved_selection = SourceTopLevelSymbolMoveSelection.exact(
+            source_path,
+            source_table.module,
+            moved_symbol_names,
+        )
+        moved_statements = tuple(
+            statement
+            for declaration in moved_selection.declarations
+            for statement in declaration.statements
+        )
         read_back = tuple(
             sorted(
-                {
-                    node.id
-                    for name in moved_symbol_names
-                    for statement in source_table.binding_statements(name)
-                    for node in ast.walk(statement)
-                    if isinstance(node, ast.Name)
-                }
+                DeclarationDependencyProjection.from_declarations(moved_statements).names
                 & defined_in_source
             )
         )
