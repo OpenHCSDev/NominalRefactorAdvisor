@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import heapq
+import keyword
 import os
 import pickle
 import re
@@ -1416,7 +1417,11 @@ class KeywordMappingReadArgument(MappingReadArgument):
     field_name: str
 
     def matches_fields(self, fields: tuple[str, ...]) -> bool:
-        return self.key == self.field_name and self.field_name in fields
+        if self.field_name not in fields:
+            return False
+        return self.key == self.field_name or (
+            self.field_name == f"{self.key}_" and keyword.iskeyword(self.key)
+        )
 
 
 @dataclass(frozen=True)
@@ -1424,7 +1429,12 @@ class PositionalMappingReadArgument(MappingReadArgument):
     position: int
 
     def matches_fields(self, fields: tuple[str, ...]) -> bool:
-        return self.position < len(fields) and fields[self.position] == self.key
+        if self.position >= len(fields):
+            return False
+        field_name = fields[self.position]
+        return field_name == self.key or (
+            field_name == f"{self.key}_" and keyword.iskeyword(self.key)
+        )
 
 
 @dataclass(frozen=True)
@@ -1438,20 +1448,11 @@ class MappingReadConstructor:
         class_index: SemanticClassFamilyIndex,
     ) -> str | None:
         symbol = resolve_class(self.reference_parts)
-        owner = None if symbol is None else class_index.class_for(symbol)
-        if owner is None:
+        if symbol is None:
             return None
-        try:
-            declaration = owner.dataclass_declaration.require_standard(
-                "a mapping schema is a standard dataclass"
-            )
-        except NotStandardDataclass:
+        fields = class_index.standard_dataclass_field_names(symbol)
+        if fields is None:
             return None
-        fields = tuple(
-            field.name
-            for field in declaration.fields
-            if field.role.contributes_semantic_field
-        )
         return (
             symbol
             if all(arg.matches_fields(fields) for arg in self.arguments)
@@ -2412,6 +2413,12 @@ class DataclassSchemaMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
         candidate: SemanticMirrorEdgeCandidate,
     ) -> bool:
         if candidate.projection.kind.is_mapping_read:
+            if (
+                candidate.projection.class_symbols
+                and candidate.authority.authority_id
+                not in candidate.projection.class_symbols
+            ):
+                return False
             return set(candidate.projection.normalized_tokens) <= {
                 fact.name for fact in candidate.facts
             }
@@ -5933,19 +5940,22 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
         var_call_templates: dict[str, set[MappingReadArgument]] = {}
         var_depends_on: dict[str, set[str]] = {}
         read_node_to_vars: dict[int, set[str]] = {}
+        var_read_sources: dict[str, set[tuple[str, str]]] = {}
 
         if single_defs:
-            all_read_ids = {
-                id(read_node)
-                for read_list in reads_by_subject.values()
-                for read_node, _, _ in read_list
+            read_id_to_source = {
+                id(read_node): (subject, key)
+                for subject, read_list in reads_by_subject.items()
+                for read_node, key, _ in read_list
             }
 
             def _scan_rhs(var_name: str, expr: ast.AST) -> None:
                 if isinstance(expr, nested_scopes):
                     return
-                if id(expr) in all_read_ids:
+                source = read_id_to_source.get(id(expr))
+                if source is not None:
                     read_node_to_vars.setdefault(id(expr), set()).add(var_name)
+                    var_read_sources.setdefault(var_name, set()).add(source)
                 if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load) and expr.id in single_defs:
                     var_depends_on.setdefault(var_name, set()).add(expr.id)
                 for child in ast.iter_child_nodes(expr):
@@ -5953,6 +5963,23 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
 
             for var_name, rhs in single_defs.items():
                 _scan_rhs(var_name, rhs)
+
+            changed = True
+            while changed:
+                changed = False
+                for consumer_var, dep_vars in var_depends_on.items():
+                    consumer_sources = var_read_sources.setdefault(consumer_var, set())
+                    before = len(consumer_sources)
+                    for dep_var in dep_vars:
+                        consumer_sources.update(var_read_sources.get(dep_var, ()))
+                    if len(consumer_sources) > before:
+                        changed = True
+
+            scalar_vars = frozenset(
+                var_name
+                for var_name, sources in var_read_sources.items()
+                if len(sources) == 1
+            )
 
             parents: list[ast.AST] = []
 
@@ -5964,7 +5991,7 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
                     if (
                         isinstance(node, ast.Name)
                         and isinstance(node.ctx, ast.Load)
-                        and node.id in single_defs
+                        and node.id in scalar_vars
                     ):
                         args = cls._constructions_for_ancestors(parents, "")
                         if args:
@@ -5981,10 +6008,14 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
             while changed:
                 changed = False
                 for consumer_var, dep_vars in var_depends_on.items():
+                    if consumer_var not in scalar_vars:
+                        continue
                     consumer_templates = var_call_templates.get(consumer_var)
                     if not consumer_templates:
                         continue
                     for dep_var in dep_vars:
+                        if dep_var not in scalar_vars:
+                            continue
                         dep_bucket = var_call_templates.setdefault(dep_var, set())
                         before = len(dep_bucket)
                         dep_bucket.update(consumer_templates)
