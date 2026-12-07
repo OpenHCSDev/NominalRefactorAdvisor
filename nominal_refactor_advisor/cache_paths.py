@@ -45,6 +45,7 @@ class AdvisorCacheLayout:
     ast_parse_entry_name: str = "ast"
     analysis_entry_name: str = "analysis"
     semantic_descent_entry_name: str = "semantic_descent"
+    query_index_entry_name: str = "query-index"
     shared_entry_name: str = "shared"
     """Every checkout's entries live here together: they are keyed by content
     and checkout-relative paths, so a new worktree reads what another paid for."""
@@ -69,6 +70,9 @@ class AdvisorCacheLayout:
 
     def semantic_descent_cache_dir(self) -> Path:
         return self.persistent_cache_base() / self.semantic_descent_entry_name
+
+    def query_index_cache_dir(self) -> Path:
+        return self.persistent_cache_base() / self.query_index_entry_name
 
     def analysis_sibling(self, parse_cache_dir: Path) -> Path:
         if parse_cache_dir.name == self.ast_parse_entry_name:
@@ -336,6 +340,12 @@ def default_semantic_descent_cache_dir() -> Path:
     """Return the shared semantic-descent graph cache directory."""
 
     return advisor_cache_layout.semantic_descent_cache_dir()
+
+
+def default_query_index_cache_dir() -> Path:
+    """Return the shared persistent `nra query` index cache directory."""
+
+    return advisor_cache_layout.query_index_cache_dir()
 
 
 def analysis_cache_sibling(parse_cache_dir: Path) -> Path:

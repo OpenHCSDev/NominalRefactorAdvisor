@@ -1,0 +1,2562 @@
+"""Fast, compact static compiler queries (`nra query`) over Python repositories.
+
+Reuses NRA's source discovery (`PythonSourcePathPolicy`, `PythonSourcePathDiscovery`),
+module path identity (`PythonModulePathIdentity`), and cache layout
+(`default_query_index_cache_dir`) while keeping imports strictly stdlib-light
+and splitting the incremental stat-validated disk cache into core, references,
+and field-access shards so repeat queries on 1,000-module repositories run in
+~0.15-0.35s with zero runtime import tax.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import builtins
+import hashlib
+import json
+import os
+import pickle
+import sys
+import time
+from abc import ABC, abstractmethod
+from collections import defaultdict, deque
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+from typing import ClassVar
+
+from metaclass_registry import AutoRegisterMeta
+
+from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.source_identity import (
+    PythonSourcePathDiscovery,
+    PythonSourcePathPolicy,
+)
+
+_QUERY_CACHE_SCHEMA_VERSION = 3
+_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
+_STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
+    sys.builtin_module_names
+)
+
+# Compact tuple aliases stored inside the incremental pickle cache so warm
+# loads deserialize in tens of milliseconds instead of constructing tens of
+# thousands of per-site dataclass objects.
+ImportEdgeTuple = tuple[str, tuple[str, ...], int, bool]
+ClassMemberTuple = tuple[str, str, int, str, bool, bool]
+DataclassFieldTuple = tuple[str, str, str]
+ReferenceSiteTuple = tuple[str, int, str, str, str]
+FieldAccessTuple = tuple[str, int, str, str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class QueryDeclaration:
+    """Shared static identity and lexical metadata for indexed declarations."""
+
+    fqn: str
+    owner_module: str
+    local_qualname: str
+    line_span: tuple[int, int]
+    doc_summary: str
+    decorator_names: tuple[str, ...]
+    free_names: tuple[str, ...]
+
+    @property
+    def start_line(self) -> int:
+        return self.line_span[0]
+
+    @property
+    def stop_line(self) -> int:
+        return self.line_span[1]
+
+
+@dataclass(frozen=True, slots=True)
+class QueryClassRecord(QueryDeclaration):
+    """Static class record indexed per module for fast C3 MRO and member lookup."""
+
+    short_name: str
+    raw_bases: tuple[str, ...]
+    resolved_bases: tuple[str, ...]
+    dataclass_flags: tuple[bool, bool, bool]
+    is_nominal_family: bool
+    is_abstract: bool
+    members: tuple[ClassMemberTuple, ...]
+    dataclass_fields: tuple[DataclassFieldTuple, ...]
+
+    @property
+    def is_dataclass_class(self) -> bool:
+        return self.dataclass_flags[0]
+
+    @property
+    def is_frozen(self) -> bool:
+        return self.dataclass_flags[1]
+
+    @property
+    def kw_only_default(self) -> bool:
+        return self.dataclass_flags[2]
+
+
+@dataclass(frozen=True, slots=True)
+class QuerySymbolRecord(QueryDeclaration):
+    """Top-level declaration record indexed for `symbol` and `slice` queries."""
+
+    decl_kind: str
+    call_sig: str
+    registered_owner: str
+
+
+@dataclass(frozen=True, slots=True)
+class QueryModuleRecord:
+    """Stat-validated core static summary of one Python source module."""
+
+    import_name: str
+    source_path: str
+    mtime_ns: int
+    byte_size: int
+    import_edges: tuple[ImportEdgeTuple, ...]
+    internal_imports: tuple[str, ...]
+    all_internal_imports: tuple[str, ...]
+    external_roots: tuple[str, ...]
+    all_external_roots: tuple[str, ...]
+    classes: tuple[QueryClassRecord, ...]
+    symbols: tuple[QuerySymbolRecord, ...]
+
+    def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
+        if self.mtime_ns != mtime_ns:
+            return False
+        return self.byte_size == byte_size
+
+
+@dataclass(frozen=True, slots=True)
+class QueryResult:
+    """Rendered output of one `nra query` invocation."""
+
+    text: str
+    json_payload: Mapping[str, object]
+    exit_code: int = 0
+
+    @classmethod
+    def not_found(cls, subject_kind: str, target: str, root: Path) -> QueryResult:
+        return cls(
+            text=f"No {subject_kind} matching {target!r} in {root}",
+            json_payload={"error": "not_found", "kind": subject_kind, "target": target},
+            exit_code=1,
+        )
+
+
+def _constant_str(node: ast.expr) -> str | None:
+    match node:
+        case ast.Constant(value=raw) if isinstance(raw, str):
+            return raw
+        case _:
+            return None
+
+
+def _dotted_name(expr: ast.expr) -> str:
+    """Extract a dotted identifier chain (`a.b.c`) in O(depth) without `ast.unparse`."""
+
+    parts: list[str] = []
+    cur: ast.expr = expr
+    while True:
+        match cur:
+            case ast.Name(id=ident):
+                parts.append(ident)
+                parts.reverse()
+                return ".".join(parts)
+            case ast.Attribute(value=inner, attr=attr_name):
+                parts.append(attr_name)
+                cur = inner
+            case ast.Subscript(value=inner):
+                cur = inner
+            case _:
+                return ""
+
+
+def _expr_label(expr: ast.expr) -> str:
+    dotted = _dotted_name(expr)
+    if dotted:
+        return dotted
+    return ast.unparse(expr)
+
+
+def _first_docstring_line(
+    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> str:
+    doc = ast.get_docstring(node, clean=True)
+    if not doc:
+        return ""
+    return doc.splitlines()[0].strip()
+
+
+def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
+    args_src = ast.unparse(node.args)
+    ret_src = f" -> {ast.unparse(node.returns)}" if node.returns else ""
+    return f"{prefix}{node.name}({args_src}){ret_src}"
+
+
+def _decorator_label(decorator: ast.expr) -> str:
+    match decorator:
+        case ast.Call(func=func_expr):
+            dotted = _dotted_name(func_expr)
+            if dotted:
+                return f"{dotted}(...)"
+            return ast.unparse(decorator)
+        case _:
+            return _expr_label(decorator)
+
+
+def _dataclass_decorator_flags(decorator: ast.expr) -> tuple[bool, bool, bool]:
+    """Return `(is_dataclass, is_frozen, kw_only_default)` for one decorator."""
+
+    match decorator:
+        case ast.Name(id="dataclass") | ast.Attribute(attr="dataclass"):
+            return True, False, False
+        case ast.Call(
+            func=ast.Name(id="dataclass") | ast.Attribute(attr="dataclass"),
+            keywords=keywords,
+        ):
+            true_kw_args = {
+                kw.arg
+                for kw in keywords
+                if kw.arg
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value is True
+            }
+            return True, "frozen" in true_kw_args, "kw_only" in true_kw_args
+        case _:
+            return False, False, False
+
+
+def _singledispatch_register_owner(decorator: ast.expr) -> str:
+    """Return `<owner>` if decorator is `@<owner>.register(...)`, else empty string."""
+
+    target: ast.expr
+    match decorator:
+        case ast.Call(func=func_expr):
+            target = func_expr
+        case _:
+            target = decorator
+    match target:
+        case ast.Attribute(value=ast.Name(id=owner_name), attr="register"):
+            return owner_name
+        case _:
+            return ""
+
+
+def _is_abstractmethod_decorator(decorator: ast.expr) -> bool:
+    match decorator:
+        case ast.Name(id="abstractmethod") | ast.Attribute(attr="abstractmethod"):
+            return True
+        case _:
+            return False
+
+
+def _is_property_decorator(decorator: ast.expr) -> bool:
+    match decorator:
+        case ast.Name(id="property" | "cached_property") | ast.Attribute(
+            attr="property" | "cached_property"
+        ):
+            return True
+        case _:
+            return False
+
+
+def _is_classvar_annotation(annotation: ast.expr) -> bool:
+    match annotation:
+        case ast.Name(id="ClassVar") | ast.Attribute(attr="ClassVar"):
+            return True
+        case ast.Subscript(
+            value=ast.Name(id="ClassVar") | ast.Attribute(attr="ClassVar")
+        ):
+            return True
+        case ast.Constant(value=raw):
+            text = str(raw).strip()
+            return text.startswith(("ClassVar", "typing.ClassVar"))
+        case _:
+            return False
+
+
+def _is_initvar_annotation(annotation: ast.expr) -> bool:
+    match annotation:
+        case ast.Name(id="InitVar") | ast.Attribute(attr="InitVar"):
+            return True
+        case ast.Subscript(
+            value=ast.Name(id="InitVar") | ast.Attribute(attr="InitVar")
+        ):
+            return True
+        case _:
+            return False
+
+
+def _extract_field_default(value: ast.expr | None) -> str:
+    if not value:
+        return ""
+    match value:
+        case ast.Call(
+            func=ast.Name(id="field") | ast.Attribute(attr="field"),
+            keywords=keywords,
+        ):
+            parts = [f"{kw.arg}={ast.unparse(kw.value)}" for kw in keywords if kw.arg]
+            rendered = ", ".join(parts) if parts else "field(...)"
+            if len(rendered) > 64:
+                return f"{rendered[:61]}..."
+            return rendered
+        case _:
+            rendered = ast.unparse(value)
+            if len(rendered) > 64:
+                return f"{rendered[:61]}..."
+            return rendered
+
+
+def _extract_dataclass_fields(class_node: ast.ClassDef) -> tuple[DataclassFieldTuple, ...]:
+    items: list[DataclassFieldTuple] = []
+    for stmt in class_node.body:
+        match stmt:
+            case ast.AnnAssign(target=ast.Name(id=field_name), annotation=ann, value=val):
+                if _is_classvar_annotation(ann) or _is_initvar_annotation(ann):
+                    continue
+                items.append(
+                    (field_name, ast.unparse(ann), _extract_field_default(val))
+                )
+    return tuple(items)
+
+
+def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
+    members: list[ClassMemberTuple] = []
+    for stmt in class_node.body:
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                is_prop = any(_is_property_decorator(d) for d in stmt.decorator_list)
+                is_abs = any(_is_abstractmethod_decorator(d) for d in stmt.decorator_list)
+                is_cls = any(
+                    _decorator_label(d) == "classmethod" for d in stmt.decorator_list
+                )
+                is_static = any(
+                    _decorator_label(d) == "staticmethod" for d in stmt.decorator_list
+                )
+                if is_prop:
+                    kind = "property"
+                elif is_cls:
+                    kind = "classmethod"
+                elif is_static:
+                    kind = "staticmethod"
+                else:
+                    kind = "method"
+                members.append(
+                    (
+                        stmt.name,
+                        kind,
+                        stmt.lineno,
+                        _function_signature(stmt),
+                        is_abs,
+                        True,
+                    )
+                )
+            case ast.AnnAssign(target=ast.Name(id=attr_name), annotation=ann):
+                kind = "classvar" if _is_classvar_annotation(ann) else "field"
+                sig = f"{attr_name}: {ast.unparse(ann)}"
+                if stmt.value:
+                    default_src = _extract_field_default(stmt.value)
+                    if default_src:
+                        sig = f"{sig} = {default_src}"
+                members.append((attr_name, kind, stmt.lineno, sig, False, False))
+            case ast.Assign(targets=targets):
+                for target in targets:
+                    match target:
+                        case ast.Name(id=attr_name):
+                            val_src = _extract_field_default(stmt.value)
+                            sig = (
+                                f"{attr_name} = {val_src}" if val_src else attr_name
+                            )
+                            members.append(
+                                (attr_name, "attr", stmt.lineno, sig, False, False)
+                            )
+    return tuple(members)
+
+
+def _is_nominal_family_class(
+    class_node: ast.ClassDef,
+    raw_bases: tuple[str, ...],
+) -> bool:
+    for base in raw_bases:
+        tail = base.rsplit(".", 1)[-1]
+        if tail.endswith("Family") or tail == "Case":
+            return True
+    kw_names = {kw.arg for kw in class_node.keywords if kw.arg}
+    if not kw_names.isdisjoint({"affix", "declared_name"}):
+        return True
+    return any(
+        _dotted_name(kw.value).rsplit(".", 1)[-1] == "AutoRegisterMeta"
+        for kw in class_node.keywords
+    )
+
+
+def _resolve_expr_to_symbol(
+    expr: ast.expr,
+    import_bindings: Mapping[str, str],
+    module_name: str,
+    local_top_level: frozenset[str],
+) -> str:
+    dotted = _dotted_name(expr)
+    if not dotted:
+        return ast.unparse(expr)
+    head, sep, rest = dotted.partition(".")
+    if head in import_bindings:
+        bound = import_bindings[head]
+        return f"{bound}.{rest}" if sep else bound
+    if head in local_top_level:
+        return f"{module_name}.{dotted}"
+    return dotted
+
+
+def _collect_bound_targets(target: ast.expr, bound: set[str]) -> None:
+    match target:
+        case ast.Name(id=ident):
+            bound.add(ident)
+        case ast.Tuple(elts=elts) | ast.List(elts=elts):
+            for elt in elts:
+                _collect_bound_targets(elt, bound)
+        case ast.Starred(value=inner):
+            _collect_bound_targets(inner, bound)
+
+
+def _collect_free_names(node: ast.AST) -> tuple[str, ...]:
+    """Fast pure-AST lexical free-name collector for one top-level declaration."""
+
+    bound: set[str] = set()
+    loaded: set[str] = set()
+
+    def _collect_args(args: ast.arguments) -> None:
+        for arg in (
+            *args.posonlyargs,
+            *args.args,
+            *args.kwonlyargs,
+        ):
+            bound.add(arg.arg)
+        if args.vararg:
+            bound.add(args.vararg.arg)
+        if args.kwarg:
+            bound.add(args.kwarg.arg)
+
+    for sub in ast.walk(node):
+        match sub:
+            case ast.FunctionDef(name=fn_name, args=fn_args) | ast.AsyncFunctionDef(
+                name=fn_name, args=fn_args
+            ):
+                if sub is not node:
+                    bound.add(fn_name)
+                _collect_args(fn_args)
+            case ast.Lambda(args=lam_args):
+                _collect_args(lam_args)
+            case ast.ClassDef(name=cls_name):
+                if sub is not node:
+                    bound.add(cls_name)
+            case ast.arg(arg=arg_name):
+                bound.add(arg_name)
+            case ast.ExceptHandler(name=exc_name) if exc_name:
+                bound.add(exc_name)
+            case ast.comprehension(target=comp_target):
+                _collect_bound_targets(comp_target, bound)
+            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+                for alias in aliases:
+                    bound.add(alias.asname or alias.name.split(".", 1)[0])
+            case ast.Name(id=ident, ctx=ast.Store() | ast.Del()):
+                bound.add(ident)
+            case ast.Name(id=ident, ctx=ast.Load()):
+                loaded.add(ident)
+
+    return tuple(sorted(loaded - bound - _BUILTIN_NAMES))
+
+
+def _collect_imports(
+    tree: ast.Module,
+    identity: PythonModulePathIdentity,
+) -> tuple[tuple[ImportEdgeTuple, ...], dict[str, str]]:
+    """Collect top-level and local import edges plus top-level local-name bindings."""
+
+    edges: list[ImportEdgeTuple] = []
+    top_bindings: dict[str, str] = {}
+
+    def _record_import(
+        stmt: ast.Import | ast.ImportFrom,
+        *,
+        top_level: bool,
+    ) -> None:
+        match stmt:
+            case ast.Import(names=aliases):
+                for alias in aliases:
+                    edges.append((alias.name, (), stmt.lineno, top_level))
+                    if top_level:
+                        if alias.asname:
+                            top_bindings[alias.asname] = alias.name
+                        else:
+                            root = alias.name.split(".", 1)[0]
+                            top_bindings[root] = root
+            case ast.ImportFrom(module=mod, level=level, names=aliases):
+                resolved = identity.resolve_import_from_module(
+                    imported_module=mod,
+                    level=level,
+                )
+                if not resolved:
+                    return
+                imported_names = tuple(alias.name for alias in aliases)
+                edges.append((resolved, imported_names, stmt.lineno, top_level))
+                if top_level:
+                    for alias in aliases:
+                        if "*" in alias.name:
+                            continue
+                        local = alias.asname or alias.name
+                        top_bindings[local] = f"{resolved}.{alias.name}"
+
+    def _walk_top_level(stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            match stmt:
+                case ast.Import() | ast.ImportFrom():
+                    _record_import(stmt, top_level=True)
+                case ast.If(
+                    test=ast.Name(id="TYPE_CHECKING")
+                    | ast.Attribute(attr="TYPE_CHECKING"),
+                    body=body,
+                    orelse=orelse,
+                ):
+                    _walk_top_level(body)
+                    _walk_top_level(orelse)
+                case ast.If(body=body, orelse=orelse):
+                    _walk_top_level(body)
+                    _walk_top_level(orelse)
+                case ast.Try(
+                    body=body,
+                    handlers=handlers,
+                    orelse=orelse,
+                    finalbody=finalbody,
+                ):
+                    _walk_top_level(body)
+                    for h in handlers:
+                        _walk_top_level(h.body)
+                    _walk_top_level(orelse)
+                    _walk_top_level(finalbody)
+                case _:
+                    for sub in ast.walk(stmt):
+                        match sub:
+                            case ast.Import() | ast.ImportFrom():
+                                _record_import(sub, top_level=False)
+
+    _walk_top_level(tree.body)
+    return tuple(edges), top_bindings
+
+
+class _ReferenceAndFieldCollector(ast.NodeVisitor):
+    """Single-pass AST collector for cross-module symbol references and field accesses."""
+
+    def __init__(
+        self,
+        *,
+        module_name: str,
+        top_bindings: Mapping[str, str],
+        local_top_level: frozenset[str],
+    ) -> None:
+        self._module_name = module_name
+        self._top_bindings = top_bindings
+        self._local_top_level = local_top_level
+        self._scope_stack: list[str] = []
+        self._local_imports: dict[str, str] = {}
+        self.references: list[ReferenceSiteTuple] = []
+        self.field_accesses: list[FieldAccessTuple] = []
+
+    def _scope(self) -> str:
+        if not self._scope_stack:
+            return self._module_name
+        return f"{self._module_name}.{'.'.join(self._scope_stack)}"
+
+    def _resolve_head(self, name: str) -> str | None:
+        if name in self._local_imports:
+            return self._local_imports[name]
+        if name in self._top_bindings:
+            return self._top_bindings[name]
+        if name in self._local_top_level:
+            return f"{self._module_name}.{name}"
+        return None
+
+    def _add_ref(self, target: str, *, line: int, role: str, expr: str) -> None:
+        self.references.append((target, line, self._scope(), role, expr))
+
+    def _add_field(
+        self,
+        field_name: str,
+        *,
+        line: int,
+        mode: str,
+        owner_hint: str,
+    ) -> None:
+        self.field_accesses.append(
+            (field_name, line, self._scope(), mode, owner_hint)
+        )
+
+    def visit_Import(self, node: ast.Import) -> None:
+        if self._scope_stack:
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                self._local_imports[local] = (
+                    alias.name if alias.asname else alias.name.split(".", 1)[0]
+                )
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if self._scope_stack and node.module:
+            for alias in node.names:
+                if "*" in alias.name:
+                    continue
+                local = alias.asname or alias.name
+                self._local_imports[local] = f"{node.module}.{alias.name}"
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            dotted = _dotted_name(base)
+            if dotted:
+                head, sep, rest = dotted.partition(".")
+                resolved = self._resolve_head(head)
+                if resolved:
+                    target = f"{resolved}.{rest}" if sep else resolved
+                    self._add_ref(target, line=base.lineno, role="base", expr=dotted)
+            self.visit(base)
+        self._scope_stack.append(node.name)
+        for stmt in node.body:
+            match stmt:
+                case ast.AnnAssign(target=ast.Name(id=field_name)):
+                    self._add_field(
+                        field_name,
+                        line=stmt.lineno,
+                        mode="declare",
+                        owner_hint=node.name,
+                    )
+                    if stmt.annotation:
+                        self.visit(stmt.annotation)
+                    if stmt.value:
+                        self.visit(stmt.value)
+                case ast.FunctionDef() | ast.AsyncFunctionDef() if any(
+                    _is_property_decorator(d) for d in stmt.decorator_list
+                ):
+                    self._add_field(
+                        stmt.name,
+                        line=stmt.lineno,
+                        mode="declare",
+                        owner_hint=node.name,
+                    )
+                    self.visit(stmt)
+                case _:
+                    self.visit(stmt)
+        self._scope_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        self._scope_stack.append(node.name)
+        self.generic_visit(node)
+        self._scope_stack.pop()
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        self._scope_stack.append(node.name)
+        self.generic_visit(node)
+        self._scope_stack.pop()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        match node.func:
+            case ast.Name(id="isinstance" | "issubclass") if len(node.args) >= 2:
+                self._record_type_test(node.args[1], node.lineno)
+            case ast.Name(id="getattr" | "hasattr") if len(node.args) >= 2:
+                attr_name = _constant_str(node.args[1])
+                if attr_name:
+                    self._add_field(
+                        attr_name,
+                        line=node.lineno,
+                        mode="read",
+                        owner_hint=_expr_label(node.args[0]),
+                    )
+            case ast.Name(id="setattr") if len(node.args) >= 2:
+                attr_name = _constant_str(node.args[1])
+                if attr_name:
+                    self._add_field(
+                        attr_name,
+                        line=node.lineno,
+                        mode="write",
+                        owner_hint=_expr_label(node.args[0]),
+                    )
+            case ast.Name(id=fn_name):
+                resolved = self._resolve_head(fn_name)
+                if resolved:
+                    self._add_ref(
+                        resolved, line=node.lineno, role="call", expr=f"{fn_name}(...)"
+                    )
+            case ast.Attribute():
+                dotted = _dotted_name(node.func)
+                if dotted:
+                    head, sep, rest = dotted.partition(".")
+                    resolved = self._resolve_head(head)
+                    if resolved:
+                        target = f"{resolved}.{rest}" if sep else resolved
+                        self._add_ref(
+                            target,
+                            line=node.lineno,
+                            role="call",
+                            expr=f"{dotted}(...)",
+                        )
+        self.generic_visit(node)
+
+    def _record_type_test(self, arg: ast.expr, line: int) -> None:
+        match arg:
+            case ast.Name(id=name):
+                resolved = self._resolve_head(name)
+                if resolved:
+                    self._add_ref(resolved, line=line, role="type_test", expr=name)
+            case ast.Attribute():
+                dotted = _dotted_name(arg)
+                if dotted:
+                    head, sep, rest = dotted.partition(".")
+                    resolved = self._resolve_head(head)
+                    if resolved:
+                        target = f"{resolved}.{rest}" if sep else resolved
+                        self._add_ref(target, line=line, role="type_test", expr=dotted)
+            case ast.Tuple(elts=elts):
+                for elt in elts:
+                    self._record_type_test(elt, line)
+            case ast.BinOp(op=ast.BitOr(), left=left, right=right):
+                self._record_type_test(left, line)
+                self._record_type_test(right, line)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        mode = "read"
+        match node.ctx:
+            case ast.Store() | ast.Del():
+                mode = "write"
+        match node.value:
+            case ast.Name() | ast.Attribute():
+                owner_hint = _dotted_name(node.value)
+                if owner_hint:
+                    self._add_field(
+                        node.attr,
+                        line=node.lineno,
+                        mode=mode,
+                        owner_hint=owner_hint,
+                    )
+                    head, sep, rest = owner_hint.partition(".")
+                    resolved = self._resolve_head(head)
+                    if resolved and head not in ("self", "cls"):
+                        target = (
+                            f"{resolved}.{rest}.{node.attr}"
+                            if sep
+                            else f"{resolved}.{node.attr}"
+                        )
+                        self._add_ref(
+                            target,
+                            line=node.lineno,
+                            role="reference",
+                            expr=f"{owner_hint}.{node.attr}",
+                        )
+        self.generic_visit(node)
+
+
+def _classify_import_roots(
+    import_edges: Sequence[ImportEdgeTuple],
+    repo_roots: frozenset[str],
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    top_internal: set[str] = set()
+    all_internal: set[str] = set()
+    top_external: set[str] = set()
+    all_external: set[str] = set()
+    for target_mod, _names, _line, is_top_level in import_edges:
+        root_pkg = target_mod.split(".", 1)[0]
+        if root_pkg in repo_roots:
+            all_internal.add(target_mod)
+            if is_top_level:
+                top_internal.add(target_mod)
+        elif root_pkg and root_pkg not in _STDLIB_ROOTS:
+            all_external.add(root_pkg)
+            if is_top_level:
+                top_external.add(root_pkg)
+    return (
+        tuple(sorted(top_internal)),
+        tuple(sorted(all_internal)),
+        tuple(sorted(top_external)),
+        tuple(sorted(all_external)),
+    )
+
+
+def _summarize_module(
+    identity: PythonModulePathIdentity,
+    *,
+    mtime_ns: int,
+    byte_size: int,
+    repo_roots: frozenset[str],
+) -> tuple[QueryModuleRecord, tuple[ReferenceSiteTuple, ...], tuple[FieldAccessTuple, ...]]:
+    source_path = identity.resolved_file_path
+    module_name = identity.import_name
+    text = identity.path.read_text(encoding="utf-8", errors="replace")
+    tree = ast.parse(text, filename=source_path)
+
+    import_edges, top_bindings = _collect_imports(tree, identity)
+    top_internal, all_internal, top_external, all_external = _classify_import_roots(
+        import_edges, repo_roots
+    )
+
+    local_top_level_names: set[str] = set()
+    for stmt in tree.body:
+        match stmt:
+            case ast.ClassDef(name=name) | ast.FunctionDef(
+                name=name
+            ) | ast.AsyncFunctionDef(name=name):
+                local_top_level_names.add(name)
+            case ast.AnnAssign(target=ast.Name(id=name)):
+                local_top_level_names.add(name)
+            case ast.Assign(targets=targets):
+                for target in targets:
+                    match target:
+                        case ast.Name(id=name):
+                            local_top_level_names.add(name)
+    local_top_level = frozenset(local_top_level_names)
+
+    classes: list[QueryClassRecord] = []
+
+    def _collect_classes(stmts: Sequence[ast.stmt], prefix: str) -> None:
+        for stmt in stmts:
+            match stmt:
+                case ast.ClassDef():
+                    qual = f"{prefix}.{stmt.name}" if prefix else stmt.name
+                    raw_bases = tuple(_expr_label(b) for b in stmt.bases)
+                    resolved_bases = tuple(
+                        _resolve_expr_to_symbol(
+                            b, top_bindings, module_name, local_top_level
+                        )
+                        for b in stmt.bases
+                    )
+                    is_dc = False
+                    is_frozen = False
+                    kw_only = False
+                    for dec in stmt.decorator_list:
+                        dc, frz, kwo = _dataclass_decorator_flags(dec)
+                        if dc:
+                            is_dc = True
+                            is_frozen = is_frozen or frz
+                            kw_only = kw_only or kwo
+                    members = _extract_class_members(stmt)
+                    dc_fields = _extract_dataclass_fields(stmt) if is_dc else ()
+                    is_abs = any(m[4] for m in members) or any(
+                        b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
+                    )
+                    free_names = _collect_free_names(stmt)
+                    classes.append(
+                        QueryClassRecord(
+                            fqn=f"{module_name}.{qual}",
+                            owner_module=module_name,
+                            local_qualname=qual,
+                            line_span=(stmt.lineno, stmt.end_lineno or stmt.lineno),
+                            doc_summary=_first_docstring_line(stmt),
+                            decorator_names=tuple(
+                                _decorator_label(d) for d in stmt.decorator_list
+                            ),
+                            free_names=free_names,
+                            short_name=stmt.name,
+                            raw_bases=raw_bases,
+                            resolved_bases=resolved_bases,
+                            dataclass_flags=(is_dc, is_frozen, kw_only),
+                            is_nominal_family=_is_nominal_family_class(stmt, raw_bases),
+                            is_abstract=is_abs,
+                            members=members,
+                            dataclass_fields=dc_fields,
+                        )
+                    )
+                    _collect_classes(stmt.body, qual)
+
+    _collect_classes(tree.body, "")
+
+    symbols: list[QuerySymbolRecord] = []
+    seen_symbol_names: set[str] = set()
+    handler_ordinals: dict[str, int] = defaultdict(int)
+    for stmt in tree.body:
+        free_names = _collect_free_names(stmt)
+        match stmt:
+            case ast.ClassDef():
+                seen_symbol_names.add(stmt.name)
+                bases_str = ", ".join(_expr_label(b) for b in stmt.bases)
+                sig = (
+                    f"class {stmt.name}({bases_str})"
+                    if bases_str
+                    else f"class {stmt.name}"
+                )
+                symbols.append(
+                    QuerySymbolRecord(
+                        fqn=f"{module_name}.{stmt.name}",
+                        owner_module=module_name,
+                        local_qualname=stmt.name,
+                        line_span=(stmt.lineno, stmt.end_lineno or stmt.lineno),
+                        doc_summary=_first_docstring_line(stmt),
+                        decorator_names=tuple(
+                            _decorator_label(d) for d in stmt.decorator_list
+                        ),
+                        free_names=free_names,
+                        decl_kind="class",
+                        call_sig=sig,
+                        registered_owner="",
+                    )
+                )
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                reg_owner = ""
+                for dec in stmt.decorator_list:
+                    owner = _singledispatch_register_owner(dec)
+                    if owner:
+                        reg_owner = owner
+                        break
+                qual = stmt.name
+                if reg_owner and stmt.name == "_":
+                    handler_ordinals[reg_owner] += 1
+                    qual = f"{reg_owner}.__register_{handler_ordinals[reg_owner]}"
+                seen_symbol_names.add(qual)
+                kind = (
+                    "async_function"
+                    if isinstance(stmt, ast.AsyncFunctionDef)
+                    else "function"
+                )
+                symbols.append(
+                    QuerySymbolRecord(
+                        fqn=f"{module_name}.{qual}",
+                        owner_module=module_name,
+                        local_qualname=qual,
+                        line_span=(stmt.lineno, stmt.end_lineno or stmt.lineno),
+                        doc_summary=_first_docstring_line(stmt),
+                        decorator_names=tuple(
+                            _decorator_label(d) for d in stmt.decorator_list
+                        ),
+                        free_names=free_names,
+                        decl_kind=kind,
+                        call_sig=_function_signature(stmt),
+                        registered_owner=reg_owner,
+                    )
+                )
+            case ast.AnnAssign(target=ast.Name(id=name)):
+                if name not in seen_symbol_names:
+                    seen_symbol_names.add(name)
+                    sig = f"{name}: {ast.unparse(stmt.annotation)}"
+                    symbols.append(
+                        QuerySymbolRecord(
+                            fqn=f"{module_name}.{name}",
+                            owner_module=module_name,
+                            local_qualname=name,
+                            line_span=(stmt.lineno, stmt.end_lineno or stmt.lineno),
+                            doc_summary="",
+                            decorator_names=(),
+                            free_names=free_names,
+                            decl_kind="assignment",
+                            call_sig=sig,
+                            registered_owner="",
+                        )
+                    )
+            case ast.Assign(targets=targets):
+                for target in targets:
+                    match target:
+                        case ast.Name(id=name) if name not in seen_symbol_names:
+                            seen_symbol_names.add(name)
+                            val_src = _extract_field_default(stmt.value)
+                            sig = f"{name} = {val_src}" if val_src else name
+                            symbols.append(
+                                QuerySymbolRecord(
+                                    fqn=f"{module_name}.{name}",
+                                    owner_module=module_name,
+                                    local_qualname=name,
+                                    line_span=(
+                                        stmt.lineno,
+                                        stmt.end_lineno or stmt.lineno,
+                                    ),
+                                    doc_summary="",
+                                    decorator_names=(),
+                                    free_names=free_names,
+                                    decl_kind="assignment",
+                                    call_sig=sig,
+                                    registered_owner="",
+                                )
+                            )
+
+    collector = _ReferenceAndFieldCollector(
+        module_name=module_name,
+        top_bindings=top_bindings,
+        local_top_level=local_top_level,
+    )
+    collector.visit(tree)
+
+    record = QueryModuleRecord(
+        import_name=module_name,
+        source_path=source_path,
+        mtime_ns=mtime_ns,
+        byte_size=byte_size,
+        import_edges=import_edges,
+        internal_imports=top_internal,
+        all_internal_imports=all_internal,
+        external_roots=top_external,
+        all_external_roots=all_external,
+        classes=tuple(classes),
+        symbols=tuple(symbols),
+    )
+    return record, tuple(collector.references), tuple(collector.field_accesses)
+
+
+def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
+    """Standard C3 linearization merge; returns None on inconsistent hierarchy."""
+
+    result: list[str] = []
+    seqs = [list(s) for s in sequences if s]
+    while seqs:
+        chosen: str | None = None
+        for seq in seqs:
+            candidate = seq[0]
+            if all(candidate not in other[1:] for other in seqs):
+                chosen = candidate
+                break
+        if not chosen:
+            return None
+        result.append(chosen)
+        next_seqs: list[list[str]] = []
+        for seq in seqs:
+            if seq[0] == chosen:
+                tail = seq[1:]
+                if tail:
+                    next_seqs.append(tail)
+            else:
+                next_seqs.append(seq)
+        seqs = next_seqs
+    return tuple(result)
+
+
+def _tarjan_sccs(
+    nodes: Sequence[str],
+    edges: Mapping[str, Iterable[str]],
+) -> list[tuple[str, ...]]:
+    """Compute strongly connected components in reverse topological order (leaves first)."""
+
+    index_counter = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    sccs: list[tuple[str, ...]] = []
+    node_set = set(nodes)
+
+    def _strongconnect(v: str) -> None:
+        nonlocal index_counter
+        indices[v] = index_counter
+        lowlink[v] = index_counter
+        index_counter += 1
+        stack.append(v)
+        on_stack.add(v)
+
+        for w in sorted(set(edges.get(v, ())) & node_set):
+            if w not in indices:
+                _strongconnect(w)
+                lowlink[v] = min(lowlink[v], lowlink[w])
+            elif w in on_stack:
+                lowlink[v] = min(lowlink[v], indices[w])
+
+        if lowlink[v] == indices[v]:
+            comp: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                comp.append(w)
+                if w == v:
+                    break
+            sccs.append(tuple(sorted(comp)))
+
+    for node in sorted(nodes):
+        if node not in indices:
+            _strongconnect(node)
+    return sccs
+
+
+def _load_core_cache(
+    cache_path: Path,
+    *,
+    resolved_root: Path,
+    include_tests: bool,
+) -> dict[str, QueryModuleRecord]:
+    if not cache_path.is_file():
+        return {}
+    try:
+        raw = pickle.loads(cache_path.read_bytes())
+    except (OSError, pickle.UnpicklingError, AttributeError, EOFError, ValueError):
+        return {}
+    match raw:
+        case (schema_ver, root_str, cached_inc_tests, cached_mods):
+            if schema_ver != _QUERY_CACHE_SCHEMA_VERSION:
+                return {}
+            if root_str != str(resolved_root):
+                return {}
+            if cached_inc_tests != include_tests:
+                return {}
+            return {m.source_path: m for m in cached_mods}
+        case _:
+            return {}
+
+
+def _load_shard_cache[ShardValueT](
+    shard_path: Path,
+    *,
+    resolved_root: Path,
+    include_tests: bool,
+) -> dict[str, ShardValueT]:
+    if not shard_path.is_file():
+        return {}
+    try:
+        raw = pickle.loads(shard_path.read_bytes())
+    except (OSError, pickle.UnpicklingError, AttributeError, EOFError, ValueError):
+        return {}
+    match raw:
+        case (schema_ver, root_str, cached_inc_tests, mapping):
+            if schema_ver != _QUERY_CACHE_SCHEMA_VERSION:
+                return {}
+            if root_str != str(resolved_root):
+                return {}
+            if cached_inc_tests != include_tests:
+                return {}
+            return dict(mapping)
+        case _:
+            return {}
+
+
+def _write_pickle_atomic(path: Path, payload: object) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp_path.write_bytes(pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))
+        os.replace(tmp_path, path)
+    except OSError:
+        pass
+
+
+@dataclass(frozen=True)
+class RepositoryQueryIndex:
+    """Incrementally cached static repository index backing all `nra query` verbs."""
+
+    root: Path
+    modules: tuple[QueryModuleRecord, ...]
+    cache_hit_count: int
+    parsed_count: int
+    load_seconds: float
+    include_tests: bool
+    refs_cache_path: Path
+    fields_cache_path: Path
+    _inline_refs: Mapping[str, tuple[ReferenceSiteTuple, ...]] | None = None
+    _inline_fields: Mapping[str, tuple[FieldAccessTuple, ...]] | None = None
+
+    @classmethod
+    def load(
+        cls,
+        root: Path,
+        *,
+        include_tests: bool = False,
+        use_cache: bool = True,
+        cache_dir: Path | None = None,
+    ) -> RepositoryQueryIndex:
+        t0 = time.perf_counter()
+        resolved_root = root.resolve()
+        active_cache_dir = cache_dir if cache_dir else default_query_index_cache_dir()
+        core_path, refs_path, fields_path = cls._cache_paths(
+            resolved_root,
+            include_tests=include_tests,
+            cache_dir=active_cache_dir,
+        )
+
+        policy = PythonSourcePathPolicy(include_tests=include_tests)
+        discovered_paths = PythonSourcePathDiscovery(
+            resolved_root,
+            source_policy=policy,
+        ).paths()
+
+        cached_by_path = (
+            _load_core_cache(
+                core_path,
+                resolved_root=resolved_root,
+                include_tests=include_tests,
+            )
+            if use_cache
+            else {}
+        )
+
+        # Fast path: stat every discovered file and reuse cached records directly
+        # without recomputing `PythonModulePathIdentity.from_path` on warm hits.
+        modules: list[QueryModuleRecord] = []
+        misses: list[tuple[Path, str, int, int]] = []
+        seen_paths: set[str] = set()
+        cache_hits = 0
+
+        for path in discovered_paths:
+            fpath = path.as_posix()
+            if fpath in seen_paths:
+                continue
+            seen_paths.add(fpath)
+            try:
+                st = os.stat(fpath)
+            except OSError:
+                continue
+            existing = cached_by_path.get(fpath)
+            if existing and existing.matches_stat(st.st_mtime_ns, st.st_size):
+                modules.append(existing)
+                cache_hits += 1
+            else:
+                misses.append((path, fpath, st.st_mtime_ns, st.st_size))
+
+        deleted_any = len(cached_by_path) != (cache_hits + len(misses))
+        dirty = bool(misses) or deleted_any or not (
+            use_cache and refs_path.is_file() and fields_path.is_file()
+        )
+
+        inline_refs: dict[str, tuple[ReferenceSiteTuple, ...]] | None = None
+        inline_fields: dict[str, tuple[FieldAccessTuple, ...]] | None = None
+        parsed_count = 0
+
+        if misses or not use_cache or (use_cache and dirty):
+            cached_refs: dict[str, tuple[ReferenceSiteTuple, ...]] = (
+                _load_shard_cache(
+                    refs_path,
+                    resolved_root=resolved_root,
+                    include_tests=include_tests,
+                )
+                if use_cache
+                else {}
+            )
+            cached_fields: dict[str, tuple[FieldAccessTuple, ...]] = (
+                _load_shard_cache(
+                    fields_path,
+                    resolved_root=resolved_root,
+                    include_tests=include_tests,
+                )
+                if use_cache
+                else {}
+            )
+
+            # If a shard file was missing for previously cached modules, reparse them.
+            if use_cache and (not cached_refs or not cached_fields) and modules:
+                for rec in modules:
+                    if rec.source_path not in cached_refs or rec.source_path not in cached_fields:
+                        misses.append(
+                            (Path(rec.source_path), rec.source_path, rec.mtime_ns, rec.byte_size)
+                        )
+                reparsing_paths = {m[1] for m in misses}
+                modules = [m for m in modules if m.source_path not in reparsing_paths]
+                cache_hits = len(modules)
+
+            if misses:
+                miss_identities = [
+                    (
+                        PythonModulePathIdentity.from_path(path, resolved_root),
+                        mtime_ns,
+                        byte_size,
+                    )
+                    for path, _fpath, mtime_ns, byte_size in misses
+                ]
+                repo_roots = frozenset(
+                    [
+                        *(m.import_name.split(".", 1)[0] for m in modules),
+                        *(
+                            ident.import_name.split(".", 1)[0]
+                            for ident, _, _ in miss_identities
+                        ),
+                    ]
+                )
+                for identity, mtime_ns, byte_size in miss_identities:
+                    try:
+                        rec, refs, f_accesses = _summarize_module(
+                            identity,
+                            mtime_ns=mtime_ns,
+                            byte_size=byte_size,
+                            repo_roots=repo_roots,
+                        )
+                    except SyntaxError:
+                        continue
+                    modules.append(rec)
+                    cached_refs[rec.source_path] = refs
+                    cached_fields[rec.source_path] = f_accesses
+                    parsed_count += 1
+
+            live_paths = {m.source_path for m in modules}
+            pruned_refs = {k: v for k, v in cached_refs.items() if k in live_paths}
+            pruned_fields = {k: v for k, v in cached_fields.items() if k in live_paths}
+
+            if use_cache:
+                _write_pickle_atomic(
+                    core_path,
+                    (
+                        _QUERY_CACHE_SCHEMA_VERSION,
+                        str(resolved_root),
+                        include_tests,
+                        tuple(modules),
+                    ),
+                )
+                _write_pickle_atomic(
+                    refs_path,
+                    (
+                        _QUERY_CACHE_SCHEMA_VERSION,
+                        str(resolved_root),
+                        include_tests,
+                        pruned_refs,
+                    ),
+                )
+                _write_pickle_atomic(
+                    fields_path,
+                    (
+                        _QUERY_CACHE_SCHEMA_VERSION,
+                        str(resolved_root),
+                        include_tests,
+                        pruned_fields,
+                    ),
+                )
+            else:
+                inline_refs = pruned_refs
+                inline_fields = pruned_fields
+
+        return cls(
+            root=resolved_root,
+            modules=tuple(modules),
+            cache_hit_count=cache_hits,
+            parsed_count=parsed_count,
+            load_seconds=time.perf_counter() - t0,
+            include_tests=include_tests,
+            refs_cache_path=refs_path,
+            fields_cache_path=fields_path,
+            _inline_refs=inline_refs,
+            _inline_fields=inline_fields,
+        )
+
+    @staticmethod
+    def _cache_paths(
+        resolved_root: Path,
+        *,
+        include_tests: bool,
+        cache_dir: Path,
+    ) -> tuple[Path, Path, Path]:
+        digest = hashlib.sha256(
+            f"{resolved_root}::tests={include_tests}".encode("utf-8")
+        ).hexdigest()[:20]
+        prefix = f"v{_QUERY_CACHE_SCHEMA_VERSION}-{digest}"
+        return (
+            cache_dir / f"{prefix}.core.pkl",
+            cache_dir / f"{prefix}.refs.pkl",
+            cache_dir / f"{prefix}.fields.pkl",
+        )
+
+    @cached_property
+    def references_by_path(self) -> Mapping[str, tuple[ReferenceSiteTuple, ...]]:
+        if self._inline_refs is not None:
+            return self._inline_refs
+        return _load_shard_cache(
+            self.refs_cache_path,
+            resolved_root=self.root,
+            include_tests=self.include_tests,
+        )
+
+    @cached_property
+    def field_accesses_by_path(self) -> Mapping[str, tuple[FieldAccessTuple, ...]]:
+        if self._inline_fields is not None:
+            return self._inline_fields
+        return _load_shard_cache(
+            self.fields_cache_path,
+            resolved_root=self.root,
+            include_tests=self.include_tests,
+        )
+
+    def relpath(self, source_path: str) -> str:
+        try:
+            return str(Path(source_path).relative_to(self.root))
+        except ValueError:
+            return source_path
+
+    def module_source_path(self, module_name: str) -> str:
+        mod = self.modules_by_name.get(module_name)
+        return mod.source_path if mod else ""
+
+    @cached_property
+    def modules_by_name(self) -> dict[str, QueryModuleRecord]:
+        return {m.import_name: m for m in self.modules}
+
+    @cached_property
+    def classes_by_fqn(self) -> dict[str, QueryClassRecord]:
+        out: dict[str, QueryClassRecord] = {}
+        for mod in self.modules:
+            for cls_rec in mod.classes:
+                out[cls_rec.fqn] = cls_rec
+        return out
+
+    @cached_property
+    def classes_by_short_name(self) -> dict[str, tuple[QueryClassRecord, ...]]:
+        grouped: dict[str, list[QueryClassRecord]] = defaultdict(list)
+        for cls_rec in self.classes_by_fqn.values():
+            grouped[cls_rec.short_name].append(cls_rec)
+        return {k: tuple(v) for k, v in grouped.items()}
+
+    @cached_property
+    def symbols_by_fqn(self) -> dict[str, QuerySymbolRecord]:
+        out: dict[str, QuerySymbolRecord] = {}
+        for mod in self.modules:
+            for sym in mod.symbols:
+                out[sym.fqn] = sym
+        return out
+
+    @cached_property
+    def symbols_by_short_name(self) -> dict[str, tuple[QuerySymbolRecord, ...]]:
+        grouped: dict[str, list[QuerySymbolRecord]] = defaultdict(list)
+        for sym in self.symbols_by_fqn.values():
+            grouped[sym.local_qualname].append(sym)
+        return {k: tuple(v) for k, v in grouped.items()}
+
+    @cached_property
+    def direct_subclasses(self) -> dict[str, tuple[QueryClassRecord, ...]]:
+        grouped: dict[str, list[QueryClassRecord]] = defaultdict(list)
+        for cls_rec in self.classes_by_fqn.values():
+            for base in cls_rec.resolved_bases:
+                target = self._resolve_class_fqn(base)
+                if target:
+                    grouped[target].append(cls_rec)
+        return {
+            k: tuple(sorted(v, key=lambda c: c.fqn))
+            for k, v in grouped.items()
+        }
+
+    def _resolve_class_fqn(self, base_ref: str) -> str | None:
+        if base_ref in self.classes_by_fqn:
+            return base_ref
+        tail = base_ref.rsplit(".", 1)[-1]
+        candidates = self.classes_by_short_name.get(tail, ())
+        if len(candidates) == 1:
+            return candidates[0].fqn
+        return None
+
+    def find_classes(self, query: str) -> tuple[QueryClassRecord, ...]:
+        if query in self.classes_by_fqn:
+            return (self.classes_by_fqn[query],)
+        by_short = self.classes_by_short_name.get(query)
+        if by_short:
+            return by_short
+        suffix = f".{query}"
+        matches = [c for fqn, c in self.classes_by_fqn.items() if fqn.endswith(suffix)]
+        return tuple(sorted(matches, key=lambda c: c.fqn))
+
+    def find_symbols(self, query: str) -> tuple[QuerySymbolRecord, ...]:
+        if query in self.symbols_by_fqn:
+            return (self.symbols_by_fqn[query],)
+        by_short = self.symbols_by_short_name.get(query)
+        if by_short:
+            return by_short
+        suffix = f".{query}"
+        matches = [s for fqn, s in self.symbols_by_fqn.items() if fqn.endswith(suffix)]
+        return tuple(sorted(matches, key=lambda s: s.fqn))
+
+    def find_module(self, query: str) -> QueryModuleRecord | None:
+        if query in self.modules_by_name:
+            return self.modules_by_name[query]
+        normalized = query.removesuffix(".py").replace("/", ".").strip(".")
+        if normalized in self.modules_by_name:
+            return self.modules_by_name[normalized]
+        suffix = f".{normalized}"
+        matches = [
+            m for name, m in self.modules_by_name.items() if name.endswith(suffix)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
+    def c3_mro(self, fqn: str) -> tuple[str, ...]:
+        """Compute static C3 MRO for one indexed class."""
+
+        memo: dict[str, tuple[str, ...]] = {}
+        visiting: set[str] = set()
+
+        def _linearize(cur: str) -> tuple[str, ...]:
+            if cur in memo:
+                return memo[cur]
+            if cur in visiting:
+                return (cur,)
+            cls_rec = self.classes_by_fqn.get(cur)
+            if not cls_rec:
+                return (cur,)
+            visiting.add(cur)
+            base_keys: list[str] = []
+            for raw, resolved in zip(cls_rec.raw_bases, cls_rec.resolved_bases):
+                resolved_target = self._resolve_class_fqn(resolved)
+                base_keys.append(resolved_target if resolved_target else raw)
+            if not base_keys:
+                out = (cur,)
+            else:
+                parent_mros = [list(_linearize(b)) for b in base_keys]
+                merged = _c3_merge([*parent_mros, list(base_keys)])
+                if merged:
+                    out = (cur, *merged)
+                else:
+                    seen: set[str] = {cur}
+                    fallback: list[str] = [cur]
+                    for pm in parent_mros:
+                        for item in pm:
+                            if item not in seen:
+                                seen.add(item)
+                                fallback.append(item)
+                    out = tuple(fallback)
+            visiting.remove(cur)
+            memo[cur] = out
+            return out
+
+        return _linearize(fqn)
+
+    def all_subclasses(self, fqn: str) -> tuple[QueryClassRecord, ...]:
+        seen: set[str] = set()
+        queue: deque[str] = deque([fqn])
+        result: list[QueryClassRecord] = []
+        while queue:
+            cur = queue.popleft()
+            for sub in self.direct_subclasses.get(cur, ()):
+                if sub.fqn not in seen:
+                    seen.add(sub.fqn)
+                    result.append(sub)
+                    queue.append(sub.fqn)
+        return tuple(sorted(result, key=lambda c: c.fqn))
+
+    def internal_graph(
+        self,
+        *,
+        include_local: bool = False,
+    ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+        """Return `(upstream_by_mod, downstream_by_mod)` across internal modules."""
+
+        known = set(self.modules_by_name)
+        upstream: dict[str, set[str]] = {m: set() for m in known}
+        downstream: dict[str, set[str]] = {m: set() for m in known}
+        for mod in self.modules:
+            targets = (
+                mod.all_internal_imports if include_local else mod.internal_imports
+            )
+            for tgt in targets:
+                if tgt in known and tgt != mod.import_name:
+                    upstream[mod.import_name].add(tgt)
+                    downstream[tgt].add(mod.import_name)
+                else:
+                    parent = tgt.rsplit(".", 1)[0] if "." in tgt else ""
+                    if parent in known and parent != mod.import_name:
+                        upstream[mod.import_name].add(parent)
+                        downstream[parent].add(mod.import_name)
+        return (
+            {k: tuple(sorted(v)) for k, v in upstream.items()},
+            {k: tuple(sorted(v)) for k, v in downstream.items()},
+        )
+
+    def shortest_internal_paths(
+        self,
+        start: str,
+        *,
+        include_local: bool = False,
+    ) -> dict[str, tuple[str, ...]]:
+        upstream, _ = self.internal_graph(include_local=include_local)
+        paths: dict[str, tuple[str, ...]] = {start: (start,)}
+        queue: deque[str] = deque([start])
+        while queue:
+            cur = queue.popleft()
+            cur_path = paths[cur]
+            for nxt in upstream.get(cur, ()):
+                if nxt not in paths:
+                    paths[nxt] = (*cur_path, nxt)
+                    queue.append(nxt)
+        return paths
+
+    def references_to(
+        self,
+        symbol_fqn: str,
+        *,
+        short_name: str,
+    ) -> tuple[tuple[str, int, str, str, str], ...]:
+        """Return `(source_path, line, scope, role, expr)` matching `symbol_fqn`."""
+
+        exact_prefix = f"{symbol_fqn}."
+        refs_by_path = self.references_by_path
+        out: list[tuple[str, int, str, str, str]] = []
+        for mod in self.modules:
+            for target, lineno, scope, role, expr in refs_by_path.get(
+                mod.source_path, ()
+            ):
+                if target == symbol_fqn or target.startswith(exact_prefix):
+                    out.append((mod.source_path, lineno, scope, role, expr))
+                elif short_name and target == short_name:
+                    out.append((mod.source_path, lineno, scope, role, expr))
+        out.sort(key=lambda item: (item[0], item[1], item[3]))
+        return tuple(out)
+
+
+class QueryVerb(ABC, metaclass=AutoRegisterMeta):
+    """Nominal family of interactive `nra query` subcommands."""
+
+    __registry_key__: ClassVar[str] = "verb_name"
+    verb_name: ClassVar[str]
+    help_text: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None: ...
+
+    @classmethod
+    def resolve_root(cls, args: argparse.Namespace) -> Path:
+        return Path(args.root)
+
+    @classmethod
+    @abstractmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult: ...
+
+
+class MroQueryVerb(QueryVerb):
+    verb_name = "mro"
+    help_text = "C3 MRO, method override table, MRO dataclass fields, and subclasses"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target", help="Class name or dotted qualname")
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+        parser.add_argument(
+            "--method",
+            default="",
+            help="Filter override table to one method/attribute name",
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        matches = index.find_classes(args.target)
+        if not matches:
+            return QueryResult.not_found("class", args.target, index.root)
+        if len(matches) > 1:
+            lines = [f"Multiple classes match {args.target!r}; qualify with module:"]
+            for m in matches:
+                loc = f"{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}"
+                lines.append(f"  {m.fqn}  ({loc})")
+            return QueryResult(
+                text="\n".join(lines),
+                json_payload={
+                    "ambiguous": [
+                        {
+                            "fqn": m.fqn,
+                            "file": index.relpath(
+                                index.module_source_path(m.owner_module)
+                            ),
+                            "line": m.start_line,
+                        }
+                        for m in matches
+                    ]
+                },
+                exit_code=2,
+            )
+
+        target = matches[0]
+        mro = index.c3_mro(target.fqn)
+        subclasses = index.all_subclasses(target.fqn)
+
+        method_owners: dict[str, list[tuple[str, ClassMemberTuple, str]]] = defaultdict(
+            list
+        )
+        mro_fields: list[tuple[str, DataclassFieldTuple]] = []
+        seen_field_names: set[str] = set()
+        for anc_fqn in mro:
+            anc = index.classes_by_fqn.get(anc_fqn)
+            if not anc:
+                continue
+            anc_file = index.relpath(index.module_source_path(anc.owner_module))
+            for member in anc.members:
+                method_owners[member[0]].append((anc.fqn, member, anc_file))
+            for dc_field in anc.dataclass_fields:
+                if dc_field[0] not in seen_field_names:
+                    seen_field_names.add(dc_field[0])
+                    mro_fields.append((anc.fqn, dc_field))
+
+        tags: list[str] = []
+        if target.is_dataclass_class:
+            dc_tag = "dataclass(frozen)" if target.is_frozen else "dataclass"
+            tags.append(dc_tag)
+        if target.is_nominal_family:
+            tags.append("family")
+        if target.is_abstract:
+            tags.append("ABC")
+        tag_str = f" [{' '.join(tags)}]" if tags else ""
+
+        target_file = index.relpath(index.module_source_path(target.owner_module))
+        lines = [
+            f"CLASS {target.fqn}{tag_str}",
+            f"  loc: {target_file}:{target.start_line}-{target.stop_line}",
+        ]
+        if target.doc_summary:
+            lines.append(f"  doc: {target.doc_summary}")
+        if target.decorator_names:
+            lines.append(
+                f"  decorators: {', '.join('@' + d for d in target.decorator_names)}"
+            )
+        lines.append(f"  mro ({len(mro)}):")
+        for idx, anc_fqn in enumerate(mro):
+            anc = index.classes_by_fqn.get(anc_fqn)
+            if anc:
+                anc_loc = f"{index.relpath(index.module_source_path(anc.owner_module))}:{anc.start_line}"
+                lines.append(f"    {idx}. {anc_fqn}  ({anc_loc})")
+            else:
+                lines.append(f"    {idx}. {anc_fqn}  [external]")
+
+        if mro_fields:
+            lines.append(f"  mro fields ({len(mro_fields)}):")
+            for owner_fqn, (fname, ftype, fdefault) in mro_fields:
+                owner_short = owner_fqn.rsplit(".", 1)[-1]
+                default_part = f" = {fdefault}" if fdefault else ""
+                lines.append(
+                    f"    {fname}: {ftype}{default_part}  <- {owner_short}"
+                )
+
+        filter_method = args.method
+        selected_names = (
+            [filter_method]
+            if filter_method
+            else sorted(
+                name
+                for name, entries in method_owners.items()
+                if entries[0][1][5]
+            )
+        )
+        if selected_names:
+            lines.append(f"  methods / overrides ({len(selected_names)}):")
+            for name in selected_names:
+                entries = method_owners.get(name, [])
+                if not entries:
+                    lines.append(f"    {name}: <not found in MRO>")
+                    continue
+                winner_fqn, winner_member, winner_file = entries[0]
+                winner_short = winner_fqn.rsplit(".", 1)[-1]
+                abs_flag = " [abstract]" if winner_member[4] else ""
+                chain = ""
+                if len(entries) > 1:
+                    overridden = ", ".join(e[0].rsplit(".", 1)[-1] for e in entries[1:])
+                    chain = f"  overrides: {overridden}"
+                lines.append(
+                    f"    {name} -> {winner_short} ({winner_file}:{winner_member[2]}){abs_flag}{chain}"
+                )
+
+        if subclasses:
+            lines.append(f"  subclasses ({len(subclasses)}):")
+            for sub in subclasses[:40]:
+                sub_loc = f"{index.relpath(index.module_source_path(sub.owner_module))}:{sub.start_line}"
+                lines.append(f"    {sub.fqn}  ({sub_loc})")
+            if len(subclasses) > 40:
+                lines.append(f"    ... +{len(subclasses) - 40} more")
+
+        payload: dict[str, object] = {
+            "fqn": target.fqn,
+            "file": target_file,
+            "line": target.start_line,
+            "end_line": target.stop_line,
+            "mro": list(mro),
+            "fields": [
+                {
+                    "name": f[0],
+                    "type": f[1],
+                    "default": f[2],
+                    "owner": owner,
+                }
+                for owner, f in mro_fields
+            ],
+            "methods": {
+                name: [
+                    {
+                        "owner": o,
+                        "kind": m[1],
+                        "line": m[2],
+                        "file": mf,
+                        "abstract": m[4],
+                        "signature": m[3],
+                    }
+                    for o, m, mf in method_owners.get(name, [])
+                ]
+                for name in selected_names
+            },
+            "subclasses": [
+                {
+                    "fqn": s.fqn,
+                    "file": index.relpath(index.module_source_path(s.owner_module)),
+                    "line": s.start_line,
+                }
+                for s in subclasses
+            ],
+        }
+        return QueryResult(text="\n".join(lines), json_payload=payload)
+
+
+class SymbolQueryVerb(QueryVerb):
+    verb_name = "symbol"
+    help_text = "Declaration location, signature, lexical deps, callers, and optional source"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "target",
+            help="Symbol name, Module.Symbol, or Module.Class.method",
+        )
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+        parser.add_argument(
+            "--source",
+            action="store_true",
+            help="Print the declaration's exact source lines",
+        )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            default=40,
+            help="Max caller/reference sites to print (default: 40)",
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        matches = index.find_symbols(args.target)
+        if not matches:
+            return cls._execute_method_fallback(index, args)
+        if len(matches) > 1:
+            lines = [f"Multiple symbols match {args.target!r}; qualify with module:"]
+            for m in matches:
+                loc = f"{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}"
+                lines.append(f"  {m.fqn}  [{m.decl_kind}]  ({loc})")
+            return QueryResult(
+                text="\n".join(lines),
+                json_payload={
+                    "ambiguous": [
+                        {
+                            "fqn": m.fqn,
+                            "kind": m.decl_kind,
+                            "file": index.relpath(
+                                index.module_source_path(m.owner_module)
+                            ),
+                            "line": m.start_line,
+                        }
+                        for m in matches
+                    ]
+                },
+                exit_code=2,
+            )
+
+        sym = matches[0]
+        mod_path = index.module_source_path(sym.owner_module)
+        rel_file = index.relpath(mod_path)
+        refs = index.references_to(sym.fqn, short_name=sym.local_qualname)
+        by_role: dict[str, list[tuple[str, int, str, str, str]]] = defaultdict(list)
+        for ref in refs:
+            by_role[ref[3]].append(ref)
+
+        lines = [
+            f"SYMBOL {sym.fqn} [{sym.decl_kind}]",
+            f"  loc: {rel_file}:{sym.start_line}-{sym.stop_line} ({sym.stop_line - sym.start_line + 1} lines)",
+            f"  sig: {sym.call_sig}",
+        ]
+        if sym.doc_summary:
+            lines.append(f"  doc: {sym.doc_summary}")
+        if sym.decorator_names:
+            lines.append(
+                f"  decorators: {', '.join('@' + d for d in sym.decorator_names)}"
+            )
+        if sym.free_names:
+            shown_deps = ", ".join(sym.free_names[:24])
+            extra = (
+                f" (+{len(sym.free_names) - 24} more)"
+                if len(sym.free_names) > 24
+                else ""
+            )
+            lines.append(f"  free refs ({len(sym.free_names)}): {shown_deps}{extra}")
+
+        lines.append(f"  references ({len(refs)} total):")
+        shown = 0
+        for role in ("call", "base", "type_test", "reference"):
+            role_refs = by_role.get(role, [])
+            if not role_refs:
+                continue
+            lines.append(f"    [{role}] ({len(role_refs)}):")
+            for r_file, r_line, r_scope, _r_role, r_expr in role_refs:
+                if shown >= args.limit:
+                    break
+                lines.append(
+                    f"      {index.relpath(r_file)}:{r_line}  in {r_scope}  :: {r_expr}"
+                )
+                shown += 1
+            if shown >= args.limit:
+                break
+        if len(refs) > shown:
+            lines.append(
+                f"    ... +{len(refs) - shown} more (pass --limit N to expand)"
+            )
+
+        source_snippet = ""
+        if args.source and mod_path:
+            raw_lines = Path(mod_path).read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines()
+            start = max(sym.start_line - 1, 0)
+            stop = min(sym.stop_line, len(raw_lines))
+            numbered = [
+                f"{ln:5d} | {raw_lines[ln - 1]}" for ln in range(start + 1, stop + 1)
+            ]
+            source_snippet = "\n".join(numbered)
+            lines.append("  source:")
+            lines.extend(f"  {line}" for line in numbered)
+
+        payload: dict[str, object] = {
+            "fqn": sym.fqn,
+            "kind": sym.decl_kind,
+            "file": rel_file,
+            "line": sym.start_line,
+            "end_line": sym.stop_line,
+            "signature": sym.call_sig,
+            "free_refs": list(sym.free_names),
+            "references": [
+                {
+                    "file": index.relpath(r[0]),
+                    "line": r[1],
+                    "scope": r[2],
+                    "role": r[3],
+                    "expr": r[4],
+                }
+                for r in refs
+            ],
+        }
+        if args.source:
+            payload["source"] = source_snippet
+        return QueryResult(text="\n".join(lines), json_payload=payload)
+
+    @classmethod
+    def _execute_method_fallback(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        if "." in args.target:
+            cls_query, method_name = args.target.rsplit(".", 1)
+            cls_matches = index.find_classes(cls_query)
+            if len(cls_matches) == 1:
+                cls_rec = cls_matches[0]
+                for m_name, m_kind, m_line, m_sig, _m_abs, _m_call in cls_rec.members:
+                    if m_name == method_name:
+                        cls_file = index.relpath(
+                            index.module_source_path(cls_rec.owner_module)
+                        )
+                        refs = index.references_to(
+                            f"{cls_rec.fqn}.{method_name}",
+                            short_name="",
+                        )
+                        lines = [
+                            f"MEMBER {cls_rec.fqn}.{m_name} [{m_kind}]",
+                            f"  loc: {cls_file}:{m_line}",
+                            f"  sig: {m_sig}",
+                            f"  direct qualified refs ({len(refs)}):",
+                        ]
+                        for r in refs[: args.limit]:
+                            lines.append(
+                                f"    {index.relpath(r[0])}:{r[1]}  in {r[2]}  :: {r[4]}"
+                            )
+                        return QueryResult(
+                            text="\n".join(lines),
+                            json_payload={
+                                "fqn": f"{cls_rec.fqn}.{m_name}",
+                                "kind": m_kind,
+                                "file": cls_file,
+                                "line": m_line,
+                                "signature": m_sig,
+                                "references": [
+                                    {
+                                        "file": index.relpath(r[0]),
+                                        "line": r[1],
+                                        "scope": r[2],
+                                        "role": r[3],
+                                        "expr": r[4],
+                                    }
+                                    for r in refs
+                                ],
+                            },
+                        )
+        return QueryResult.not_found("symbol", args.target, index.root)
+
+
+class DepsQueryVerb(QueryVerb):
+    verb_name = "deps"
+    help_text = "Direct/transitive upstream and downstream module dependencies & cycles"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target", help="Dotted module name or path")
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+        parser.add_argument(
+            "--include-local",
+            action="store_true",
+            help="Include function-local imports in addition to top-level imports",
+        )
+        parser.add_argument(
+            "--transitive",
+            action="store_true",
+            help="List full transitive upstream closure",
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        mod = index.find_module(args.target)
+        if not mod:
+            return QueryResult.not_found("module", args.target, index.root)
+
+        upstream, downstream = index.internal_graph(include_local=args.include_local)
+        direct_up = upstream.get(mod.import_name, ())
+        direct_down = downstream.get(mod.import_name, ())
+        paths = index.shortest_internal_paths(
+            mod.import_name,
+            include_local=args.include_local,
+        )
+        transitive_up = sorted(k for k in paths if k != mod.import_name)
+
+        sccs = _tarjan_sccs(list(upstream.keys()), upstream)
+        cycle_scc: tuple[str, ...] = ()
+        for scc in sccs:
+            if mod.import_name in scc and len(scc) > 1:
+                cycle_scc = scc
+                break
+
+        rel_file = index.relpath(mod.source_path)
+        lines = [
+            f"MODULE {mod.import_name} ({rel_file})",
+            f"  direct upstream ({len(direct_up)}): {', '.join(direct_up) if direct_up else '(none)'}",
+            f"  direct downstream ({len(direct_down)}): {', '.join(direct_down[:20]) if direct_down else '(none)'}"
+            + (f" (+{len(direct_down) - 20} more)" if len(direct_down) > 20 else ""),
+            f"  transitive upstream: {len(transitive_up)} modules",
+            f"  direct external roots ({len(mod.external_roots)}): {', '.join(mod.external_roots) if mod.external_roots else '(none)'}",
+        ]
+        if cycle_scc:
+            lines.append(
+                f"  CYCLE SCC ({len(cycle_scc)} modules): {', '.join(cycle_scc)}"
+            )
+        else:
+            lines.append("  cycle scc: acyclic")
+
+        if args.transitive and transitive_up:
+            lines.append("  transitive upstream paths:")
+            for target_mod in transitive_up:
+                lines.append(f"    {' -> '.join(paths[target_mod])}")
+
+        payload: dict[str, object] = {
+            "module": mod.import_name,
+            "file": rel_file,
+            "direct_upstream": list(direct_up),
+            "direct_downstream": list(direct_down),
+            "transitive_upstream": transitive_up,
+            "direct_external_roots": list(mod.external_roots),
+            "cycle_scc": list(cycle_scc),
+        }
+        return QueryResult(text="\n".join(lines), json_payload=payload)
+
+
+class ExternalDepsQueryVerb(QueryVerb):
+    verb_name = "external-deps"
+    help_text = "Transitive third-party package roots and shortest import chains"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "target",
+            nargs="?",
+            default="",
+            help="Module to inspect (omit when using --pkg for reverse lookup)",
+        )
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+        parser.add_argument(
+            "--pkg",
+            default="",
+            help="Filter to one third-party root (or reverse-find every importer across the repo)",
+        )
+        parser.add_argument(
+            "--include-local",
+            action="store_true",
+            help="Include function-local imports as well as top-level imports",
+        )
+
+    @classmethod
+    def _target_is_root_override(cls, args: argparse.Namespace) -> bool:
+        if not args.pkg or not args.target:
+            return False
+        if args.root != ".":
+            return False
+        return Path(args.target).is_dir()
+
+    @classmethod
+    def resolve_root(cls, args: argparse.Namespace) -> Path:
+        if cls._target_is_root_override(args):
+            return Path(args.target)
+        return Path(args.root)
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        if args.pkg and (not args.target or cls._target_is_root_override(args)):
+            return cls._reverse_pkg_lookup(index, args)
+
+        mod = index.find_module(args.target)
+        if not mod:
+            return QueryResult.not_found("module", args.target, index.root)
+
+        paths = index.shortest_internal_paths(
+            mod.import_name,
+            include_local=args.include_local,
+        )
+        pkg_chains: dict[str, list[tuple[str, ...]]] = defaultdict(list)
+        for reachable_mod, chain in paths.items():
+            rec = index.modules_by_name.get(reachable_mod)
+            if not rec:
+                continue
+            roots = rec.all_external_roots if args.include_local else rec.external_roots
+            for ext in roots:
+                if args.pkg and ext != args.pkg:
+                    continue
+                pkg_chains[ext].append(chain)
+
+        sorted_pkgs = sorted(pkg_chains)
+        lines = [
+            f"EXTERNAL DEPS {mod.import_name} ({index.relpath(mod.source_path)})",
+            f"  reachable internal modules: {len(paths)}",
+            f"  transitive external roots ({len(sorted_pkgs)}): {', '.join(sorted_pkgs) if sorted_pkgs else '(none)'}",
+        ]
+        chains_json: dict[str, list[list[str]]] = {}
+        for pkg in sorted_pkgs:
+            chains = sorted(pkg_chains[pkg], key=lambda c: (len(c), c))
+            shortest = chains[0]
+            lines.append(
+                f"  {pkg}  (via {len(chains)} module(s); shortest={len(shortest) - 1} hop(s)): {' -> '.join(shortest)}"
+            )
+            chains_json[pkg] = [list(c) for c in chains[:10]]
+
+        return QueryResult(
+            text="\n".join(lines),
+            json_payload={
+                "module": mod.import_name,
+                "reachable_internal_count": len(paths),
+                "external_roots": sorted_pkgs,
+                "chains": chains_json,
+            },
+        )
+
+    @classmethod
+    def _reverse_pkg_lookup(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        pkg = args.pkg
+        direct_importers: list[tuple[str, str, int, bool]] = []
+        for mod in index.modules:
+            for target_mod, _names, lineno, is_top_level in mod.import_edges:
+                if not args.include_local and not is_top_level:
+                    continue
+                if target_mod.split(".", 1)[0] == pkg:
+                    direct_importers.append(
+                        (
+                            mod.import_name,
+                            index.relpath(mod.source_path),
+                            lineno,
+                            is_top_level,
+                        )
+                    )
+                    break
+
+        _, downstream = index.internal_graph(include_local=args.include_local)
+        tainted: set[str] = {m[0] for m in direct_importers}
+        queue: deque[str] = deque(tainted)
+        while queue:
+            cur = queue.popleft()
+            for dep in downstream.get(cur, ()):
+                if dep not in tainted:
+                    tainted.add(dep)
+                    queue.append(dep)
+
+        direct_importers.sort()
+        lines = [
+            f"EXTERNAL PACKAGE {pkg!r} in {index.root}",
+            f"  direct importers ({len(direct_importers)}), transitive dependents ({len(tainted)}):",
+        ]
+        for mod_name, rel_file, lineno, is_top in direct_importers:
+            scope_tag = "top-level" if is_top else "local"
+            lines.append(f"    {mod_name}  ({rel_file}:{lineno})  [{scope_tag}]")
+
+        return QueryResult(
+            text="\n".join(lines),
+            json_payload={
+                "package": pkg,
+                "direct_importers": [
+                    {
+                        "module": m[0],
+                        "file": m[1],
+                        "line": m[2],
+                        "top_level": m[3],
+                    }
+                    for m in direct_importers
+                ],
+                "transitive_dependent_count": len(tainted),
+            },
+        )
+
+
+class FieldQueryVerb(QueryVerb):
+    verb_name = "field"
+    help_text = "Cross-repo declarations, writes, and reads for one attribute/field name"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target", help="Attribute or field name")
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            default=30,
+            help="Max sites per category (declare/write/read) to print (default: 30)",
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        field_name = args.target
+        by_mode: dict[str, list[tuple[str, int, str, str]]] = defaultdict(list)
+
+        fields_by_path = index.field_accesses_by_path
+        for mod in index.modules:
+            for fname, lineno, scope, mode, owner_hint in fields_by_path.get(
+                mod.source_path, ()
+            ):
+                if fname == field_name:
+                    by_mode[mode].append((mod.source_path, lineno, scope, owner_hint))
+
+        categories = tuple(
+            (label, sorted(by_mode.get(label, ()), key=lambda s: (s[0], s[1])))
+            for label in ("declare", "write", "read")
+        )
+        summary_counts = ", ".join(f"{len(sites)} {label}" for label, sites in categories)
+        total = sum(len(sites) for _label, sites in categories)
+        lines = [f"FIELD {field_name!r} in {index.root} ({total} sites: {summary_counts})"]
+        counts_json: dict[str, int] = {}
+        sites_json: dict[str, list[dict[str, object]]] = {}
+        for label, sites in categories:
+            counts_json[label] = len(sites)
+            sites_json[label] = [
+                {
+                    "file": index.relpath(s[0]),
+                    "line": s[1],
+                    "scope": s[2],
+                    "owner_hint": s[3],
+                }
+                for s in sites
+            ]
+            if not sites:
+                continue
+            lines.append(f"  [{label}] ({len(sites)}):")
+            for s_path, s_line, s_scope, s_owner in sites[: args.limit]:
+                lines.append(
+                    f"    {index.relpath(s_path)}:{s_line}  in {s_scope}  ({s_owner}.{field_name})"
+                )
+            if len(sites) > args.limit:
+                lines.append(f"    ... +{len(sites) - args.limit} more")
+
+        return QueryResult(
+            text="\n".join(lines),
+            json_payload={
+                "field": field_name,
+                "counts": counts_json,
+                "sites": sites_json,
+            },
+        )
+
+
+class SliceQueryVerb(QueryVerb):
+    verb_name = "slice"
+    help_text = "Intra-module declaration SCCs & extractable closures for monolith carving"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target", help="Dotted module name or file path")
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+        parser.add_argument(
+            "--min-lines",
+            type=int,
+            default=1,
+            help="Only show SCCs with at least this many total lines (default: 1)",
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        mod = index.find_module(args.target)
+        if not mod:
+            return QueryResult.not_found("module", args.target, index.root)
+
+        sym_by_name: dict[str, QuerySymbolRecord] = {}
+        attached_handlers: dict[str, list[QuerySymbolRecord]] = defaultdict(list)
+        for sym in mod.symbols:
+            if sym.registered_owner:
+                attached_handlers[sym.registered_owner].append(sym)
+            else:
+                sym_by_name[sym.local_qualname] = sym
+
+        local_names = frozenset(sym_by_name)
+        edges: dict[str, set[str]] = {name: set() for name in local_names}
+        for name, sym in sym_by_name.items():
+            combined_refs = set(sym.free_names)
+            for handler in attached_handlers.get(name, ()):
+                combined_refs.update(handler.free_names)
+            for dep in combined_refs:
+                if dep in local_names and dep != name:
+                    edges[name].add(dep)
+
+        sccs = _tarjan_sccs(list(local_names), edges)
+        scc_index: dict[str, int] = {}
+        for idx, scc in enumerate(sccs):
+            for name in scc:
+                scc_index[name] = idx
+
+        ext_caller_counts: dict[str, int] = defaultdict(int)
+        mod_prefix = f"{mod.import_name}."
+        refs_by_path = index.references_by_path
+        for other in index.modules:
+            if other.import_name == mod.import_name:
+                continue
+            for target_sym, _line, _scope, _role, _expr in refs_by_path.get(
+                other.source_path, ()
+            ):
+                if target_sym.startswith(mod_prefix):
+                    top_sym = target_sym[len(mod_prefix) :].split(".", 1)[0]
+                    if top_sym in local_names:
+                        ext_caller_counts[top_sym] += 1
+
+        rel_file = index.relpath(mod.source_path)
+        total_lines = sum(s.stop_line - s.start_line + 1 for s in mod.symbols)
+        lines = [
+            f"SLICE {mod.import_name} ({rel_file})",
+            f"  declarations: {len(sym_by_name)} (+{sum(len(v) for v in attached_handlers.values())} @register handlers), {len(sccs)} SCCs (bottom-up leaf order), ~{total_lines} decl lines",
+        ]
+        scc_payloads: list[dict[str, object]] = []
+        for idx, scc in enumerate(sccs):
+            scc_lines = sum(
+                sym_by_name[n].stop_line
+                - sym_by_name[n].start_line
+                + 1
+                + sum(
+                    h.stop_line - h.start_line + 1
+                    for h in attached_handlers.get(n, ())
+                )
+                for n in scc
+            )
+            if scc_lines < args.min_lines:
+                continue
+            dep_sccs = sorted(
+                {
+                    scc_index[d]
+                    for n in scc
+                    for d in edges[n]
+                    if scc_index[d] != idx
+                }
+            )
+            ext_refs = sum(ext_caller_counts.get(n, 0) for n in scc)
+            head_names = ", ".join(scc[:6])
+            if len(scc) > 6:
+                head_names += f" (+{len(scc) - 6} more)"
+            deps_tag = (
+                f"deps=[{','.join(f'#{d}' for d in dep_sccs)}]"
+                if dep_sccs
+                else "LEAF"
+            )
+            lines.append(
+                f"  #{idx:<2d} ({len(scc):2d} sym, {scc_lines:4d}L, {ext_refs:3d} ext refs, {deps_tag}): {head_names}"
+            )
+            scc_payloads.append(
+                {
+                    "id": idx,
+                    "symbols": list(scc),
+                    "lines": scc_lines,
+                    "external_ref_count": ext_refs,
+                    "depends_on_sccs": dep_sccs,
+                    "is_leaf": not dep_sccs,
+                }
+            )
+
+        return QueryResult(
+            text="\n".join(lines),
+            json_payload={
+                "module": mod.import_name,
+                "file": rel_file,
+                "declaration_count": len(sym_by_name),
+                "scc_count": len(sccs),
+                "sccs": scc_payloads,
+            },
+        )
+
+
+def _registered_verbs() -> dict[str, type[QueryVerb]]:
+    return {
+        verb.verb_name: verb
+        for verb in sorted(QueryVerb.__subclasses__(), key=lambda v: v.verb_name)
+    }
+
+
+def _build_query_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="nra query",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Sub-second cached static Python compiler queries (zero runtime import tax).\n\n"
+            "Examples:\n"
+            "  nra query mro PbtBackend .\n"
+            "  nra query symbol train_offbox.pbt.PbtBackend --source .\n"
+            "  nra query deps train_offbox.specs.pbt_spec .\n"
+            "  nra query external-deps --pkg keystone .\n"
+            "  nra query field declared_name .\n"
+            "  nra query slice train_offbox.compact_prune_stage ."
+        ),
+    )
+    parser.add_argument(
+        "--include-tests",
+        action="store_true",
+        help="Include tests/ and test_*.py modules in the query index",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Bypass the incremental stat-validated disk cache",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        default="",
+        help="Override the query index cache directory",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON instead of compact text",
+    )
+    parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="Print cache hit/miss counts and load timing to stderr",
+    )
+
+    subparsers = parser.add_subparsers(dest="verb", metavar="VERB")
+    for verb_name, verb_cls in _registered_verbs().items():
+        sub = subparsers.add_parser(
+            verb_name,
+            help=verb_cls.help_text,
+            description=verb_cls.help_text,
+        )
+        sub.add_argument(
+            "--include-tests", action="store_true", default=argparse.SUPPRESS
+        )
+        sub.add_argument("--no-cache", action="store_true", default=argparse.SUPPRESS)
+        sub.add_argument("--cache-dir", default=argparse.SUPPRESS)
+        sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        sub.add_argument("--timing", action="store_true", default=argparse.SUPPRESS)
+        verb_cls.configure_parser(sub)
+    return parser
+
+
+def run_query_argv(argv: Sequence[str]) -> int:
+    """Execute `nra query ...` from CLI argv and print result to stdout."""
+
+    parser = _build_query_parser()
+    if not argv:
+        parser.print_help()
+        return 0
+
+    args = parser.parse_args(list(argv))
+    verbs = _registered_verbs()
+    verb_cls = verbs.get(args.verb or "")
+    if not verb_cls:
+        parser.print_help()
+        return 2
+
+    root_path = verb_cls.resolve_root(args)
+    cache_dir_override = Path(args.cache_dir) if args.cache_dir else None
+    index = RepositoryQueryIndex.load(
+        root_path,
+        include_tests=bool(args.include_tests),
+        use_cache=not bool(args.no_cache),
+        cache_dir=cache_dir_override,
+    )
+    result = verb_cls.execute(index, args)
+
+    if args.timing:
+        print(
+            f"[nra query] modules={len(index.modules)} "
+            f"cached={index.cache_hit_count} parsed={index.parsed_count} "
+            f"load={index.load_seconds:.3f}s",
+            file=sys.stderr,
+        )
+
+    if args.json:
+        print(json.dumps(result.json_payload, indent=2, sort_keys=True))
+    else:
+        print(result.text)
+    return result.exit_code
+
+
+def process_main() -> int:
+    """Entry point for the standalone `nra-query` console script."""
+
+    code = run_query_argv(tuple(sys.argv[1:]))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    raise SystemExit(code)
