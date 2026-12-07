@@ -440,7 +440,7 @@ class DataclassInstanceFieldProjection:
         self,
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnCollectionProjectionTarget,
+        projection: ResolvedFunctionProjectionTarget,
         authority_import_source: str | None,
     ) -> bool:
         proof = DataclassAuthorityReferenceProof.from_target(
@@ -479,7 +479,7 @@ class DataclassInstanceFieldProjection:
         name: str,
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnCollectionProjectionTarget,
+        projection: ResolvedFunctionProjectionTarget,
         proof: DataclassAuthorityReferenceProof,
     ) -> bool:
         if name == "self":
@@ -535,7 +535,7 @@ class DataclassInstanceFieldProjection:
         value: ast.expr,
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnCollectionProjectionTarget,
+        projection: ResolvedFunctionProjectionTarget,
         proof: DataclassAuthorityReferenceProof,
     ) -> bool:
         if not isinstance(value, ast.Call):
@@ -553,7 +553,7 @@ class DataclassInstanceFieldProjection:
     @staticmethod
     def unshadowed_reference_resolves(
         reference: ast.expr,
-        projection: ReturnCollectionProjectionTarget,
+        projection: ResolvedFunctionProjectionTarget,
         proof: DataclassAuthorityReferenceProof,
     ) -> bool:
         roots = ROOT_NAME_PROJECTION.root_names(reference)
@@ -601,7 +601,7 @@ class DataclassInstanceFieldProjection:
         cls,
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnCollectionProjectionTarget,
+        projection: ResolvedFunctionProjectionTarget,
     ) -> bool:
         enclosing_class = cls.enclosing_class_node(context, projection)
         if enclosing_class is None or projection.owner_qualname is None:
@@ -624,7 +624,7 @@ class DataclassInstanceFieldProjection:
     @staticmethod
     def enclosing_class_node(
         context: CodemodSelectorContext,
-        projection: ReturnCollectionProjectionTarget,
+        projection: ResolvedFunctionProjectionTarget,
     ) -> ast.ClassDef | None:
         if projection.owner_qualname is None:
             return None
@@ -889,21 +889,50 @@ class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTar
         cls,
         function: ResolvedFunctionProjectionTarget,
         authority: DataclassPayloadAuthorityTarget,
+        *,
+        context: CodemodSelectorContext | None = None,
+        authority_import_source: str | None = None,
     ) -> tuple[DataclassFieldNameCollectionProjectionTarget, ...]:
-        return tuple(
-            cls(
-                source_path=function.source_path,
-                function_qualname=function.function_qualname,
-                target=function.target,
-                node=function.node,
-                collection_node=collection,
-            )
-            for statement in walk_function_body_nodes(function.node.body)
-            if (pair := SingleAssignmentAndValueNameProjection(statement).pair)
-            is not None
-            if isinstance((collection := pair[1]), ast.Tuple | ast.List)
-            if cls.string_elements(collection) == authority.field_names
-        )
+        candidates: list[DataclassFieldNameCollectionProjectionTarget] = []
+        for statement in walk_function_body_nodes(function.node.body):
+            collection = cls.statement_collection(statement)
+            if collection is None:
+                continue
+            if cls.string_elements(collection) == authority.field_names:
+                candidates.append(
+                    cls(
+                        source_path=function.source_path,
+                        function_qualname=function.function_qualname,
+                        target=function.target,
+                        node=function.node,
+                        collection_node=collection,
+                    )
+                )
+                continue
+            if context is not None:
+                pair_candidate = (
+                    DataclassFieldNameValuePairsProjectionTarget.from_collection(
+                        context=context,
+                        function=function,
+                        authority=authority,
+                        collection=collection,
+                        authority_import_source=authority_import_source,
+                    )
+                )
+                if pair_candidate is not None:
+                    candidates.append(pair_candidate)
+        return tuple(candidates)
+
+    @staticmethod
+    def statement_collection(statement: ast.AST) -> ast.Tuple | ast.List | None:
+        if isinstance(statement, ast.For) and isinstance(
+            statement.iter, ast.Tuple | ast.List
+        ):
+            return statement.iter
+        pair = SingleAssignmentAndValueNameProjection(statement).pair
+        if pair is not None and isinstance(pair[1], ast.Tuple | ast.List):
+            return pair[1]
+        return None
 
     @classmethod
     def from_binding_location(
@@ -922,22 +951,46 @@ class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTar
         )
         if function is None:
             return None
-        collections = tuple(
-            collection
-            for statement in ast.walk(function.node)
-            for collection in cls.bound_collection(statement, binding_name, line)
-            if len(collection.elts) == len(field_names)
-            and frozenset(cls.string_elements(collection)) == field_names
-        )
-        if len(collections) != 1:
+        targets: list[DataclassFieldNameCollectionProjectionTarget] = []
+        for statement in ast.walk(function.node):
+            for collection in cls.bound_collection(statement, binding_name, line):
+                if (
+                    len(collection.elts) == len(field_names)
+                    and frozenset(cls.string_elements(collection)) == field_names
+                ):
+                    targets.append(
+                        cls(
+                            source_path=function.source_path,
+                            function_qualname=function.function_qualname,
+                            target=function.target,
+                            node=function.node,
+                            collection_node=collection,
+                        )
+                    )
+                    continue
+                pair_names = (
+                    DataclassFieldNameValuePairsProjectionTarget.pair_field_names(
+                        collection
+                    )
+                )
+                if (
+                    pair_names is not None
+                    and len(pair_names) == len(field_names)
+                    and frozenset(pair_names) == field_names
+                ):
+                    targets.append(
+                        DataclassFieldNameValuePairsProjectionTarget(
+                            source_path=function.source_path,
+                            function_qualname=function.function_qualname,
+                            target=function.target,
+                            node=function.node,
+                            collection_node=collection,
+                            owner_source="",
+                        )
+                    )
+        if len(targets) != 1:
             return None
-        return cls(
-            source_path=function.source_path,
-            function_qualname=function.function_qualname,
-            target=function.target,
-            node=function.node,
-            collection_node=collections[0],
-        )
+        return targets[0]
 
     @staticmethod
     def bound_collection(
@@ -947,6 +1000,10 @@ class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTar
     ) -> tuple[ast.Tuple | ast.List, ...]:
         if not isinstance(statement, ast.stmt) or statement.lineno != line:
             return ()
+        if isinstance(statement, ast.For) and isinstance(
+            statement.iter, ast.Tuple | ast.List
+        ):
+            return (statement.iter,)
         pair = SingleAssignmentAndValueNameProjection(statement).pair
         if (
             pair is None
@@ -981,6 +1038,112 @@ class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTar
     @property
     def field_names(self) -> tuple[str, ...]:
         return self.string_elements(self.collection_node)
+
+
+@dataclass(frozen=True)
+class DataclassFieldNameValuePairsProjectionTarget(
+    DataclassFieldNameCollectionProjectionTarget
+):
+    """One local sequence of `(field_name, owner.<field_name>)` pairs over every dataclass field."""
+
+    owner_source: str
+
+    @staticmethod
+    def pair_elements(
+        collection: ast.Tuple | ast.List,
+    ) -> tuple[tuple[str, ast.expr], ...] | None:
+        if not collection.elts:
+            return None
+        pairs: list[tuple[str, ast.expr]] = []
+        for element in collection.elts:
+            match element:
+                case ast.Tuple(
+                    elts=[
+                        ast.Constant(value=field_name),
+                        ast.Attribute(value=owner_node, attr=attr_name),
+                    ]
+                ) if (
+                    isinstance(field_name, str)
+                    and attr_name == field_name
+                    and DataclassInstanceFieldProjection.is_stable_owner_path(
+                        owner_node
+                    )
+                ):
+                    pairs.append((field_name, owner_node))
+                case _:
+                    return None
+        first_owner = ast.dump(pairs[0][1], include_attributes=False)
+        if any(
+            ast.dump(owner_node, include_attributes=False) != first_owner
+            for _, owner_node in pairs[1:]
+        ):
+            return None
+        return tuple(pairs)
+
+    @classmethod
+    def pair_field_names(
+        cls,
+        collection: ast.Tuple | ast.List,
+    ) -> tuple[str, ...] | None:
+        pairs = cls.pair_elements(collection)
+        if pairs is None:
+            return None
+        return tuple(field_name for field_name, _ in pairs)
+
+    @classmethod
+    def from_collection(
+        cls,
+        *,
+        context: CodemodSelectorContext,
+        function: ResolvedFunctionProjectionTarget,
+        authority: DataclassPayloadAuthorityTarget,
+        collection: ast.Tuple | ast.List,
+        authority_import_source: str | None,
+    ) -> DataclassFieldNameValuePairsProjectionTarget | None:
+        pairs = cls.pair_elements(collection)
+        if pairs is None:
+            return None
+        names = tuple(field_name for field_name, _ in pairs)
+        if names != authority.field_names:
+            return None
+        owner_node = pairs[0][1]
+        instance = DataclassInstanceFieldProjection(owner_node=owner_node)
+        if not instance.owner_has_nominal_authority_type(
+            context,
+            authority,
+            function,
+            authority_import_source,
+        ):
+            return None
+        source = context.sources_by_file_path[function.source_path]
+        owner_source = SourceTextGeometry(source).segment_for_node(owner_node)
+        if owner_source is None:
+            return None
+        return cls(
+            source_path=function.source_path,
+            function_qualname=function.function_qualname,
+            target=function.target,
+            node=function.node,
+            collection_node=collection,
+            owner_source=owner_source,
+        )
+
+    def derived_source(
+        self,
+        dataclasses_reference: DataclassesModuleReference,
+        authority: DataclassPayloadAuthorityTarget,
+    ) -> str:
+        pair_projection = (
+            f"(field.name, getattr({self.owner_source}, field.name)) "
+            f"for field in {dataclasses_reference.expression}.fields({authority.name})"
+        )
+        if isinstance(self.collection_node, ast.Tuple):
+            return f"tuple({pair_projection})"
+        return f"[{pair_projection}]"
+
+    @property
+    def field_names(self) -> tuple[str, ...]:
+        return self.pair_field_names(self.collection_node) or ()
 
 
 @dataclass(frozen=True)
@@ -1207,7 +1370,12 @@ class DataclassProjectionBoundary:
         """Raise when this boundary would need a new authority import."""
         if self.authority_import_source is not None:
             raise ValueError('Dataclass field-name projection requires an existing runtime authority reference')
-        candidates = DataclassFieldNameCollectionProjectionTarget.candidates_from_function(self.function, self.authority)
+        candidates = DataclassFieldNameCollectionProjectionTarget.candidates_from_function(
+            self.function,
+            self.authority,
+            context=context,
+            authority_import_source=self.authority_import_source,
+        )
         if len(candidates) != 1:
             raise ValueError(f'Dataclass authority and projection function must expose exactly one exhaustive field-name collection; found {len(candidates)}')
         projection = candidates[0]

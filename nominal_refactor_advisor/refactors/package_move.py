@@ -568,18 +568,9 @@ class ClusterLayers:
         )
 
     def _declared_names(self, path: str) -> tuple[str, ...]:
-        table = ModuleSymbolTable(
-            file_path=path,
-            source=self.context.sources_by_file_path[path],
-            module=self.context.module_nodes_by_file_path[path],
+        return ModuleSymbolTable.ordered_declared_names_of(
+            self.context.module_nodes_by_file_path[path]
         )
-        names: dict[str, None] = {}
-        for statement in table.module.body:
-            if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                continue
-            for name in table.bound_names_for_statement(statement):
-                names.setdefault(name)
-        return tuple(names)
 
     def emptied(self, path: str) -> bool:
         return not set(self.declared_names(path)) - {"__all__"}

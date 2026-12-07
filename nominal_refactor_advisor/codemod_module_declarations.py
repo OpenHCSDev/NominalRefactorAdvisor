@@ -349,14 +349,25 @@ class ModuleSymbolTable:
         return self.declared_names_of(self.module)
 
     @classmethod
+    def ordered_declared_names_of(cls, module: ast.Module) -> tuple[str, ...]:
+        """The names `module` declares itself, in source order; an import binds a name another owns
+        and `@owner.register def _(...)` singledispatch handlers belong to `owner`."""
+        top_level_functions = _top_level_function_names(module)
+        names: dict[str, None] = {}
+        for statement in module.body:
+            if isinstance(statement, (ast.Import, ast.ImportFrom)):
+                continue
+            owner = _singledispatch_register_owner(statement)
+            if owner is not None and owner in top_level_functions:
+                continue
+            for name in cls.bound_names_for_statement(statement):
+                names.setdefault(name)
+        return tuple(names)
+
+    @classmethod
     def declared_names_of(cls, module: ast.Module) -> frozenset[str]:
         """The names `module` declares itself; an import binds a name another owns."""
-        return frozenset(
-            name
-            for statement in module.body
-            if not isinstance(statement, (ast.Import, ast.ImportFrom))
-            for name in cls.bound_names_for_statement(statement)
-        )
+        return frozenset(cls.ordered_declared_names_of(module))
 
     def binding_statements(self, name: str) -> tuple[ast.stmt, ...]:
         return tuple(
@@ -647,8 +658,14 @@ class ModuleSymbolTable:
             return frozenset()
         excluded_indices: list[int] = []
         retained_statements: list[ast.stmt] = []
+        top_level_functions = _top_level_function_names(self.module)
         for stmt_idx, statement in enumerate(self.module.body):
-            if excluded_names.intersection(
+            register_owner = _singledispatch_register_owner(statement)
+            if (
+                register_owner is not None
+                and register_owner in top_level_functions
+                and register_owner in excluded_names
+            ) or excluded_names.intersection(
                 self.bound_names_for_statement(statement)
             ):
                 excluded_indices.append(stmt_idx)
@@ -748,6 +765,12 @@ class SourceTopLevelDeclaration(
             self.node,
             decorator_policy=Include,
         )
+
+    @cached_property
+    def source_spans(self) -> tuple[SourceNodeSpan, ...]:
+        """Contiguous source spans covering this declaration (one unless split by intervening statements)."""
+
+        return (self.source_span,)
 
     def documented_by(self, following: ast.stmt) -> SourceTopLevelDeclaration:
         """This declaration, extended over the statement after it when that
@@ -954,13 +977,10 @@ class DocumentedAssignedSourceTopLevelDeclaration(AssignedSourceTopLevelDeclarat
 
 
 @dataclass(frozen=True)
-class CarryingSourceTopLevelDeclaration(SourceTopLevelDeclaration):
-    """A declaration and the statements right after it that bind nothing, which a
-    whole module's move carries with it: an `assert` on the constant above it, a
-    registration call. They run where the declaration does, after it."""
+class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+    """A top-level declaration extended with companion statements that move with it."""
 
     declaration: SourceTopLevelDeclaration
-    carried: tuple[ast.stmt, ...]
 
     @classmethod
     def from_supported_statement(
@@ -968,8 +988,7 @@ class CarryingSourceTopLevelDeclaration(SourceTopLevelDeclaration):
         source_path: str,
         statement: ast.stmt,
     ) -> SourceTopLevelDeclaration | None:
-        """Carrying spans several statements; `SourceTopLevelDeclarationIndex.carrying`
-        builds it."""
+        """Wrapped declarations span multiple statements; `SourceTopLevelDeclarationIndex` builds them."""
 
         return None
 
@@ -988,13 +1007,116 @@ class CarryingSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     def destination_boundary(self) -> SourceInsertionBoundary:
         return self.declaration.destination_boundary
 
+
+@dataclass(frozen=True)
+class SingledispatchSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
+    """A `@singledispatch` function together with its `@name.register(...) def _(...)` overloads."""
+
+    handlers: tuple[ast.stmt, ...]
+    statement_runs: tuple[tuple[ast.stmt, ...], ...]
+
+    @cached_property
+    def source_span(self) -> SourceNodeSpan:
+        return ExtendedNodeSpan(
+            self.node,
+            decorator_policy=Include,
+            through=self.handlers[-1],
+        )
+
+    @cached_property
+    def source_spans(self) -> tuple[SourceNodeSpan, ...]:
+        return tuple(
+            SourceNodeSpan(run[0], decorator_policy=Include)
+            if len(run) == 1
+            else ExtendedNodeSpan(run[0], decorator_policy=Include, through=run[-1])
+            for run in self.statement_runs
+        )
+
+    @property
+    def statements(self) -> tuple[ast.stmt, ...]:
+        return (*self.declaration.statements, *self.handlers)
+
+
+@dataclass(frozen=True)
+class CarryingSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
+    """A declaration and the statements right after it that bind nothing, which a
+    whole module's move carries with it: an `assert` on the constant above it, a
+    registration call. They run where the declaration does, after it."""
+
+    carried: tuple[ast.stmt, ...]
+
     @cached_property
     def source_span(self) -> SourceNodeSpan:
         return ExtendedNodeSpan(self.node, decorator_policy=Include, through=self.carried[-1])
 
+    @cached_property
+    def source_spans(self) -> tuple[SourceNodeSpan, ...]:
+        base_spans = self.declaration.source_spans
+        last_span = base_spans[-1]
+        extended_last = ExtendedNodeSpan(
+            last_span.node,
+            decorator_policy=Include,
+            through=self.carried[-1],
+        )
+        return (*base_spans[:-1], extended_last)
+
     @property
     def statements(self) -> tuple[ast.stmt, ...]:
         return (*self.declaration.statements, *self.carried)
+
+
+def _top_level_function_names(module: ast.Module) -> frozenset[str]:
+    return frozenset(
+        statement.name
+        for statement in module.body
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and statement.name != "_"
+    )
+
+
+def _register_decorator_owner(decorator: ast.expr) -> str | None:
+    match decorator:
+        case (
+            ast.Attribute(value=ast.Name(id=owner), attr="register")
+            | ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr="register"))
+        ) if owner != "_":
+            return owner
+        case _:
+            return None
+
+
+def _singledispatch_register_owner(statement: ast.stmt) -> str | None:
+    """Return `owner` when `statement` is `@owner.register(...) def _(...)`."""
+
+    if not (
+        isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and statement.name == "_"
+        and statement.decorator_list
+    ):
+        return None
+    owners = {_register_decorator_owner(dec) for dec in statement.decorator_list}
+    if len(owners) != 1:
+        return None
+    owner = next(iter(owners))
+    return owner
+
+
+def _contiguous_statement_runs(
+    body: Sequence[ast.stmt],
+    selected: Sequence[ast.stmt],
+) -> tuple[tuple[ast.stmt, ...], ...]:
+    selected_ids = {id(statement) for statement in selected}
+    runs: list[tuple[ast.stmt, ...]] = []
+    current: list[ast.stmt] = []
+    for statement in body:
+        if id(statement) in selected_ids:
+            current.append(statement)
+        elif current:
+            runs.append(tuple(current))
+            current = []
+    if current:
+        runs.append(tuple(current))
+    return tuple(runs)
 
 
 def is_script_guard(statement: ast.stmt) -> bool:
@@ -1052,19 +1174,48 @@ class SourceTopLevelDeclarationIndex:
     module: ast.Module
 
     @cached_property
+    def _singledispatch_handlers_by_owner(self) -> dict[str, tuple[ast.stmt, ...]]:
+        top_level_functions = _top_level_function_names(self.module)
+        grouped: dict[str, list[ast.stmt]] = {}
+        for statement in self.module.body:
+            owner = _singledispatch_register_owner(statement)
+            if owner is not None and owner in top_level_functions:
+                grouped.setdefault(owner, []).append(statement)
+        return {owner: tuple(stmts) for owner, stmts in grouped.items()}
+
+    @cached_property
     def declarations(self) -> tuple[SourceTopLevelDeclaration, ...]:
         body = self.module.body
-        return tuple(
-            declaration.documented_by(following)
-            for statement, following in zip(body, (*body[1:], ast.Pass()))
-            if (
-                declaration := SourceTopLevelDeclaration.from_statement(
-                    self.source_path,
-                    statement,
-                )
+        handlers_by_owner = self._singledispatch_handlers_by_owner
+        carried_handler_ids = {
+            id(stmt) for stmts in handlers_by_owner.values() for stmt in stmts
+        }
+        result: list[SourceTopLevelDeclaration] = []
+        for statement, following in zip(body, (*body[1:], ast.Pass())):
+            if id(statement) in carried_handler_ids:
+                continue
+            declaration = SourceTopLevelDeclaration.from_statement(
+                self.source_path,
+                statement,
             )
-            is not None
-        )
+            if declaration is None:
+                continue
+            declaration = declaration.documented_by(following)
+            handlers = handlers_by_owner.get(declaration.name)
+            if handlers:
+                runs = _contiguous_statement_runs(
+                    body,
+                    (*declaration.statements, *handlers),
+                )
+                declaration = SingledispatchSourceTopLevelDeclaration(
+                    source_path=self.source_path,
+                    node=declaration.node,
+                    declaration=declaration,
+                    handlers=handlers,
+                    statement_runs=runs,
+                )
+            result.append(declaration)
+        return tuple(result)
 
     @cached_property
     def declarations_by_name(
@@ -1080,8 +1231,15 @@ class SourceTopLevelDeclarationIndex:
 
     @cached_property
     def binding_statements_by_name(self) -> dict[str, tuple[ast.stmt, ...]]:
+        carried_handler_ids = {
+            id(stmt)
+            for stmts in self._singledispatch_handlers_by_owner.values()
+            for stmt in stmts
+        }
         statements: dict[str, list[ast.stmt]] = {}
         for statement in self.module.body:
+            if id(statement) in carried_handler_ids:
+                continue
             for name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)):
                 statements.setdefault(name, []).append(statement)
         return {
@@ -1108,11 +1266,14 @@ class SourceTopLevelDeclarationIndex:
         self,
         declaration: SourceTopLevelDeclaration,
     ) -> bool:
-        span = declaration.source_span
+        own_ids = {id(own) for own in declaration.statements}
         return all(
-            any(statement is own for own in declaration.statements)
-            or (statement.end_lineno or statement.lineno) < span.start_line
-            or statement.lineno > span.end_line
+            id(statement) in own_ids
+            or all(
+                (statement.end_lineno or statement.lineno) < span.start_line
+                or statement.lineno > span.end_line
+                for span in declaration.source_spans
+            )
             for statement in self.module.body
         )
 
@@ -1226,7 +1387,7 @@ class SourceTopLevelSymbolMoveSelection:
                 name
                 for name in sorted(
                     DeclarationDependencyProjection.from_declarations(
-                        (declaration.node,)
+                        declaration.statements
                     ).names
                 )
                 if name not in selected_by_name
@@ -1266,10 +1427,21 @@ class MovedTopLevelDeclarationSource(SourceTextGeometry):
             source=source_by_path[declaration.source_path],
         )
 
+    def _start_line_for_span(self, span: SourceNodeSpan) -> int:
+        """The span's first line, taking comment lines written directly above it."""
+        line = self.node_start_line(span)
+        while line > 1 and self.lines[line - 2].lstrip().startswith("#"):
+            line -= 1
+        return line
+
     @cached_property
     def moved_source(self) -> str:
-        _, end = self.node_span_offsets(self.declaration.source_span)
-        return self.source[self.line_anchor_offset(self.source_start_line) : end]
+        chunks: list[str] = []
+        for span in self.declaration.source_spans:
+            _, end = self.node_span_offsets(span)
+            start_line = self._start_line_for_span(span)
+            chunks.append(self.source[self.line_anchor_offset(start_line) : end])
+        return "\n\n".join(chunks)
 
     @property
     def name(self) -> str:
@@ -1279,39 +1451,41 @@ class MovedTopLevelDeclarationSource(SourceTextGeometry):
     def source_start_line(self) -> int:
         """The declaration's first line, taking the comment lines written directly
         above it: a comment about a declaration moves and is deleted with it."""
-        line = self.node_start_line(self.declaration.source_span)
-        while line > 1 and self.lines[line - 2].lstrip().startswith("#"):
-            line -= 1
-        return line
+        return self._start_line_for_span(self.declaration.source_spans[0])
 
     @property
     def source_end_line(self) -> int:
-        return self.declaration.source_span.end_line
+        return self.declaration.source_spans[-1].end_line
 
-    def deletion_replacement(
+    def deletion_replacements(
         self,
         *,
         rationale: str,
-    ) -> SourceSpanDeletion:
+    ) -> tuple[SourceSpanDeletion, ...]:
         source_lines = self.lines
-        deletion_start_line = self.source_start_line
-        deletion_end_line = self.source_end_line
-        while (
-            deletion_start_line > 1
-            and not source_lines[deletion_start_line - 2].strip()
-        ):
-            deletion_start_line -= 1
-        while (
-            deletion_start_line == 1
-            and deletion_end_line < len(source_lines)
-            and not source_lines[deletion_end_line].strip()
-        ):
-            deletion_end_line += 1
-        return SourceSpanDeletion(
-            file_path=self.declaration.source_path,
-            span=SourceLineSpan(deletion_start_line, deletion_end_line),
-            rationale=rationale or f"Remove moved declaration {self.name!r}.",
-        )
+        deletions: list[SourceSpanDeletion] = []
+        for span in self.declaration.source_spans:
+            deletion_start_line = self._start_line_for_span(span)
+            deletion_end_line = span.end_line
+            while (
+                deletion_start_line > 1
+                and not source_lines[deletion_start_line - 2].strip()
+            ):
+                deletion_start_line -= 1
+            while (
+                deletion_start_line == 1
+                and deletion_end_line < len(source_lines)
+                and not source_lines[deletion_end_line].strip()
+            ):
+                deletion_end_line += 1
+            deletions.append(
+                SourceSpanDeletion(
+                    file_path=self.declaration.source_path,
+                    span=SourceLineSpan(deletion_start_line, deletion_end_line),
+                    rationale=rationale or f"Remove moved declaration {self.name!r}.",
+                )
+            )
+        return tuple(deletions)
 
 
 @dataclass(frozen=True)

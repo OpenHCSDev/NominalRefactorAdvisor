@@ -2483,10 +2483,11 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             ),
             self.destination_insertion(context),
             *(
-                block.deletion_replacement(
+                deletion
+                for block in self.source_blocks
+                for deletion in block.deletion_replacements(
                     rationale=self.rationale,
                 )
-                for block in self.source_blocks
             ),
         ]
         edits.extend(

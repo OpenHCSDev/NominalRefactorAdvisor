@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import tokenize
 import sys
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -348,16 +349,38 @@ def _indented_source_for_statement(
     )
 
 
-def _trailing_comment(source: str, statement: ast.stmt) -> str | None:
-    """The comment ending a one-line statement's line: it is about that statement, so a
-    rewrite of the statement keeps it there. A statement spanning lines, or sharing its line
-    with another statement, has no trailing comment of its own."""
+def _statement_comment(
+    source: str,
+    statement: ast.stmt,
+) -> tuple[str, bool] | None:
+    """Return `(comment, on_opening_line)` when `statement` has a single statement-level comment.
+
+    Single-line statements match a trailing comment after the statement's end column.
+    Multi-line parenthesized statements (`from pkg import (  # ...`) match when the
+    statement contains exactly one comment token and it sits on the opening or closing
+    line rather than inside the alias list.
+    """
 
     if statement.lineno == statement.end_lineno:
         for end_column in end_column_offsets(statement):
             line = source.splitlines()[statement.lineno - 1].encode()
             tail = line[end_column:].decode().strip()
-            return tail if tail.startswith("#") else None
+            return (tail, True) if tail.startswith("#") else None
+        return None
+    end_lineno = statement.end_lineno or statement.lineno
+    comments = [
+        token
+        for token in SourceTextGeometry(source).tokens
+        if token.type == tokenize.COMMENT
+        and statement.lineno <= token.start[0] <= end_lineno
+    ]
+    if len(comments) != 1:
+        return None
+    comment_token = comments[0]
+    if comment_token.start[0] == statement.lineno:
+        return (comment_token.string.strip(), True)
+    if comment_token.start[0] == end_lineno:
+        return (comment_token.string.strip(), False)
     return None
 
 
@@ -993,12 +1016,6 @@ class ModuleImportMutation(KeyedSourceEditCoalescence):
             aliases = tuple(aliases_by_statement[id(statement)])
             if aliases == original_aliases:
                 continue
-            comment = _trailing_comment(source, statement)
-            if comment is None and node_contains_comment(source, statement):
-                raise ValueError(
-                    f"Cannot rewrite commented import at {self.file_path!r}:"
-                    f"{statement.lineno}"
-                )
             scope = scope_by_statement_id[id(statement)]
             if not aliases and id(statement) not in preserved_empty_guard_statement_ids:
                 replacements.append(
@@ -1012,6 +1029,12 @@ class ModuleImportMutation(KeyedSourceEditCoalescence):
                     )
                 )
                 continue
+            statement_comment = _statement_comment(source, statement)
+            if statement_comment is None and node_contains_comment(source, statement):
+                raise ValueError(
+                    f"Cannot rewrite commented import at {self.file_path!r}:"
+                    f"{statement.lineno}"
+                )
             replacement_source = (
                 "pass\n"
                 if id(statement) in preserved_empty_guard_statement_ids
@@ -1019,14 +1042,19 @@ class ModuleImportMutation(KeyedSourceEditCoalescence):
                 .with_aliases(aliases)
                 .source_in(self.file_path)
             )
-            if comment is not None and id(statement) not in preserved_empty_guard_statement_ids:
+            if statement_comment is not None and id(statement) not in preserved_empty_guard_statement_ids:
+                comment_text, on_opening_line = statement_comment
                 rewritten = replacement_source.splitlines()
-                if len(rewritten) != 1:
-                    raise ValueError(
-                        f"Cannot rewrite commented import at {self.file_path!r}:"
-                        f"{statement.lineno}: the rewrite spans lines and the comment ends one"
-                    )
-                replacement_source = f"{rewritten[0]}  {comment}\n"
+                if len(rewritten) == 1:
+                    replacement_source = f"{rewritten[0]}  {comment_text}\n"
+                elif on_opening_line:
+                    replacement_source = "\n".join(
+                        (f"{rewritten[0]}  {comment_text}", *rewritten[1:])
+                    ) + "\n"
+                else:
+                    replacement_source = "\n".join(
+                        (*rewritten[:-1], f"{rewritten[-1]}  {comment_text}")
+                    ) + "\n"
             if scope.is_guarded and replacement_source:
                 replacement_source = _indented_source_for_statement(
                     source,

@@ -2734,7 +2734,9 @@ class ClassComposition:
         class_index = verdicts.class_index
         restating_own = verdicts.bodies.declarations_of(restating.symbol)
         owner_own = verdicts.bodies.declarations_of(owner.symbol)
-        candidate_names: list[str] = list(owner_own)
+        candidate_names: list[str] = [
+            name for name in owner_own if name in restating_own
+        ]
         for ancestor_symbol in class_index.ancestor_symbols(owner.symbol):
             if class_index.class_for(ancestor_symbol) is None:
                 continue
@@ -2747,6 +2749,11 @@ class ClassComposition:
                 ):
                     candidate_names.append(name)
         restated_names = tuple(dict.fromkeys(candidate_names))
+        if not restated_names:
+            raise NeedsInput(
+                f"`{restating.qualname}` declares none of `{owner.qualname}`'s body itself",
+                NeededInput.SOURCE_CHANGE,
+            )
         restated = RestatedDeclarations.require(
             snapshot,
             owner,
