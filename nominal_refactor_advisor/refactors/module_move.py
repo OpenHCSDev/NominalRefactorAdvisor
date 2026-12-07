@@ -1915,19 +1915,30 @@ def _stranded_noqa_f401_imports(
     return tuple(stranded)
 
 
-def _direct_attribute_names_on(
+def _accessed_dotted_prefixes_on(
     statements: Iterable[ast.stmt],
     root_name: str,
 ) -> frozenset[str]:
-    """Attribute names read directly off `root_name` (`<root_name>.<attr>`) inside `statements`."""
+    """Dotted attribute prefixes read off `root_name` (such as `'urllib.error'` or
+    `'a.b.c'`) inside `statements`."""
 
-    attrs: set[str] = set()
+    prefixes: set[str] = set()
     for statement in statements:
         for node in ast.walk(statement):
-            match node:
-                case ast.Attribute(value=ast.Name(id=name), attr=attr) if name == root_name:
-                    attrs.add(attr)
-    return frozenset(attrs)
+            if not isinstance(node, ast.Attribute):
+                continue
+            parts: list[str] = []
+            cursor: ast.expr = node
+            while isinstance(cursor, ast.Attribute):
+                parts.append(cursor.attr)
+                cursor = cursor.value
+            if isinstance(cursor, ast.Name) and cursor.id == root_name:
+                parts.reverse()
+                acc = root_name
+                for part in parts:
+                    acc = f"{acc}.{part}"
+                    prefixes.add(acc)
+    return frozenset(prefixes)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2364,32 +2375,67 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             )
             for name in external_names
         }
-        ambiguous_import_list = [
-            name
-            for name in external_names
-            if source_table.import_dependency_is_ambiguous(
-                name,
-                import_graph=import_graph,
-                permits_guarded_import=permits_guarded_import_by_name[name],
-            )
-        ]
         moved_statements = tuple(
             statement
             for declaration in selection.declarations
             for statement in declaration.statements
         )
-        source_import_binding_by_name: dict[
-            str, tuple[ModuleImportBinding, ModuleImportBindingIdentity]
+        ambiguous_import_list: list[str] = []
+        source_import_bindings_by_name: dict[
+            str, tuple[tuple[ModuleImportBinding, ModuleImportBindingIdentity], ...]
         ] = {}
         sibling_submodule_import_names: set[str] = set()
-        for name in external_names:
-            if name in ambiguous_import_list:
-                continue
-            binding_and_identity = source_table.import_binding_for_dependency(
+        for name in sorted(external_names):
+            resolution = source_table.import_dependency_resolution(
                 name,
                 import_graph=import_graph,
                 permits_guarded_import=permits_guarded_import_by_name[name],
             )
+            if resolution.is_ambiguous and not resolution.is_dotted_package_family:
+                ambiguous_import_list.append(name)
+                continue
+            if resolution.is_dotted_package_family:
+                all_bindings = source_table.resolved_import_bindings(
+                    name,
+                    import_graph=import_graph,
+                    permits_guarded_import=permits_guarded_import_by_name[name],
+                )
+                submodule_bindings_by_mod: dict[
+                    str, tuple[ModuleImportBinding, ModuleImportBindingIdentity]
+                ] = {}
+                root_binding: tuple[ModuleImportBinding, ModuleImportBindingIdentity] | None = (
+                    None
+                )
+                for sub_binding, sub_id in all_bindings:
+                    if not isinstance(sub_id, DirectModuleImportBindingIdentity):
+                        continue
+                    if sub_id.module_name == name:
+                        if root_binding is None:
+                            root_binding = (sub_binding, sub_id)
+                    elif sub_id.module_name.startswith(f"{name}."):
+                        submodule_bindings_by_mod.setdefault(
+                            sub_id.module_name, (sub_binding, sub_id)
+                        )
+                sibling_submodule_import_names.add(name)
+                accessed_prefixes = _accessed_dotted_prefixes_on(moved_statements, name)
+                matched_mods = sorted(
+                    mod_name
+                    for mod_name in submodule_bindings_by_mod
+                    if mod_name in accessed_prefixes
+                )
+                if matched_mods:
+                    source_import_bindings_by_name[name] = tuple(
+                        submodule_bindings_by_mod[mod_name] for mod_name in matched_mods
+                    )
+                elif root_binding is not None:
+                    source_import_bindings_by_name[name] = (root_binding,)
+                else:
+                    source_import_bindings_by_name[name] = tuple(
+                        submodule_bindings_by_mod[mod_name]
+                        for mod_name in sorted(submodule_bindings_by_mod)
+                    )
+                continue
+            binding_and_identity = resolution.binding_and_identity
             if binding_and_identity is None:
                 continue
             binding, identity = binding_and_identity
@@ -2398,7 +2444,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 and identity.module_name == name
             ):
                 submodule_bindings = {
-                    sub_id.module_name.split(".", 1)[1]: (sub_binding, sub_id)
+                    sub_id.module_name: (sub_binding, sub_id)
                     for sub_binding, sub_id in source_table.resolved_import_bindings(
                         name,
                         import_graph=import_graph,
@@ -2409,17 +2455,21 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 }
                 if submodule_bindings:
                     sibling_submodule_import_names.add(name)
-                    accessed_attrs = _direct_attribute_names_on(moved_statements, name)
-                    accessed_submods = sorted(submodule_bindings.keys() & accessed_attrs)
-                    if len(accessed_submods) == 1:
-                        binding_and_identity = submodule_bindings[accessed_submods[0]]
-                    elif len(accessed_submods) > 1:
-                        ambiguous_import_list.append(name)
+                    accessed_prefixes = _accessed_dotted_prefixes_on(moved_statements, name)
+                    accessed_submods = sorted(
+                        mod_name
+                        for mod_name in submodule_bindings
+                        if mod_name in accessed_prefixes
+                    )
+                    if accessed_submods:
+                        source_import_bindings_by_name[name] = tuple(
+                            submodule_bindings[mod_name] for mod_name in accessed_submods
+                        )
                         continue
-            source_import_binding_by_name[name] = binding_and_identity
+            source_import_bindings_by_name[name] = (binding_and_identity,)
         ambiguous_import_names = tuple(sorted(ambiguous_import_list))
-        source_dependency_import_names = tuple(sorted(source_import_binding_by_name))
-        resolved_import_names = frozenset(source_import_binding_by_name)
+        source_dependency_import_names = tuple(sorted(source_import_bindings_by_name))
+        resolved_import_names = frozenset(source_import_bindings_by_name)
         ambiguous_import_name_set = frozenset(ambiguous_import_names)
         candidate_source_locals = (
             external_names
@@ -2539,9 +2589,8 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                     )
                 ),
             )
-            for name, (binding, identity) in sorted(
-                source_import_binding_by_name.items()
-            )
+            for name, bindings in sorted(source_import_bindings_by_name.items())
+            for binding, identity in bindings
         )
         destination_dependency_names = tuple(
             dependency.name

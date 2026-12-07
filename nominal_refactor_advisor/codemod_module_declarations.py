@@ -177,6 +177,24 @@ class _ModuleImportDependencyResolution:
         )
 
     @property
+    def is_dotted_package_family(self) -> bool:
+        """Whether every candidate is an unaliased `import pkg` / `import pkg.sub`
+        binding the exact same root package object (`pkg`)."""
+
+        return (
+            not self.unresolved_star_module_names
+            and len(self.unique_candidates) > 1
+            and all(
+                isinstance(identity, DirectModuleImportBindingIdentity)
+                and (
+                    identity.module_name == binding.name
+                    or identity.module_name.startswith(f"{binding.name}.")
+                )
+                for binding, identity in self.unique_candidates
+            )
+        )
+
+    @property
     def is_ambiguous(self) -> bool:
         return (
             bool(self.unresolved_star_module_names) or len(self.unique_candidates) > 1
@@ -588,7 +606,7 @@ class ModuleSymbolTable:
                 bound_name=name,
             )
         ) or (
-            not resolution.is_ambiguous
+            (not resolution.is_ambiguous or resolution.is_dotted_package_family)
             and any(
                 available_identity.means_same_object(identity)
                 and required_scope.is_satisfied_by(binding.scope)
@@ -615,10 +633,24 @@ class ModuleSymbolTable:
             name,
             import_graph=import_graph,
         )
-        if resolution.is_ambiguous:
+        if resolution.is_ambiguous and not resolution.is_dotted_package_family:
             return True
+        is_dotted_package_target = isinstance(
+            identity, DirectModuleImportBindingIdentity
+        ) and (
+            identity.module_name == name
+            or identity.module_name.startswith(f"{name}.")
+        )
         return any(
             not available_identity.means_same_object(identity)
+            and not (
+                is_dotted_package_target
+                and isinstance(available_identity, DirectModuleImportBindingIdentity)
+                and (
+                    available_identity.module_name == name
+                    or available_identity.module_name.startswith(f"{name}.")
+                )
+            )
             for _, available_identity in resolution.unique_candidates
         )
 

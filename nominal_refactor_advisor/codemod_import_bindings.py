@@ -102,7 +102,9 @@ class ModuleImportBindingIdentity(DataclassJsonReport, ABC):
 
         if self == other:
             return True
-        return (self.runtime_origin or self.own_origin) == (other.runtime_origin or other.own_origin)
+        self_origin = self.runtime_origin or self.own_origin
+        other_origin = other.runtime_origin or other.own_origin
+        return self_origin is not None and self_origin == other_origin
 
     @property
     def own_origin(self) -> tuple[str, str] | None:
