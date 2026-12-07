@@ -19,14 +19,12 @@ import io
 import gc
 import os
 import pickle
-import subprocess
 import sys
 import tokenize
 from abc import ABC, abstractmethod
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum, StrEnum
-from fnmatch import fnmatchcase
 from functools import cached_property
 from pathlib import Path, PurePath
 from types import EllipsisType
@@ -108,8 +106,15 @@ from nominal_refactor_advisor.source_geometry import (
     read_source_text,
 )
 from nominal_refactor_advisor.source_identity import (
+    DomainSourcePathPolicy as DomainSourcePathPolicy,
+    GitSourceListing as GitSourceListing,
     PACKAGE_INIT_FILE_NAME,
+    PythonSourcePathDiscovery as PythonSourcePathDiscovery,
+    PythonSourcePathPolicy as PythonSourcePathPolicy,
     SourceFileIdentity,
+    SourceListing as SourceListing,
+    WalkedSourceListing as WalkedSourceListing,
+    _IGNORED_PYTHON_TREE_DIRS as _IGNORED_PYTHON_TREE_DIRS,
     python_source_cache_signature as python_source_cache_signature,
     resolved_source_path_text,
 )
@@ -132,28 +137,6 @@ from nominal_refactor_advisor.value_graph import (
 FunctionDefinitionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-_IGNORED_PYTHON_TREE_DIRS = frozenset(
-    {
-        ".eggs",
-        ".git",
-        ".hg",
-        ".mypy_cache",
-        ".nox",
-        ".nra-cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".tox",
-        ".venv",
-        ".svn",
-        "__pycache__",
-        "build",
-        "dist",
-        "htmlcov",
-        "node_modules",
-        "site-packages",
-        "venv",
-    }
-)
 _DEFAULT_PARSE_WORKERS = 1
 
 
@@ -3536,160 +3519,6 @@ def suspend_cyclic_gc() -> Iterator[None]:
     finally:
         if was_enabled:
             gc.enable()
-
-
-@dataclass(frozen=True)
-class PythonSourcePathPolicy:
-    """Decide which Python source files belong to one scan."""
-
-    include_tests: bool = True
-
-    def allows_directory_name(self, directory_name: str) -> bool:
-        # Hidden descendants are repository metadata, caches, or source-history
-        # snapshots rather than members of the active Python import surface.
-        # A hidden directory can still be scanned when it is itself passed as
-        # the root; this boundary only prunes it from a broader tree walk.
-        if directory_name.startswith("."):
-            return False
-        if directory_name in _IGNORED_PYTHON_TREE_DIRS:
-            return False
-        if directory_name.endswith((".egg-info", ".dist-info")):
-            return False
-        if not self.include_tests and self.is_test_directory_name(directory_name):
-            return False
-        return True
-
-    def allows_file_path(self, path: Path) -> bool:
-        if path.suffix != ".py":
-            return False
-        if self.include_tests:
-            return True
-        return not self.is_test_path(path)
-
-    @staticmethod
-    def is_test_directory_name(directory_name: str) -> bool:
-        return directory_name.lower() in {"test", "tests"}
-
-    @classmethod
-    def is_test_path(cls, path: Path) -> bool:
-        if any(cls.is_test_directory_name(part) for part in path.parts):
-            return True
-        file_name = path.name.lower()
-        return any(
-            fnmatchcase(file_name, pattern) for pattern in ("test_*.py", "*_test.py")
-        )
-
-    @classmethod
-    def crosses_test_to_production_boundary(
-        cls,
-        source_path: str | Path,
-        target_path: str | Path,
-    ) -> bool:
-        """Whether a test module would push declarations or methods into a production module."""
-
-        return cls.is_test_path(Path(source_path)) and not cls.is_test_path(
-            Path(target_path)
-        )
-
-
-@dataclass(frozen=True)
-class DomainSourcePathPolicy(PythonSourcePathPolicy):
-    """The files under a scan's roots that one change can read: the same roots
-    and the same discovery, admitting fewer files. The analysis cache keys a scan
-    by the files its discovery yields, so a domain scan and a full scan never
-    share an entry, while each file's own entries are shared."""
-
-    admitted: frozenset[Path] = frozenset()
-
-    def allows_file_path(self, path: Path) -> bool:
-        return super().allows_file_path(path) and path.resolve() in self.admitted
-
-
-@dataclass(frozen=True)
-class PythonSourcePathDiscovery:
-    """Discover deterministic Python source paths for one advisor scan root."""
-
-    root: Path
-    source_policy: PythonSourcePathPolicy = field(
-        default_factory=PythonSourcePathPolicy
-    )
-
-    def paths(self) -> tuple[Path, ...]:
-        if self.root.is_file():
-            if self.source_policy.allows_file_path(self.root):
-                return (self.root,)
-            return ()
-        return SourceListing.of(self.root).paths(self)
-
-    def walked_paths(self) -> tuple[Path, ...]:
-        """The tree's Python files by walking it, pruning what is not source by name."""
-
-        paths: list[Path] = []
-        for directory, dirnames, filenames in os.walk(self.root):
-            dirnames[:] = sorted(
-                (
-                    dirname
-                    for dirname in dirnames
-                    if self.source_policy.allows_directory_name(dirname)
-                )
-            )
-            directory_path = Path(directory)
-            for filename in sorted(filenames):
-                path = directory_path / filename
-                if self.source_policy.allows_file_path(path):
-                    paths.append(path)
-        return tuple(paths)
-
-
-class SourceListing(ABC):
-    """Which files under a scan root are the repository's source. A git worktree
-    says so itself: every tracked file and every new one it does not ignore, in a
-    hidden directory or not. A root that is no worktree, or that its worktree
-    ignores (a virtualenv's site-packages), is walked."""
-
-    @staticmethod
-    def of(root: Path) -> SourceListing:
-        ignored = subprocess.run(
-            ["git", "-C", str(root), "check-ignore", "-q", "."],
-            capture_output=True,
-            check=False,
-        )
-        if ignored.returncode == 0:
-            return WalkedSourceListing()
-        listed = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
-             "--exclude-standard", "--", "*.py"],
-            capture_output=True,
-            check=False,
-        )
-        if listed.returncode != 0:
-            return WalkedSourceListing()
-        return GitSourceListing(tuple(sorted(set(listed.stdout.decode().split("\0")) - {""})))
-
-    @abstractmethod
-    def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]: ...
-
-
-@dataclass(frozen=True)
-class WalkedSourceListing(SourceListing):
-    def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
-        return discovery.walked_paths()
-
-
-@dataclass(frozen=True)
-class GitSourceListing(SourceListing):
-    relative_paths: tuple[str, ...]
-
-    def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
-        """The listed files that still exist (a tracked file can be deleted from the
-        tree before the index forgets it) and that the scan's policy admits."""
-
-        return tuple(
-            path
-            for relative in self.relative_paths
-            if (path := discovery.root / relative).is_file()
-            if discovery.source_policy.allows_file_path(path)
-        )
 
 
 def python_source_paths_for_roots(

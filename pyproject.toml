@@ -17,6 +17,8 @@ dependencies = [
 ]
 
 [project.scripts]
+nra = "nominal_refactor_advisor.nra_cli:process_main"
+nra-query = "nominal_refactor_advisor.query:process_main"
 nominal-refactor-advisor = "nominal_refactor_advisor.cli:process_main"
 nominal-refactor-benchmark = "nominal_refactor_advisor.benchmark:process_main"
 nra-census = "nominal_refactor_advisor.audit.census_cli:main"

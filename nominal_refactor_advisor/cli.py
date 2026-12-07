@@ -180,6 +180,7 @@ from nominal_refactor_advisor.json_reports import (
 from nominal_refactor_advisor.lean_export import LeanExportError
 from nominal_refactor_advisor.models import RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.query import run_query_argv
 from nominal_refactor_advisor.planner import (
     RefactorExecutionPlanReport,
     build_refactor_execution_plan,
@@ -2423,7 +2424,24 @@ class CliArguments:
     @classmethod
     def from_argv(cls, argv: tuple[str, ...]) -> Self:
         parser = argparse.ArgumentParser(
-            description="AST-driven refactoring advisor for nominal architecture."
+            usage="nra query <verb> [TARGET] [ROOT] | nra [OPTIONS] PATH [PATH ...]",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            description=(
+                "NominalRefactorAdvisor (nra): sub-second static Python compiler/tracing CLI "
+                "and proof-checked repo-wide codemod engine.\n\n"
+                "Instant static queries (zero runtime import tax, incrementally cached):\n"
+                "  nra query mro <Class> [ROOT]               C3 MRO, override owners, MRO fields, subclasses\n"
+                "  nra query symbol <Mod.Sym> [ROOT]          file:line, signature, lexical deps, callers (--source)\n"
+                "  nra query deps <Mod> [ROOT]                upstream/downstream module graph & import cycles\n"
+                "  nra query external-deps <Mod> [ROOT]       transitive 3rd-party roots & shortest import chains\n"
+                "  nra query field <Name> [ROOT]              cross-repo declarations, writes, and reads\n"
+                "  nra query slice <Mod> [ROOT]               single-file SCCs & extractable monolith closures\n\n"
+                "Proof-checked repo-wide codemods & audits:\n"
+                "  nra PKG --codemod-synthesize-plan --codemod-apply\n"
+                "  nra . --diff-base origin/main --no-structural-overlap --no-cache --raw-findings\n"
+                "  (Live receipt: personal-model#2643 — 153 flat files -> 22 acyclic packages + "
+                "11 monoliths -> 65 modules + 300 ownership folds in ~6 min, 0 shims, 0 regressions.)"
+            ),
         )
         for spec in _CLI_ARGUMENT_SPECS:
             spec.add_to_parser(parser)
@@ -5248,6 +5266,8 @@ class CliScanDeadlineRequest:
 @ScanCache.scope()
 def main(*, hard_exit_on_deadline: bool = False) -> int:
     """Parse once, then apply the selected declaration's scan budget policy."""
+    if len(sys.argv) >= 2 and sys.argv[1] == "query":
+        return run_query_argv(tuple(sys.argv[2:]))
     invocation = CliArguments.from_argv(tuple(sys.argv[1:]))
     request = invocation.scan_deadline_request
     if request is None:
