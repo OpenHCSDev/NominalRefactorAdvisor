@@ -1018,7 +1018,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         ):
             return self
         candidate = recipe.rewrite_context(parent).execution_snapshot()
-        if all(report.is_clean for report in recipe.preflight_reports(candidate)):
+        if all(report.status.is_passed for report in recipe.preflight_reports(candidate)):
             return candidate
         return self
 
@@ -3418,6 +3418,14 @@ class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
         )
 
 
+@dataclass(frozen=True)
+class RecipeEditConflictPreflightDetail(DataclassJsonReport):
+    """Failed preflight detail when one recipe's own source edits overlap."""
+
+    recipe_id: str
+    conflict_reason: str
+
+
 @dataclass(frozen=True, kw_only=True)
 class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
     """Declaration-owned safety outcome with exactly one executable recipe."""
@@ -3477,6 +3485,32 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         del finding
         return self.gated_by_recipe_preflight(context)
 
+    def _rejected_by_edit_conflict(
+        self,
+        error: PhysicalSourceEditConflictError | PlannedRewriteConflictError,
+    ) -> RejectedRecipeProposalEvaluation:
+        operation = (
+            self.executable_recipe.operations[0].operation_key
+            if self.executable_recipe.operations
+            else self.executable_recipe.recipe_id
+        )
+        return self.rejected_by_preflight(
+            CodemodPlanPreflightReport(
+                (
+                    CodemodOperationPreflightReport(
+                        operation=operation,
+                        status=CodemodPreflightStatus.FAILED,
+                        message=f"Recipe emits conflicting source edits: {error}",
+                        detail=RecipeEditConflictPreflightDetail(
+                            recipe_id=self.executable_recipe.recipe_id,
+                            conflict_reason=str(error),
+                        ),
+                        needs=(NeededInput.OPERATION,),
+                    ),
+                )
+            )
+        )
+
     def gated_by_recipe_preflight(
         self,
         context: CodemodSelectorContext | None,
@@ -3496,6 +3530,11 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
                 return self.rejected_by_preflight(
                     CodemodPlanPreflightReport((error.report,))
                 )
+            except (
+                PhysicalSourceEditConflictError,
+                PlannedRewriteConflictError,
+            ) as error:
+                return self._rejected_by_edit_conflict(error)
             reports = self.executable_recipe.preflight_reports(rewrite_context)
         preflight = CodemodPlanPreflightReport(reports)
         if preflight.is_clean:
@@ -3514,6 +3553,11 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
             return self.rejected_by_preflight(
                 CodemodPlanPreflightReport((error.report,))
             )
+        except (
+            PhysicalSourceEditConflictError,
+            PlannedRewriteConflictError,
+        ) as error:
+            return self._rejected_by_edit_conflict(error)
         if has_effective_rewrites:
             return self
         return IneffectiveRecipeEvaluation(
@@ -4691,38 +4735,63 @@ class CurrentSnapshotRecipeBatchEvaluation:
     def maximal_compatible_sets(
         self, component: tuple[int, ...]
     ) -> tuple[tuple[int, ...], ...]:
-        """The maximal pairwise-compatible subsets of one conflict component."""
+        """The maximal pairwise-compatible subsets of one conflict component.
 
-        incompatible = {
-            assessment.edge
-            for assessment in self.pair_assessments
-            if not assessment.disposition.compatible
+        Enumerates maximal cliques of the component's compatibility graph directly
+        with Tomita-pivoted Bron–Kerbosch, capped at one past
+        `frontier_budget.max_candidate_batches` so downstream batch enumeration
+        detects truncation without materializing an exponential power set.
+        """
+
+        if not component:
+            return ()
+        comp_set = set(component)
+        pos = {vertex: rank for rank, vertex in enumerate(component)}
+        compat: dict[int, set[int]] = {
+            vertex: comp_set - {vertex} for vertex in component
         }
+        for assessment in self.pair_assessments:
+            if assessment.disposition.compatible:
+                continue
+            left, right = assessment.edge
+            if left in comp_set and right in comp_set:
+                compat[left].discard(right)
+                compat[right].discard(left)
 
-        def fits(chosen: tuple[int, ...], index: int) -> bool:
-            return all(
-                tuple(sorted((selected, index))) not in incompatible
-                for selected in chosen
-            )
+        limit = self.frontier_budget.max_candidate_batches + 1
+        maximal: list[tuple[int, ...]] = []
 
-        sets: list[tuple[int, ...]] = [()]
-        for index in component:
-            sets = [
-                *sets,
-                *(
-                    (*chosen, index)
-                    for chosen in sets
-                    if fits(chosen, index)
-                ),
-            ]
-        maximal = [
-            chosen
-            for chosen in sets
-            if chosen
-            and not any(
-                set(chosen) < set(other) for other in sets if len(other) > len(chosen)
+        def _bron_kerbosch(
+            chosen: list[int],
+            candidates: set[int],
+            excluded: set[int],
+        ) -> None:
+            if len(maximal) >= limit:
+                return
+            if not candidates and not excluded:
+                if chosen:
+                    maximal.append(tuple(sorted(chosen, key=pos.__getitem__)))
+                return
+            union = candidates | excluded
+            pivot = max(
+                union,
+                key=lambda vertex: (len(candidates & compat[vertex]), -pos[vertex]),
             )
-        ]
+            for vertex in sorted(candidates - compat[pivot], key=pos.__getitem__):
+                if len(maximal) >= limit:
+                    return
+                neighbors = compat[vertex]
+                chosen.append(vertex)
+                _bron_kerbosch(
+                    chosen,
+                    candidates & neighbors,
+                    excluded & neighbors,
+                )
+                chosen.pop()
+                candidates.remove(vertex)
+                excluded.add(vertex)
+
+        _bron_kerbosch([], set(component), set())
         return tuple(maximal)
 
     @cached_property
@@ -4864,31 +4933,18 @@ class CurrentSnapshotRecipeBatchEvaluation:
             )
         )
         rank = {index: pos for pos, index in enumerate(ordered)}
-        if len(ordered) <= 16:
-            maximal = self.maximal_compatible_sets(ordered)
-            if maximal:
-                return tuple(
-                    sorted(
-                        maximal,
-                        key=lambda subset: (
-                            -len(subset),
-                            tuple(rank[index] for index in subset),
-                        ),
-                    )
-                )
-        incompatible = {
-            assessment.edge
-            for assessment in self.pair_assessments
-            if not assessment.disposition.compatible
-        }
-        chosen: list[int] = []
-        for index in ordered:
-            if all(
-                tuple(sorted((selected, index))) not in incompatible
-                for selected in chosen
-            ):
-                chosen.append(index)
-        return (tuple(chosen),) if chosen else ()
+        maximal = self.maximal_compatible_sets(ordered)
+        if not maximal:
+            return ()
+        return tuple(
+            sorted(
+                maximal,
+                key=lambda subset: (
+                    -len(subset),
+                    tuple(rank[index] for index in subset),
+                ),
+            )
+        )
 
     def _batch_assessment(
         self,

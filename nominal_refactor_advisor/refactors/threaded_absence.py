@@ -3474,6 +3474,46 @@ class ThreadedAbsenceProof:
                 except ValueError as error:
                     raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
 
+        all_method_specs = (*primary_specs, *all_branching_overrides)
+        spans_by_file: dict[str, list[tuple[int, int, str]]] = {}
+        source_geom = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
+        for spec in all_method_specs:
+            b_start, b_end = spec.site.replaced_offsets(source_geom)
+            spans_by_file.setdefault(source_path, []).append(
+                (b_start, b_end, f"absence branch in `{spec.function.name}`")
+            )
+            for ann in spec.param_annotations:
+                a_start, a_end = source_geom.required_node_offsets(ann)
+                spans_by_file[source_path].append(
+                    (a_start, a_end, f"parameter annotation in `{spec.function.name}`")
+                )
+            for default_expr in spec.default_exprs:
+                d_start, d_end = source_geom.required_node_offsets(default_expr)
+                spans_by_file[source_path].append(
+                    (d_start, d_end, f"parameter default in `{spec.function.name}`")
+                )
+        for item in call_args:
+            caller_geom = SourceTextGeometry(snapshot.sources_by_file_path[item.file_path])
+            c_start, c_end = caller_geom.required_node_offsets(item.arg_expr)
+            spans_by_file.setdefault(item.file_path, []).append(
+                (c_start, c_end, f"caller argument at line {item.arg_expr.lineno}")
+            )
+        for adapter in callback_adapters:
+            caller_geom = SourceTextGeometry(snapshot.sources_by_file_path[adapter.file_path])
+            r_start, r_end = caller_geom.required_node_offsets(adapter.ref_expr)
+            spans_by_file.setdefault(adapter.file_path, []).append(
+                (r_start, r_end, f"callback reference at line {adapter.ref_expr.lineno}")
+            )
+        for checked_file, file_spans in spans_by_file.items():
+            ordered_spans = sorted(file_spans, key=lambda span: (span[0], span[1]))
+            for prev_span, next_span in zip(ordered_spans, ordered_spans[1:]):
+                if prev_span[1] > next_span[0]:
+                    raise NeedsInput(
+                        f"overlapping threaded-absence rewrite spans "
+                        f"({prev_span[2]} and {next_span[2]}) in {checked_file}",
+                        NeededInput.OPERATION,
+                    )
+
         return cls(
             source_path=source_path,
             function=function,
@@ -3483,7 +3523,7 @@ class ThreadedAbsenceProof:
             site=site,
             family_name=family_name,
             family_docstring=family_docstring,
-            method_specs=(*primary_specs, *all_branching_overrides),
+            method_specs=all_method_specs,
             call_args=call_args,
             callback_adapters=callback_adapters,
             passive_overrides=all_passive_overrides,
