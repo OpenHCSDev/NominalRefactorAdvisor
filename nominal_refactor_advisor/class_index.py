@@ -2875,6 +2875,47 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
             return ()
         return self.inheritance_graph.reversed.reachable_from(base_symbol)
 
+    def standard_dataclass_field_names(self, class_symbol: str) -> tuple[str, ...] | None:
+        """Semantic dataclass field names in MRO order for a standard dataclass, or None."""
+
+        owner = self.class_for(class_symbol)
+        if owner is None:
+            return None
+        try:
+            declaration = owner.dataclass_declaration.require_standard(
+                "a mapping schema is a standard dataclass"
+            )
+        except NotStandardDataclass:
+            return None
+        fields: dict[str, None] = {}
+        visited: set[str] = set()
+
+        def collect(symbol: str) -> None:
+            if symbol in visited:
+                return
+            visited.add(symbol)
+            record = self.class_for(symbol)
+            if record is None:
+                return
+            for base_symbol in reversed(record.resolved_base_symbols):
+                collect(base_symbol)
+            try:
+                base_decl = record.dataclass_declaration.require_standard(
+                    "a mapping schema is a standard dataclass"
+                )
+            except NotStandardDataclass:
+                return
+            for record_field in base_decl.fields:
+                if record_field.role.contributes_semantic_field:
+                    fields[record_field.name] = None
+
+        for base_symbol in reversed(owner.resolved_base_symbols):
+            collect(base_symbol)
+        for record_field in declaration.fields:
+            if record_field.role.contributes_semantic_field:
+                fields[record_field.name] = None
+        return tuple(fields)
+
 
 @dataclass
 class _ProductLineageComposer:

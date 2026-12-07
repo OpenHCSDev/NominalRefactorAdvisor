@@ -432,20 +432,16 @@ class UnmodeledRecordShapeDetector(
             if authority.kind is SemanticAuthorityKind.DATACLASS_SCHEMA
         ]
         class_index = repository.class_index
-        for symbol, indexed in class_index.classes_by_symbol.items():
-            if not indexed.dataclass_declaration.generates_construction:
+        for symbol in class_index.classes_by_symbol:
+            inherited_names = class_index.standard_dataclass_field_names(symbol)
+            if not inherited_names or len(inherited_names) < 2:
                 continue
             inherited_schema: set[str] = set()
-            for mro_cls in class_index.mro_authority.lookup_prefix(symbol):
-                own_names = mro_cls.own_dataclass_field_names
-                if not own_names:
-                    continue
-                for name in own_names:
-                    inherited_schema.add(name)
-                    if name.endswith("_") and keyword.iskeyword(name[:-1]):
-                        inherited_schema.add(name[:-1])
-            if len(inherited_schema) >= 2:
-                schemas_list.append(inherited_schema)
+            for name in inherited_names:
+                inherited_schema.add(name)
+                if name.endswith("_") and keyword.iskeyword(name[:-1]):
+                    inherited_schema.add(name[:-1])
+            schemas_list.append(inherited_schema)
         schemas = tuple(schemas_list)
         schemas_by_field: dict[str, list[set[str]]] = defaultdict(list)
         for schema_fields in schemas:
@@ -456,6 +452,8 @@ class UnmodeledRecordShapeDetector(
         for module in repository.semantic_projections:
             for projection in module.projections:
                 if not projection.kind.is_mapping_read:
+                    continue
+                if projection.class_symbols:
                     continue
                 keys = projection.normalized_tokens
                 if len(keys) < 3 or not all(key.isidentifier() for key in keys):
