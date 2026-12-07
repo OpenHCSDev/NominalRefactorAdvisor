@@ -2624,6 +2624,32 @@ class SliceQueryVerb(QueryVerb):
                 }
             )
 
+        extract_example: str | None = None
+        if scc_payloads:
+            leaf_sccs = [item for item in scc_payloads if item["is_leaf"]]
+            sample_scc = max(
+                leaf_sccs or scc_payloads,
+                key=lambda item: int(item["lines"]) if isinstance(item["lines"], int) else 0,
+            )
+            sample_syms = sample_scc["symbols"]
+            if isinstance(sample_syms, list) and sample_syms:
+                roots_arg = ",".join(str(sym) for sym in sample_syms[:4])
+                src_path = Path(rel_file)
+                dst_hint = src_path.with_name(f"{src_path.stem}_slice.py").as_posix()
+                extract_example = (
+                    f"nra codemod extract {rel_file} {dst_hint} "
+                    f"--roots {roots_arg} [--stop BaseSym] [--apply]"
+                )
+                lines.append("")
+                lines.append(
+                    "Next (dry-run first, add --apply to write; zero TIME-3 re-export shims):"
+                )
+                lines.append(f"  {extract_example}")
+                lines.append(
+                    "Python (multi-stage, zero JSON): from nominal_refactor_advisor.codemod import "
+                    "extract_symbol_closure, relocate_module, run_codemod"
+                )
+
         return QueryResult(
             text="\n".join(lines),
             json_payload={
@@ -2632,6 +2658,7 @@ class SliceQueryVerb(QueryVerb):
                 "declaration_count": len(sym_by_name),
                 "scc_count": len(sccs),
                 "sccs": scc_payloads,
+                "extract_example_command": extract_example,
             },
         )
 

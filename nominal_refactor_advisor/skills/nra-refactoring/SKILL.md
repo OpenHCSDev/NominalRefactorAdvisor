@@ -26,12 +26,33 @@ Use this 4-step loop on **every** Python task (bug fix, feature edit, architectu
 
 2. **Read ONLY the exact `file:line` spans `nra query` gave you** — or pass `--source` to `nra query symbol` so you never slice a 2,000-line file in 150-line windows.
 
-3. **Let NRA execute mechanical & repo-wide edits (never hand-nibble 40 call sites):**
+3. **Let NRA execute mechanical & repo-wide edits directly (never hand-nibble 40 call sites, never round-trip through `/tmp/*.json`):**
+   - Carve monoliths, relocate modules, or dissolve facades directly from the CLI (dry-run by default; add `--apply` to write; zero `TIME-3` re-export shims):
+     ```bash
+     nra codemod extract pkg/monolith.py pkg/wire.py --roots WireCodec,parse_wire --apply
+     nra codemod extract pkg/teachers.py pkg/cache.py --roots FeatureCache --stop FeatureTeacher --apply
+     nra codemod move pkg/flat_helper.py pkg/subpkg/helper.py --apply
+     nra codemod dissolve pkg/old_facade.py --successor pkg/new_owner.py --apply
+     ```
+   - Compose multi-stage carves + relocations in native Python with one shared parse snapshot and zero JSON files:
+     ```python
+     from nominal_refactor_advisor.codemod import (
+         extract_symbol_closure_operation,
+         relocate_module_operation,
+         run_codemod,
+     )
+     run_codemod([
+         extract_symbol_closure_operation("pkg/big.py", "pkg/wire.py", ("WireCodec",), stop_at=("Base",)),
+         relocate_module_operation("pkg/wire.py", "pkg/sub/wire.py"),
+     ], paths=".", apply=True)
+     ```
    - Synthesize and apply proved ownership/decoding/mixin folds in one shot:
      ```bash
      nra PKG --codemod-synthesize-plan --codemod-apply
      ```
-   - Live receipt on `OpenHCSDev/personal-model#2643` (`ffdee584`): **153 flat files -> 22 strictly acyclic packages + 11 monoliths (up to 10.9k lines) -> 65 modules + 300 synthesized ownership/decoding folds (`182` rewrites across `164` files)** in ~6 minutes of machine time, `659/659` `py_compile`, `0` compat shims, `0` import regressions.
+   - Live receipts:
+     - `OpenHCSDev/personal-model#2676`–`#2682`: **14,946L across 3 monoliths + 25 flat modules nested into 3 acyclic packages**, `0` shims, `NEW: 0` in ~30 min (`media_gallery.py`: `7,897L -> 152L` across 9 acyclic modules in one shot).
+     - `OpenHCSDev/personal-model#2643` (`ffdee584`): **153 flat files -> 22 strictly acyclic packages + 11 monoliths (up to 10.9k lines) -> 65 modules + 300 synthesized ownership/decoding folds (`182` rewrites across `164` files)** in ~6 minutes of machine time, `659/659` `py_compile`, `0` compat shims, `0` import regressions.
 
 4. **Self-audit every diff before committing:**
    ```bash
