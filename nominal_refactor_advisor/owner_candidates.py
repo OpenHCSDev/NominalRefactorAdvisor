@@ -37,6 +37,7 @@ from __future__ import annotations
 import keyword
 import math
 import re
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from types import MappingProxyType
@@ -88,6 +89,7 @@ class OwnerReceiptKind(ReceiptKind):
     NEW_CLASS = "new_class", -0.5, False
     BRINGS_DECLARATIONS = "brings_declarations", -0.25, False
     CYCLE_CREATED = "cycle_created", 0.0, True, NeededInput.SOURCE_CHANGE
+    EXTERNAL_DEPENDENCY_ADDED = "external_dependency_added", 0.0, True, NeededInput.SOURCE_CHANGE
     PLACED_BELOW = "placed_below", -0.25, False
     CONSTRUCTION_CHANGED = "construction_changed", 0.0, True, NeededInput.SOURCE_CHANGE
     FIELD_ORDER_CHANGED = "field_order_changed", 0.0, True, NeededInput.SOURCE_CHANGE
@@ -631,7 +633,13 @@ class ModuleImportGraph:
     """Which scanned modules each scanned module imports."""
 
     imports: Mapping[str, frozenset[str]]
+    direct_external_roots: Mapping[str, frozenset[str]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
     _reachable: dict[str, frozenset[str]] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+    _transitive_external_roots: dict[str, frozenset[str]] = field(
         default_factory=dict, compare=False, repr=False
     )
 
@@ -644,6 +652,8 @@ class ModuleImportGraph:
         counts it."""
 
         modules = frozenset(aliases_by_module)
+        repo_roots = frozenset(module.split(".", 1)[0] for module in modules)
+        stdlib_roots = sys.stdlib_module_names
 
         def scanned_modules(target: str) -> Iterator[str]:
             parts = target.split(".")
@@ -652,17 +662,43 @@ class ModuleImportGraph:
                 if candidate in modules:
                     yield candidate
 
-        return cls(
-            {
-                module: frozenset(
-                    imported
-                    for target in targets
-                    for imported in scanned_modules(target)
-                    if imported != module
-                )
-                for module, targets in aliases_by_module.items()
-            }
-        )
+        imports_by_module: dict[str, frozenset[str]] = {}
+        external_by_module: dict[str, frozenset[str]] = {}
+        for module, targets in aliases_by_module.items():
+            target_tuple = tuple(targets)
+            imports_by_module[module] = frozenset(
+                imported
+                for target in target_tuple
+                for imported in scanned_modules(target)
+                if imported != module
+            )
+            external_by_module[module] = frozenset(
+                root
+                for target in target_tuple
+                if target
+                and (root := target.split(".", 1)[0]) not in stdlib_roots
+                and root not in repo_roots
+            )
+        return cls(imports_by_module, direct_external_roots=external_by_module)
+
+    def transitive_external_roots(self, module: str) -> frozenset[str]:
+        """Every third-party top-level package root reachable from `module`."""
+
+        cached = self._transitive_external_roots.get(module)
+        if cached is None:
+            roots: set[str] = set()
+            for dep in self.reachable(module):
+                roots.update(self.direct_external_roots.get(dep, ()))
+            cached = self._transitive_external_roots[module] = frozenset(roots)
+        return cached
+
+    def introduced_external_roots(self, importer: str, imported: str) -> tuple[str, ...]:
+        """Sorted third-party roots that making `importer` import `imported` would add."""
+
+        if importer == imported or self.reaches(importer, imported):
+            return ()
+        extra = self.transitive_external_roots(imported) - self.transitive_external_roots(importer)
+        return tuple(sorted(extra))
 
     def imports_directly(self, importer: str, imported: str) -> bool:
         return importer == imported or imported in self.imports.get(importer, ())
@@ -996,6 +1032,9 @@ class BlockOwnerQuestion:
             for location in self.constructions_of(copier.symbol)
             if (location.file_path, location.line) not in copied
         )
+        introduced_ext = self.imports.introduced_external_roots(
+            copier.module_name, source.module_name
+        )
         return HoldSourceOwner(
             module_name=copier.module_name,
             receipts=(
@@ -1011,6 +1050,20 @@ class BlockOwnerQuestion:
                         ),
                     )
                     if elsewhere
+                    else ()
+                ),
+                *(
+                    (
+                        Receipt(
+                            OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
+                            f"holding `{source.qualname}` from `{source.module_name}` in "
+                            f"`{copier.module_name}` would introduce third-party dependency "
+                            + ", ".join(f"`{root}`" for root in introduced_ext),
+                            (_location(source),),
+                            count=len(introduced_ext),
+                        ),
+                    )
+                    if introduced_ext
                     else ()
                 ),
             ),
@@ -2019,39 +2072,74 @@ class BlockOwnerQuestion:
         the imports added, the cycles closed, and their receipts."""
 
         imports, cycles, receipts = self._import_receipts(anchor_module, ())
-        if not cycles:
+        blocking = next(
+            (
+                receipt
+                for receipt in receipts
+                if receipt.kind
+                in (OwnerReceiptKind.CYCLE_CREATED, OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED)
+            ),
+            None,
+        )
+        if blocking is None:
             return anchor_module, NewMixinOwner, imports, cycles, receipts
         composer_modules = self._composer_modules()
         importers = ", ".join(f"`{module}`" for module in composer_modules)
-        closing = next(
-            receipt for receipt in receipts if receipt.kind is OwnerReceiptKind.CYCLE_CREATED
-        )
         reads = self._block_reads(anchor_module)
-        lower = self.imports.shared_lower_module(composer_modules, reads)
-        if lower is not None:
-            imports, cycles, receipts = self._import_receipts(lower.module, ())
-            placed = Receipt(
-                OwnerReceiptKind.PLACED_BELOW,
-                f"not in `{anchor_module}`: {closing.detail}; `{lower.module}` is imported, "
-                f"directly or not, by {importers} and imports none of them",
-                (),
+        leaking_reads = tuple(
+            sorted(
+                read
+                for read in reads
+                if any(
+                    self.imports.introduced_external_roots(importer, read)
+                    for importer in composer_modules
+                )
             )
-            return lower.module, NewMixinOwner, imports, cycles, (placed, *receipts)
+        )
+        lower = (
+            None
+            if leaking_reads
+            else self.imports.shared_lower_module(composer_modules, reads)
+        )
+        if lower is not None:
+            lower_imports, lower_cycles, lower_receipts = self._import_receipts(lower.module, ())
+            lower_blocks = any(
+                receipt.kind
+                in (OwnerReceiptKind.CYCLE_CREATED, OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED)
+                for receipt in lower_receipts
+            )
+            if not lower_blocks:
+                placed = Receipt(
+                    OwnerReceiptKind.PLACED_BELOW,
+                    f"not in `{anchor_module}`: {blocking.detail}; `{lower.module}` is imported, "
+                    f"directly or not, by {importers} and imports none of them",
+                    (),
+                )
+                return lower.module, NewMixinOwner, lower_imports, lower_cycles, (placed, *lower_receipts)
         package = common_package(composer_modules)
         pinned = self.imports.pinning_reads(composer_modules, reads)
         if pinned:
             unplaced = Receipt(
                 OwnerReceiptKind.CYCLE_CREATED,
-                f"not in `{anchor_module}`: {closing.detail}; and the block reads names from "
+                f"not in `{anchor_module}`: {blocking.detail}; and the block reads names from "
                 + ", ".join(f"`{module}`" for module in pinned)
                 + f", which no module below {importers} can import without a cycle",
+                (),
+            )
+            return anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced)
+        if leaking_reads:
+            unplaced = Receipt(
+                OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
+                f"not in `{anchor_module}`: {blocking.detail}; and the block reads names from "
+                + ", ".join(f"`{module}`" for module in leaking_reads)
+                + ", which would still introduce third-party dependencies",
                 (),
             )
             return anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced)
         if package:
             placed = Receipt(
                 OwnerReceiptKind.PLACED_BELOW,
-                f"not in `{anchor_module}`: {closing.detail}; no module that {importers} "
+                f"not in `{anchor_module}`: {blocking.detail}; no module that {importers} "
                 f"all import avoids it, so a new module of `{package}`, which only "
                 "they import, declares it",
                 (),
@@ -2065,7 +2153,7 @@ class BlockOwnerQuestion:
             return package, NewModuleMixinOwner, len(composer_modules), 0, (placed, added)
         unplaced = Receipt(
             OwnerReceiptKind.CYCLE_CREATED,
-            f"no module that {importers} all import avoids the cycle, and they share no "
+            f"no module that {importers} all import avoids the problem, and they share no "
             "package to hold a new one",
             (),
         )
@@ -2108,6 +2196,14 @@ class BlockOwnerQuestion:
                 if mod != candidate and self.imports.reaches(candidate, mod)
             )
 
+        def external_leaks_for(candidate: str) -> tuple[str, ...]:
+            return tuple(
+                mod
+                for mod in hoist_users
+                if mod != candidate
+                and self.imports.introduced_external_roots(mod, candidate)
+            )
+
         def cross_step_cycle_for(candidate: str) -> bool:
             if candidate == outer_module:
                 return False
@@ -2120,14 +2216,15 @@ class BlockOwnerQuestion:
             )
 
         base_direct = direct_cycles_for(base.module_name)
+        base_ext = external_leaks_for(base.module_name)
         base_cross = cross_step_cycle_for(base.module_name)
-        if not base_direct and not base_cross:
+        if not base_direct and not base_ext and not base_cross:
             return None, ()
 
         hoist_reads = self._hoist_reads(base, hoisted)
 
         def candidate_is_cycle_free(candidate: str) -> bool:
-            if direct_cycles_for(candidate) or cross_step_cycle_for(candidate):
+            if direct_cycles_for(candidate) or external_leaks_for(candidate) or cross_step_cycle_for(candidate):
                 return False
             return not any(
                 read_mod != candidate and self.imports.reaches(read_mod, candidate)
@@ -2170,6 +2267,17 @@ class BlockOwnerQuestion:
                     (_location(base),),
                 ),
             )
+        if base_ext:
+            return None, (
+                Receipt(
+                    OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
+                    f"hoisting out of `{base.module_name}` makes "
+                    + ", ".join(f"`{mod}`" for mod in base_ext)
+                    + f" import `{base.module_name}`, introducing third-party dependencies, "
+                    "and no shared lower module avoids it",
+                    (_location(base),),
+                ),
+            )
         hoist_importers = tuple(mod for mod in hoist_users if mod != base.module_name)
         return None, (
             Receipt(
@@ -2208,6 +2316,11 @@ class BlockOwnerQuestion:
         cycles = tuple(
             importer for importer in needed if self.imports.reaches(module_name, importer)
         )
+        external_leaks = tuple(
+            (importer, extra)
+            for importer in needed
+            if (extra := self.imports.introduced_external_roots(importer, module_name))
+        )
         receipts: list[Receipt] = []
         already = tuple(importer for importer in importers if importer not in needed)
         if already and not needed:
@@ -2237,6 +2350,19 @@ class BlockOwnerQuestion:
                     + ": the new import closes a cycle",
                     (),
                     count=len(cycles),
+                )
+            )
+        if external_leaks:
+            receipts.append(
+                Receipt(
+                    OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
+                    f"importing `{module_name}` would introduce third-party dependency "
+                    + "; ".join(
+                        f"{', '.join(f'`{root}`' for root in extra)} into `{importer}`"
+                        for importer, extra in external_leaks
+                    ),
+                    (),
+                    count=len(external_leaks),
                 )
             )
         return len(needed), len(cycles), tuple(receipts)

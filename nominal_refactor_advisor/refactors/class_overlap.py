@@ -2025,6 +2025,16 @@ def required_name_imports(
                     NeededInput.PROOF,
                 )
             continue
+        introduced = snapshot.module_import_graph.introduced_external_roots(
+            importing_file_path=destination.file_path,
+            imported_file_path=targets[0].file_path,
+        )
+        if introduced:
+            raise NeedsInput(
+                f"importing `{name}` from `{targets[0].file_path}` into "
+                f"`{destination.file_path}` would introduce third-party dependency {introduced!r}",
+                NeededInput.SOURCE_CHANGE,
+            )
         imports.append(
             ModuleImportMutation.from_source(
                 file_path=destination.file_path,
@@ -3280,6 +3290,16 @@ def _owner_import_edits(
     resolver = snapshot.class_reference_resolver_for_source_path(composer.file_path)
     if resolver.symbol_for_reference(ast.Name(id=name, ctx=ast.Load())) == owner.symbol:
         return ()
+    introduced = snapshot.module_import_graph.introduced_external_roots(
+        importing_file_path=composer.file_path,
+        imported_file_path=owner.file_path,
+    )
+    if introduced:
+        raise NeedsInput(
+            f"importing `{name}` from `{owner.file_path}` into `{composer.file_path}` "
+            f"would introduce third-party dependency {introduced!r}",
+            NeededInput.SOURCE_CHANGE,
+        )
     bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
         snapshot.parsed_module_for_source_path(composer.file_path).module.body
     )
@@ -4902,9 +4922,12 @@ class MixinCreation:
 
 def home_subject(snapshot: CodemodSourceSnapshot, home_module: str) -> tuple[str, ...]:
     """The subject of the new-mixin candidate placed in `home_module`: the module
-    when it exists, else the package a new module of that name is created in."""
+    when it already exists with source, else the package a new module of that
+    name is created in (including after `with_source_file_creations` seeds an
+    empty placeholder file for the new module)."""
 
-    if snapshot.module_import_graph.unique_source_file_for_module_name(home_module):
+    source_file = snapshot.module_import_graph.unique_source_file_for_module_name(home_module)
+    if source_file is not None and snapshot.sources_by_file_path.get(source_file.file_path, "").strip():
         return (home_module,)
     return (home_module.rpartition(".")[0],)
 
@@ -5720,6 +5743,24 @@ class ClassOverlapFindingRecipeSynthesizer(
                     raise NeedsInput("the picked source left the source", NeededInput.OWNER_PICK)
                 if not (pick.name or "").isidentifier():
                     raise NeedsInput("a hold-source pick needs the held field's `name`", NeededInput.OWNER_PICK)
+                for copier in composers:
+                    if source.file_path != copier.file_path:
+                        shadowing = next(
+                            (
+                                cls.symbol
+                                for cls in verdicts.class_index.classes_by_symbol.values()
+                                if cls.file_path == copier.file_path
+                                and cls.qualname == source.qualname
+                                and cls.symbol != source.symbol
+                            ),
+                            None,
+                        )
+                        if shadowing is not None:
+                            raise NeedsInput(
+                                f"carrier `{source.symbol}` shares local name `{source.qualname}` "
+                                f"with `{shadowing}` in `{copier.file_path}`",
+                                NeededInput.SOURCE_CHANGE,
+                            )
                 return tuple(
                     ReplaceFieldsWithCarrierOperation(
                         target=source_rewrite_target(copier),

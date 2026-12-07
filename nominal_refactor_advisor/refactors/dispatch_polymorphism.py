@@ -3597,6 +3597,11 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
     ) -> tuple[NominalSourceEdit, ...]:
         del target_identifier
         source = self.required_source(context, target_digest, node)
+        _require_support_imports_preserve_dependency_boundary(
+            context,
+            target_digest.file_path,
+            source.support_import_sources,
+        )
         support_conflicts = source.support_binding_conflicts(
             context.module_nodes_by_file_path[target_digest.file_path]
         )
@@ -3838,21 +3843,24 @@ class LiteralDispatchFindingRecipeSynthesizer(
             context.ast_target_nodes_by_id[target.target_id],
             module_node,
         )
-        if (
-            DispatchPolymorphismSource.from_host(
-                host,
-                existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-                    module_node.body
-                ),
-            )
-            is None
-        ):
+        source = DispatchPolymorphismSource.from_host(
+            host,
+            existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
+                module_node.body
+            ),
+        )
+        if source is None:
             raise NeedsInput(
                 f"{target.qualname!r} is not a mechanically supported "
                 "literal dispatch with terminal case bodies; extract the "
                 "closed-axis authority with the replacement scaffold before simulating",
                 self.non_convertible_needs,
             )
+        _require_support_imports_preserve_dependency_boundary(
+            context,
+            target.file_path,
+            source.support_import_sources,
+        )
         return target
 
     def recipe_from_target(
@@ -3899,6 +3907,43 @@ class LiteralDispatchLeadRecipeSynthesizer(
     """Synthesize recipes for provable synchronous leads; route open leads to source design."""
 
     non_convertible_needs = NeededInput.SOURCE_CHANGE
+
+
+def _require_support_imports_preserve_dependency_boundary(
+    context: CodemodSelectorContext,
+    file_path: str,
+    support_import_sources: Iterable[str],
+) -> None:
+    """Refuse injecting third-party dispatch support into stdlib-only modules or repos without that dependency."""
+
+    graph = context.module_import_graph
+    repo_roots = graph.repository_external_roots
+    if not repo_roots:
+        return
+    module_name = graph.module_name_for_file_path(file_path)
+    if module_name is None:
+        return
+    target_roots = graph.transitive_external_roots(module_name)
+    for import_source in support_import_sources:
+        introduced = graph.introduced_external_roots_for_import_source(
+            importing_file_path=file_path,
+            import_source=import_source,
+        )
+        if not introduced:
+            continue
+        if not target_roots:
+            raise NeedsInput(
+                f"dispatch strategy support `{import_source.strip()}` would introduce "
+                f"third-party dependency {introduced!r} into stdlib-only module `{module_name}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        missing_from_repo = tuple(root for root in introduced if root not in repo_roots)
+        if missing_from_repo:
+            raise NeedsInput(
+                f"dispatch strategy support `{import_source.strip()}` would introduce "
+                f"unimported third-party dependency {missing_from_repo!r} into `{module_name}`",
+                NeededInput.SOURCE_CHANGE,
+            )
 
 
 def dispatch_strategy_base_name(function_name: str) -> str:
