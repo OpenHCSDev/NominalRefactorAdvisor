@@ -78,6 +78,7 @@ from nominal_refactor_advisor.class_creation_store import (
     ABSTRACT_HOOKS_META,
     AUTO_REGISTER_META,
 )
+from nominal_refactor_advisor.refactors.class_creation import resolve_constant_str_expr
 from nominal_refactor_advisor.refactors.class_creation import (
     MroWalk,
     declared_names,
@@ -178,7 +179,11 @@ class SiblingOverrideCandidate:
                     NeededInput.SOURCE_CHANGE,
                 )
         cls._require_base_name_unbound(snapshot, base_name, placement, children)
-        creation_keywords = _creation_keywords_for_intermediate(snapshot, rebase.parent)
+        creation_keywords = _creation_keywords_for_intermediate(
+            snapshot,
+            rebase.parent,
+            moved_members=frozenset({member_name}),
+        )
         lifted_index, annotation_plan = SiblingOverrideMove.select_lifted_choice(
             snapshot, children, restated, placement.anchor, member_name
         )
@@ -1937,12 +1942,158 @@ def _module_top_level_bound_names(module: ast.Module) -> frozenset[str]:
     return frozenset(names)
 
 
+def _is_abstract_method_def(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    for dec in stmt.decorator_list:
+        match dec:
+            case ast.Name(id="abstractmethod") | ast.Attribute(attr="abstractmethod"):
+                return True
+    return False
+
+
+def _unimplemented_abstract_methods(
+    snapshot: CodemodSourceSnapshot,
+    parent: OverlapClass,
+    order: tuple[str, ...],
+    moved_members: frozenset[str],
+) -> frozenset[str]:
+    """Abstract method names on `parent`'s MRO still abstract on an intermediate
+    inheriting `parent` and defining `moved_members`."""
+
+    index = snapshot.class_overlap_verdicts.class_index
+    abstract: set[str] = set()
+    implemented: set[str] = set(moved_members)
+    for symbol in reversed(order):
+        if index.class_for(symbol) is None:
+            continue
+        ancestor = (
+            parent
+            if symbol == parent.symbol
+            else OverlapClass.for_symbol(snapshot, symbol)
+        )
+        for stmt in ancestor.node.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if _is_abstract_method_def(stmt):
+                    abstract.add(stmt.name)
+                else:
+                    abstract.discard(stmt.name)
+                    implemented.add(stmt.name)
+            elif isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        abstract.discard(target.id)
+                        implemented.add(target.id)
+    return frozenset(abstract - implemented)
+
+
+def _parse_registry_config_call(
+    snapshot: CodemodSourceSnapshot,
+    ancestor: OverlapClass,
+    call: ast.expr,
+) -> tuple[bool, str | None, bool] | None:
+    """Parse `RegistryConfig(...)` into `(skip_if_no_key, key_attribute, has_extractor)`."""
+
+    if not isinstance(call, ast.Call):
+        return None
+    callee_name = (
+        call.func.id
+        if isinstance(call.func, ast.Name)
+        else call.func.attr
+        if isinstance(call.func, ast.Attribute)
+        else None
+    )
+    if callee_name != "RegistryConfig":
+        return None
+    parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
+    kw_map = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
+    if any(kw.arg is None for kw in call.keywords):
+        return None
+    key_expr = kw_map.get("key_attribute")
+    if key_expr is None and len(call.args) >= 2:
+        key_expr = call.args[1]
+    key_attr = (
+        resolve_constant_str_expr(snapshot, parsed_mod, key_expr)
+        if key_expr is not None
+        else None
+    )
+    skip_expr = kw_map.get("skip_if_no_key")
+    if skip_expr is None and len(call.args) >= 4:
+        skip_expr = call.args[3]
+    if skip_expr is None:
+        skip_flag = False
+    elif isinstance(skip_expr, ast.Constant) and isinstance(skip_expr.value, bool):
+        skip_flag = skip_expr.value
+    else:
+        return None
+    extractor_expr = kw_map.get("key_extractor")
+    if extractor_expr is None and len(call.args) >= 3:
+        extractor_expr = call.args[2]
+    has_extractor = extractor_expr is not None and not (
+        isinstance(extractor_expr, ast.Constant) and extractor_expr.value is None
+    )
+    return (skip_flag, key_attr, has_extractor)
+
+
+def _parse_registry_family_call(
+    snapshot: CodemodSourceSnapshot,
+    ancestor: OverlapClass,
+    call: ast.expr,
+) -> tuple[bool, str | None] | None:
+    """Parse `RegistryFamily(...)` into `(skip_if_no_key, key_attribute)`."""
+
+    if not isinstance(call, ast.Call):
+        return None
+    callee_name = (
+        call.func.id
+        if isinstance(call.func, ast.Name)
+        else call.func.attr
+        if isinstance(call.func, ast.Attribute)
+        else None
+    )
+    if callee_name != "RegistryFamily":
+        return None
+    parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
+    kw_map = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
+    if any(kw.arg is None for kw in call.keywords):
+        return None
+    key_expr = kw_map.get("key_attribute")
+    if key_expr is None and call.args:
+        key_expr = call.args[0]
+    key_attr = (
+        resolve_constant_str_expr(snapshot, parsed_mod, key_expr)
+        if key_expr is not None
+        else None
+    )
+    skip_expr = kw_map.get("skip_if_no_key")
+    if skip_expr is None and len(call.args) >= 2:
+        skip_expr = call.args[1]
+    if skip_expr is None:
+        skip_flag = True  # RegistryFamily.skip_if_no_key defaults to True
+    elif isinstance(skip_expr, ast.Constant) and isinstance(skip_expr.value, bool):
+        skip_flag = skip_expr.value
+    else:
+        return None
+    return (skip_flag, key_attr)
+
+
 def _autoregister_skips_unkeyed_intermediate(
     snapshot: CodemodSourceSnapshot,
     parent: OverlapClass,
     order: tuple[str, ...],
+    moved_members: frozenset[str] = frozenset(),
 ) -> bool:
-    """Whether `parent`'s `AutoRegisterMeta` family skips a subclass with no key."""
+    """Whether `parent`'s `AutoRegisterMeta` family skips an unnamed intermediate.
+
+    `AutoRegisterMeta.__new__` skips registration before touching the registry
+    whenever (1) the created intermediate still has unimplemented
+    `__abstractmethods__`, or (2) its `RegistryConfig` / `RegistryFamily` /
+    `__skip_if_no_key__` sets `skip_if_no_key=True` with no `key_extractor` and
+    its configured `key_attribute` is `None` (or unset) on `parent` and not moved.
+    """
+
+    if _unimplemented_abstract_methods(snapshot, parent, order, moved_members):
+        return True
 
     index = snapshot.class_overlap_verdicts.class_index
     skip_if_no_key: bool | None = None
@@ -1955,15 +2106,42 @@ def _autoregister_skips_unkeyed_intermediate(
             if symbol == parent.symbol
             else OverlapClass.for_symbol(snapshot, symbol)
         )
-        if any(keyword.arg == "registry_config" for keyword in ancestor.node.keywords):
-            return False
         assignments = _direct_class_assignments(ancestor.node)
-        if (
-            "__key_extractor__" in assignments
-            or "__registry_config__" in assignments
-            or "__registry_family__" in assignments
-        ):
+        if "__key_extractor__" in assignments:
             return False
+
+        # 1. `registry_config=RegistryConfig(...)` keyword or `__registry_config__ = RegistryConfig(...)`
+        config_exprs = [
+            kw.value for kw in ancestor.node.keywords if kw.arg == "registry_config"
+        ]
+        if "__registry_config__" in assignments:
+            config_exprs.append(assignments["__registry_config__"])
+        for cfg_expr in config_exprs:
+            parsed_cfg = _parse_registry_config_call(snapshot, ancestor, cfg_expr)
+            if parsed_cfg is None:
+                return False
+            cfg_skip, cfg_key, has_extractor = parsed_cfg
+            if has_extractor:
+                return False
+            if skip_if_no_key is None:
+                skip_if_no_key = cfg_skip
+            if registry_key is None and cfg_key is not None:
+                registry_key = cfg_key
+
+        # 2. `__registry_family__ = RegistryFamily(...)`
+        if "__registry_family__" in assignments:
+            parsed_fam = _parse_registry_family_call(
+                snapshot, ancestor, assignments["__registry_family__"]
+            )
+            if parsed_fam is None:
+                return False
+            fam_skip, fam_key = parsed_fam
+            if skip_if_no_key is None:
+                skip_if_no_key = fam_skip
+            if registry_key is None and fam_key is not None:
+                registry_key = fam_key
+
+        # 3. Direct `__skip_if_no_key__` / `__registry_key__` class attributes
         if skip_if_no_key is None and "__skip_if_no_key__" in assignments:
             match assignments["__skip_if_no_key__"]:
                 case ast.Constant(value=bool() as flag):
@@ -1971,12 +2149,15 @@ def _autoregister_skips_unkeyed_intermediate(
                 case _:
                     return False
         if registry_key is None and "__registry_key__" in assignments:
-            match assignments["__registry_key__"]:
-                case ast.Constant(value=str() as attr_name):
-                    registry_key = attr_name
-                case _:
-                    return False
-    if skip_if_no_key is not True or registry_key is None:
+            parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
+            resolved_key = resolve_constant_str_expr(
+                snapshot, parsed_mod, assignments["__registry_key__"]
+            )
+            if resolved_key is None:
+                return False
+            registry_key = resolved_key
+
+    if skip_if_no_key is not True or registry_key is None or registry_key in moved_members:
         return False
     for symbol in order:
         if index.class_for(symbol) is None:
@@ -1994,7 +2175,10 @@ def _autoregister_skips_unkeyed_intermediate(
 
 
 def _creation_keywords_for_intermediate(
-    snapshot: CodemodSourceSnapshot, parent: OverlapClass
+    snapshot: CodemodSourceSnapshot,
+    parent: OverlapClass,
+    *,
+    moved_members: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
     """Copy `declared_name=None`-style opt-out keywords from a registering parent."""
 
@@ -2027,7 +2211,9 @@ def _creation_keywords_for_intermediate(
             meta.rsplit(".", 1)[-1] == "AutoRegisterMeta"
             for meta in indexed.metaclass_names
         ):
-            if _autoregister_skips_unkeyed_intermediate(snapshot, parent, order):
+            if _autoregister_skips_unkeyed_intermediate(
+                snapshot, parent, order, moved_members=moved_members
+            ):
                 return ()
             raise NeedsInput(
                 f"`{parent.qualname}` uses `AutoRegisterMeta` and declares no `None` "

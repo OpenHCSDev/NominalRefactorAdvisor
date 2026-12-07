@@ -52,6 +52,8 @@ from nominal_refactor_advisor.refactors.class_creation import (
     OrderPreservingReads,
     Role,
     namespace_feeds_get_type_hints_localns,
+    resolve_class_constant_str,
+    resolve_constant_str_expr,
     resolve_module_constant_str,
 )
 from nominal_refactor_advisor.refactors.class_overlap import (
@@ -645,13 +647,72 @@ class NamespaceReaders(ClassAttributeReaders):
         read class's own annotations declare (`OwnAnnotationKeys`) while the
         class losing the members annotates none of them."""
 
+        def single_local_constant_str(name: str, depth: int = 0) -> str | None:
+            if depth > 4:
+                return None
+            scope = self._enclosing_function(module, read)
+            if scope is None:
+                return None
+            parents = module.syntax_index.parent_index
+            if self._is_comprehension_shadowed(parents, read, scope, name):
+                return None
+            arguments = scope.args
+            if any(
+                argument.arg == name
+                for argument in (
+                    *arguments.posonlyargs,
+                    *arguments.args,
+                    *arguments.kwonlyargs,
+                    *(
+                        extra
+                        for extra in (arguments.vararg, arguments.kwarg)
+                        if extra is not None
+                    ),
+                )
+            ) or any(
+                isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
+                for node in ast.walk(scope)
+            ):
+                return None
+            stores = [
+                node
+                for node in ast.walk(scope)
+                if isinstance(node, ast.Name)
+                and node.id == name
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and self._in_own_function_scope(scope, parents, node)
+            ]
+            if len(stores) != 1:
+                return None
+            match parents.get(stores[0]):
+                case ast.Assign(targets=[target], value=value) | ast.AnnAssign(
+                    target=target, value=value
+                ) if target is stores[0] and value is not None:
+                    rhs = value
+                case _:
+                    return None
+            direct = resolve_constant_str_expr(self.snapshot, module, rhs)
+            if direct is not None:
+                return direct
+            if isinstance(rhs, ast.Name):
+                return single_local_constant_str(rhs.id, depth + 1)
+            return None
+
         def other(key: ast.AST | None) -> bool:
             if isinstance(key, ast.Constant) and isinstance(key.value, str):
                 return key.value not in deleted
             match key:
                 case ast.Attribute(value=ast.Name(id="self"), attr=attribute):
                     return self.keys_avoid(module, read, attribute, deleted)
+                case ast.Attribute():
+                    resolved_attr = resolve_class_constant_str(self.snapshot, module, key)
+                    if resolved_attr is not None and resolved_attr not in deleted:
+                        return True
+                    return False
                 case ast.Name(id=name):
+                    resolved_local = single_local_constant_str(name)
+                    if resolved_local is not None and resolved_local not in deleted:
+                        return True
                     if self.local_text_avoids(module, read, name, deleted):
                         return True
                     if self.private_param_avoids(module, read, name, deleted):
@@ -679,7 +740,9 @@ class NamespaceReaders(ClassAttributeReaders):
                     left=key, ops=[ast.In() | ast.NotIn()], comparators=[value]
                 ) if value is expr_node:
                     return other(key)
-                case ast.Attribute(value=value, attr="get") if value is expr_node:
+                case ast.Attribute(value=value, attr="get" | "pop" | "setdefault") if (
+                    value is expr_node
+                ):
                     return (
                         isinstance(expr_around, ast.Call)
                         and expr_around.func is expr_parent
@@ -782,6 +845,42 @@ class NamespaceReaders(ClassAttributeReaders):
                 stack.extend(ast.iter_child_nodes(node))
             return own_nodes, nested_scopes
 
+        # A class's `vars(C)` is always `mappingproxy`, never a `MutableMapping`.
+        # If `ns = vars(x)` is immediately followed by `if not isinstance(ns, MutableMapping): raise/return`,
+        # no class can ever reach past that guard, so deleting a class member cannot change what it sees.
+        def _is_mutable_mapping_check(call: ast.AST, var_name: str) -> bool:
+            match call:
+                case ast.Call(
+                    func=ast.Name(id="isinstance"),
+                    args=[ast.Name(id=checked), type_expr],
+                    keywords=[],
+                ) if checked == var_name:
+                    witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+                        module, type_expr, line=type_expr.lineno
+                    )
+                    return witness is not None and witness.qualified_name in (
+                        "collections.abc.MutableMapping",
+                        "typing.MutableMapping",
+                    )
+            return False
+
+        binding_parent = parent_index.get(binding_stmt)
+        for attr_name in ("body", "orelse", "finalbody"):
+            siblings = getattr(binding_parent, attr_name, None)
+            if isinstance(siblings, list) and binding_stmt in siblings:
+                idx = siblings.index(binding_stmt)
+                if idx + 1 < len(siblings):
+                    match siblings[idx + 1]:
+                        case ast.If(
+                            test=ast.UnaryOp(op=ast.Not(), operand=inner),
+                            body=if_body,
+                            orelse=[],
+                        ) if (
+                            _is_mutable_mapping_check(inner, assigned_var)
+                            and self._stmts_always_exit(if_body)
+                        ):
+                            return True
+
         own_nodes, nested_scopes = local_nodes_and_nested_scopes(enclosing_fn)
         forbidden_names: set[str] = set()
         for node in own_nodes:
@@ -813,6 +912,12 @@ class NamespaceReaders(ClassAttributeReaders):
                 if expr_asks_other(node, use_parent, use_around):
                     continue
                 match use_parent:
+                    case ast.Call(
+                        func=ast.Name(id="isinstance"),
+                        args=[checked_arg, _],
+                        keywords=[],
+                    ) if checked_arg is node:
+                        continue
                     case ast.Assign(targets=[ast.Name(id=alias)], value=v) if v is node:
                         worklist.append(alias)
                     case ast.AnnAssign(target=ast.Name(id=alias), value=v) if v is node:

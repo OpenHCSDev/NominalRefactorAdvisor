@@ -2070,6 +2070,100 @@ class ConstantAnswerPushConsumer(CodemodPayloadRecord):
             raise ValueError("method_name must be a Python identifier")
 
 
+def _iter_direct_returns(statements: Sequence[ast.stmt]) -> Iterator[ast.Return]:
+    stack: list[ast.AST] = list(reversed(statements))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Return):
+            yield node
+            continue
+        children = list(ast.iter_child_nodes(node))
+        stack.extend(reversed(children))
+
+
+def _infer_expr_type_name(expr: ast.expr) -> str:
+    match expr:
+        case ast.Constant(value=None):
+            return "None"
+        case ast.Constant(value=bool()):
+            return "bool"
+        case ast.Constant(value=int()):
+            return "int"
+        case ast.Constant(value=float()):
+            return "float"
+        case ast.Constant(value=str()):
+            return "str"
+        case ast.Constant(value=bytes()):
+            return "bytes"
+        case ast.Tuple(elts=elts):
+            if not elts:
+                return "tuple[object, ...]"
+            elem_types = list(dict.fromkeys(_infer_expr_type_name(elt) for elt in elts))
+            inner = " | ".join(elem_types) if len(elem_types) > 1 else elem_types[0]
+            return f"tuple[{inner}, ...]"
+        case ast.List(elts=elts):
+            if not elts:
+                return "list[object]"
+            elem_types = list(dict.fromkeys(_infer_expr_type_name(elt) for elt in elts))
+            inner = " | ".join(elem_types) if len(elem_types) > 1 else elem_types[0]
+            return f"list[{inner}]"
+        case ast.Set(elts=elts):
+            if not elts:
+                return "set[object]"
+            elem_types = list(dict.fromkeys(_infer_expr_type_name(elt) for elt in elts))
+            inner = " | ".join(elem_types) if len(elem_types) > 1 else elem_types[0]
+            return f"set[{inner}]"
+        case ast.Dict(keys=keys, values=values):
+            if not keys:
+                return "dict[object, object]"
+            key_types = list(
+                dict.fromkeys(
+                    _infer_expr_type_name(k) if k is not None else "object" for k in keys
+                )
+            )
+            val_types = list(dict.fromkeys(_infer_expr_type_name(v) for v in values))
+            k_str = " | ".join(key_types) if len(key_types) > 1 else key_types[0]
+            v_str = " | ".join(val_types) if len(val_types) > 1 else val_types[0]
+            return f"dict[{k_str}, {v_str}]"
+        case ast.Compare() | ast.BoolOp():
+            return "bool"
+        case ast.UnaryOp(op=ast.Not()):
+            return "bool"
+    return "object"
+
+
+def _infer_branch_return_annotation(
+    bodies: Sequence[tuple[ast.stmt, ...]],
+) -> ast.expr:
+    """Infer a concrete builtin return annotation across all pushed branch bodies.
+
+    Never returns `None` or `Any` so downstream type checkers never widen calls
+    on emitted `answer_*` methods to `Any`.
+    """
+
+    inferred: list[str] = []
+    saw_return = False
+    for body in bodies:
+        for ret in _iter_direct_returns(body):
+            saw_return = True
+            type_name = "None" if ret.value is None else _infer_expr_type_name(ret.value)
+            if type_name not in inferred:
+                inferred.append(type_name)
+    if not saw_return:
+        return ast.Constant(value=None)
+    # Collapse `tuple[object, ...]` from an empty `()` arm when another arm returns a narrower `tuple[T, ...]`.
+    if "tuple[object, ...]" in inferred and any(
+        t.startswith("tuple[") and t != "tuple[object, ...]" for t in inferred
+    ):
+        inferred = [t for t in inferred if t != "tuple[object, ...]"]
+    if "object" in inferred:
+        return ast.Name(id="object", ctx=ast.Load())
+    source = " | ".join(inferred)
+    return ast.parse(source, mode="eval").body
+
+
 @dataclass(frozen=True)
 class ConstantAnswerPushProof:
     """One consumer branch on a constant subtype answer proved safe to push onto its family."""
@@ -2490,6 +2584,11 @@ class ConstantAnswerPushProof:
         site = self.branch_site.dispatch
         param_names = tuple(arg.param_name for arg in self.captured_args)
         method_annotations = self._resolved_annotations(snapshot, rationale)
+        return_annotation = method_annotations.return_annotation
+        if return_annotation is None:
+            return_annotation = _infer_branch_return_annotation(
+                (self.base_body, *(override_body for _target_cls, override_body in self.overrides))
+            )
         param_annotations = method_annotations.param_map
         base_method = _render_method(
             site.kind,
@@ -2499,7 +2598,7 @@ class ConstantAnswerPushProof:
             is_async=self.is_async,
             docstring=self.docstring,
             param_annotations=param_annotations,
-            return_annotation=method_annotations.return_annotation,
+            return_annotation=return_annotation,
         )
         entries.append((self.family.base_symbol, self.family.base, base_method))
         for target_cls, override_body in self.overrides:
@@ -2510,7 +2609,7 @@ class ConstantAnswerPushProof:
                 override_body,
                 is_async=self.is_async,
                 param_annotations=param_annotations,
-                return_annotation=method_annotations.return_annotation,
+                return_annotation=return_annotation,
             )
             entries.append((target_cls.required_symbol(snapshot), target_cls, override_method))
         return tuple(entries)

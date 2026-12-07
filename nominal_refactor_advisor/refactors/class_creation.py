@@ -24,7 +24,7 @@ from __future__ import annotations
 import ast
 import inspect
 import types
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -249,6 +249,147 @@ def resolve_module_constant_str(
     if parsed is None:
         return None
     return single_assigned_module_constant_str(parsed, target_attr)
+
+
+def _find_class_def_by_qualname(
+    module: ast.Module, qualname: str
+) -> ast.ClassDef | None:
+    parts = qualname.split(".")
+    scope: Sequence[ast.stmt] = module.body
+    found: ast.ClassDef | None = None
+    for part in parts:
+        found = None
+        for stmt in scope:
+            if isinstance(stmt, ast.ClassDef) and stmt.name == part:
+                found = stmt
+                scope = stmt.body
+                break
+        if found is None:
+            return None
+    return found
+
+
+def single_assigned_class_constant_str(
+    parsed: ParsedModule, class_qualname: str, attr_name: str
+) -> str | None:
+    """The string literal `class_qualname.attr_name` holds in `parsed` when bound
+    once in the class body and never rebound or deleted in the class or module."""
+
+    class_node = _find_class_def_by_qualname(parsed.module, class_qualname)
+    if class_node is None:
+        return None
+    found: str | None = None
+    for stmt in class_node.body:
+        match stmt:
+            case ast.Assign(
+                targets=[ast.Name(id=target)], value=ast.Constant(value=str() as text)
+            ) if target == attr_name:
+                if found is not None:
+                    return None
+                found = text
+            case ast.AnnAssign(
+                target=ast.Name(id=target), value=ast.Constant(value=str() as text)
+            ) if target == attr_name:
+                if found is not None:
+                    return None
+                found = text
+            case _:
+                for child in ast.walk(stmt):
+                    match child:
+                        case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == attr_name:
+                            if isinstance(
+                                stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                            ):
+                                break
+                            return None
+                        case (
+                            ast.FunctionDef(name=name)
+                            | ast.AsyncFunctionDef(name=name)
+                            | ast.ClassDef(name=name)
+                        ) if name == attr_name:
+                            return None
+    if found is None:
+        return None
+    simple_name = class_qualname.rpartition(".")[2]
+    for node in ast.walk(parsed.module):
+        match node:
+            case ast.Attribute(
+                value=ast.Name(id=owner), attr=attr, ctx=ast.Store() | ast.Del()
+            ) if owner == simple_name and attr == attr_name:
+                return None
+            case ast.Call(
+                func=ast.Name(id="setattr" | "delattr"),
+                args=[ast.Name(id=owner), *_],
+            ) if owner == simple_name:
+                return None
+    return found
+
+
+def resolve_class_constant_str(
+    snapshot: CodemodSourceSnapshot, module: ParsedModule, expr: ast.Attribute
+) -> str | None:
+    """Resolve `ClassName.ATTR` to its constant string literal in scanned or installed source."""
+
+    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
+        module, expr.value, line=expr.lineno
+    )
+    if witness is not None:
+        qualified = witness.qualified_name
+    elif isinstance(expr.value, ast.Name):
+        qualified = f"{module.module_name}.{expr.value.id}"
+    else:
+        return None
+    scanned_roots = frozenset(
+        mod_name.split(".", 1)[0]
+        for mod_name in snapshot.module_import_graph.known_module_names
+    )
+
+    def _lookup(qname: str) -> str | None:
+        parts = qname.split(".")
+        for split_at in range(len(parts) - 1, 0, -1):
+            mod_name = ".".join(parts[:split_at])
+            cls_qual = ".".join(parts[split_at:])
+            target_parsed = next(
+                (scanned for scanned in snapshot.parsed_modules if scanned.module_name == mod_name),
+                None,
+            ) or InstalledModule.parsed(mod_name)
+            if target_parsed is None:
+                continue
+            found = single_assigned_class_constant_str(target_parsed, cls_qual, expr.attr)
+            if found is not None:
+                return found
+        return None
+
+    found = _lookup(qualified)
+    if found is not None:
+        return found
+    # Follow installed package re-exports (e.g. `metaclass_registry.RegistryKeyAttribute`
+    # -> `metaclass_registry.core.RegistryKeyAttribute`) without importing scanned repo code.
+    mod_name, _, attr = qualified.rpartition(".")
+    if mod_name and mod_name.split(".", 1)[0] not in scanned_roots:
+        try:
+            obj = getattr(import_module(mod_name), attr)
+            canonical = f"{obj.__module__}.{obj.__qualname__}"
+        except (ImportError, AttributeError):
+            canonical = ""
+        if canonical and canonical != qualified:
+            return _lookup(canonical)
+    return None
+
+
+def resolve_constant_str_expr(
+    snapshot: CodemodSourceSnapshot, module: ParsedModule, expr: ast.expr
+) -> str | None:
+    """Resolve a literal string, module constant string, or class constant string."""
+
+    match expr:
+        case ast.Constant(value=str() as text):
+            return text
+        case ast.Name(id=name):
+            return resolve_module_constant_str(snapshot, module, name)
+        case ast.Attribute():
+            return resolve_class_constant_str(snapshot, module, expr)
+    return None
 
 
 HEADER_BASES = "__orig_bases__"
@@ -556,6 +697,8 @@ class CreationCode:
     location: str
     owner: CompactIndexedClass | None
     """The scanned class declaring it, for resolving `cls.` and `mcs.` calls."""
+    is_method: bool = True
+    parsed_module: ParsedModule | None = None
 
 
 @dataclass(frozen=True)
@@ -3102,7 +3245,23 @@ class CreationReads:
             isinstance(decorator, ast.Name) and decorator.id == "staticmethod"
             for decorator in target.node.decorator_list
         )
-        self.descend(target, {}, call, 0 if static else 1, passed={call.args.index(node): role})
+        skip = 0 if (not target.is_method or static) else 1
+        passed_pos: dict[int, Role] = {}
+        for idx, arg in enumerate(call.args):
+            if arg is node:
+                passed_pos[idx] = role
+        passed_kw: dict[str, Role] = {}
+        for kw in call.keywords:
+            if kw.arg is not None and kw.value is node:
+                passed_kw[kw.arg] = role
+        self.descend(
+            target,
+            {},
+            call,
+            skip,
+            passed=passed_pos,
+            passed_kw=passed_kw,
+        )
 
     def descend(
         self,
@@ -3111,8 +3270,10 @@ class CreationReads:
         call: ast.Call,
         skip: int,
         passed: dict[int, Role] | None = None,
+        passed_kw: dict[str, Role] | None = None,
     ) -> None:
         names = [argument.arg for argument in (*code.node.args.posonlyargs, *code.node.args.args)][skip:]
+        kwonly = {argument.arg for argument in code.node.args.kwonlyargs}
         mapped = dict(roles)
         for index, argument in enumerate(call.args):
             role = (passed or {}).get(index) or (
@@ -3120,8 +3281,22 @@ class CreationReads:
             )
             if role is not None and index < len(names):
                 mapped[names[index]] = role
+        for keyword in call.keywords:
+            if keyword.arg is None or (keyword.arg not in names and keyword.arg not in kwonly):
+                continue
+            role = (passed_kw or {}).get(keyword.arg) or (
+                self.roles.get(keyword.value.id)
+                if isinstance(keyword.value, ast.Name)
+                else None
+            )
+            if role is not None:
+                mapped[keyword.arg] = role
         handed = [(names[index], argument) for index, argument in enumerate(call.args) if index < len(names)]
-        handed.extend((keyword.arg, keyword.value) for keyword in call.keywords if keyword.arg in names)
+        handed.extend(
+            (keyword.arg, keyword.value)
+            for keyword in call.keywords
+            if keyword.arg in names or keyword.arg in kwonly
+        )
         texts = {
             name: text for name, argument in handed if (text := self.text(argument)) is not None
         }
@@ -3240,13 +3415,112 @@ class CreationReads:
         kind = BUILTIN_CONTAINERS.get(qualified)
         return BuiltinContainer(kind, tuple(arguments), owner, line) if kind is not None else None
 
+    @staticmethod
+    def _single_module_function(
+        parsed: ParsedModule, func_name: str
+    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        found: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        for stmt in parsed.module.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == func_name:
+                if found is not None:
+                    return None
+                found = stmt
+            elif isinstance(stmt, ast.ClassDef) and stmt.name == func_name:
+                return None
+            else:
+                for child in ast.walk(stmt):
+                    match child:
+                        case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == func_name:
+                            if isinstance(
+                                stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                            ):
+                                break
+                            return None
+        return found
+
     def callee(self, func: ast.expr) -> CreationCode | bool | None:
         """The function a call reaches, in the scan or an installed module's source,
         or True for a modelled one."""
 
         match func:
+            case ast.Name(id=func_name):
+                parsed = self.code.parsed_module or (
+                    self.proof.module(self.code.owner)
+                    if self.code.owner is not None
+                    else None
+                )
+                if parsed is None:
+                    return None
+                local_bound = {
+                    arg.arg
+                    for arg in (
+                        *self.code.node.args.posonlyargs,
+                        *self.code.node.args.args,
+                        *self.code.node.args.kwonlyargs,
+                    )
+                }
+                if self.code.node.args.vararg is not None:
+                    local_bound.add(self.code.node.args.vararg.arg)
+                if self.code.node.args.kwarg is not None:
+                    local_bound.add(self.code.node.args.kwarg.arg)
+                if func_name in local_bound:
+                    return None
+                if any(
+                    isinstance(child, ast.Name)
+                    and child.id == func_name
+                    and isinstance(child.ctx, (ast.Store, ast.Del))
+                    for child in ast.walk(self.code.node)
+                ):
+                    return None
+                same_mod_fn = self._single_module_function(parsed, func_name)
+                if same_mod_fn is not None:
+                    return CreationCode(
+                        same_mod_fn,
+                        f"{parsed.file_path}:{same_mod_fn.lineno}",
+                        self.code.owner,
+                        is_method=False,
+                        parsed_module=parsed,
+                    )
+                end_line = (
+                    parsed.module.body[-1].end_lineno
+                    or parsed.module.body[-1].lineno
+                    if parsed.module.body
+                    else func.lineno
+                )
+                witness = self.proof.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+                    parsed, func, line=end_line
+                )
+                if witness is None:
+                    return None
+                mod_name, _, attr = witness.qualified_name.rpartition(".")
+                if not mod_name or not attr:
+                    return None
+                target_parsed = next(
+                    (
+                        scanned
+                        for scanned in self.proof.snapshot.parsed_modules
+                        if scanned.module_name == mod_name
+                    ),
+                    None,
+                ) or InstalledModule.parsed(mod_name)
+                if target_parsed is None:
+                    return None
+                target_fn = self._single_module_function(target_parsed, attr)
+                if target_fn is None:
+                    return None
+                return CreationCode(
+                    target_fn,
+                    f"{target_parsed.file_path}:{target_fn.lineno}",
+                    self.code.owner if target_parsed.file_path == parsed.file_path else None,
+                    is_method=False,
+                    parsed_module=target_parsed,
+                )
             case ast.Attribute(value=ast.Name(id=receiver), attr=attr):
-                if receiver in ("cls", "mcs", "self") and self.code.owner is not None:
+                if (
+                    receiver in ("cls", "mcs", "self")
+                    and self.code.is_method
+                    and self.code.owner is not None
+                ):
                     return self.proof.method(self.code.owner, attr)
                 owner = self.code.owner
                 if owner is None:

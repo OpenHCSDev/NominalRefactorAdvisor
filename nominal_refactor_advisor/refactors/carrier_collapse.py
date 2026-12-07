@@ -20,6 +20,7 @@ from typing import (
 )
 
 from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.carrier_collapse import (
     CarrierCollapseCallEdge,
@@ -448,12 +449,12 @@ class _ClosedCarrierCollapseSourceRewrite:
             participant.context.flow.mutations_by_root_name.keys()
             - mapped_parameter_names
         )
-        candidate = stem
-        suffix = 2
-        while candidate in occupied_names:
-            candidate = f"{stem}_{suffix}"
-            suffix += 1
-        return candidate
+        return require_fresh_declaration_name(
+            stem,
+            occupied_names,
+            kind="carrier parameter",
+            alternatives=("carrier",),
+        )
 
     def _call_replacement(
         self,

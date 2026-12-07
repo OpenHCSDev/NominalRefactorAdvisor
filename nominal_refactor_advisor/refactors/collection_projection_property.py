@@ -38,6 +38,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import (
     CollectionProjectionPropertyFamilyConcept,
@@ -215,12 +216,14 @@ def _choose_descriptor_name(
             case ast.alias(name=name, asname=asname):
                 used_names.add(asname or name.split(".", 1)[0])
 
-    if _DEFAULT_DESCRIPTOR_NAME not in used_names:
-        return _DEFAULT_DESCRIPTOR_NAME, True
-    suffix = 2
-    while f"{_DEFAULT_DESCRIPTOR_NAME}{suffix}" in used_names:
-        suffix += 1
-    return f"{_DEFAULT_DESCRIPTOR_NAME}{suffix}", True
+    return (
+        require_fresh_declaration_name(
+            _DEFAULT_DESCRIPTOR_NAME,
+            used_names,
+            kind="descriptor class",
+        ),
+        True,
+    )
 
 
 @dataclass(frozen=True)

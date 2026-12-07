@@ -67,6 +67,7 @@ from nominal_refactor_advisor.models import (
     DefaultSynthesizedBasePick,
     SourceLocation,
 )
+from nominal_refactor_advisor.fresh_names import reserve_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput
 
 
@@ -151,26 +152,6 @@ def _snake_name(raw: str, fallback: str = "value") -> str:
     return cleaned
 
 
-def _unique_pascal(base: str, used_names: set[str]) -> str:
-    candidate = base
-    suffix = 2
-    while candidate in used_names:
-        candidate = f"{base}{suffix}"
-        suffix += 1
-    used_names.add(candidate)
-    return candidate
-
-
-def _unique_snake(base: str, used_names: set[str]) -> str:
-    candidate = base
-    suffix = 2
-    while candidate in used_names:
-        candidate = f"{base}_{suffix}"
-        suffix += 1
-    used_names.add(candidate)
-    return candidate
-
-
 def _clean_docstring(text: str) -> str:
     cleaned = " ".join(text.replace('"', "").replace("'", "").split())
     return cleaned or "Nominal shared owner."
@@ -222,7 +203,7 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord, ABC):
     def describe(self) -> str:
         """The candidate in a few words."""
 
-    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
+    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         """Synthesize a deterministic valid OwnerPick choosing this candidate."""
 
         del used_names
@@ -352,10 +333,16 @@ class HoldSourceOwner(CopySourceOwner):
     def describe(self) -> str:
         return f"hold a `{self.symbol}` instead of the copy"
 
-    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
+    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         base = super().default_pick(finding_id, used_names)
+        if base is None:
+            return None
         short = self.symbol.rpartition(".")[2]
-        field_name = _unique_snake(_snake_name(short, "carrier"), used_names)
+        field_name = reserve_fresh_declaration_name(
+            _snake_name(short, "carrier"), used_names
+        )
+        if field_name is None:
+            return None
         return replace(base, name=field_name)
 
 
@@ -387,10 +374,19 @@ class NewMixinOwner(BlockOwnerCandidate):
     def describe(self) -> str:
         return f"new mixin in `{self.module_name}`"
 
-    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
+    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         base = super().default_pick(finding_id, used_names)
+        if base is None:
+            return None
         stem = "_".join(self.block[:2]) if self.block else self.anchor.rpartition(".")[2]
-        class_name = _unique_pascal(f"{_pascal_name(stem, 'Shared')}Mixin", used_names)
+        anchor_short = self.anchor.rpartition(".")[2]
+        class_name = reserve_fresh_declaration_name(
+            f"{_pascal_name(stem, 'Shared')}Mixin",
+            used_names,
+            alternatives=(f"{_pascal_name(anchor_short, 'Shared')}{_pascal_name(stem, '')}Mixin",),
+        )
+        if class_name is None:
+            return None
         members = ", ".join(self.block[:3]) if self.block else "shared members"
         judgement = _clean_docstring(f"Shared {members} declarations.")
         return replace(base, name=class_name, judgement=judgement)
@@ -456,15 +452,22 @@ class HoistingMixinOwner(NewMixinOwner):
             f"out of `{self.base}`"
         )
 
-    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick:
+    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         base = super().default_pick(finding_id, used_names)
+        if base is None:
+            return None
         hoist_stem = "_".join(self.hoisted[:2]) if self.hoisted else self.base.rpartition(".")[2]
-        hoisted_name = _unique_pascal(
-            f"{_pascal_name(hoist_stem, 'Hoisted')}Mixin", used_names
+        base_short = self.base.rpartition(".")[2]
+        hoisted_name = reserve_fresh_declaration_name(
+            f"{_pascal_name(hoist_stem, 'Hoisted')}Mixin",
+            used_names,
+            alternatives=(f"{_pascal_name(base_short, 'Hoisted')}{_pascal_name(hoist_stem, '')}Mixin",),
         )
+        if hoisted_name is None:
+            return None
         hoisted_members = ", ".join(self.hoisted[:3]) if self.hoisted else "inherited members"
         hoisted_judgement = _clean_docstring(
-            f"Hoisted {hoisted_members} declarations from {self.base.rpartition('.')[2]}."
+            f"Hoisted {hoisted_members} declarations from {base_short}."
         )
         return replace(
             base,

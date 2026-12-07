@@ -1915,6 +1915,187 @@ def _stranded_noqa_f401_imports(
     return tuple(stranded)
 
 
+_INERT_MOVE_DECORATORS = frozenset(
+    (
+        "builtins.staticmethod",
+        "builtins.classmethod",
+        "builtins.property",
+        "abc.abstractmethod",
+        "dataclasses.dataclass",
+        "functools.cache",
+        "functools.cached_property",
+        "functools.lru_cache",
+        "functools.total_ordering",
+        "contextlib.contextmanager",
+        "contextlib.asynccontextmanager",
+        "typing.final",
+        "typing.overload",
+        "typing.override",
+        "typing.runtime_checkable",
+        "typing_extensions.final",
+        "typing_extensions.overload",
+        "typing_extensions.override",
+        "typing_extensions.runtime_checkable",
+    )
+)
+_INERT_MOVE_DECORATOR_SHORT_NAMES = frozenset(
+    name.rpartition(".")[2] for name in _INERT_MOVE_DECORATORS
+)
+_REGISTERING_METACLASS_OR_BASE_NAMES = frozenset(("AutoRegisterMeta", "DeclaredFamily"))
+
+
+def _decorator_is_inert_for_move(
+    context: CodemodSelectorContext,
+    source_module: ParsedModule,
+    decorator: ast.expr,
+) -> bool:
+    callee = decorator.func if isinstance(decorator, ast.Call) else decorator
+    witness = context.module_binding_proof.reference_or_builtin_witness_at(
+        source_module, callee, line=decorator.lineno
+    )
+    if witness is not None:
+        return witness.qualified_name in _INERT_MOVE_DECORATORS
+    if isinstance(callee, ast.Name):
+        return callee.id in _INERT_MOVE_DECORATOR_SHORT_NAMES
+    if isinstance(callee, ast.Attribute):
+        return callee.attr in _INERT_MOVE_DECORATOR_SHORT_NAMES
+    return False
+
+
+def _class_has_import_time_registration(
+    context: CodemodSelectorContext,
+    source_module: ParsedModule,
+    class_node: ast.ClassDef,
+) -> bool:
+    for kw in class_node.keywords:
+        if kw.arg == "metaclass":
+            meta_name = (
+                kw.value.id
+                if isinstance(kw.value, ast.Name)
+                else kw.value.attr
+                if isinstance(kw.value, ast.Attribute)
+                else None
+            )
+            if meta_name in _REGISTERING_METACLASS_OR_BASE_NAMES:
+                return True
+    symbol = f"{source_module.module_name}.{class_node.name}"
+    class_index = context.class_overlap_verdicts.class_index
+    indexed = class_index.class_for(symbol)
+    if indexed is None:
+        return False
+    try:
+        order = context.class_overlap_verdicts.linearized(symbol)
+    except ValueError:
+        order = (symbol, *indexed.resolved_base_symbols)
+    for anc_symbol in order:
+        if anc_symbol.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES:
+            return True
+        anc = class_index.class_for(anc_symbol)
+        if anc is None:
+            continue
+        if any(
+            meta.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES
+            for meta in anc.metaclass_names
+        ) or any(
+            base.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES
+            for base in anc.declared_base_names
+        ):
+            return True
+    return False
+
+
+def _source_runtime_imports_destination(
+    context: CodemodSelectorContext,
+    source_table: ModuleSymbolTable,
+    destination_table: ModuleSymbolTable,
+    selection: SourceTopLevelDeclarationSelection,
+    *,
+    moved_names: frozenset[str],
+    kept_reexports: frozenset[str],
+    source_annotation_mode: ModuleAnnotationEvaluationMode,
+) -> bool:
+    if moved_names & kept_reexports:
+        return True
+    dest_module_name = context.module_import_graph.module_name_for_file_path(
+        destination_table.file_path
+    )
+    if dest_module_name:
+        for bindings in source_table.import_bindings_by_name.values():
+            for binding in bindings:
+                if binding.scope is not ModuleImportScope.RUNTIME:
+                    continue
+                target_mod = getattr(binding, "module_name", None)
+                if target_mod == dest_module_name:
+                    return True
+    moved_stmt_ids = {
+        id(stmt)
+        for decl in selection.declarations
+        for stmt in decl.statements
+    }
+    remaining_statements = tuple(
+        stmt
+        for stmt in source_table.module.body
+        if id(stmt) not in moved_stmt_ids
+        and not isinstance(stmt, (ast.Import, ast.ImportFrom))
+    )
+    if not remaining_statements:
+        return False
+    remaining_deps = DeclarationDependencyProjection.from_declarations(remaining_statements)
+    if remaining_deps.execution_names & moved_names:
+        return True
+    if (
+        source_annotation_mode.annotations_execute_at_declaration
+        and remaining_deps.evaluated_annotation_names & moved_names
+    ):
+        return True
+    return False
+
+
+def _stranded_import_side_effect_declarations(
+    context: CodemodSelectorContext,
+    source_table: ModuleSymbolTable,
+    destination_table: ModuleSymbolTable,
+    selection: SourceTopLevelDeclarationSelection,
+    *,
+    moved_names: frozenset[str],
+    kept_reexports: frozenset[str],
+    source_annotation_mode: ModuleAnnotationEvaluationMode,
+) -> tuple[str, ...]:
+    """Moved top-level declarations whose import-time registration side effects
+    would stop running when `source_table` is imported after a partial extract."""
+
+    if not (source_table.declared_names - moved_names):
+        return ()
+    if _source_runtime_imports_destination(
+        context,
+        source_table,
+        destination_table,
+        selection,
+        moved_names=moved_names,
+        kept_reexports=kept_reexports,
+        source_annotation_mode=source_annotation_mode,
+    ):
+        return ()
+    source_module = context.parsed_module_for_source_path(source_table.file_path)
+    stranded: list[str] = []
+    for declaration in selection.declarations:
+        for stmt in declaration.statements:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                non_inert = [
+                    dec
+                    for dec in stmt.decorator_list
+                    if not _decorator_is_inert_for_move(context, source_module, dec)
+                ]
+                if non_inert:
+                    stranded.append(f"{stmt.name} (@{ast.unparse(non_inert[0])})")
+                    continue
+            if isinstance(stmt, ast.ClassDef) and _class_has_import_time_registration(
+                context, source_module, stmt
+            ):
+                stranded.append(f"{stmt.name} (import-time class registration)")
+    return tuple(stranded)
+
+
 def _accessed_dotted_prefixes_on(
     statements: Iterable[ast.stmt],
     root_name: str,
@@ -2629,6 +2810,17 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             if not (source_table.declared_names - moved_names)
             else ()
         )
+        stranded_import_side_effect_declarations = (
+            _stranded_import_side_effect_declarations(
+                context,
+                source_table,
+                destination_table,
+                selection,
+                moved_names=moved_names,
+                kept_reexports=kept_reexports,
+                source_annotation_mode=source_annotation_mode,
+            )
+        )
         return ModuleMoveDependencyReport(
             selection=selection,
             destination_path=destination_table.file_path,
@@ -2692,6 +2884,10 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 ModuleMoveObstacle(
                     ModuleMoveObstacleKind.STRANDED_SIDE_EFFECT_IMPORT,
                     stranded_side_effect_import_names,
+                ),
+                ModuleMoveObstacle(
+                    ModuleMoveObstacleKind.STRANDED_IMPORT_SIDE_EFFECT_DECLARATION,
+                    stranded_import_side_effect_declarations,
                 ),
             ),
         )

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
+from nominal_refactor_advisor.class_mro import ClassMroAuthority, DeclaredBases
 from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     IssueDetector,
@@ -15,7 +16,6 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.query import _c3_merge
 from nominal_refactor_advisor.refactors.severed_cooperative_super import (
     FunctionNode,
     _collect_class_methods_by_symbol,
@@ -76,33 +76,14 @@ def _is_raise_only_body(func: FunctionNode) -> bool:
     return len(body) == 1 and isinstance(body[0], ast.Raise)
 
 
-def _compute_c3_mros(
+def _resolved_c3_mros(
     class_index: CompactClassFamilyIndex,
 ) -> dict[str, tuple[str, ...]]:
-    memo: dict[str, tuple[str, ...]] = {}
-    visiting: set[str] = set()
-
-    def _mro_of(symbol: str) -> tuple[str, ...]:
-        if symbol in memo:
-            return memo[symbol]
-        if symbol in visiting:
-            return (symbol,)
-        visiting.add(symbol)
-        indexed = class_index.classes_by_symbol.get(symbol)
-        if indexed is None or not indexed.resolved_base_symbols:
-            visiting.discard(symbol)
-            memo[symbol] = (symbol,)
-            return (symbol,)
-        base_mros = [list(_mro_of(base)) for base in indexed.resolved_base_symbols]
-        merged = _c3_merge([*base_mros, list(indexed.resolved_base_symbols)])
-        linearization = (symbol, *merged) if merged is not None else (symbol,)
-        visiting.discard(symbol)
-        memo[symbol] = linearization
-        return linearization
-
-    for symbol in class_index.classes_by_symbol:
-        _mro_of(symbol)
-    return memo
+    authority = ClassMroAuthority(class_index.classes_by_symbol, DeclaredBases())
+    return {
+        symbol: tuple(decl.symbol for decl in authority.lookup_prefix(symbol)) or (symbol,)
+        for symbol in class_index.classes_by_symbol
+    }
 
 
 def find_base_methods_shadowing_sibling_mixins(
@@ -112,7 +93,7 @@ def find_base_methods_shadowing_sibling_mixins(
 
     class_index = CompactClassFamilyIndex.from_modules(modules)
     methods_by_symbol, _ = _collect_class_methods_by_symbol(modules, class_index)
-    c3_mros = _compute_c3_mros(class_index)
+    c3_mros = _resolved_c3_mros(class_index)
 
     overridden_in_subclasses: set[tuple[str, str]] = set()
     for sym, mro in c3_mros.items():
