@@ -63,6 +63,7 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_body import ProvedClassBodyDeclaration
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
+    ClassBodyDeclarationKind,
     CompactIndexedClass,
     module_import_aliases,
     native_identity,
@@ -388,6 +389,79 @@ class OverlapClass(ABC):
                 f"`{base.qualname}` and `{self.qualname}` differ as dataclasses",
                 NeededInput.SOURCE_CHANGE,
             )
+
+    def preserves_dataclass_kw_only_from(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        owners: tuple[OverlapClass, ...],
+        moved_fields: tuple[str, ...],
+    ) -> bool:
+        """Whether composing `owners` preserves this dataclass's keyword-only contract
+        when field order (`before == after`) is unchanged.
+
+        Safe in two cases:
+        1. Matching `kw_only` options and no moved field flips keyword-only binding.
+        2. A class-level `kw_only=True` composer inheriting from non-`kw_only` owners:
+           every existing caller already passed the moved fields by keyword, every
+           remaining own field of `self` stays keyword-only, no non-`kw_only`
+           dataclass descendant can receive a defaulted positional field ahead of its
+           own required positional field, and when `self` already inherits dataclass
+           fields from other bases, every newly-positional field contributed by
+           `owners` carries a default so Python's `dataclasses` non-default-after-default
+           invariant holds.
+        """
+
+        if not moved_fields:
+            return True
+        moved_set = frozenset(moved_fields)
+        if all(owner.option("kw_only") == self.option("kw_only") for owner in owners):
+            if not self.facts.dataclass_declaration.moves_keyword_only_field(moved_fields):
+                return True
+            if self.option("kw_only") == "True" and all(
+                not field.binding.allows_positional
+                for owner in owners
+                for field in owner.facts.dataclass_declaration.fields
+                if field.name in moved_set
+            ):
+                return True
+            return False
+        if self.option("kw_only") != "True" or any(
+            owner.option("kw_only") == "True" for owner in owners
+        ):
+            return False
+        verdicts = snapshot.class_overlap_verdicts
+        class_index = verdicts.class_index
+        if any(
+            OverlapClass.for_symbol(
+                snapshot, symbol
+            ).facts.dataclass_declaration.generates_construction
+            and OverlapClass.for_symbol(snapshot, symbol).option("kw_only") != "True"
+            for symbol in class_index.descendant_symbols(self.symbol)
+        ):
+            return False
+        inherited_fields = frozenset(
+            field_name
+            for symbol in class_index.ancestor_symbols(self.symbol)
+            if class_index.class_for(symbol) is not None
+            for field_name in OverlapClass.for_symbol(snapshot, symbol).own_field_names
+        )
+        if inherited_fields:
+            bodies = verdicts.bodies
+            for owner in owners:
+                owner_decls = bodies.declarations_of(owner.symbol)
+                for field in owner.facts.dataclass_declaration.fields:
+                    if (
+                        field.role.contributes_semantic_field
+                        and field.binding.allows_positional
+                        and field.name not in inherited_fields
+                    ):
+                        decl = owner_decls.get(field.name)
+                        if (
+                            decl is None
+                            or decl.kind is not ClassBodyDeclarationKind.DEFAULTED_FIELD
+                        ):
+                            return False
+        return True
 
     @property
     @abstractmethod
@@ -2403,6 +2477,12 @@ class ComposedAncestry:
                     continue
                 if name == "__slots__" and was in shifted and becomes == self.composer.symbol:
                     continue
+                if (
+                    was is not None
+                    and becomes is not None
+                    and self._is_identical_field_shift(name, was, becomes, owner_set)
+                ):
+                    continue
                 raise NeedsInput(
                     f"Composing makes `{descendant.qualname}.{name}` resolve to "
                     f"`{becomes or 'nothing'}` instead of `{was or 'nothing'}`",
@@ -2416,6 +2496,34 @@ class ComposedAncestry:
             if len(non_object_bases) > 1:
                 self.require_slots_fit(non_object_bases)
         return tuple(drops)
+
+    def _is_identical_field_shift(
+        self,
+        name: str,
+        was: str,
+        becomes: str,
+        owner_symbols: Iterable[str],
+    ) -> bool:
+        """Whether shifting `name` from `was` to `becomes` swaps two proved-identical
+        dataclass field declarations (e.g., an inherited mixin field and an identical
+        field declared on the composed owner)."""
+
+        if becomes not in owner_symbols and becomes not in self._owner_providers_for(name):
+            return False
+        if NativeMroBase.for_qualified_name(was) is not None:
+            return False
+        if NativeMroBase.for_qualified_name(becomes) is not None:
+            return False
+        if namespace_read_native(was) is not None or namespace_read_native(becomes) is not None:
+            return False
+        was_decl = self.c3.bodies.declarations_of(was).get(name)
+        becomes_decl = self.c3.bodies.declarations_of(becomes).get(name)
+        return (
+            was_decl is not None
+            and becomes_decl is not None
+            and was_decl.kind.is_field
+            and was_decl.same_declaration_as(becomes_decl)
+        )
 
     def _owner_providers_for(self, name: str) -> frozenset[str]:
         """The declaring class(es) in each owner's MRO that supply `name`."""
@@ -2475,6 +2583,12 @@ class ComposedAncestry:
             )
             if name in self.deleted and (
                 becomes in owner_symbols or becomes in self._owner_providers_for(name)
+            ):
+                continue
+            if (
+                was is not None
+                and becomes is not None
+                and self._is_identical_field_shift(name, was, becomes, owner_symbols)
             ):
                 continue
             if was != becomes:
@@ -2850,10 +2964,10 @@ class ClassComposition:
             owner_fields,
             restating,
         )
-        if (
-            before == after
-            and not restating.facts.dataclass_declaration.moves_keyword_only_field(owner_fields)
-            and (not owner_fields or self.owner.option("kw_only") == restating.option("kw_only"))
+        if before == after and restating.preserves_dataclass_kw_only_from(
+            self.snapshot,
+            (self.owner,),
+            owner_fields,
         ):
             return None
         if self.owner.option("kw_only") != "True":
@@ -3078,10 +3192,10 @@ class CoveringComposition:
             moved_fields,
             composer,
         )
-        if (
-            before != after
-            or composer.facts.dataclass_declaration.moves_keyword_only_field(moved_fields)
-            or any(owner.option("kw_only") != composer.option("kw_only") for owner in self.owners)
+        if before != after or not composer.preserves_dataclass_kw_only_from(
+            self.snapshot,
+            self.owners,
+            moved_fields,
         ):
             raise NeedsInput(
                 f"Composing {', '.join(f'`{owner.qualname}`' for owner in self.owners)} "

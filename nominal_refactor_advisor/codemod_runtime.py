@@ -4956,6 +4956,37 @@ class CurrentSnapshotRecipeBatchEvaluation:
             else self.simulate_recipe_set(candidate_indices).assessment
         )
 
+    def _admit_conflict_free_prefix(
+        self,
+        base: tuple[int, ...],
+        base_assessment: FindingRecipeSetAssessment | None,
+        additions: tuple[int, ...],
+        key_of: Callable[[int], tuple[str, ...]],
+    ) -> tuple[tuple[int, ...], FindingRecipeSetAssessment | None]:
+        """Admit the largest conflict-free subset of `additions` onto `base` via binary split.
+
+        Fast path: 1 simulation when all `additions` compose cleanly. When `k` recipes
+        close a multi-op conflict (such as a combined top-level import cycle), isolates
+        and drops only those `k` recipes in O(k log n) simulations instead of rejecting
+        the entire batch.
+        """
+
+        if not additions:
+            return base, base_assessment
+        trial = tuple(sorted((*base, *additions), key=key_of))
+        assessment = self._batch_assessment(trial)
+        if assessment.proved:
+            return trial, assessment
+        if len(additions) == 1:
+            return base, base_assessment
+        mid = len(additions) // 2
+        left_batch, left_assessment = self._admit_conflict_free_prefix(
+            base, base_assessment, additions[:mid], key_of
+        )
+        return self._admit_conflict_free_prefix(
+            left_batch, left_assessment, additions[mid:], key_of
+        )
+
     def _admit_components(
         self,
         singleton_indices: set[int],
@@ -4980,15 +5011,13 @@ class CurrentSnapshotRecipeBatchEvaluation:
         if not combined_indices:
             return (), None
         combined_assessment = self._batch_assessment(combined_indices)
-        if combined_assessment.proved or not proved_components:
+        if combined_assessment.proved:
             return combined_indices, combined_assessment
 
-        accepted = tuple(sorted(singleton_indices, key=key_of))
-        accepted_assessment: FindingRecipeSetAssessment | None = None
-        if accepted:
-            accepted_assessment = self._batch_assessment(accepted)
-            if not accepted_assessment.proved:
-                return accepted, accepted_assessment
+        ordered_singletons = tuple(sorted(singleton_indices, key=key_of))
+        accepted, accepted_assessment = self._admit_conflict_free_prefix(
+            (), None, ordered_singletons, key_of
+        )
 
         for component in proved_components:
             subsets = self._ordered_component_subsets(component)
@@ -5239,6 +5268,22 @@ class CurrentSnapshotRecipeBatchEvaluation:
                     ),
                 )
             )
+        if len(candidate_indices) > 1:
+            cycle = self.source_snapshot.module_import_graph.newly_introduced_cycle(
+                simulation.simulation.rewritten_sources,
+                simulation.simulation.deleted_file_paths,
+            )
+            if cycle is not None:
+                return FindingRecipeSetSimulation(
+                    FindingRecipeSetAssessment(
+                        candidate_indices=candidate_indices,
+                        disposition=FindingRecipeSetDisposition.CONFLICTING,
+                        reason=(
+                            "recipe set closes a top-level import cycle: "
+                            + " -> ".join(cycle)
+                        ),
+                    )
+                )
         if len(candidate_indices) == 1:
             finding = self.candidates[candidate_indices[0]].record.finding
             evidence_paths = tuple(

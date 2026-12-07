@@ -6308,6 +6308,16 @@ def _cross_module_imports_for_body(
                 f"`{expected.qualified_name}` has no single scanned declaration to import",
                 NeededInput.PROOF,
             )
+        extra_deps = import_graph.introduced_external_roots_for_import_source(
+            importing_file_path=destination.file_path,
+            import_source=import_source,
+        )
+        if extra_deps:
+            raise NeedsInput(
+                f"importing `{name}` into {destination.file_path} would introduce external "
+                f"dependency {', '.join(extra_deps)}",
+                NeededInput.SOURCE_CHANGE,
+            )
         imports.append(
             ModuleImportMutation.from_source(
                 file_path=destination.file_path,
@@ -6536,6 +6546,7 @@ class ResolvedMethodAnnotations:
         propagates_function_return_type: bool,
         is_void_method: bool,
         constant_bool_return: bool = False,
+        insertion_line: int | None = None,
         rationale: str,
     ) -> ResolvedMethodAnnotations:
         bindings = snapshot.module_binding_proof
@@ -6574,6 +6585,16 @@ class ResolvedMethodAnnotations:
                     return None
                 if expected.qualified_name in ("typing.Self", "typing_extensions.Self"):
                     return None
+                if not destinations and insertion_line is not None:
+                    eager_unresolved = (
+                        not _has_future_annotations(source_module.module)
+                        and name not in builtins.__dict__
+                        and not _is_bound_before_line(
+                            source_module.module, name, insertion_line
+                        )
+                    )
+                    if eager_unresolved:
+                        return None
                 for dest in destinations:
                     dest_module = snapshot.parsed_module_for_source_path(dest.file_path)
                     future_ann = _has_future_annotations(dest_module.module)

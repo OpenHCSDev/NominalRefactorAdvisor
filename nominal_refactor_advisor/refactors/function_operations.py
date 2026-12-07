@@ -362,6 +362,9 @@ class RouteForeignFamilyFilterOperation(SourceReprovedOperation):
         _, target, node = self.target_node_from_context(snapshot)
         parsed_module = snapshot.parsed_module_for_source_path(target.file_path)
         reference = ForeignFamilyReference(self.family)
+        reference.require_declared_in_modules(
+            snapshot.module_import_graph.known_module_names
+        )
         authority = ForeignFamilyFilterAuthority(
             parsed_module=parsed_module,
             geometry=SourceTextGeometry(
@@ -406,6 +409,9 @@ class FoldAdapterBindChainOperation(SourceReprovedOperation):
         _, target, node = self.target_node_from_context(snapshot)
         parsed_module = snapshot.parsed_module_for_source_path(target.file_path)
         reference = ForeignFamilyReference(self.family)
+        reference.require_declared_in_modules(
+            snapshot.module_import_graph.known_module_names
+        )
         authority = AdapterBindChainAuthority(
             parsed_module=parsed_module,
             geometry=SourceTextGeometry(
@@ -455,6 +461,9 @@ class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
         )
         projection = StaticProjection.declared_for(self.projector)
         reference = ForeignFamilyReference(self.family)
+        reference.require_declared_in_modules(
+            snapshot.module_import_graph.known_module_names
+        )
         if projection is None or projection.family is not reference.family:
             raise ValueError(
                 f"{self.projector} is not a loaded static projection of {self.family}"
