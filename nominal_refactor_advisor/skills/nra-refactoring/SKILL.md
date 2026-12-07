@@ -1,29 +1,43 @@
 ---
 name: nra-refactoring
-description: "Use NominalRefactorAdvisor (NRA), domain-driven ownership reasoning, and source-checked OpenHCS cases to discover underowned Python semantics, adjudicate a nominal contract, and compose proof-gated multistage refactoring DSL plans. Applies to NRA-assisted architectural refactoring and interpreting its scan or proof results."
+description: "Use NominalRefactorAdvisor (`nra` / `nra query`) BEFORE `read` or `grep` whenever exploring, debugging, tracing, editing, or refactoring any Python codebase: sub-second cached static compiler queries (`mro`, `symbol`, `deps`, `external-deps`, `field`, `slice`) with zero runtime import tax, proof-checked repo-wide codemods, and `--diff-base` pre-merge self-audits."
 ---
 
-# NRA Refactoring
+# NRA: Reason, Trace, and Edit Python Codebases
 
-## Start Here: Use `nra` Before `read`/`grep`
+## Everyday Reasoning & Editing Loop: `nra` Before `read`/`grep`
 
-NRA is both a **sub-second static Python compiler/tracing CLI** (zero runtime `torch`/package import tax) and a **proof-checked repo-wide codemod engine**. Reach for it *before* slicing files with `read` or running `git grep` chains to reconstruct class hierarchies, callers, or third-party dependency leaks.
+Do **not** burn 40 `read` slices and 12 `git grep` calls trying to reconstruct class hierarchies, callers, field writers, or third-party import leaks by hand. `nra` is a **sub-second static Python compiler/tracing CLI** (`0.20s–0.26s` warm on 568–1,078 module repos via sharded stat-validated cache under `~/.cache/nominal-refactor-advisor/shared/query-index/`, **zero** runtime `torch`/package import tax) **and** a **proof-checked repo-wide codemod engine**.
 
-- **Instant static code tracing (`nra query` / `nra-query`, sharded stat-validated cache under `~/.cache/nominal-refactor-advisor/shared/query-index/`, `0.20s–0.26s` warm on 568–1,078 module repos):**
-  ```bash
-  nra query mro StageContext /path/to/repo                    # C3 MRO, override owners, MRO dataclass fields, all subclasses
-  nra query symbol StageCheckoutReceipt.resumed_argv /repo    # file:line, signature, lexical deps, cross-repo callers (--source)
-  nra query deps train_offbox.specs.pbt_spec /repo            # upstream/downstream modules + import cycles
-  nra query external-deps train_offbox.specs.pbt_spec /repo   # transitive 3rd-party roots + shortest import chain (--pkg keystone)
-  nra query field stage_dir /repo                             # cross-repo declarations, writes, and reads
-  nra query slice train_offbox/compact_prune_stage.py         # single-file SCCs & extractable monolith closures
-  ```
-- **Proof-checked repo-wide codemods (not micro-nibbles):**
-  One NRA pass can decompose whole packages and apply hundreds of proved ownership folds atomically. Live receipt on `OpenHCSDev/personal-model#2643` (`ffdee584`): **153 flat files -> 22 strictly acyclic packages + 11 monoliths (up to 10.9k lines) -> 65 modules + 300 synthesized ownership/decoding folds (`182` rewrites across `164` files)** in ~6 minutes of machine time, `659/659` `py_compile`, `0` compat shims, `0` import regressions.
-- **Fast pre-merge self-audit:**
-  ```bash
-  nra . --diff-base origin/main --no-structural-overlap --no-cache --raw-findings
-  ```
+Use this 4-step loop on **every** Python task (bug fix, feature edit, architecture trace, or refactor):
+
+1. **Trace structure with `nra query` first (1–3 calls instead of 40 `read`/`grep`s):**
+   ```bash
+   nra query mro StageContext /path/to/repo                    # C3 MRO, every override owner, MRO dataclass fields, all subclasses
+   nra query symbol StageCheckoutReceipt.resumed_argv /repo    # exact file:line, signature, lexical deps, all cross-repo callers
+   nra query symbol StageCheckoutReceipt.resumed_argv --source /repo  # print the exact declaration source directly (no separate read)
+   nra query field stage_dir /repo                             # every cross-repo declaration, write, and read
+   nra query deps train_offbox.specs.pbt_spec /repo            # upstream/downstream modules + import cycles
+   nra query external-deps train_offbox.specs.pbt_spec /repo   # transitive 3rd-party roots + shortest import chain
+   nra query external-deps --pkg keystone /repo                # every module pulling in `keystone` and the exact shortest chain
+   nra query slice train_offbox/compact_prune_stage.py         # intra-module declaration SCCs & extractable monolith closures
+   ```
+   Pass `--include-tests` to include `tests/` / `test_*.py`, `--json` for structured output, or `--no-cache` to bypass disk cache. Use `python -c` only when you need live runtime values, `__subclasses__()` of dynamic registrations, or real object dumps; reserve `git grep` strictly for string literals, comments, and non-Python files.
+
+2. **Read ONLY the exact `file:line` spans `nra query` gave you** — or pass `--source` to `nra query symbol` so you never slice a 2,000-line file in 150-line windows.
+
+3. **Let NRA execute mechanical & repo-wide edits (never hand-nibble 40 call sites):**
+   - Synthesize and apply proved ownership/decoding/mixin folds in one shot:
+     ```bash
+     nra PKG --codemod-synthesize-plan --codemod-apply
+     ```
+   - Live receipt on `OpenHCSDev/personal-model#2643` (`ffdee584`): **153 flat files -> 22 strictly acyclic packages + 11 monoliths (up to 10.9k lines) -> 65 modules + 300 synthesized ownership/decoding folds (`182` rewrites across `164` files)** in ~6 minutes of machine time, `659/659` `py_compile`, `0` compat shims, `0` import regressions.
+
+4. **Self-audit every diff before committing:**
+   ```bash
+   nra . --diff-base origin/main --no-structural-overlap --no-cache --raw-findings
+   ```
+   Require `NEW: 0` before pushing.
 
 **The agent does the ownership investigation and proposes the refactor**, then
 lets NRA manage deterministic source transformations and intermediate states.

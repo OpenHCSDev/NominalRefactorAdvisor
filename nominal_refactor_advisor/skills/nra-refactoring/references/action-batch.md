@@ -89,7 +89,7 @@ dependencies available:
 
 ```bash
 PYTHONPATH="$PWD" python -m unittest discover \
-  -s skills/nra-refactoring/examples -p 'test_action_batch.py' -v
+  -s examples/action_batch -p 'test_action_batch.py' -v
 ```
 
 The suite simulates without rewriting the fixture source and executes before and
