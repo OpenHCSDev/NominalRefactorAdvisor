@@ -108,6 +108,8 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _is_pure_independent_guard,
     _is_pure_subject,
     _subject_root_name,
+    ClassDispatchKind,
+    _escaping_local_stores,
     _names_referenced_outside,
     _names_stored_in,
     _node_covers_line,
@@ -1921,6 +1923,95 @@ def _contains_super_call(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 
+def _family_prefers_class_dispatch(
+    snapshot: CodemodSourceSnapshot,
+    resolved_family: ConstantAnswerFamily,
+    function: FunctionNode,
+    site: DispatchSite,
+) -> bool:
+    """True when `resolved_family` is a class-token family whose pushed answer method
+    must be `@classmethod` so calls on class objects (`status.answer_*()`) succeed."""
+
+    if not resolved_family.is_class_level:
+        return False
+    subject_dump = ast.dump(site.subject)
+    all_bodies = (*(arm.body for arm in site.arms), site.default_body)
+    for body in all_bodies:
+        for stmt in body:
+            for node in ast.walk(stmt):
+                if (
+                    isinstance(node, ast.Attribute)
+                    and ast.dump(node.value) == subject_dump
+                    and node.attr != resolved_family.member_name
+                ):
+                    return False
+    classes = snapshot.class_overlap_verdicts.class_index.classes_by_symbol
+    member_simple_names = frozenset(
+        classes[sym].qualname.rpartition(".")[2]
+        for sym in resolved_family.family_symbols
+        if sym in classes
+    )
+    for node in ast.walk(function):
+        if (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and isinstance(node.ops[0], (ast.Is, ast.IsNot))
+        ):
+            comp = node.comparators[0]
+            if (
+                ast.dump(node.left) == subject_dump
+                and isinstance(comp, ast.Name)
+                and comp.id in member_simple_names
+            ):
+                return True
+            if (
+                ast.dump(comp) == subject_dump
+                and isinstance(node.left, ast.Name)
+                and node.left.id in member_simple_names
+            ):
+                return True
+    saw_class_method = False
+    for sym in resolved_family.family_symbols:
+        indexed = classes.get(sym)
+        if indexed is None:
+            continue
+        target_cls = ResolvedClassTarget.from_rewrite_target(
+            snapshot,
+            SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname),
+        )
+        cls_node = target_cls.node
+        if any(
+            (isinstance(dec, ast.Name) and dec.id == "dataclass")
+            or (isinstance(dec, ast.Attribute) and dec.attr == "dataclass")
+            or (
+                isinstance(dec, ast.Call)
+                and (
+                    (isinstance(dec.func, ast.Name) and dec.func.id == "dataclass")
+                    or (
+                        isinstance(dec.func, ast.Attribute)
+                        and dec.func.attr == "dataclass"
+                    )
+                )
+            )
+            for dec in cls_node.decorator_list
+        ):
+            return False
+        for stmt in cls_node.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                is_cm_or_sm = any(
+                    isinstance(dec, ast.Name)
+                    and dec.id in {"classmethod", "staticmethod"}
+                    for dec in stmt.decorator_list
+                )
+                if is_cm_or_sm:
+                    saw_class_method = True
+                elif not (stmt.name.startswith("__") and stmt.name.endswith("__")):
+                    return False
+                elif stmt.name == "__init__":
+                    return False
+    return saw_class_method
+
+
 def _resolve_dispatch_kind(
     snapshot: CodemodSourceSnapshot,
     source_path: str,
@@ -2039,6 +2130,13 @@ class ConstantAnswerPushProof:
         kind = _resolve_dispatch_kind(
             snapshot, source_path, function, enclosure, raw_site.dispatch.subject
         )
+        if (
+            isinstance(kind, InstanceDispatchKind)
+            and _family_prefers_class_dispatch(
+                snapshot, resolved_family, function, raw_site.dispatch
+            )
+        ):
+            kind = ClassDispatchKind()
         branch_site = AnswerBranchSite(
             replace(raw_site.dispatch, kind=kind),
             raw_site.arm_values,
@@ -2060,23 +2158,18 @@ class ConstantAnswerPushProof:
         )
         if not in_place and site.checks_local_store_escapes:
             replaced_nodes = site.replaced_ast_nodes()
-            if replaced_nodes:
-                stored = _names_stored_in(
-                    tuple(
-                        stmt
-                        for body in (*(arm.body for arm in site.arms), site.default_body)
-                        for stmt in body
-                    )
+            escaping = _escaping_local_stores(
+                function,
+                replaced_nodes,
+                (*(arm.body for arm in site.arms), site.default_body),
+            )
+            if escaping:
+                upgraded = _upgrade_dispatch_site_to_assigning(
+                    function, site, escaping
                 )
-                used_outside = _names_referenced_outside(function, replaced_nodes)
-                escaping = sorted(stored & used_outside)
-                if escaping:
-                    upgraded = _upgrade_dispatch_site_to_assigning(
-                        function, site, escaping
-                    )
-                    if upgraded is not None:
-                        site = upgraded
-                        branch_site = AnswerBranchSite(site, branch_site.arm_values)
+                if upgraded is not None:
+                    site = upgraded
+                    branch_site = AnswerBranchSite(site, branch_site.arm_values)
 
         verdicts = snapshot.class_overlap_verdicts
         index = verdicts.class_index

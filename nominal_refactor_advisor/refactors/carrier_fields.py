@@ -504,9 +504,12 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             (
                 stmt
                 for stmt in carrier_node.body
-                if isinstance(
-                    stmt,
-                    (ast.AnnAssign, ast.Assign, ast.FunctionDef, ast.AsyncFunctionDef),
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                or (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name))
+                or (
+                    isinstance(stmt, ast.Assign)
+                    and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)
                 )
             ),
             None,
@@ -541,8 +544,22 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             raise NeedsInput(f"{where} does not read every projected field off one carrier value", NeededInput.SOURCE_CHANGE)
         carrier_attr = projected[0].value
         assert isinstance(carrier_attr, ast.Attribute)
-        lines = [keyword.value.lineno for keyword in call.keywords]
-        if len(set(lines)) == len(lines) and call.lineno not in lines:
+        all_single_line = all(
+            keyword.lineno is not None
+            and keyword.end_lineno is not None
+            and keyword.lineno == keyword.value.lineno == keyword.end_lineno
+            for keyword in call.keywords
+        )
+        lines = [keyword.lineno for keyword in call.keywords]
+        if (
+            all_single_line
+            and len(set(lines)) == len(lines)
+            and call.lineno not in lines
+            and all(
+                self._keyword_line_is_self_contained(keyword, geometry)
+                for keyword in projected
+            )
+        ):
             first, *rest = projected
             indent = geometry.line_indent(self.node_start_offset(geometry, first.value))
             return (
@@ -659,6 +676,27 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         if len(carrier_sources) != 1:
             return None
         return next(iter(carrier_sources))
+
+    @staticmethod
+    def _keyword_line_is_self_contained(
+        keyword: ast.keyword, geometry: SourceTextGeometry
+    ) -> bool:
+        """True when deleting `keyword`'s line leaves no unmatched delimiters from a
+        parenthesized multi-line argument such as `name=(\n    carrier.x\n)`."""
+
+        if keyword.lineno is None:
+            return False
+        start, end = geometry.line_span_offsets(keyword.lineno, keyword.lineno)
+        line_text = geometry.source[start:end]
+        depth = 0
+        for ch in line_text:
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return False
+        return depth == 0
 
     @staticmethod
     def field_name_for_statement(statement: ast.stmt) -> str | None:

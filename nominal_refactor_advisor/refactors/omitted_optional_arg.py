@@ -490,6 +490,15 @@ def _walk_statements_for_omitted_args(
         match stmt:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 continue
+            case ast.Delete(targets=targets):
+                for target in targets:
+                    match target:
+                        case ast.Attribute(value=ast.Name(id="self"), attr=attr):
+                            current_self_attrs.discard(attr)
+                        case _:
+                            for deleted_name in _extract_target_names(target):
+                                current_locals.discard(deleted_name)
+                continue
             case (
                 ast.If()
                 | ast.For()

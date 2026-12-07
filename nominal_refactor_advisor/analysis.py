@@ -3603,6 +3603,13 @@ def analyze_detector_types(
 ) -> list[RefactorFinding]:
     """Run selected detector classes against parsed modules."""
 
+    if config.excluded_pattern_ids:
+        excluded = frozenset(config.excluded_pattern_ids)
+        detector_types = tuple(
+            detector_type
+            for detector_type in detector_types
+            if detector_type.required_relation_pattern_id() not in excluded
+        )
     graph_detector_types = tuple(
         detector_type
         for detector_type in detector_types
@@ -3633,6 +3640,11 @@ def analyze_detector_types(
                 findings.extend(
                     detector._collect_findings_from_graph(graph, modules, config)
                 )
+    if config.excluded_pattern_ids:
+        excluded = frozenset(config.excluded_pattern_ids)
+        findings = [
+            finding for finding in findings if finding.pattern_id not in excluded
+        ]
     return SortedFindingsAuthority.sort(findings)
 
 
@@ -4301,7 +4313,15 @@ class IncrementalAnalysisCacheResolver:
         self._analysis_workers = analysis_workers
         self._semantic_descent_source = semantic_descent_source
         self._report_scope = report_scope
-        self._detector_types = default_detector_types_for_analysis()
+        detector_types = default_detector_types_for_analysis()
+        if config.excluded_pattern_ids:
+            excluded = frozenset(config.excluded_pattern_ids)
+            detector_types = tuple(
+                detector_type
+                for detector_type in detector_types
+                if detector_type.required_relation_pattern_id() not in excluded
+            )
+        self._detector_types = detector_types
         self._detector_partition = DetectorTypePartition(self._detector_types)
 
     def result(self) -> IncrementalAnalysisResult:
@@ -4327,6 +4347,11 @@ class IncrementalAnalysisCacheResolver:
                 *global_findings.findings,
             ]
         )
+        if self._config.excluded_pattern_ids:
+            excluded = frozenset(self._config.excluded_pattern_ids)
+            findings = [
+                finding for finding in findings if finding.pattern_id not in excluded
+            ]
         return IncrementalAnalysisResult(
             findings=(
                 findings
