@@ -169,7 +169,7 @@ def find_base_methods_shadowing_sibling_mixins(
                 shadowed_cls = class_index.classes_by_symbol.get(shadowed)
                 if shadowed_cls is None:
                     continue
-                if not winner_is_indirect and shadowed not in direct_base_set:
+                if not winner_is_indirect or shadowed not in direct_base_set:
                     continue
                 if _method_calls_super_or_mixin(
                     winner_methods,

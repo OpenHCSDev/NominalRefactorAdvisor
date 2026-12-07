@@ -5633,10 +5633,17 @@ class ClassOverlapFindingRecipeSynthesizer(
                 blocking = tuple(
                     receipt for owner in metrics.owner_candidates for receipt in owner.refusals
                 )
+                needs = tuple(
+                    dict.fromkeys(
+                        receipt.kind.needs
+                        for receipt in blocking
+                        if receipt.kind.needs is not NeededInput.OWNER_PICK
+                    )
+                ) or (NeededInput.PROOF,)
                 raise NeedsInput(
                     "every owner candidate needs: "
                     + "; ".join(dict.fromkeys(receipt.detail for receipt in blocking)),
-                    *(receipt.kind.needs for receipt in blocking),
+                    *needs,
                 )
             raise NeedsInput(
                 "an extract-mixin move needs an owner pick (--codemod-owner-picks)",

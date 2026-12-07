@@ -24,6 +24,45 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_identity import source_path_is_package_init
 
 BASES_ATTRIBUTES = frozenset(("__bases__", "__orig_bases__"))
+_NON_TYPE_STDLIB_AND_BUILTIN_INSTANCES = frozenset(
+    (
+        "argparse.Namespace",
+        "types.SimpleNamespace",
+        "pathlib.Path",
+        "pathlib.PurePath",
+        "pathlib.PosixPath",
+        "pathlib.WindowsPath",
+        "dataclasses.Field",
+        "builtins.int",
+        "builtins.str",
+        "builtins.float",
+        "builtins.bool",
+        "builtins.bytes",
+        "builtins.bytearray",
+        "builtins.list",
+        "builtins.dict",
+        "builtins.set",
+        "builtins.tuple",
+        "builtins.frozenset",
+    )
+)
+_ITERABLE_ANNOTATION_HEADS = frozenset(
+    (
+        "tuple",
+        "list",
+        "set",
+        "frozenset",
+        "Sequence",
+        "MutableSequence",
+        "Iterable",
+        "Collection",
+        "AbstractSet",
+        "Tuple",
+        "List",
+        "Set",
+        "FrozenSet",
+    )
+)
 
 
 @dataclass(frozen=True)
@@ -139,18 +178,28 @@ class ClassAttributeReaders:
         cache_key = (module.file_path, read.lineno, read.col_offset)
         cached = verdicts._attribute_read_scopes.get(cache_key)
         if cached is None:
-            family = (
-                self.annotated_family(module, read, receiver)
-                or self.subclass_family(module, read, receiver)
-                or self.guarded_subclass_family(module, read, receiver)
-                or self.classmethod_receiver_family(module, read, receiver)
-            )
-            mro_family = (
-                None if family is not None else self.mro_owner_family(module, read, receiver)
-            )
-            cached = (family, mro_family)
+            non_type_instance = self.is_non_type_vars_receiver(module, read, receiver)
+            if non_type_instance:
+                family = None
+                mro_family = None
+            else:
+                family = (
+                    self.annotated_family(module, read, receiver)
+                    or self.annotated_iterable_family(module, read, receiver)
+                    or self.subclass_family(module, read, receiver)
+                    or self.guarded_subclass_family(module, read, receiver)
+                    or self.classmethod_receiver_family(module, read, receiver)
+                )
+                mro_family = (
+                    None
+                    if family is not None
+                    else self.mro_owner_family(module, read, receiver)
+                )
+            cached = (family, mro_family, non_type_instance)
             verdicts._attribute_read_scopes[cache_key] = cached
-        family, mro_family = cached
+        family, mro_family, non_type_instance = cached
+        if non_type_instance:
+            return False
         if family is not None:
             return self.family_holds(family, indexed)
         if mro_family is not None:
@@ -264,6 +313,284 @@ class ClassAttributeReaders:
                 case _:
                     return None
         return families.pop() if len(families) == 1 else None
+
+    def annotated_iterable_family(
+        self, module: ParsedModule, read: ast.expr, receiver: ast.expr
+    ) -> str | None:
+        """The scanned class `C` when `receiver` iterates over a parameter or local
+        whose every annotation is an iterable of `type[C]` (such as
+        `tuple[type[C], ...]` or `Sequence[type[C]]`)."""
+
+        if not isinstance(receiver, ast.Name):
+            return None
+        scope = self._enclosing_function(module, read)
+        if scope is None:
+            return None
+        walked = self._loop_iterable_for(module, read, receiver.id, scope)
+        if not isinstance(walked, ast.Name):
+            return None
+        annotations = [
+            argument.annotation
+            for argument in (
+                *scope.args.posonlyargs,
+                *scope.args.args,
+                *scope.args.kwonlyargs,
+            )
+            if argument.arg == walked.id
+        ] + [
+            statement.annotation
+            for statement in ast.walk(scope)
+            if isinstance(statement, ast.AnnAssign)
+            and isinstance(statement.target, ast.Name)
+            and statement.target.id == walked.id
+        ]
+        if not annotations:
+            return None
+        families: set[str] = set()
+        for annotation in annotations:
+            match annotation:
+                case ast.Subscript(
+                    value=ast.Name(id=head) | ast.Attribute(attr=head),
+                    slice=inner,
+                ) if head in _ITERABLE_ANNOTATION_HEADS:
+                    match inner:
+                        case ast.Tuple(elts=[elem, ast.Constant(value=Ellipsis)]):
+                            element = elem
+                        case ast.Tuple():
+                            return None
+                        case _:
+                            element = inner
+                    match element:
+                        case ast.Subscript(
+                            value=ast.Name(id="type" | "Type")
+                            | ast.Attribute(attr="type" | "Type"),
+                            slice=held,
+                        ):
+                            family = self.named(module, held)
+                            if (
+                                family is None
+                                or self.snapshot.class_overlap_verdicts.class_index.class_for(
+                                    family
+                                )
+                                is None
+                            ):
+                                return None
+                            families.add(family)
+                        case _:
+                            return None
+                case _:
+                    return None
+        return families.pop() if len(families) == 1 else None
+
+    def _is_non_type_annotation(
+        self, module: ParsedModule, annotation: ast.expr | None
+    ) -> bool:
+        """Whether `annotation` proves its runtime value is an ordinary instance
+        (never a `type` / metaclass object whose class namespace `vars(...)` reads)."""
+
+        if annotation is None:
+            return False
+        match annotation:
+            case ast.Constant(value=None):
+                return True
+            case ast.BinOp(op=ast.BitOr(), left=left, right=right):
+                return self._is_non_type_annotation(
+                    module, left
+                ) and self._is_non_type_annotation(module, right)
+            case ast.Subscript(
+                value=ast.Name(id="Optional" | "Union")
+                | ast.Attribute(attr="Optional" | "Union"),
+                slice=inner,
+            ):
+                arms = inner.elts if isinstance(inner, ast.Tuple) else (inner,)
+                return bool(arms) and all(
+                    self._is_non_type_annotation(module, arm) for arm in arms
+                )
+            case ast.Subscript(
+                value=ast.Name(id="type" | "Type")
+                | ast.Attribute(attr="type" | "Type"),
+            ):
+                return False
+            case ast.Subscript(value=base):
+                return self._is_non_type_annotation(module, base)
+            case ast.Name() | ast.Attribute():
+                named = self.named(module, annotation)
+                if named is None:
+                    return False
+                if named in _NON_TYPE_STDLIB_AND_BUILTIN_INSTANCES:
+                    return True
+                verdicts = self.snapshot.class_overlap_verdicts
+                if verdicts.class_index.class_for(named) is not None:
+                    try:
+                        order = verdicts.linearized(named)
+                    except NeedsInput:
+                        return False
+                    return "builtins.type" not in order
+                return False
+            case _:
+                return False
+
+    def _method_parameter_annotation(
+        self,
+        class_node: ast.ClassDef,
+        method_name: str,
+        *,
+        positional_index: int | None,
+        kwonly_name: str | None,
+    ) -> ast.expr | None:
+        """The annotation on a method's parameter in `class_node`, if declared directly."""
+
+        for stmt in class_node.body:
+            if not (
+                isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and stmt.name == method_name
+            ):
+                continue
+            if positional_index is not None:
+                positional = (*stmt.args.posonlyargs, *stmt.args.args)
+                if positional_index < len(positional):
+                    return positional[positional_index].annotation
+            if kwonly_name is not None:
+                for kwarg in stmt.args.kwonlyargs:
+                    if kwarg.arg == kwonly_name:
+                        return kwarg.annotation
+            return None
+        return None
+
+    def is_non_type_vars_receiver(
+        self, module: ParsedModule, read: ast.expr, receiver: ast.expr
+    ) -> bool:
+        """Whether `vars(receiver)` reads an instance's `__dict__` rather than a
+        class namespace, proved either by `receiver`'s own non-`type` annotation
+        or (for an unannotated cooperative-super mixin override) by every
+        descendant's MRO declaring a non-`type` annotation on that parameter."""
+
+        if not (isinstance(read, ast.Call) and isinstance(receiver, ast.Name)):
+            return False
+        scope = self._enclosing_function(module, read)
+        if scope is None:
+            return False
+        parents = module.syntax_index.parent_index
+        if self._is_comprehension_shadowed(parents, receiver, scope, receiver.id):
+            return False
+        unannotated_rebind = any(
+            isinstance(other, ast.Name)
+            and other.id == receiver.id
+            and isinstance(other.ctx, (ast.Store, ast.Del))
+            and self._in_own_function_scope(scope, parents, other)
+            and not (
+                isinstance(parents.get(other), ast.AnnAssign)
+                and parents.get(other).target is other
+            )
+            for other in ast.walk(scope)
+        )
+        if unannotated_rebind:
+            return False
+        annotations = [
+            argument.annotation
+            for argument in (
+                *scope.args.posonlyargs,
+                *scope.args.args,
+                *scope.args.kwonlyargs,
+            )
+            if argument.arg == receiver.id and argument.annotation is not None
+        ] + [
+            statement.annotation
+            for statement in ast.walk(scope)
+            if isinstance(statement, ast.AnnAssign)
+            and isinstance(statement.target, ast.Name)
+            and statement.target.id == receiver.id
+            and self._in_own_function_scope(scope, parents, statement)
+        ]
+        if annotations:
+            return all(self._is_non_type_annotation(module, ann) for ann in annotations)
+        owner = parents.get(scope)
+        if not isinstance(owner, ast.ClassDef):
+            return False
+        if any(
+            isinstance(decorator, ast.Name)
+            and decorator.id in ("classmethod", "staticmethod")
+            for decorator in scope.decorator_list
+        ):
+            return False
+        positional = (*scope.args.posonlyargs, *scope.args.args)
+        positional_index: int | None = None
+        kwonly_name: str | None = None
+        for idx, argument in enumerate(positional):
+            if argument.arg == receiver.id:
+                positional_index = idx
+                break
+        if positional_index is None:
+            if any(argument.arg == receiver.id for argument in scope.args.kwonlyargs):
+                kwonly_name = receiver.id
+            else:
+                return False
+        parts: list[str] = [owner.name]
+        parent = parents.get(owner)
+        while isinstance(parent, ast.ClassDef):
+            parts.append(parent.name)
+            parent = parents.get(parent)
+        if not isinstance(parent, ast.Module):
+            return False
+        owner_symbol = f"{module.module_name}.{'.'.join(reversed(parts))}"
+        verdicts = self.snapshot.class_overlap_verdicts
+        owner_indexed = verdicts.class_index.class_for(owner_symbol)
+        if owner_indexed is None:
+            return False
+        calls_super_same = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == scope.name
+            and isinstance(node.func.value, ast.Call)
+            and isinstance(node.func.value.func, ast.Name)
+            and node.func.value.func.id == "super"
+            and self._in_own_function_scope(scope, parents, node)
+            for node in ast.walk(scope)
+        )
+        if not (calls_super_same or owner_indexed.is_abstract):
+            return False
+        descendants = tuple(
+            desc
+            for desc in verdicts.class_index.descendant_symbols(owner_symbol)
+            if desc != owner_symbol
+        )
+        if not descendants:
+            return False
+        for desc in descendants:
+            try:
+                mro = verdicts.linearized(desc)
+            except NeedsInput:
+                return False
+            proved_on_mro = False
+            for anc_symbol in mro:
+                if anc_symbol == owner_symbol:
+                    continue
+                anc_indexed = verdicts.class_index.class_for(anc_symbol)
+                if anc_indexed is None:
+                    continue
+                anc_node = ResolvedClassTarget.from_rewrite_target(
+                    self.snapshot,
+                    SourceRewriteTarget(
+                        file_path=anc_indexed.file_path, qualname=anc_indexed.qualname
+                    ),
+                ).node
+                ann = self._method_parameter_annotation(
+                    anc_node,
+                    scope.name,
+                    positional_index=positional_index,
+                    kwonly_name=kwonly_name,
+                )
+                if ann is None:
+                    continue
+                anc_module = self.snapshot.parsed_module_for_source_path(
+                    anc_indexed.file_path
+                )
+                if self._is_non_type_annotation(anc_module, ann):
+                    proved_on_mro = True
+                    break
+            if not proved_on_mro:
+                return False
+        return True
 
     def mro_universe_holds(self, family: str, indexed: CompactIndexedClass) -> bool:
         """Whether `indexed` can appear in `cls.__mro__` (or `cls.__bases__`) for
@@ -790,6 +1117,8 @@ class BasesReaders(ClassAttributeReaders):
                 continue
             if self._pydantic_v2_read_unaffected(module, indexed, orders):
                 continue
+            if self._stdlib_read_unaffected(module, read, orders):
+                continue
             if not self.unaffected(module, read, parent, orders):
                 raise NeedsInput(
                     f"{module.file_path}:{read.lineno} `{ast.unparse(parent or read)}` "
@@ -845,6 +1174,41 @@ class BasesReaders(ClassAttributeReaders):
             and "pydantic.main.BaseModel" not in order
             for symbol, order in orders.items()
         )
+
+    def _stdlib_read_unaffected(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        orders: dict[str, tuple[str, ...]],
+    ) -> bool:
+        """CPython standard-library `__bases__` readers that are invariant under a
+        C3-preserving restated-base drop:
+        - `abc.update_abstractmethods`: unions `__abstractmethods__` over `cls.__bases__`,
+          which is preserved by every surviving branch holding the restated ancestor;
+        - `typing._generic_init_subclass`: checks only `Generic` / `Generic[...]` in
+          `cls.__bases__`, unaffected when `typing.Generic` is not among `dropped`;
+        - `dataclasses._add_slots`: recreates the slotted class from `cls.__bases__`,
+          which produces the identical MRO when the dropped base is restated."""
+
+        scope = self._enclosing_function(module, read)
+        if scope is None:
+            return False
+        mod = module.module_name
+        if mod == "abc" and scope.name == "update_abstractmethods":
+            return True
+        if mod == "dataclasses" and scope.name == "_add_slots":
+            return True
+        if mod == "typing" and scope.name == "_generic_init_subclass":
+            return (
+                "typing.Generic" not in orders
+                and "typing_extensions.Generic" not in orders
+            )
+        if mod == "typing" and scope.name == "__init_subclass__":
+            return (
+                "typing.Protocol" not in orders
+                and "typing_extensions.Protocol" not in orders
+            )
+        return False
 
     def unaffected(
         self,

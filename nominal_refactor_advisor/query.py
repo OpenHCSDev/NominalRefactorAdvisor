@@ -36,7 +36,7 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
 )
 
-_QUERY_CACHE_SCHEMA_VERSION = 3
+_QUERY_CACHE_SCHEMA_VERSION = 4
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -814,6 +814,8 @@ def _summarize_module(
                 local_top_level_names.add(name)
             case ast.AnnAssign(target=ast.Name(id=name)):
                 local_top_level_names.add(name)
+            case ast.TypeAlias(name=ast.Name(id=name)):
+                local_top_level_names.add(name)
             case ast.Assign(targets=targets):
                 for target in targets:
                     match target:
@@ -878,33 +880,42 @@ def _summarize_module(
     symbols: list[QuerySymbolRecord] = []
     seen_symbol_names: set[str] = set()
     handler_ordinals: dict[str, int] = defaultdict(int)
+
+    def _collect_class_symbols(cls_stmt: ast.ClassDef, prefix: str) -> None:
+        qual = f"{prefix}.{cls_stmt.name}" if prefix else cls_stmt.name
+        if qual not in seen_symbol_names:
+            seen_symbol_names.add(qual)
+            bases_str = ", ".join(_expr_label(b) for b in cls_stmt.bases)
+            sig = (
+                f"class {cls_stmt.name}({bases_str})"
+                if bases_str
+                else f"class {cls_stmt.name}"
+            )
+            symbols.append(
+                QuerySymbolRecord(
+                    fqn=f"{module_name}.{qual}",
+                    owner_module=module_name,
+                    local_qualname=qual,
+                    line_span=(cls_stmt.lineno, cls_stmt.end_lineno or cls_stmt.lineno),
+                    doc_summary=_first_docstring_line(cls_stmt),
+                    decorator_names=tuple(
+                        _decorator_label(d) for d in cls_stmt.decorator_list
+                    ),
+                    free_names=_collect_free_names(cls_stmt),
+                    decl_kind="class",
+                    call_sig=sig,
+                    registered_owner="",
+                )
+            )
+        for child in cls_stmt.body:
+            if isinstance(child, ast.ClassDef):
+                _collect_class_symbols(child, qual)
+
     for stmt in tree.body:
         free_names = _collect_free_names(stmt)
         match stmt:
             case ast.ClassDef():
-                seen_symbol_names.add(stmt.name)
-                bases_str = ", ".join(_expr_label(b) for b in stmt.bases)
-                sig = (
-                    f"class {stmt.name}({bases_str})"
-                    if bases_str
-                    else f"class {stmt.name}"
-                )
-                symbols.append(
-                    QuerySymbolRecord(
-                        fqn=f"{module_name}.{stmt.name}",
-                        owner_module=module_name,
-                        local_qualname=stmt.name,
-                        line_span=(stmt.lineno, stmt.end_lineno or stmt.lineno),
-                        doc_summary=_first_docstring_line(stmt),
-                        decorator_names=tuple(
-                            _decorator_label(d) for d in stmt.decorator_list
-                        ),
-                        free_names=free_names,
-                        decl_kind="class",
-                        call_sig=sig,
-                        registered_owner="",
-                    )
-                )
+                _collect_class_symbols(stmt, "")
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 reg_owner = ""
                 for dec in stmt.decorator_list:
@@ -952,6 +963,25 @@ def _summarize_module(
                             decorator_names=(),
                             free_names=free_names,
                             decl_kind="assignment",
+                            call_sig=sig,
+                            registered_owner="",
+                        )
+                    )
+            case ast.TypeAlias(name=ast.Name(id=name)):
+                if name not in seen_symbol_names:
+                    seen_symbol_names.add(name)
+                    val_src = _extract_field_default(stmt.value)
+                    sig = f"type {name} = {val_src}" if val_src else f"type {name}"
+                    symbols.append(
+                        QuerySymbolRecord(
+                            fqn=f"{module_name}.{name}",
+                            owner_module=module_name,
+                            local_qualname=name,
+                            line_span=(stmt.lineno, stmt.end_lineno or stmt.lineno),
+                            doc_summary="",
+                            decorator_names=(),
+                            free_names=free_names,
+                            decl_kind="type_alias",
                             call_sig=sig,
                             registered_owner="",
                         )
@@ -1567,25 +1597,79 @@ class RepositoryQueryIndex:
                     queue.append(nxt)
         return paths
 
+    @cached_property
+    def _reexport_aliases_by_target(self) -> dict[str, tuple[str, ...]]:
+        """Reverse re-export edges across top-level `from X import Y` imports."""
+
+        reexports: dict[str, set[str]] = defaultdict(set)
+        for mod in self.modules:
+            mod_prefix = f"{mod.import_name}."
+            for imported_mod, imported_names, _lineno, top_level in mod.import_edges:
+                if not top_level or not imported_names:
+                    continue
+                for name in imported_names:
+                    if name == "*":
+                        continue
+                    origin = f"{imported_mod}.{name}"
+                    alias = f"{mod_prefix}{name}"
+                    if alias != origin:
+                        reexports[origin].add(alias)
+        return {
+            origin: tuple(sorted(aliases)) for origin, aliases in reexports.items()
+        }
+
+    def _reexport_fqns_for(self, symbol_fqn: str) -> tuple[str, ...]:
+        """`symbol_fqn` plus every transitive module re-export alias pointing to it."""
+
+        def _expand(seed: str) -> set[str]:
+            seen: set[str] = {seed}
+            queue: deque[str] = deque([seed])
+            reexports = self._reexport_aliases_by_target
+            while queue:
+                cur = queue.popleft()
+                for alias in reexports.get(cur, ()):
+                    if alias not in seen:
+                        seen.add(alias)
+                        queue.append(alias)
+            return seen
+
+        all_fqns = _expand(symbol_fqn)
+        sym = self.symbols_by_fqn.get(symbol_fqn)
+        if sym is not None and "." in sym.local_qualname:
+            outer_name, nested_tail = sym.local_qualname.split(".", 1)
+            outer_fqn = f"{sym.owner_module}.{outer_name}"
+            for outer_alias in _expand(outer_fqn):
+                all_fqns.add(f"{outer_alias}.{nested_tail}")
+        return tuple(sorted(all_fqns))
+
     def references_to(
         self,
         symbol_fqn: str,
         *,
         short_name: str,
     ) -> tuple[tuple[str, int, str, str, str], ...]:
-        """Return `(source_path, line, scope, role, expr)` matching `symbol_fqn`."""
+        """Return `(source_path, line, scope, role, expr)` matching `symbol_fqn`
+        directly or via any top-level module re-export."""
 
-        exact_prefix = f"{symbol_fqn}."
+        target_fqns = self._reexport_fqns_for(symbol_fqn)
+        target_fqn_set = frozenset(target_fqns)
+        target_prefixes = tuple(f"{fqn}." for fqn in target_fqns)
         refs_by_path = self.references_by_path
+        seen: set[tuple[str, int, str, str, str]] = set()
         out: list[tuple[str, int, str, str, str]] = []
         for mod in self.modules:
             for target, lineno, scope, role, expr in refs_by_path.get(
                 mod.source_path, ()
             ):
-                if target == symbol_fqn or target.startswith(exact_prefix):
-                    out.append((mod.source_path, lineno, scope, role, expr))
-                elif short_name and target == short_name:
-                    out.append((mod.source_path, lineno, scope, role, expr))
+                if (
+                    target in target_fqn_set
+                    or target.startswith(target_prefixes)
+                    or (short_name and target == short_name)
+                ):
+                    entry = (mod.source_path, lineno, scope, role, expr)
+                    if entry not in seen:
+                        seen.add(entry)
+                        out.append(entry)
         out.sort(key=lambda item: (item[0], item[1], item[3]))
         return tuple(out)
 
@@ -2540,7 +2624,7 @@ class SliceQueryVerb(QueryVerb):
         for sym in mod.symbols:
             if sym.registered_owner:
                 attached_handlers[sym.registered_owner].append(sym)
-            else:
+            elif "." not in sym.local_qualname:
                 sym_by_name[sym.local_qualname] = sym
 
         local_names = frozenset(sym_by_name)
@@ -2574,7 +2658,11 @@ class SliceQueryVerb(QueryVerb):
                         ext_caller_counts[top_sym] += 1
 
         rel_file = index.relpath(mod.source_path)
-        total_lines = sum(s.stop_line - s.start_line + 1 for s in mod.symbols)
+        total_lines = sum(
+            s.stop_line - s.start_line + 1
+            for s in mod.symbols
+            if s.registered_owner or "." not in s.local_qualname
+        )
         lines = [
             f"SLICE {mod.import_name} ({rel_file})",
             f"  declarations: {len(sym_by_name)} (+{sum(len(v) for v in attached_handlers.values())} @register handlers), {len(sccs)} SCCs (bottom-up leaf order), ~{total_lines} decl lines",

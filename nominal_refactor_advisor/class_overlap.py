@@ -1194,7 +1194,7 @@ class ClassOverlapVerdicts(DeclaredC3):
     @cached_property
     def _attribute_read_scopes(
         self,
-    ) -> dict[tuple[str, int, int], tuple[str | None, str | None]]:
+    ) -> dict[tuple[str, int, int], tuple[str | None, str | None, bool]]:
         return {}
 
     def mro_universe_for_family(self, family: str) -> frozenset[str] | None:

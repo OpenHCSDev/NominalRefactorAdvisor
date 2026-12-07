@@ -420,6 +420,9 @@ class ForeignModuleSource(MemberCensusSource):
     """Classes of foreign modules named by type tests and class patterns."""
 
     def owners(self) -> tuple[MemberOwner, ...]:
+        scanned_modules = frozenset(
+            module.module_name for module in self.corpus.modules
+        )
         return tuple(
             ClassOwner(
                 kind=CensusFamilyKind.FOREIGN_MODULE,
@@ -431,6 +434,7 @@ class ForeignModuleSource(MemberCensusSource):
             )
             for root in (ForeignFamily, ForeignAdapter)
             for family in root.concrete_families()
+            if family.__module__ in scanned_modules
         )
 
     def observations(self) -> Iterator[MemberObservation]:
