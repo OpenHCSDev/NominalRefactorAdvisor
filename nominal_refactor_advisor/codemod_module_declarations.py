@@ -29,6 +29,9 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     NamedDeclarationSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_import_bindings import (
+    DirectModuleImportBindingIdentity as DirectModuleImportBindingIdentity,
+)
+from nominal_refactor_advisor.codemod_import_bindings import (
     FromModuleImportBindingIdentity as FromModuleImportBindingIdentity,
 )
 from nominal_refactor_advisor.codemod_import_bindings import (
@@ -140,11 +143,24 @@ class _ModuleImportDependencyResolution:
     def unique_candidates(
         self,
     ) -> tuple[tuple[ModuleImportBinding, ModuleImportBindingIdentity], ...]:
+        bare_package_roots_by_scope: dict[ModuleImportScope, set[str]] = defaultdict(set)
+        for binding, identity in self.candidates:
+            if (
+                isinstance(identity, DirectModuleImportBindingIdentity)
+                and identity.module_name == binding.name
+            ):
+                bare_package_roots_by_scope[binding.scope].add(binding.name)
         candidates_by_identity_and_scope: dict[
             tuple[ModuleImportBindingIdentity, ModuleImportScope],
             list[tuple[ModuleImportBinding, ModuleImportBindingIdentity]],
         ] = defaultdict(list)
         for binding, identity in self.candidates:
+            if (
+                isinstance(identity, DirectModuleImportBindingIdentity)
+                and binding.name in bare_package_roots_by_scope.get(binding.scope, ())
+                and identity.module_name.startswith(f"{binding.name}.")
+            ):
+                continue
             candidates_by_identity_and_scope[(identity, binding.scope)].append(
                 (binding, identity)
             )
@@ -1094,6 +1110,24 @@ def _is_owned_singledispatch_handler(
     return owner is not None and owner in top_level_functions
 
 
+def _any_singledispatch_register_owner(statement: ast.stmt) -> str | None:
+    """Return `owner` when `statement` is a top-level function decorated with `@owner.register(...)`."""
+
+    if not (
+        isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and statement.decorator_list
+    ):
+        return None
+    owners = {
+        owner
+        for dec in statement.decorator_list
+        if (owner := _register_decorator_owner(dec)) is not None
+    }
+    if len(owners) != 1:
+        return None
+    return next(iter(owners))
+
+
 def _singledispatch_register_owner(statement: ast.stmt) -> str | None:
     """Return `owner` when `statement` is `@owner.register(...) def _(...)`."""
 
@@ -1103,11 +1137,7 @@ def _singledispatch_register_owner(statement: ast.stmt) -> str | None:
         and statement.decorator_list
     ):
         return None
-    owners = {_register_decorator_owner(dec) for dec in statement.decorator_list}
-    if len(owners) != 1:
-        return None
-    owner = next(iter(owners))
-    return owner
+    return _any_singledispatch_register_owner(statement)
 
 
 def _contiguous_statement_runs(
@@ -1386,6 +1416,13 @@ class SourceTopLevelSymbolMoveSelection:
             module,
             root_symbol_qualnames,
         )
+        named_register_handlers_by_owner: dict[str, list[SourceTopLevelDeclaration]] = defaultdict(list)
+        for candidate in declaration_index.declarations:
+            owner = _any_singledispatch_register_owner(candidate.node)
+            if owner is not None and owner != candidate.name:
+                unambiguous = declaration_index.declaration_if_unambiguous(candidate.name)
+                if unambiguous is not None:
+                    named_register_handlers_by_owner[owner].append(unambiguous)
         selected_by_name = {
             declaration.name: declaration for declaration in root_selection.declarations
         }
@@ -1407,6 +1444,10 @@ class SourceTopLevelSymbolMoveSelection:
                     continue
                 selected_by_name[dependency.name] = dependency
                 pending_declarations.append(dependency)
+            for handler in named_register_handlers_by_owner.get(declaration.name, ()):
+                if handler.name not in selected_by_name:
+                    selected_by_name[handler.name] = handler
+                    pending_declarations.append(handler)
         return cls(
             source_path=source_path,
             requested_declarations=root_selection.declarations,

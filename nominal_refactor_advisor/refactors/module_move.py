@@ -38,8 +38,9 @@ from nominal_refactor_advisor.module_node_index import (
 )
 from nominal_refactor_advisor.codemod_import_bindings import (
     DirectModuleImportBindingIdentity,
-    ModuleImportBindingIdentity,
     FromModuleImportBindingIdentity,
+    ModuleImportBinding,
+    ModuleImportBindingIdentity,
 )
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.hidden_imports import GuardedImport
@@ -1876,6 +1877,21 @@ class SourceTopLevelSymbolClosureMoveRequest:
         return self.selection.source_path
 
 
+def _direct_attribute_names_on(
+    statements: Iterable[ast.stmt],
+    root_name: str,
+) -> frozenset[str]:
+    """Attribute names read directly off `root_name` (`<root_name>.<attr>`) inside `statements`."""
+
+    attrs: set[str] = set()
+    for statement in statements:
+        for node in ast.walk(statement):
+            match node:
+                case ast.Attribute(value=ast.Name(id=name), attr=attr) if name == root_name:
+                    attrs.add(attr)
+    return frozenset(attrs)
+
+
 @dataclass(frozen=True, kw_only=True)
 class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier):
     """Dependency-checked move plan for a set of top-level symbols."""
@@ -2310,30 +2326,60 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             )
             for name in external_names
         }
-        ambiguous_import_names = tuple(
-            sorted(
-                name
-                for name in external_names
-                if source_table.import_dependency_is_ambiguous(
-                    name,
-                    import_graph=import_graph,
-                    permits_guarded_import=permits_guarded_import_by_name[name],
-                )
-            )
-        )
-        source_import_binding_by_name = {
-            name: binding_and_identity
+        ambiguous_import_list = [
+            name
             for name in external_names
-            if name not in ambiguous_import_names
-            if (
-                binding_and_identity := source_table.import_binding_for_dependency(
-                    name,
-                    import_graph=import_graph,
-                    permits_guarded_import=permits_guarded_import_by_name[name],
-                )
+            if source_table.import_dependency_is_ambiguous(
+                name,
+                import_graph=import_graph,
+                permits_guarded_import=permits_guarded_import_by_name[name],
             )
-            is not None
-        }
+        ]
+        moved_statements = tuple(
+            statement
+            for declaration in selection.declarations
+            for statement in declaration.statements
+        )
+        source_import_binding_by_name: dict[
+            str, tuple[ModuleImportBinding, ModuleImportBindingIdentity]
+        ] = {}
+        sibling_submodule_import_names: set[str] = set()
+        for name in external_names:
+            if name in ambiguous_import_list:
+                continue
+            binding_and_identity = source_table.import_binding_for_dependency(
+                name,
+                import_graph=import_graph,
+                permits_guarded_import=permits_guarded_import_by_name[name],
+            )
+            if binding_and_identity is None:
+                continue
+            binding, identity = binding_and_identity
+            if (
+                isinstance(identity, DirectModuleImportBindingIdentity)
+                and identity.module_name == name
+            ):
+                submodule_bindings = {
+                    sub_id.module_name.split(".", 1)[1]: (sub_binding, sub_id)
+                    for sub_binding, sub_id in source_table.resolved_import_bindings(
+                        name,
+                        import_graph=import_graph,
+                        permits_guarded_import=permits_guarded_import_by_name[name],
+                    )
+                    if isinstance(sub_id, DirectModuleImportBindingIdentity)
+                    and sub_id.module_name.startswith(f"{name}.")
+                }
+                if submodule_bindings:
+                    sibling_submodule_import_names.add(name)
+                    accessed_attrs = _direct_attribute_names_on(moved_statements, name)
+                    accessed_submods = sorted(submodule_bindings.keys() & accessed_attrs)
+                    if len(accessed_submods) == 1:
+                        binding_and_identity = submodule_bindings[accessed_submods[0]]
+                    elif len(accessed_submods) > 1:
+                        ambiguous_import_list.append(name)
+                        continue
+            source_import_binding_by_name[name] = binding_and_identity
+        ambiguous_import_names = tuple(sorted(ambiguous_import_list))
         source_dependency_import_names = tuple(sorted(source_import_binding_by_name))
         resolved_import_names = frozenset(source_import_binding_by_name)
         ambiguous_import_name_set = frozenset(ambiguous_import_names)
@@ -2381,6 +2427,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 ),
                 source_removal_required=(
                     binding.supports_bound_name_removal
+                    and name not in sibling_submodule_import_names
                     and name not in remaining_references
                     and name not in source_table.explicit_reexport_bound_names
                     and name not in kept_reexports
@@ -3807,6 +3854,24 @@ class ExtractSymbolClosureToNewModuleOperation(
     SourceBindingPreservingModuleSymbolMoveOperationABC,
 ):
     """Create a module and derive the moved closure from semantic roots."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class RelocateSymbolClosureToModuleOperation(
+    ExistingModuleSymbolMoveOperationABC,
+    DependencyClosureModuleSymbolSelectionOperationABC,
+    SourceBindingRelocatingModuleSymbolMoveOperationABC,
+):
+    """Move a root-derived dependency closure into an existing module and remove former bindings."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class RelocateSymbolClosureToNewModuleOperation(
+    NewModuleSymbolMoveOperationABC,
+    DependencyClosureModuleSymbolSelectionOperationABC,
+    SourceBindingRelocatingModuleSymbolMoveOperationABC,
+):
+    """Create a module, move a root-derived dependency closure, and remove former bindings."""
 
 
 @dataclass(frozen=True)

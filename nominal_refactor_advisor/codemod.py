@@ -592,6 +592,8 @@ from nominal_refactor_advisor.refactors.module_move import (
     MoveSymbolClosureToModuleOperation as MoveSymbolClosureToModuleOperation,
     MoveSymbolsToModuleOperation as MoveSymbolsToModuleOperation,
     NewModuleSymbolMoveOperationABC as NewModuleSymbolMoveOperationABC,
+    RelocateSymbolClosureToModuleOperation as RelocateSymbolClosureToModuleOperation,
+    RelocateSymbolClosureToNewModuleOperation as RelocateSymbolClosureToNewModuleOperation,
     RelocateSymbolsToModuleOperation as RelocateSymbolsToModuleOperation,
     RelocateModuleToNewModuleOperation as RelocateModuleToNewModuleOperation,
     RelocateSymbolsToNewModuleOperation as RelocateSymbolsToNewModuleOperation,
