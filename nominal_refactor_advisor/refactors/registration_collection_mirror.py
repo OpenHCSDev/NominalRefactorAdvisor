@@ -1429,17 +1429,6 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
         for req_file, req_name in family.required_imports():
             if proj_file == req_file:
                 continue
-            if req_name.startswith("_"):
-                extra_deps = snapshot.module_import_graph.introduced_external_roots(
-                    importing_file_path=proj_file,
-                    imported_file_path=req_file,
-                )
-                if extra_deps:
-                    raise NeedsInput(
-                        f"importing module-private `{req_name}` from `{req_file}` would introduce "
-                        f"external dependencies {list(extra_deps)}; promote the family into a shared module",
-                        NeededInput.SOURCE_CHANGE,
-                    )
             if _name_conflicts_in_module(snapshot, proj_file, req_file, req_name):
                 raise NeedsInput(
                     f"authority name `{req_name}` conflicts with an existing binding in `{proj_file}`",
