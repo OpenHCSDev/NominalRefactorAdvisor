@@ -35,6 +35,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 from nominal_refactor_advisor.json_reports import (
     SemanticRecord as SemanticRecord,
 )
+from nominal_refactor_advisor.fresh_names import reserve_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.json_reports import (
     json_report_cached_property,
@@ -872,16 +873,6 @@ def _default_snake_name(raw: str, fallback: str = "handle") -> str:
     return cleaned
 
 
-def _reserve_unique(base: str, used_names: set[str], *, sep: str) -> str:
-    candidate = base
-    suffix = 2
-    while candidate in used_names:
-        candidate = f"{base}{sep}{suffix}"
-        suffix += 1
-    used_names.add(candidate)
-    return candidate
-
-
 def _clean_pick_docstring(text: str) -> str:
     cleaned = " ".join(text.replace('"', "").replace("'", "").split())
     return cleaned or "Nominal shared declaration."
@@ -935,9 +926,11 @@ class DeclaredBasePickMetrics(FindingMetrics, ABC):
         if not owner:
             return None
         short = owner.rpartition(".")[2]
-        name = _reserve_unique(
-            f"{_default_pascal_name(short, 'Shared')}Subset", used_names, sep=""
+        name = reserve_fresh_declaration_name(
+            f"{_default_pascal_name(short, 'Shared')}Subset", used_names
         )
+        if name is None:
+            return None
         return DefaultBasePickSpec(
             owner=owner,
             name=name,
@@ -967,11 +960,12 @@ class SiblingOverrideMetrics(DeclaredBasePickMetrics):
     ) -> DefaultBasePickSpec | None:
         del authority_evidence
         base_short = self.declaring_qualname.rpartition(".")[2]
-        name = _reserve_unique(
+        name = reserve_fresh_declaration_name(
             f"{_default_pascal_name(self.member_name, 'Shared')}{_default_pascal_name(base_short, 'Base')}",
             used_names,
-            sep="",
         )
+        if name is None:
+            return None
         return DefaultBasePickSpec(
             owner=self.declaring_qualname,
             name=name,
@@ -1004,9 +998,11 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
     ) -> DefaultBasePickSpec | None:
         del authority_evidence
         short = self.hub.rpartition(".")[2]
-        name = _reserve_unique(
-            f"{_default_pascal_name(short, 'Hub')}Contract", used_names, sep=""
+        name = reserve_fresh_declaration_name(
+            f"{_default_pascal_name(short, 'Hub')}Contract", used_names
         )
+        if name is None:
+            return None
         return DefaultBasePickSpec(
             owner=self.hub,
             name=name,
@@ -1042,10 +1038,20 @@ class OwnTypeTestMetrics(DeclaredBasePickMetrics):
         used_names: set[str],
     ) -> DefaultBasePickSpec | None:
         del authority_evidence
-        short = self.consumer_symbol.rpartition(".")[2]
-        name = _reserve_unique(
-            f"handle_{_default_snake_name(short, 'dispatch')}", used_names, sep="_"
+        prefix, _, short = self.consumer_symbol.rpartition(".")
+        snake = _default_snake_name(short, "dispatch")
+        preferred = snake if snake.startswith("handle_") else f"handle_{snake}"
+        owner_short = prefix.rpartition(".")[2]
+        alternatives = (
+            (f"{preferred}_for_{_default_snake_name(owner_short, 'owner')}",)
+            if owner_short
+            else ()
         )
+        name = reserve_fresh_declaration_name(
+            preferred, used_names, alternatives=alternatives
+        )
+        if name is None:
+            return None
         return DefaultBasePickSpec(
             owner=self.consumer_symbol,
             name=name,
@@ -1079,28 +1085,41 @@ class ConstantSubtypeAnswerMetrics(DeclaredBasePickMetrics):
         del authority_evidence
         member_snake = _default_snake_name(self.member_name, "answer")
         if len(self.consumer_locations) > 1:
-            methods = tuple(
-                ConsumerMethodPick(
-                    line=loc.line,
-                    name=_reserve_unique(
-                        f"for_{member_snake}_{_default_snake_name(loc.symbol.rpartition('.')[2], 'case')}",
-                        used_names,
-                        sep="_",
-                    ),
-                    judgement=_clean_pick_docstring(
-                        f"Answer {self.member_name} branch for {loc.symbol}."
-                    ),
-                    symbol=loc.symbol,
+            reserved_methods: list[ConsumerMethodPick] = []
+            for loc in self.consumer_locations:
+                method_name = reserve_fresh_declaration_name(
+                    f"for_{member_snake}_{_default_snake_name(loc.symbol.rpartition('.')[2], 'case')}",
+                    used_names,
                 )
-                for loc in self.consumer_locations
-            )
+                if method_name is None:
+                    return None
+                reserved_methods.append(
+                    ConsumerMethodPick(
+                        line=loc.line,
+                        name=method_name,
+                        judgement=_clean_pick_docstring(
+                            f"Answer {self.member_name} branch for {loc.symbol}."
+                        ),
+                        symbol=loc.symbol,
+                    )
+                )
+            methods = tuple(reserved_methods)
             return DefaultBasePickSpec(
                 owner=self.consumer_symbol,
                 name=methods[0].name,
                 judgement=methods[0].judgement,
                 consumer_methods=methods,
             )
-        name = _reserve_unique(f"answer_{member_snake}", used_names, sep="_")
+        consumer_snake = _default_snake_name(
+            self.consumer_symbol.rpartition(".")[2], "case"
+        )
+        name = reserve_fresh_declaration_name(
+            f"answer_{member_snake}",
+            used_names,
+            alternatives=(f"answer_{member_snake}_for_{consumer_snake}",),
+        )
+        if name is None:
+            return None
         return DefaultBasePickSpec(
             owner=self.consumer_symbol,
             name=name,
@@ -1138,12 +1157,17 @@ class OwnStateBranchAnswerMetrics(DeclaredBasePickMetrics):
         rec_short = self.record_qualname.rpartition(".")[2]
         pred_pascal = _default_pascal_name(self.member_name, "Active")
         pred_snake = _default_snake_name(self.member_name, "state")
-        subtype_name = _reserve_unique(
+        subtype_name = reserve_fresh_declaration_name(
             f"{pred_pascal}{_default_pascal_name(rec_short, 'Record')}",
             used_names,
-            sep="",
         )
-        method_name = _reserve_unique(f"when_{pred_snake}", used_names, sep="_")
+        method_name = reserve_fresh_declaration_name(
+            f"when_{pred_snake}",
+            used_names,
+            alternatives=(f"when_{_default_snake_name(rec_short, 'record')}_{pred_snake}",),
+        )
+        if subtype_name is None or method_name is None:
+            return None
         return DefaultBasePickSpec(
             owner=f"{self.record_qualname}.{self.member_name}",
             name=subtype_name,
@@ -1196,9 +1220,11 @@ class ForeignAbsenceProbeMetrics(DeclaredBasePickMetrics):
         consumer_short = _default_snake_name(
             self.consumer_symbol.rpartition(".")[2], "use"
         )
-        method_name = _reserve_unique(
-            f"for_{attr_snake}_{consumer_short}", used_names, sep="_"
+        method_name = reserve_fresh_declaration_name(
+            f"for_{attr_snake}_{consumer_short}", used_names
         )
+        if method_name is None:
+            return None
         return DefaultBasePickSpec(
             owner=self.consumer_symbol,
             name=method_name,
@@ -1242,10 +1268,28 @@ class ThreadedAbsenceMetrics(DeclaredBasePickMetrics):
         fn_short = _default_snake_name(
             self.function_symbol.rpartition(".")[2], "apply"
         )
-        family_name = _reserve_unique(f"{param_pascal}Presence", used_names, sep="")
-        method_name = _reserve_unique(
-            f"for_{param_snake}_{fn_short}", used_names, sep="_"
+        fn_pascal = _default_pascal_name(
+            self.function_symbol.rpartition(".")[2], ""
         )
+        alt_family = (
+            ""
+            if not fn_pascal
+            else (
+                f"{fn_pascal}Presence"
+                if fn_pascal.endswith(param_pascal)
+                else f"{fn_pascal}{param_pascal}Presence"
+            )
+        )
+        family_name = reserve_fresh_declaration_name(
+            f"{param_pascal}Presence",
+            used_names,
+            alternatives=(alt_family,) if alt_family else (),
+        )
+        method_name = reserve_fresh_declaration_name(
+            f"for_{param_snake}_{fn_short}", used_names
+        )
+        if family_name is None or method_name is None:
+            return None
         return DefaultBasePickSpec(
             owner=self.function_symbol,
             name=family_name,
@@ -1281,12 +1325,14 @@ class ZeroOneTupleMetrics(DeclaredBasePickMetrics):
     ) -> DefaultBasePickSpec | None:
         del authority_evidence
         fn_short = self.function_symbol.rpartition(".")[2]
-        family_name = _reserve_unique(
-            f"{_default_pascal_name(fn_short, 'Present')}Result", used_names, sep=""
+        family_name = reserve_fresh_declaration_name(
+            f"{_default_pascal_name(fn_short, 'Present')}Result", used_names
         )
-        method_name = _reserve_unique(
-            f"with_{_default_snake_name(fn_short, 'result')}", used_names, sep="_"
+        method_name = reserve_fresh_declaration_name(
+            f"with_{_default_snake_name(fn_short, 'result')}", used_names
         )
+        if family_name is None or method_name is None:
+            return None
         return DefaultBasePickSpec(
             owner=self.function_symbol,
             name=family_name,

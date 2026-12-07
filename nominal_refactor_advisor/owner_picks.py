@@ -133,6 +133,8 @@ class OwnerPicks:
                     continue
                 best = max(permitted, key=lambda c: c.confidence)
                 default = best.default_pick(finding.stable_id, reserved)
+                if default is None:
+                    continue
                 synthesized.append(default)
                 if isinstance(best, BlockOwnerCandidate):
                     covered_mixin_groups.append(

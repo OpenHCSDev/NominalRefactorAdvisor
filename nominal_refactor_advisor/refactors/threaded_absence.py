@@ -199,6 +199,105 @@ def _is_noop_body(statements: Sequence[ast.stmt]) -> bool:
     return False
 
 
+def _is_self_value_attr(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+        and node.attr == "value"
+    )
+
+
+def _simplify_non_none_self_value(
+    statements: tuple[ast.stmt, ...],
+) -> tuple[ast.stmt, ...]:
+    """Fold proven `self.value is None` -> `False` / `self.value is not None` -> `True`
+    checks inside `Held*` bodies where `self.value` is guaranteed non-None."""
+
+    class _Simplifier(ast.NodeTransformer):
+        def visit_Compare(self, node: ast.Compare) -> ast.AST:
+            node = self.generic_visit(node)
+            assert isinstance(node, ast.Compare)
+            if len(node.ops) == 1 and len(node.comparators) == 1:
+                op = node.ops[0]
+                left, right = node.left, node.comparators[0]
+                is_pair = (
+                    (_is_self_value_attr(left) and _is_none_const(right))
+                    or (_is_none_const(left) and _is_self_value_attr(right))
+                )
+                if is_pair and isinstance(op, ast.Is):
+                    return ast.Constant(value=False)
+                if is_pair and isinstance(op, ast.IsNot):
+                    return ast.Constant(value=True)
+            return node
+
+        def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+            node = self.generic_visit(node)
+            assert isinstance(node, ast.UnaryOp)
+            if isinstance(node.op, ast.Not) and isinstance(node.operand, ast.Constant) and isinstance(
+                node.operand.value, bool
+            ):
+                return ast.Constant(value=not node.operand.value)
+            return node
+
+        def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
+            node = self.generic_visit(node)
+            assert isinstance(node, ast.BoolOp)
+            if isinstance(node.op, ast.Or):
+                kept: list[ast.expr] = []
+                for idx, val in enumerate(node.values):
+                    if isinstance(val, ast.Constant) and val.value is False:
+                        continue
+                    if isinstance(val, ast.Constant) and val.value is True and not kept:
+                        return ast.Constant(value=True)
+                    kept.append(val)
+                if not kept:
+                    return ast.Constant(value=False)
+                if len(kept) == 1:
+                    return kept[0]
+                node.values = kept
+                return node
+            if isinstance(node.op, ast.And):
+                kept = []
+                for idx, val in enumerate(node.values):
+                    if isinstance(val, ast.Constant) and val.value is True:
+                        continue
+                    if isinstance(val, ast.Constant) and val.value is False and not kept:
+                        return ast.Constant(value=False)
+                    kept.append(val)
+                if not kept:
+                    return ast.Constant(value=True)
+                if len(kept) == 1:
+                    return kept[0]
+                node.values = kept
+                return node
+            return node
+
+        def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
+            node = self.generic_visit(node)
+            assert isinstance(node, ast.IfExp)
+            if isinstance(node.test, ast.Constant) and isinstance(node.test.value, bool):
+                return node.body if node.test.value else node.orelse
+            return node
+
+        def visit_If(self, node: ast.If) -> ast.AST | list[ast.stmt]:
+            node = self.generic_visit(node)
+            assert isinstance(node, ast.If)
+            if isinstance(node.test, ast.Constant) and isinstance(node.test.value, bool):
+                return list(node.body) if node.test.value else list(node.orelse)
+            return node
+
+    simplifier = _Simplifier()
+    out: list[ast.stmt] = []
+    for stmt in statements:
+        visited = simplifier.visit(stmt)
+        if isinstance(visited, list):
+            out.extend(visited)
+        elif isinstance(visited, ast.stmt):
+            out.append(visited)
+    return tuple(ast.fix_missing_locations(stmt) for stmt in out)
+
+
 def _rewrite_param_to_self_value(
     statements: tuple[ast.stmt, ...],
     param_name: str,
@@ -220,10 +319,11 @@ def _rewrite_param_to_self_value(
             return node
 
     rewriter = _Rewriter()
-    return tuple(
+    rewritten = tuple(
         ast.fix_missing_locations(rewriter.visit(copy.deepcopy(stmt)))
         for stmt in statements
     )
+    return _simplify_non_none_self_value(rewritten)
 
 
 def _rewrite_outer_aliases_only(

@@ -150,6 +150,10 @@ class ModuleMoveObstacleKind(StrEnum):
         "stranded_side_effect_import_names",
         "moving every declaration out of source strands `# noqa: F401` side-effect imports",
     )
+    STRANDED_IMPORT_SIDE_EFFECT_DECLARATION = (
+        "stranded_import_side_effect_declarations",
+        "moving declarations with import-time registration/decorator side effects into a module source does not runtime-import",
+    )
 
     def __new__(
         cls,

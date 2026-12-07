@@ -29,6 +29,7 @@ from nominal_refactor_advisor.ast_tools import (
     statements_without_docstring,
     walk_function_body_nodes,
 )
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
@@ -3354,14 +3355,11 @@ class DispatchPolymorphismSource:
         axis_qualified = dispatch_strategy_base_name(
             f"{self.host.strategy_name_source}_{'_'.join(axis_parts)}"
         )
-        if axis_qualified not in self.existing_module_names:
-            return axis_qualified
-        suffix = 2
-        while True:
-            numbered = f"{axis_qualified}{suffix}"
-            if numbered not in self.existing_module_names:
-                return numbered
-            suffix += 1
+        return require_fresh_declaration_name(
+            axis_qualified,
+            self.existing_module_names,
+            kind="strategy base class",
+        )
 
     @cached_property
     def class_names(self) -> tuple[str, ...]:

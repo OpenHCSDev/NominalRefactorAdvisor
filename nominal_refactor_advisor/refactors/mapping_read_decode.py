@@ -60,6 +60,7 @@ from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.json_reports import JsonObject
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import (
     MappingReadDecodeConcept,
@@ -2383,12 +2384,7 @@ def _pick_record_name(
     for qualname in snapshot.source_index.targets_by_qualname:
         taken.add(qualname.rsplit(".", 1)[-1])
 
-    if base not in taken:
-        return base
-    suffix = 2
-    while f"{base}{suffix}" in taken:
-        suffix += 1
-    return f"{base}{suffix}"
+    return require_fresh_declaration_name(base, taken, kind="record class")
 
 
 def _dataclass_decorator_and_import(

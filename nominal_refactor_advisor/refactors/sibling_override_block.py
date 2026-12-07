@@ -54,6 +54,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import SiblingOverrideBlockConcept
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -450,28 +451,18 @@ def _camel_case(snake: str) -> str:
 
 def _pick_helper_name(output_var: str, taken: frozenset[str]) -> str:
     base = f"_{output_var.lstrip('_')}" if output_var.lstrip("_") else "_shared_value"
-    if base not in taken:
-        return base
     alt = f"_derive_{output_var.lstrip('_')}"
-    if alt not in taken:
-        return alt
-    suffix = 2
-    while f"{alt}_{suffix}" in taken:
-        suffix += 1
-    return f"{alt}_{suffix}"
+    return require_fresh_declaration_name(
+        base, taken, kind="helper method", alternatives=(alt,)
+    )
 
 
 def _pick_mixin_name(output_var: str, method_name: str, taken: frozenset[str]) -> str:
     base = f"_{_camel_case(output_var)}CapabilityMixin"
-    if base not in taken:
-        return base
     alt = f"_{_camel_case(output_var)}{_camel_case(method_name)}Mixin"
-    if alt not in taken:
-        return alt
-    suffix = 2
-    while f"{alt}{suffix}" in taken:
-        suffix += 1
-    return f"{alt}{suffix}"
+    return require_fresh_declaration_name(
+        base, taken, kind="mixin class", alternatives=(alt,)
+    )
 
 
 def _prepend_base_edit(

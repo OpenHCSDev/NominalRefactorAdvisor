@@ -196,22 +196,167 @@ class CreatedClassStore:
         new = self.methods.get("__new__")
         if new is not None:
             parameters = _parameters(new)
-            found |= _bindings(
+            found |= self._bindings_of(
                 new,
                 self._aliases(new, self._created_by_new(new)),
                 frozenset(parameters[3:4]),
+                depth=0,
+                seen=set(),
             )
         init = self.methods.get("__init__")
         if init is not None:
             parameters = _parameters(init)
-            found |= _bindings(init, self._receiver(init), frozenset(parameters[3:4]))
+            found |= self._bindings_of(
+                init,
+                self._receiver(init),
+                frozenset(parameters[3:4]),
+                depth=0,
+                seen=set(),
+            )
         return found
 
     def subclass_hook_bindings(self) -> CreationBindings:
         """As a base: what its `__init_subclass__` binds on the subclass."""
 
         hook = self.methods.get("__init_subclass__")
-        return NO_BINDINGS if hook is None else _bindings(hook, self._receiver(hook), frozenset())
+        return (
+            NO_BINDINGS
+            if hook is None
+            else self._bindings_of(hook, self._receiver(hook), frozenset(), depth=0, seen=set())
+        )
+
+    def _bindings_of(
+        self,
+        function: FunctionNode,
+        classes: frozenset[str],
+        namespaces: frozenset[str],
+        *,
+        depth: int,
+        seen: set[tuple[int, frozenset[str], frozenset[str]]],
+    ) -> CreationBindings:
+        key = (id(function), classes, namespaces)
+        if key in seen:
+            return NO_BINDINGS
+        seen.add(key)
+        receiver = None if _is_static(function) else next(iter(_parameters(function)), None)
+        names: set[str] = set()
+        keys: set[str] = set()
+        computed = False
+        for node in ast.walk(function):
+            match node:
+                case ast.Attribute(
+                    value=ast.Name(id=owner), attr=attr, ctx=ast.Store() | ast.Del()
+                ) if owner in classes:
+                    names.add(attr)
+                case ast.Subscript(
+                    value=ast.Name(id=owner), slice=slice_key, ctx=ast.Store() | ast.Del()
+                ) if owner in namespaces:
+                    literal = _literal(slice_key)
+                    if literal is None:
+                        computed = True
+                    else:
+                        names.add(literal)
+                case ast.Call(func=func, args=args, keywords=keywords):
+                    for keyword in keywords:
+                        if (
+                            keyword.arg == "key_attribute"
+                            and (literal := _literal(keyword.value)) is not None
+                        ):
+                            keys.add(literal)
+                    match func:
+                        case ast.Name(id="setattr" | "delattr") if (
+                            args
+                            and isinstance(args[0], ast.Name)
+                            and args[0].id in classes
+                        ):
+                            literal = _literal(args[1]) if len(args) > 1 else None
+                            if literal is None:
+                                computed = True
+                            else:
+                                names.add(literal)
+                            continue
+                        case ast.Attribute(value=ast.Name(id=owner), attr=attr) if (
+                            owner in namespaces
+                        ):
+                            if (
+                                attr in _NAMESPACE_KEY_SETTERS
+                                and args
+                                and (literal := _literal(args[0])) is not None
+                            ):
+                                names.add(literal)
+                            elif attr not in _READ_ONLY_NAMESPACE_METHODS:
+                                computed = True
+                            continue
+                        case ast.Attribute(value=ast.Name(id=owner), attr=attr) if (
+                            owner in classes
+                        ):
+                            if depth < self.MAX_CALL_DEPTH and attr in self.methods:
+                                method = self.methods[attr]
+                                sub_classes = (
+                                    frozenset()
+                                    if _is_static(method)
+                                    else self._receiver(method)
+                                )
+                                sub_cls = sub_classes | frozenset(
+                                    self._passed_parameters(
+                                        node, _Callee(method, not _is_static(method)), classes
+                                    )
+                                )
+                                sub_ns = frozenset(
+                                    self._passed_parameters(
+                                        node, _Callee(method, not _is_static(method)), namespaces
+                                    )
+                                )
+                                sub = self._bindings_of(
+                                    method,
+                                    sub_cls,
+                                    sub_ns,
+                                    depth=depth + 1,
+                                    seen=seen,
+                                )
+                                names |= sub.names
+                                keys |= sub.key_attributes
+                                computed = computed or sub.computed
+                            else:
+                                computed = True
+                            continue
+                    if (
+                        _is_super_call(node, "__new__")
+                        or _is_super_call(node, "__init__")
+                        or _is_super_call(node, "__init_subclass__")
+                    ):
+                        continue
+                    if isinstance(func, ast.Name) and func.id in READ_ONLY_CALLS:
+                        continue
+                    if any(
+                        isinstance(value, ast.Name) and value.id in classes | namespaces
+                        for value in (*args, *(keyword.value for keyword in keywords))
+                    ):
+                        callee = (
+                            self._callee(func, receiver)
+                            if depth < self.MAX_CALL_DEPTH
+                            else None
+                        )
+                        if callee is None:
+                            computed = True
+                        else:
+                            sub_cls = frozenset(
+                                self._passed_parameters(node, callee, classes)
+                            )
+                            sub_ns = frozenset(
+                                self._passed_parameters(node, callee, namespaces)
+                            )
+                            sub = self._bindings_of(
+                                callee.function,
+                                sub_cls,
+                                sub_ns,
+                                depth=depth + 1,
+                                seen=seen,
+                            )
+                            names |= sub.names
+                            keys |= sub.key_attributes
+                            computed = computed or sub.computed
+        return CreationBindings(frozenset(names), computed, frozenset(keys))
 
     @staticmethod
     def _receiver(function: FunctionNode) -> frozenset[str]:
@@ -404,6 +549,11 @@ MODELLED_BINDINGS = CreationBindings(
 READ_ONLY_CALLS = frozenset(("cast", "isinstance", "issubclass", "getattr", "hasattr", "type", "id", "repr", "vars"))
 """Calls that read the class handed to them and bind nothing on it."""
 
+_NAMESPACE_KEY_SETTERS = frozenset(("setdefault", "__setitem__"))
+_READ_ONLY_NAMESPACE_METHODS = frozenset(
+    ("get", "__getitem__", "__contains__", "keys", "values", "items", "copy")
+)
+
 
 def unwrap_cast(node: ast.AST | None) -> ast.AST | None:
     """Strip transparent `cast(T, expr)` / `typing.cast(T, expr)` wrappers."""
@@ -475,58 +625,6 @@ def passes_bases_on(node: FunctionNode) -> bool:
 
 def _literal(node: ast.AST | None) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
-
-
-def _bindings(
-    function: FunctionNode, classes: frozenset[str], namespaces: frozenset[str]
-) -> CreationBindings:
-    """What `function` binds on the class named by `classes` or into the
-    namespace named by `namespaces`."""
-
-    names: set[str] = set()
-    keys: set[str] = set()
-    computed = False
-    for node in ast.walk(function):
-        match node:
-            case ast.Attribute(value=ast.Name(id=owner), attr=attr, ctx=ast.Store() | ast.Del()) if owner in classes:
-                names.add(attr)
-            case ast.Subscript(value=ast.Name(id=owner), slice=key, ctx=ast.Store() | ast.Del()) if owner in namespaces:
-                literal = _literal(key)
-                if literal is None:
-                    computed = True
-                else:
-                    names.add(literal)
-            case ast.Call(func=func, args=args, keywords=keywords):
-                for keyword in keywords:
-                    if keyword.arg == "key_attribute" and (literal := _literal(keyword.value)) is not None:
-                        keys.add(literal)
-                match func:
-                    case ast.Name(id="setattr" | "delattr") if args and isinstance(args[0], ast.Name) and args[0].id in classes:
-                        literal = _literal(args[1]) if len(args) > 1 else None
-                        if literal is None:
-                            computed = True
-                        else:
-                            names.add(literal)
-                        continue
-                    case ast.Attribute(value=ast.Name(id=owner), attr=attr) if owner in namespaces:
-                        if attr in ("setdefault", "__setitem__") and args and (literal := _literal(args[0])) is not None:
-                            names.add(literal)
-                        elif attr not in ("get", "__getitem__", "__contains__", "keys", "values", "items", "copy"):
-                            computed = True
-                        continue
-                    case ast.Attribute(value=ast.Name(id=owner)) if owner in classes:
-                        computed = True
-                        continue
-                if _is_super_call(node, "__new__") or _is_super_call(node, "__init__") or _is_super_call(node, "__init_subclass__"):
-                    continue
-                if isinstance(func, ast.Name) and func.id in READ_ONLY_CALLS:
-                    continue
-                if any(
-                    isinstance(value, ast.Name) and value.id in classes | namespaces
-                    for value in (*args, *(keyword.value for keyword in keywords))
-                ):
-                    computed = True
-    return CreationBindings(frozenset(names), computed, frozenset(keys))
 
 
 __all__ = (

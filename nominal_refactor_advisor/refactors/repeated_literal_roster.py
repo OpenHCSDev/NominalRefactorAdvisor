@@ -70,6 +70,7 @@ from nominal_refactor_advisor.codemod_spacing import (
     SourceInsertionBoundary,
 )
 from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import RepeatedLiteralRosterConcept
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
@@ -405,17 +406,14 @@ def _choose_roster_constant_name(
         preferred_counts[pref] += 1
 
     preferred, disambiguated = _base_roster_constant_name(container_kind, literals)
-    candidate = (
-        preferred
-        if preferred_counts[preferred] <= 1 and preferred not in used_names
-        else disambiguated
+    preferred_first = preferred if preferred_counts[preferred] <= 1 else disambiguated
+    alternatives = (disambiguated,) if preferred_first == preferred else ()
+    return require_fresh_declaration_name(
+        preferred_first,
+        used_names,
+        kind="shared constant",
+        alternatives=alternatives,
     )
-    if candidate not in used_names:
-        return candidate
-    suffix = 2
-    while f"{candidate}_{suffix}" in used_names:
-        suffix += 1
-    return f"{candidate}_{suffix}"
 
 
 def _module_preamble_end_line(module_node: ast.Module) -> int:
