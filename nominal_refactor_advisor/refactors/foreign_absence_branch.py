@@ -2168,9 +2168,29 @@ def _extract_composite_ternary_site(
     if len(body) == 1 and isinstance(body[0], ast.Return):
         whole_return_expr = body[0].value
 
+    if not target_lines:
+        return None
+    min_target = min(target_lines)
+    max_target = max(target_lines)
+
+    # Linear pre-pass: skip functions that lack >=2 `IfExp`s or any `IfExp` overlapping `target_lines`.
+    ifexp_count = 0
+    has_target_ifexp = False
+    for sub in ast.walk(function):
+        if isinstance(sub, ast.IfExp):
+            ifexp_count += 1
+            sub_end = sub.end_lineno or sub.lineno
+            if sub.lineno <= max_target and sub_end >= min_target:
+                has_target_ifexp = True
+    if ifexp_count < 2 or not has_target_ifexp:
+        return None
+
     best: tuple[int, CompositeTernaryAbsenceBranchSite] | None = None
     for node in ast.walk(function):
         if not isinstance(node, (ast.Tuple, ast.List, ast.Dict, ast.Call)):
+            continue
+        node_end = node.end_lineno or node.lineno
+        if node_end < min_target or node.lineno > max_target:
             continue
         if any(
             isinstance(

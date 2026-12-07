@@ -285,6 +285,10 @@ class SiblingOverrideBlockConcept(NominalBoundaryConcept):
     """Extract a repeated chained computation block across sibling method overrides into one shared helper."""
 
 
+class OwnerDefaultLiteralOverrideConcept(NominalBoundaryConcept):
+    """Drop redundant or bare-literal call-site overrides of an owner class's declared default constant."""
+
+
 class RepeatedLiteralRosterConcept(NominalBoundaryConcept):
     """Derive or hoist an immutable repeated string literal roster into one declaration."""
 
