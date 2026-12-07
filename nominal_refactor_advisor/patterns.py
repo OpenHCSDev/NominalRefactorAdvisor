@@ -899,6 +899,20 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    OWNER_DEFAULT_LITERAL_OVERRIDE = _pattern(
+        stable_id=75,
+        display_name="Bare Literal Call-Site Override of Owner Default Constant",
+        required_relation=(
+            "A call to a class constructor passes a bare scalar literal for a keyword "
+            "parameter whose default is owned by an `ALL_CAPS` class constant on that "
+            "class, either duplicating the default or silently overriding the owner's "
+            "invariant at a consumer call site (TIME-7 / MEMB-3)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     def __new__(
         cls,

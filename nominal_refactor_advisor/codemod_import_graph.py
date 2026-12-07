@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import (
     dataclass,
@@ -414,3 +415,65 @@ class SourceModuleImportGraph:
                 reached.add(imported_module)
                 stack.append(imported_module)
         return frozenset(reached)
+
+    @cached_property
+    def _direct_external_roots_by_module(self) -> dict[str, frozenset[str]]:
+        """Top-level third-party package roots directly imported at load by each module."""
+
+        repo_roots = frozenset(
+            module_name.split(".", 1)[0] for module_name in self.known_module_names
+        )
+        stdlib_roots = sys.stdlib_module_names
+        result: dict[str, frozenset[str]] = {}
+        for source_file in self.source_index.files:
+            module_node = self.module_nodes_by_file_path.get(source_file.file_path)
+            if module_node is None:
+                result[source_file.module_name] = frozenset()
+                continue
+            roots: set[str] = set()
+            for stmt in module_node.body:
+                match stmt:
+                    case ast.Import(names=aliases):
+                        for alias in aliases:
+                            root = alias.name.split(".", 1)[0]
+                            if root not in stdlib_roots and root not in repo_roots:
+                                roots.add(root)
+                    case ast.ImportFrom(module=mod_name, level=0) if mod_name:
+                        root = mod_name.split(".", 1)[0]
+                        if root not in stdlib_roots and root not in repo_roots:
+                            roots.add(root)
+            result[source_file.module_name] = frozenset(roots)
+        return result
+
+    @cached_property
+    def _transitive_external_roots_cache(self) -> dict[str, frozenset[str]]:
+        return {}
+
+    def transitive_external_roots(self, module_name: str) -> frozenset[str]:
+        """All non-stdlib, non-repository top-level package roots loaded by `module_name`."""
+
+        if module_name not in self._transitive_external_roots_cache:
+            roots = set(self._direct_external_roots_by_module.get(module_name, ()))
+            for dep in self.reachable_modules(module_name):
+                roots.update(self._direct_external_roots_by_module.get(dep, ()))
+            self._transitive_external_roots_cache[module_name] = frozenset(roots)
+        return self._transitive_external_roots_cache[module_name]
+
+    def introduced_external_roots(
+        self,
+        *,
+        importing_file_path: str,
+        imported_file_path: str,
+    ) -> tuple[str, ...]:
+        """Sorted third-party package roots that importing `imported_file_path` would add to `importing_file_path`."""
+
+        importing_mod = self.module_name_for_file_path(importing_file_path)
+        imported_mod = self.module_name_for_file_path(imported_file_path)
+        if importing_mod is None or imported_mod is None or importing_mod == imported_mod:
+            return ()
+        if imported_mod in self.reachable_modules(importing_mod):
+            return ()
+        extra = self.transitive_external_roots(imported_mod) - self.transitive_external_roots(
+            importing_mod
+        )
+        return tuple(sorted(extra))

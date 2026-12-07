@@ -2679,6 +2679,7 @@ def _resolve_dataclass_authority_schema(
 
     fields_required: dict[str, bool] = {}
     ordered_fields: list[str] = []
+    abstract_methods: set[str] = set()
     for indexed, cls_node in mro_classes:
         for stmt in cls_node.body:
             match stmt:
@@ -2692,13 +2693,22 @@ def _resolve_dataclass_authority_schema(
                 case ast.FunctionDef(name=method_name, decorator_list=decorators) | ast.AsyncFunctionDef(
                     name=method_name, decorator_list=decorators
                 ):
-                    for dec in decorators:
-                        dec_chain = ExpressionReference.decoded(dec).attribute_chain
-                        if dec_chain and dec_chain[-1] == "abstractmethod":
-                            raise NeedsInput(
-                                f"authority `{authority.qualname}` declares abstract method `{method_name}`",
-                                NeededInput.SOURCE_CHANGE,
-                            )
+                    is_abstract = any(
+                        (dec_chain := ExpressionReference.decoded(dec).attribute_chain)
+                        and dec_chain[-1] == "abstractmethod"
+                        for dec in decorators
+                    )
+                    if is_abstract:
+                        abstract_methods.add(method_name)
+                    else:
+                        abstract_methods.discard(method_name)
+                case ast.Assign(targets=targets):
+                    for target in targets:
+                        match target:
+                            case ast.Name(id=attr_name):
+                                abstract_methods.discard(attr_name)
+                case ast.AnnAssign(target=ast.Name(id=attr_name)):
+                    abstract_methods.discard(attr_name)
         if not DataclassPayloadAuthorityTarget.node_is_dataclass(cls_node):
             continue
         for stmt in cls_node.body:
@@ -2720,6 +2730,13 @@ def _resolve_dataclass_authority_schema(
             if name not in fields_required:
                 ordered_fields.append(name)
             fields_required[name] = not has_default
+
+    if abstract_methods:
+        first_abstract = sorted(abstract_methods)[0]
+        raise NeedsInput(
+            f"authority `{authority.qualname}` has unimplemented abstract method `{first_abstract}`",
+            NeededInput.SOURCE_CHANGE,
+        )
 
     if not fields_required:
         raise NeedsInput(
@@ -3214,10 +3231,17 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
     ) -> tuple[NominalSourceEdit, ...]:
         authority = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         if authority.name.startswith("_") and authority.file_path != self.site.file_path:
-            raise NeedsInput(
-                f"authority `{authority.qualname}` is module-private to `{authority.file_path}`",
-                NeededInput.SOURCE_CHANGE,
+            extra_deps = snapshot.module_import_graph.introduced_external_roots(
+                importing_file_path=self.site.file_path,
+                imported_file_path=authority.file_path,
             )
+            if extra_deps:
+                raise NeedsInput(
+                    f"importing module-private `{authority.qualname}` from `{authority.file_path}` "
+                    f"would introduce external dependencies {list(extra_deps)}; move the shared "
+                    f"record into a lightweight shared module first",
+                    NeededInput.SOURCE_CHANGE,
+                )
         schema = _resolve_dataclass_authority_schema(snapshot, authority)
         site_proof = _prove_mapping_read_site(
             snapshot,
