@@ -3577,6 +3577,31 @@ class ClassOverlapVerdicts(DeclaredC3):
                         (_location(indexed_class, line, name),),
                     )
                 )
+        if move is ComposeExisting:
+            common_ancestors = (
+                set(self.class_index.ancestor_symbols(owner.symbol))
+                & set(self.class_index.ancestor_symbols(restating.symbol))
+            )
+            for ancestor_symbol in sorted(common_ancestors):
+                ancestor = self.class_index.class_for(ancestor_symbol)
+                if ancestor is None:
+                    continue
+                family_type_tests = tuple(
+                    use
+                    for use in self.uses.uses_of(ancestor)
+                    if use.role is ClassReferenceRole.TYPE_TEST
+                )
+                if family_type_tests:
+                    receipts.append(
+                        Receipt(
+                            OverlapReceiptKind.IDENTITY_USED,
+                            f"`{owner.qualname}` and `{restating.qualname}` are sibling "
+                            f"subclasses of type-tested family `{ancestor.qualname}`; "
+                            "composing them merges their nominal roles",
+                            tuple(use.location for use in family_type_tests[:4]),
+                        )
+                    )
+                    break
         return tuple(receipts)
 
 

@@ -477,3 +477,114 @@ class SourceModuleImportGraph:
             importing_mod
         )
         return tuple(sorted(extra))
+
+    def introduced_external_roots_for_import_source(
+        self,
+        *,
+        importing_file_path: str,
+        import_source: str,
+    ) -> tuple[str, ...]:
+        """Sorted third-party package roots that adding `import_source` to `importing_file_path`
+        would introduce (directly for third-party imports or transitively for scanned imports)."""
+
+        importing_file = self.source_file_for_path(importing_file_path)
+        if importing_file is None:
+            return ()
+        try:
+            parsed = ast.parse(import_source)
+        except SyntaxError:
+            return ()
+        repo_roots = frozenset(
+            module_name.split(".", 1)[0] for module_name in self.known_module_names
+        )
+        stdlib_roots = sys.stdlib_module_names
+        added: set[str] = set()
+        for stmt in parsed.body:
+            for target_mod in self.statement_edges(importing_file, stmt):
+                if target_mod != importing_file.module_name:
+                    added.update(self.transitive_external_roots(target_mod))
+            match stmt:
+                case ast.Import(names=aliases):
+                    for alias in aliases:
+                        root = alias.name.split(".", 1)[0]
+                        if root not in stdlib_roots and root not in repo_roots:
+                            added.add(root)
+                case ast.ImportFrom(module=mod_name, level=0) if mod_name:
+                    root = mod_name.split(".", 1)[0]
+                    if root not in stdlib_roots and root not in repo_roots:
+                        added.add(root)
+        extra = added - self.transitive_external_roots(importing_file.module_name)
+        return tuple(sorted(extra))
+
+    def newly_introduced_cycle(
+        self,
+        rewritten_sources: Mapping[str, str],
+        deleted_file_paths: Iterable[str] = (),
+    ) -> tuple[str, ...] | None:
+        """Return a cycle path if rewritten modules collectively close a new top-level import cycle.
+
+        Each individual recipe checks acyclicity against the pre-batch graph; two
+        individually acyclic recipes in one batch can together close a multi-hop
+        top-level import cycle. Re-parsing only changed modules checks the combined
+        post-batch graph in O(|changed| + |E|).
+        """
+
+        if not rewritten_sources:
+            return None
+        old_edges = self.import_edges_by_module
+        deleted_set = frozenset(deleted_file_paths)
+        updated_edges: dict[str, frozenset[str]] = {}
+        new_directed_edges: list[tuple[str, str]] = []
+        for file_path, new_source in rewritten_sources.items():
+            if file_path in deleted_set:
+                continue
+            source_file = self.source_file_for_path(file_path)
+            if source_file is None:
+                continue
+            try:
+                module_node = ast.parse(new_source)
+            except SyntaxError:
+                continue
+            edges: set[str] = set()
+            for stmt in module_node.body:
+                edges.update(self.statement_edges(source_file, stmt))
+            new_set = frozenset(edges)
+            old_set = old_edges.get(source_file.module_name, frozenset())
+            added = new_set - old_set
+            if added:
+                updated_edges[source_file.module_name] = new_set
+                for target in sorted(added):
+                    if target != source_file.module_name:
+                        new_directed_edges.append((source_file.module_name, target))
+            elif new_set != old_set:
+                updated_edges[source_file.module_name] = new_set
+        if not new_directed_edges:
+            return None
+        combined_edges = dict(old_edges)
+        for deleted_path in deleted_set:
+            deleted_file = self.source_file_for_path(deleted_path)
+            if deleted_file is not None:
+                combined_edges.pop(deleted_file.module_name, None)
+        combined_edges.update(updated_edges)
+        for importer, imported in new_directed_edges:
+            triggered = self.known_import_targets(imported) - {importer}
+            for start in sorted(triggered):
+                parent: dict[str, str | None] = {start: None}
+                queue = [start]
+                idx = 0
+                while idx < len(queue):
+                    current = queue[idx]
+                    idx += 1
+                    if current == importer:
+                        path: list[str] = []
+                        cursor: str | None = current
+                        while cursor is not None:
+                            path.append(cursor)
+                            cursor = parent[cursor]
+                        path.reverse()
+                        return (importer, *path)
+                    for nxt in combined_edges.get(current, ()):
+                        if nxt not in parent:
+                            parent[nxt] = current
+                            queue.append(nxt)
+        return None

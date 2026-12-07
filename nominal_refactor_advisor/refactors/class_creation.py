@@ -1655,12 +1655,21 @@ class ClassCreationProof:
         )
         return None if witness is None else self.canonical(witness.qualified_name)
 
+    @cached_property
+    def _scanned_root_packages(self) -> frozenset[str]:
+        return frozenset(
+            module_name.split(".", 1)[0]
+            for module_name in self.snapshot.module_import_graph.known_module_names
+        )
+
     def canonical(self, qualified_name: str) -> str:
         """The defining module's spelling of an importable name; a scanned name as is."""
 
         if self.class_index.class_for(qualified_name) is not None:
             return qualified_name
         module_name, _, attribute = qualified_name.rpartition(".")
+        if module_name and module_name.split(".", 1)[0] in self._scanned_root_packages:
+            return qualified_name
         try:
             value = getattr(import_module(module_name or "builtins"), attribute)
             return f"{value.__module__}.{value.__qualname__}"

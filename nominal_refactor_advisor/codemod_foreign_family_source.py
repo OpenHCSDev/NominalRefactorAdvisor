@@ -10,6 +10,8 @@ from functools import cached_property
 from importlib import import_module
 from typing import ClassVar, Self
 
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+
 from nominal_refactor_advisor.ast_tools import (
     BuiltinCallName,
     FocusedSiteModuleFamilyMixin,
@@ -55,6 +57,21 @@ class ImportedClassReference:
     @cached_property
     def import_source(self) -> str:
         return f"from {self.module_name} import {self.class_name}"
+
+    def require_declared_in_modules(self, known_module_names: frozenset[str]) -> None:
+        """Refuse importing an advisor-internal or undeclared family into a target repository."""
+
+        if self.module_name in known_module_names:
+            return
+        family_root = self.module_name.partition(".")[0]
+        scanned_roots = frozenset(
+            name.partition(".")[0] for name in known_module_names
+        )
+        if family_root not in scanned_roots:
+            raise NeedsInput(
+                f"Foreign family `{self.import_path}` is not declared in this repository",
+                NeededInput.SOURCE_CHANGE,
+            )
 
 
 @dataclass(frozen=True)

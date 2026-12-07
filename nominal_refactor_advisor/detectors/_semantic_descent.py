@@ -426,11 +426,27 @@ class UnmodeledRecordShapeDetector(
             owner_fields.add(fact.name)
             if fact.name.endswith("_") and keyword.iskeyword(fact.name[:-1]):
                 owner_fields.add(fact.name[:-1])
-        schemas = tuple(
+        schemas_list: list[set[str]] = [
             fields_by_owner[authority.authority_id]
             for authority in repository.authority_catalog.authorities
             if authority.kind is SemanticAuthorityKind.DATACLASS_SCHEMA
-        )
+        ]
+        class_index = repository.class_index
+        for symbol, indexed in class_index.classes_by_symbol.items():
+            if not indexed.dataclass_declaration.generates_construction:
+                continue
+            inherited_schema: set[str] = set()
+            for mro_cls in class_index.mro_authority.lookup_prefix(symbol):
+                own_names = mro_cls.own_dataclass_field_names
+                if not own_names:
+                    continue
+                for name in own_names:
+                    inherited_schema.add(name)
+                    if name.endswith("_") and keyword.iskeyword(name[:-1]):
+                        inherited_schema.add(name[:-1])
+            if len(inherited_schema) >= 2:
+                schemas_list.append(inherited_schema)
+        schemas = tuple(schemas_list)
         schemas_by_field: dict[str, list[set[str]]] = defaultdict(list)
         for schema_fields in schemas:
             for field_name in schema_fields:

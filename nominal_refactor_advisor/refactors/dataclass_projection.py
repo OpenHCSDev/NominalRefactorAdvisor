@@ -647,7 +647,8 @@ class DataclassInstanceFieldRunProjection:
     first_key_node: ast.expr
     last_value_node: ast.expr
     dict_node: ast.Dict
-    override_entries: tuple[tuple[ast.expr, ast.expr], ...] = ()
+    override_entries: tuple[tuple[ast.expr | None, ast.expr], ...] = ()
+    leading_entries: tuple[tuple[ast.expr | None, ast.expr], ...] = ()
     comprehension_prefix: ClassVar[str] = "**"
 
     def replacement_span(self, geometry: SourceTextGeometry) -> SourceTextSpan | None:
@@ -690,14 +691,19 @@ class DataclassInstanceFieldRunProjection:
         if not isinstance(first_key_node, ast.expr):
             return None
         if not is_contiguous:
-            if any(key_node is None for key_node in projection.dict_node.keys):
-                return None
             matched_index_set = frozenset(matched_indices)
-            trailing_entries: list[tuple[ast.expr, ast.expr]] = []
+            leading_entries: list[tuple[ast.expr | None, ast.expr]] = []
+            trailing_entries: list[tuple[ast.expr | None, ast.expr]] = []
             for index, (key_node, value_node) in enumerate(
                 zip(projection.dict_node.keys, projection.dict_node.values, strict=True)
             ):
-                if not isinstance(key_node, ast.expr):
+                if key_node is None:
+                    if index < matched_indices[0]:
+                        leading_entries.append((None, value_node))
+                        continue
+                    if index > matched_indices[-1]:
+                        trailing_entries.append((None, value_node))
+                        continue
                     return None
                 if (
                     index not in matched_index_set
@@ -710,6 +716,7 @@ class DataclassInstanceFieldRunProjection:
                 last_value_node=projection.dict_node.values[matched_indices[-1]],
                 dict_node=projection.dict_node,
                 override_entries=tuple(trailing_entries),
+                leading_entries=tuple(leading_entries),
             )
         override_entries: list[tuple[ast.expr, ast.expr]] = []
         for index in matched_indices:
@@ -772,18 +779,36 @@ class DataclassInstanceFieldRunProjection:
             f"{continuation_indentation})\n"
             f"{indentation}}}"
         )
-        if self.override_entries:
-            override_lines: list[str] = []
-            for key_node, value_node in self.override_entries:
-                key_source = geometry.segment_for_node(key_node)
+        parts: list[str] = []
+        if self.leading_entries:
+            for idx, (key_node, value_node) in enumerate(self.leading_entries):
                 value_source = geometry.segment_for_node(value_node)
-                if key_source is None or value_source is None:
+                if value_source is None:
                     return None
-                override_lines.append(f"{indentation}{key_source}: {value_source}")
-            replacement_source = (
-                f"{replacement_source},\n" + ",\n".join(override_lines)
-            )
-        return replacement_source
+                prefix = "" if idx == 0 else indentation
+                if key_node is None:
+                    parts.append(f"{prefix}**{value_source}")
+                else:
+                    key_source = geometry.segment_for_node(key_node)
+                    if key_source is None:
+                        return None
+                    parts.append(f"{prefix}{key_source}: {value_source}")
+            parts.append(f"{indentation}{replacement_source}")
+        else:
+            parts.append(replacement_source)
+        if self.override_entries:
+            for key_node, value_node in self.override_entries:
+                value_source = geometry.segment_for_node(value_node)
+                if value_source is None:
+                    return None
+                if key_node is None:
+                    parts.append(f"{indentation}**{value_source}")
+                else:
+                    key_source = geometry.segment_for_node(key_node)
+                    if key_source is None:
+                        return None
+                    parts.append(f"{indentation}{key_source}: {value_source}")
+        return ",\n".join(parts)
 
 
 @dataclass(frozen=True)

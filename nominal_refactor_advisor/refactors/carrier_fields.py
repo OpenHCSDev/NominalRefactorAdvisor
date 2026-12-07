@@ -193,9 +193,11 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             for name in self.field_projection_map
             if name in declarations
         )
-        if not fields:
+        missing = sorted(frozenset(self.field_projection_map) - frozenset(declarations))
+        if missing:
             raise NeedsInput(
-                f"`{target.qualname}` declares none of the projected fields",
+                f"`{target.qualname}` does not directly declare projected field(s) {missing!r} "
+                "(inherited base fields stay required on construction)",
                 NeededInput.SOURCE_CHANGE,
             )
         self.require_concrete_carrier(context, fields[0], target.file_path)

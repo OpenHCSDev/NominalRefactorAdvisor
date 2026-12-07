@@ -3407,9 +3407,15 @@ class ForeignFamilySiteDetector(
         config: DetectorConfig,
     ) -> list[RefactorFinding]:
         del config
+        scanned_roots = frozenset(
+            projection.module_name.partition(".")[0] for projection in projections
+        )
         sites_by_family: dict[str, list[ForeignFamilySiteShape]] = defaultdict(list)
         for projection in projections:
             for site in projection.sites:
+                family_root = site.family.partition(".")[0]
+                if family_root not in scanned_roots:
+                    continue
                 sites_by_family[site.family].append(site)
         return [
             self.build_finding(

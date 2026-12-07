@@ -36,6 +36,10 @@ _DYNAMIC_NAMES: frozenset[str] = frozenset({"Any", "Unknown", "object", "Protoco
 _WRAPPER_UNIONS: frozenset[str] = frozenset({"Union", "Optional"})
 _TYPE_WRAPPERS: frozenset[str] = frozenset({"type", "Type"})
 _TUPLE_NAMES: frozenset[str] = frozenset({"tuple", "Tuple"})
+_TRANSPARENT_QUALIFIERS: frozenset[str] = frozenset(
+    {"InitVar", "ClassVar", "Final", "Required", "NotRequired", "ReadOnly"}
+)
+_ANNOTATED_QUALIFIERS: frozenset[str] = frozenset({"Annotated"})
 
 
 def is_unresolved_any_type(inferred: InferredReceiverType) -> bool:
@@ -378,6 +382,15 @@ class AstAnnotationResolver:
                     else (expr.slice,)
                 )
                 return self._merge_union_branches(elts, idx, cls_stack)
+            if short in _TRANSPARENT_QUALIFIERS:
+                return self._resolve_annotation(expr.slice, idx, cls_stack)
+            if short in _ANNOTATED_QUALIFIERS:
+                inner = (
+                    expr.slice.elts[0]
+                    if isinstance(expr.slice, ast.Tuple) and expr.slice.elts
+                    else expr.slice
+                )
+                return self._resolve_annotation(inner, idx, cls_stack)
             if short in _TYPE_WRAPPERS:
                 inner = self._resolve_annotation(expr.slice, idx, cls_stack)
                 if inner is None or not inner.classes:
@@ -509,6 +522,11 @@ class AstAnnotationResolver:
                 and isinstance(stmt.target, ast.Name)
                 and stmt.target.id == attr
             ):
+                ann_expr = _parse_annotation_expr(stmt.annotation)
+                if isinstance(ann_expr, ast.Subscript):
+                    ann_base = _dotted_name(ann_expr.value)
+                    if ann_base is not None and ann_base.rpartition(".")[2] == "InitVar":
+                        continue
                 return self._resolve_annotation(stmt.annotation, idx, cls_stack)
             if (
                 isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))

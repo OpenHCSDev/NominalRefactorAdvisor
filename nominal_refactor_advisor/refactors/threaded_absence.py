@@ -10,6 +10,7 @@ family member decided once by the caller.
 from __future__ import annotations
 
 import ast
+import builtins
 import copy
 import keyword as keyword_module
 from abc import ABC, abstractmethod
@@ -82,6 +83,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _has_loop_escape,
     _has_non_continue_loop_escape,
     _has_value_return,
+    _is_bound_before_line,
     _is_definitely_bound_before,
     _names_referenced_outside,
     _names_stored_in,
@@ -1645,50 +1647,68 @@ class _RewrittenCallArg:
     wrapping: _CallArgWrapping
 
 
+def _is_syntactically_non_none(expr: ast.expr) -> bool:
+    """Whether `expr` is guaranteed non-None by Python syntax alone (independent of annotations)."""
+
+    match expr:
+        case ast.Constant(value=None):
+            return False
+        case ast.Constant():
+            return True
+    return isinstance(
+        expr,
+        (
+            ast.List,
+            ast.Tuple,
+            ast.Set,
+            ast.Dict,
+            ast.JoinedStr,
+            ast.ListComp,
+            ast.SetComp,
+            ast.DictComp,
+            ast.GeneratorExp,
+            ast.Lambda,
+        ),
+    )
+
+
 def _classify_call_args_batched(
     snapshot: CodemodSourceSnapshot,
     raw_args: Sequence[tuple[str, ast.expr]],
 ) -> tuple[_RewrittenCallArg, ...]:
-    """Classify all caller argument expressions with at most one batched type-checker query."""
+    """Classify caller argument expressions without trusting unchecked annotations.
 
-    pending_spans: list[ReceiverSpan] = []
-    span_by_index: dict[int, ReceiverSpan] = {}
-    pre_wrapped: dict[int, _CallArgWrapping] = {}
-    for idx, (file_path, expr) in enumerate(raw_args):
+    Literal `None` becomes `Absent()`, syntactically guaranteed non-None literals and
+    containers become `Held(expr)`, and every dynamic expression (attributes, variables,
+    calls) uses `<Family>.from_optional(expr)` so runtime `None` values are preserved
+    even when a caller's type annotation omits `| None`.
+    """
+
+    del snapshot
+    results: list[_RewrittenCallArg] = []
+    for file_path, expr in raw_args:
         if _is_none_const(expr):
-            pre_wrapped[idx] = _AbsentArgWrap()
-        elif isinstance(expr, ast.IfExp) and _is_none_const(expr.orelse) and not _is_none_const(expr.body):
-            pre_wrapped[idx] = _ConditionalArgWrap(
+            wrapping: _CallArgWrapping = _AbsentArgWrap()
+        elif (
+            isinstance(expr, ast.IfExp)
+            and _is_none_const(expr.orelse)
+            and _is_syntactically_non_none(expr.body)
+        ):
+            wrapping = _ConditionalArgWrap(
                 test=expr.test, present_expr=expr.body, absent_when_true=False
             )
-        elif isinstance(expr, ast.IfExp) and _is_none_const(expr.body) and not _is_none_const(expr.orelse):
-            pre_wrapped[idx] = _ConditionalArgWrap(
+        elif (
+            isinstance(expr, ast.IfExp)
+            and _is_none_const(expr.body)
+            and _is_syntactically_non_none(expr.orelse)
+        ):
+            wrapping = _ConditionalArgWrap(
                 test=expr.test, present_expr=expr.orelse, absent_when_true=True
             )
-        elif isinstance(
-            expr,
-            (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr),
-        ):
-            pre_wrapped[idx] = _HeldArgWrap(expr=expr)
+        elif _is_syntactically_non_none(expr):
+            wrapping = _HeldArgWrap(expr=expr)
         else:
-            span = ReceiverSpan.of(file_path, expr)
-            span_by_index[idx] = span
-            pending_spans.append(span)
-
-    inferred = (
-        snapshot.type_checker.receiver_types(tuple(dict.fromkeys(pending_spans)))
-        if pending_spans
-        else {}
-    )
-    results: list[_RewrittenCallArg] = []
-    for idx, (file_path, expr) in enumerate(raw_args):
-        wrapping = pre_wrapped.get(idx)
-        if wrapping is None:
-            answer = inferred.get(span_by_index[idx])
-            if answer is not None and answer.is_provably_non_none():
-                wrapping = _HeldArgWrap(expr=expr)
-            else:
-                wrapping = _FromOptionalArgWrap(expr=expr)
+            wrapping = _FromOptionalArgWrap(expr=expr)
         results.append(
             _RewrittenCallArg(file_path=file_path, arg_expr=expr, wrapping=wrapping)
         )
@@ -3539,9 +3559,26 @@ class ThreadedAbsenceProof:
 
     def _render_family_classes(
         self,
+        source_module: ParsedModule,
         source_module_future_ann: bool,
         rendered_specs: Sequence[tuple[_FamilyMethodSpec, ResolvedMethodAnnotations]],
     ) -> tuple[str, bool]:
+        def format_annotation(ann_expr: ast.expr) -> str:
+            rendered = ast.unparse(ann_expr)
+            if source_module_future_ann:
+                return rendered
+            insertion_line = self.insert_before_stmt.lineno
+            needs_quote = any(
+                isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Load)
+                and node.id not in builtins.__dict__
+                and not _is_bound_before_line(
+                    source_module.module, node.id, insertion_line
+                )
+                for node in ast.walk(ann_expr)
+            )
+            return repr(rendered) if needs_quote else rendered
+
         needs_abstractmethod = any(not spec.absent_is_noop for spec, _ in rendered_specs)
         needs_from_optional = (
             any(item.wrapping.uses_from_optional for item in self.call_args)
@@ -3582,7 +3619,7 @@ class ThreadedAbsenceProof:
                 base_lines.append(f"    {line}" if line else "")
 
         if needs_from_optional:
-            orig_ann_src = ast.unparse(self.param_annotation)
+            orig_ann_src = format_annotation(self.param_annotation)
             ret_type = (
                 self.family_name
                 if source_module_future_ann
@@ -3622,7 +3659,7 @@ class ThreadedAbsenceProof:
             for line in absent_method.splitlines():
                 absent_lines.append(f"    {line}" if line else "")
 
-        inner_type_src = ast.unparse(self.inner_type)
+        inner_type_src = format_annotation(self.inner_type)
         held_lines = [
             "",
             "",
@@ -3673,12 +3710,14 @@ class ThreadedAbsenceProof:
                     (),
                     propagates_function_return_type=spec.site.propagates_function_return_type,
                     is_void_method=spec.site.is_void_method,
+                    insertion_line=self.insert_before_stmt.lineno,
                     rationale=rationale,
                 ),
             )
             for spec in self.method_specs
         )
         family_block, needs_abstractmethod = self._render_family_classes(
+            source_module,
             future_ann,
             rendered_specs,
         )
