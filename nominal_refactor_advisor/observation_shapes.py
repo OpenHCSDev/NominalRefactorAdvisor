@@ -615,6 +615,12 @@ class TypeTestShape(RestatingSite):
 
         return self.reading.restated(self.declared_type_names(scope), scope)
 
+    def spelled_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
+        """The tested classes this test reaches through their declared names: none,
+        unless the test compares a spelling (`DeclaredNameTestShape`)."""
+
+        return ()
+
     def is_foreign_to(
         self, scanned_module_names: Sequence[str] | DeclaredClassScope
     ) -> bool:
@@ -650,6 +656,24 @@ class ClassIdentityTestShape(TypeTestShape):
         self, scanned_module_names: Sequence[str] | DeclaredClassScope
     ) -> bool:
         return False
+
+
+@dataclass(frozen=True)
+class DeclaredNameTestShape(ClassIdentityTestShape):
+    """`x == C.declared_name` or `x in (A.declared_name, B.declared_name)`: a type
+    test spelled through the member's declared name.
+
+    The value carries which member it is as that member's spelling, so the
+    comparison re-derives at the consumer which class it stands for, exactly as
+    `x is C` does. Swapping the literal `"text"` for `C.declared_name` derives the
+    spelling from its owner but keeps the case decision at the consumer: the
+    member awareness is unchanged, only the literal is gone (BOUND-8). As with
+    identity, a name counts only when it is a class in one of the scan's own
+    families.
+    """
+
+    def spelled_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
+        return self.declared_type_names(scope)
 
 
 @dataclass(frozen=True)

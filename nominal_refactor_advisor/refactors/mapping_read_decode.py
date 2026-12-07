@@ -61,6 +61,7 @@ from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionK
 from nominal_refactor_advisor.json_reports import JsonObject
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import (
     MappingReadDecodeConcept,
     UnmodeledRecordShapeConcept,
@@ -3234,6 +3235,14 @@ class UnmodeledRecordShapeFindingRecipeSynthesizer(
                 for spec in unique_specs
             )
             _unify_multi_site_schema(site_proofs)
+            if sum(len(proof.scopes) for proof in site_proofs) == 1:
+                raise NeedsInput(
+                    "the record would be built at one site only, with every field typed "
+                    "`object`: it would restate that site's keys one-for-one "
+                    f"({PatternId.ERASED_DECODE_RECORD.display_name}); decode the mapping "
+                    "through the family that owns its shape, or declare the shape's types",
+                    NeededInput.SOURCE_CHANGE,
+                )
             declaring_file = _pick_declaring_file(snapshot, unique_specs)
             record_name = _pick_record_name(snapshot, declaring_file, site_proofs)
             operation = ExtractUnmodeledRecordOperation(

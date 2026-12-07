@@ -10,6 +10,11 @@ from typing import ClassVar, Self, cast
 
 from metaclass_registry import AutoRegisterMeta
 
+DECLARED_NAME = "declared_name"
+"""The class keyword and class attribute through which a scanned repository's
+declared families (agent-comms ``DeclaredFamily``) spell each member: the
+header writes ``declared_name="text"`` and readers ask ``Member.declared_name``."""
+
 
 class DeclaredFamily:
     """A family declared by a marker in its own body, named by its import path."""

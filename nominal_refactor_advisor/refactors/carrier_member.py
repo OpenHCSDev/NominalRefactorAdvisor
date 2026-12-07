@@ -34,15 +34,13 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
+from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredField,
     AnsweredUse,
     AttributeLookup,
 )
-
-DECLARED_NAME = "declared_name"
-
 
 @dataclass(frozen=True)
 class CarriedMember:
@@ -288,7 +286,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
         (other,) = [side for side in (compare.left, *compare.comparators) if side is not attribute]
         try:
             match op, other:
-                case ast.Eq() | ast.NotEq(), ast.Attribute(attr="declared_name"):
+                case ast.Eq() | ast.NotEq(), ast.Attribute(attr=spelling) if spelling == DECLARED_NAME:
                     member = carrier.carried(file_path, other, parents, f"{file_path}:{compare.lineno}")
                     if member is None:
                         return None
