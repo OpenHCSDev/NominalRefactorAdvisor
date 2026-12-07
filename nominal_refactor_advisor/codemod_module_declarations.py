@@ -338,9 +338,11 @@ class ModuleSymbolTable:
 
     @cached_property
     def top_level_names(self) -> frozenset[str]:
+        top_level_functions = _top_level_function_names(self.module)
         return frozenset(
             name
             for statement in self.module.body
+            if not _is_owned_singledispatch_handler(statement, top_level_functions)
             for name in self.bound_names_for_statement(statement)
         )
 
@@ -357,8 +359,7 @@ class ModuleSymbolTable:
         for statement in module.body:
             if isinstance(statement, (ast.Import, ast.ImportFrom)):
                 continue
-            owner = _singledispatch_register_owner(statement)
-            if owner is not None and owner in top_level_functions:
+            if _is_owned_singledispatch_handler(statement, top_level_functions):
                 continue
             for name in cls.bound_names_for_statement(statement):
                 names.setdefault(name)
@@ -1083,6 +1084,14 @@ def _register_decorator_owner(decorator: ast.expr) -> str | None:
             return owner
         case _:
             return None
+
+
+def _is_owned_singledispatch_handler(
+    statement: ast.stmt,
+    top_level_functions: frozenset[str],
+) -> bool:
+    owner = _singledispatch_register_owner(statement)
+    return owner is not None and owner in top_level_functions
 
 
 def _singledispatch_register_owner(statement: ast.stmt) -> str | None:
