@@ -180,6 +180,7 @@ from nominal_refactor_advisor.json_reports import (
 from nominal_refactor_advisor.lean_export import LeanExportError
 from nominal_refactor_advisor.models import RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.codemod_cli import run_codemod_argv
 from nominal_refactor_advisor.query import run_query_argv
 from nominal_refactor_advisor.planner import (
     RefactorExecutionPlanReport,
@@ -2424,7 +2425,11 @@ class CliArguments:
     @classmethod
     def from_argv(cls, argv: tuple[str, ...]) -> Self:
         parser = argparse.ArgumentParser(
-            usage="nra query <verb> [TARGET] [ROOT] | nra [OPTIONS] PATH [PATH ...]",
+            usage=(
+                "nra query <verb> [TARGET] [ROOT] | "
+                "nra codemod <verb> ... | "
+                "nra [OPTIONS] PATH [PATH ...]"
+            ),
             formatter_class=argparse.RawDescriptionHelpFormatter,
             description=(
                 "NominalRefactorAdvisor (nra): sub-second static Python compiler/tracing CLI "
@@ -2436,11 +2441,27 @@ class CliArguments:
                 "  nra query external-deps <Mod> [ROOT]       transitive 3rd-party roots & shortest import chains\n"
                 "  nra query field <Name> [ROOT]              cross-repo declarations, writes, and reads\n"
                 "  nra query slice <Mod> [ROOT]               single-file SCCs & extractable monolith closures\n\n"
-                "Proof-checked repo-wide codemods & audits:\n"
-                "  nra PKG --codemod-synthesize-plan --codemod-apply\n"
-                "  nra . --diff-base origin/main --no-structural-overlap --no-cache --raw-findings\n"
-                "  (Live receipt: personal-model#2643 — 153 flat files -> 22 acyclic packages + "
-                "11 monoliths -> 65 modules + 300 ownership folds in ~6 min, 0 shims, 0 regressions.)"
+                "Direct proof-checked codemods (dry-run by default; add --apply, zero TIME-3 shims):\n"
+                "  nra codemod extract SRC DST --roots Sym1,Sym2 [--stop BaseSym] [--apply]\n"
+                "  nra codemod move SRC DST [--apply]\n"
+                "  nra codemod dissolve SRC [--successor PATH] [--apply]\n"
+                "  nra PKG --codemod-synthesize-plan --codemod-apply\n\n"
+                "Native Python multi-stage codemods (zero JSON round-trips, one shared snapshot):\n"
+                "  from nominal_refactor_advisor.codemod import (\n"
+                "      extract_symbol_closure, relocate_module, dissolve_module,\n"
+                "      extract_symbol_closure_operation, relocate_module_operation, run_codemod,\n"
+                "  )\n"
+                "  run_codemod([\n"
+                "      extract_symbol_closure_operation('pkg/big.py', 'pkg/wire.py', ('WireCodec',), stop_at=('Base',)),\n"
+                "      relocate_module_operation('pkg/wire.py', 'pkg/sub/wire.py'),\n"
+                "  ], paths='.', apply=True)\n\n"
+                "Pre-merge diff self-audit (require NEW: 0):\n"
+                "  nra . --diff-base origin/main --no-structural-overlap --no-cache --raw-findings\n\n"
+                "Live receipts:\n"
+                "  - personal-model#2676-#2682: 14,946L across 3 monoliths + 25 flat modules nested into\n"
+                "    3 acyclic packages, 0 shims, NEW: 0 (~30 min).\n"
+                "  - personal-model#2643: 153 flat files -> 22 acyclic packages + 11 monoliths ->\n"
+                "    65 modules + 300 ownership folds (~6 min, 0 shims, 0 regressions)."
             ),
         )
         for spec in _CLI_ARGUMENT_SPECS:
@@ -5268,6 +5289,8 @@ def main(*, hard_exit_on_deadline: bool = False) -> int:
     """Parse once, then apply the selected declaration's scan budget policy."""
     if len(sys.argv) >= 2 and sys.argv[1] == "query":
         return run_query_argv(tuple(sys.argv[2:]))
+    if len(sys.argv) >= 2 and sys.argv[1] == "codemod":
+        return run_codemod_argv(tuple(sys.argv[2:]))
     invocation = CliArguments.from_argv(tuple(sys.argv[1:]))
     request = invocation.scan_deadline_request
     if request is None:

@@ -266,7 +266,7 @@ class AnalysisPathScope:
 
     @staticmethod
     def _root_contains_path(root: Path, candidate: Path) -> bool:
-        if root.is_file():
+        if root.is_file() or (not root.exists() and root.suffix == ".py"):
             return candidate == root
         return candidate == root or candidate.is_relative_to(root)
 
@@ -285,7 +285,12 @@ class AnalysisContextRootResolver:
     @classmethod
     def context_root_for_path(cls, target: Path) -> Path:
         absolute = lexical_absolute_path(target)
-        cursor = absolute.parent if absolute.is_file() else absolute
+        is_file_target = absolute.is_file() or (
+            not absolute.exists() and absolute.suffix == ".py"
+        )
+        cursor = absolute.parent if is_file_target else absolute
+        while not cursor.exists() and cursor.parent != cursor:
+            cursor = cursor.parent
         context_root = cursor
         while (cursor / PACKAGE_INIT_FILE_NAME).is_file():
             context_root = cursor
@@ -294,15 +299,27 @@ class AnalysisContextRootResolver:
 
     @staticmethod
     def _dedupe(roots: Iterable[Path]) -> tuple[Path, ...]:
-        deduped: list[Path] = []
+        unique: list[Path] = []
         seen: set[Path] = set()
         for root in roots:
             path = Path(root)
             if path in seen:
                 continue
             seen.add(path)
-            deduped.append(path)
-        return tuple(deduped)
+            unique.append(path)
+        directory_roots = tuple(
+            path
+            for path in unique
+            if not (path.is_file() or (not path.exists() and path.suffix == ".py"))
+        )
+        return tuple(
+            path
+            for path in unique
+            if not any(
+                other != path and path.is_relative_to(other)
+                for other in directory_roots
+            )
+        )
 
 
 def _initialize_projection_worker(

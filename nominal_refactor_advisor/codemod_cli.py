@@ -1,0 +1,671 @@
+"""Native Python codemod execution surface and direct `nra codemod <verb>` CLI.
+
+Provides typed Python helpers (`run_codemod`, `extract_symbol_closure`,
+`relocate_module`, `dissolve_module`) and direct CLI subcommands so callers
+compose, preflight, and apply multi-stage codemods in native Python without
+serializing intermediate JSON plan files.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import sys
+from abc import ABC, abstractmethod
+from typing import ClassVar
+
+from nominal_refactor_advisor.analysis import AnalysisPathScope
+from nominal_refactor_advisor.ast_tools import (
+    PythonSourcePathPolicy,
+    parse_python_module_roots,
+)
+from nominal_refactor_advisor.codemod_operations import (
+    RefactorRecipeOperation,
+)
+from nominal_refactor_advisor.codemod_selector_models import (
+    SourceRewriteTarget,
+)
+from nominal_refactor_advisor.codemod_preflight import (
+    CodemodOperationPreflightError,
+    CodemodPlanPreflightError,
+)
+from nominal_refactor_advisor.codemod_runtime import (
+    CodemodPlanRoot,
+    CodemodPlanSequence,
+    CodemodPlanSequenceSimulation,
+    CodemodSourceSnapshot,
+)
+from nominal_refactor_advisor.json_reports import json_report_object
+from nominal_refactor_advisor.refactors.module_move import (
+    DependencyClosureModuleSymbolSelectionOperationABC,
+    DissolveModuleOperation,
+    ExtractSymbolClosureToNewModuleOperation,
+    MoveSymbolClosureToModuleOperation,
+    RelocateModuleToNewModuleOperation,
+    RelocateSymbolClosureToModuleOperation,
+    RelocateSymbolClosureToNewModuleOperation,
+)
+
+DEFAULT_CLOSURE_MAX_SYMBOLS = 200
+
+
+@dataclass(frozen=True)
+class CodemodExecutionResult:
+    """Result of simulating or applying a native Python codemod plan."""
+
+    snapshot: CodemodSourceSnapshot
+    sequence: CodemodPlanSequence
+    simulation: CodemodPlanSequenceSimulation
+    applied: bool
+    written_paths: tuple[str, ...]
+
+    @property
+    def is_clean(self) -> bool:
+        return self.simulation.is_clean
+
+    @property
+    def changed_file_paths(self) -> tuple[str, ...]:
+        return self.simulation.simulation.changed_file_paths
+
+    @property
+    def deleted_file_paths(self) -> tuple[str, ...]:
+        return self.simulation.simulation.deleted_file_paths
+
+    @property
+    def created_file_paths(self) -> tuple[str, ...]:
+        existing = self.snapshot.sources_by_file_path
+        return tuple(
+            path for path in self.changed_file_paths if path not in existing
+        )
+
+    def unified_diff(self) -> str:
+        return self.simulation.unified_diff(self.snapshot.sources_by_file_path)
+
+
+def _resolved_posix(path: str | Path) -> str:
+    return Path(path).resolve().as_posix()
+
+
+def _normalize_roots(paths: str | Path | Iterable[str | Path]) -> tuple[Path, ...]:
+    if isinstance(paths, (str, Path)):
+        return (Path(paths),)
+    root_paths = tuple(Path(path) for path in paths)
+    if not root_paths:
+        raise ValueError("paths must contain at least one file or directory")
+    return root_paths
+
+
+def snapshot_from_paths(
+    paths: str | Path | Iterable[str | Path] = ".",
+    *,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+) -> CodemodSourceSnapshot:
+    """Parse one or more repo paths into a `CodemodSourceSnapshot` using the disk cache."""
+
+    requested_roots = _normalize_roots(paths)
+    missing = [str(root) for root in requested_roots if not root.exists()]
+    if missing:
+        raise FileNotFoundError(f"codemod root path(s) do not exist: {', '.join(missing)}")
+    scope = AnalysisPathScope.from_requested_roots(
+        requested_roots,
+        tuple(Path(root) for root in context_roots),
+        auto_context=auto_context,
+    )
+    modules = parse_python_module_roots(
+        scope.analysis_roots,
+        source_policy=PythonSourcePathPolicy(include_tests=include_tests),
+    )
+    return CodemodSourceSnapshot.from_modules(modules)
+
+
+def _as_sequence(
+    plan_or_operations: (
+        CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation]
+    ),
+) -> CodemodPlanSequence:
+    if isinstance(plan_or_operations, CodemodPlanRoot):
+        return plan_or_operations.as_sequence()
+    if isinstance(plan_or_operations, RefactorRecipeOperation):
+        return CodemodPlanSequence.from_operations((plan_or_operations,))
+    operations = tuple(plan_or_operations)
+    if not operations:
+        raise ValueError("run_codemod requires at least one operation")
+    return CodemodPlanSequence.from_operations(operations)
+
+
+def run_codemod(
+    plan_or_operations: (
+        CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation]
+    ),
+    paths: str | Path | Iterable[str | Path] = ".",
+    *,
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Simulate (or apply) typed codemod operations directly in Python with zero JSON."""
+
+    sequence = _as_sequence(plan_or_operations)
+    resolved_snapshot = (
+        snapshot
+        if snapshot is not None
+        else snapshot_from_paths(
+            paths,
+            include_tests=include_tests,
+            auto_context=auto_context,
+            context_roots=context_roots,
+        )
+    )
+    simulation = sequence.simulate(resolved_snapshot)
+    written_paths: tuple[str, ...] = ()
+    applied = False
+    if apply:
+        written_paths = simulation.apply()
+        applied = True
+    return CodemodExecutionResult(
+        snapshot=resolved_snapshot,
+        sequence=sequence,
+        simulation=simulation,
+        applied=applied,
+        written_paths=written_paths,
+    )
+
+
+def extract_symbol_closure_operation(
+    source_path: str | Path,
+    destination_path: str | Path,
+    roots: Sequence[str] | Iterable[str],
+    *,
+    stop_at: Iterable[str] = (),
+    max_symbols: int = DEFAULT_CLOSURE_MAX_SYMBOLS,
+    preserve_exports: bool = False,
+    destination_docstring: str | None = None,
+    rationale: str = "",
+) -> DependencyClosureModuleSymbolSelectionOperationABC:
+    """Build the canonical closure-move operation for carving symbols out of a module.
+
+    Defaults to relocating bindings with zero compatibility re-exports (`TIME-3`).
+    Pass `preserve_exports=True` only when external callers require source re-exports.
+    """
+
+    root_names = tuple(dict.fromkeys(roots))
+    if not root_names:
+        raise ValueError("roots must contain at least one top-level symbol name")
+    stop_names = tuple(dict.fromkeys(stop_at))
+    resolved_source = _resolved_posix(source_path)
+    resolved_destination = _resolved_posix(destination_path)
+    destination_exists = Path(resolved_destination).exists()
+    target = SourceRewriteTarget(file_path=resolved_source)
+    if destination_exists:
+        if preserve_exports:
+            return MoveSymbolClosureToModuleOperation(
+                target=target,
+                destination_path=resolved_destination,
+                root_symbol_qualnames=root_names,
+                maximum_moved_symbol_count=max_symbols,
+                stop_at_source_symbols=stop_names,
+                rationale=rationale,
+            )
+        return RelocateSymbolClosureToModuleOperation(
+            target=target,
+            destination_path=resolved_destination,
+            root_symbol_qualnames=root_names,
+            maximum_moved_symbol_count=max_symbols,
+            stop_at_source_symbols=stop_names,
+            rationale=rationale,
+        )
+    if preserve_exports:
+        return ExtractSymbolClosureToNewModuleOperation(
+            target=target,
+            destination_path=resolved_destination,
+            root_symbol_qualnames=root_names,
+            maximum_moved_symbol_count=max_symbols,
+            stop_at_source_symbols=stop_names,
+            destination_docstring=destination_docstring,
+            rationale=rationale,
+        )
+    return RelocateSymbolClosureToNewModuleOperation(
+        target=target,
+        destination_path=resolved_destination,
+        root_symbol_qualnames=root_names,
+        maximum_moved_symbol_count=max_symbols,
+        stop_at_source_symbols=stop_names,
+        destination_docstring=destination_docstring,
+        rationale=rationale,
+    )
+
+
+def extract_symbol_closure(
+    source_path: str | Path,
+    destination_path: str | Path,
+    roots: Sequence[str] | Iterable[str],
+    *,
+    stop_at: Iterable[str] = (),
+    max_symbols: int = DEFAULT_CLOSURE_MAX_SYMBOLS,
+    preserve_exports: bool = False,
+    destination_docstring: str | None = None,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Extract a symbol closure to a new or existing module and rewrite repo callers."""
+
+    operation = extract_symbol_closure_operation(
+        source_path,
+        destination_path,
+        roots,
+        stop_at=stop_at,
+        max_symbols=max_symbols,
+        preserve_exports=preserve_exports,
+        destination_docstring=destination_docstring,
+    )
+    return run_codemod(
+        operation,
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        snapshot=snapshot,
+    )
+
+
+def relocate_module_operation(
+    source_path: str | Path,
+    destination_path: str | Path,
+    *,
+    rationale: str = "",
+) -> RelocateModuleToNewModuleOperation:
+    """Build a whole-module relocation operation that rewrites every importer."""
+
+    return RelocateModuleToNewModuleOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        destination_path=_resolved_posix(destination_path),
+        rationale=rationale,
+    )
+
+
+def relocate_module(
+    source_path: str | Path,
+    destination_path: str | Path,
+    *,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Relocate a whole Python module into a new location and rewrite all callers."""
+
+    return run_codemod(
+        relocate_module_operation(source_path, destination_path),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        snapshot=snapshot,
+    )
+
+
+def dissolve_module_operation(
+    source_path: str | Path,
+    *,
+    successor_path: str | Path | None = None,
+    peer_paths: Iterable[str | Path] = (),
+    rationale: str = "",
+) -> DissolveModuleOperation:
+    """Build a module-dissolution operation."""
+
+    return DissolveModuleOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        successor_path=(
+            _resolved_posix(successor_path) if successor_path is not None else None
+        ),
+        peer_paths=tuple(_resolved_posix(path) for path in peer_paths),
+        rationale=rationale,
+    )
+
+
+def dissolve_module(
+    source_path: str | Path,
+    *,
+    successor_path: str | Path | None = None,
+    peer_paths: Iterable[str | Path] = (),
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Dissolve a module and retarget callers directly to its successor/peers."""
+
+    return run_codemod(
+        dissolve_module_operation(
+            source_path,
+            successor_path=successor_path,
+            peer_paths=peer_paths,
+        ),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        snapshot=snapshot,
+    )
+
+
+def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
+    if not values:
+        return ()
+    names: list[str] = []
+    for raw in values:
+        for item in raw.split(","):
+            stripped = item.strip()
+            if stripped:
+                names.append(stripped)
+    return tuple(dict.fromkeys(names))
+
+
+class CodemodCliVerb(ABC):
+    """One direct `nra codemod <verb>` subcommand."""
+
+    verb_name: ClassVar[str]
+    help_text: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        raise NotImplementedError
+
+    @classmethod
+    @abstractmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        raise NotImplementedError
+
+
+class ExtractCodemodVerb(CodemodCliVerb):
+    verb_name = "extract"
+    help_text = (
+        "Extract a symbol dependency closure into a new or existing module "
+        "(relocates callers cleanly with zero TIME-3 re-export shims by default)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Source Python module file path")
+        parser.add_argument("destination", help="Destination Python module file path")
+        parser.add_argument(
+            "--roots",
+            action="append",
+            required=True,
+            help="Comma-separated (or repeatable) top-level symbol name(s) to extract",
+        )
+        parser.add_argument(
+            "--stop",
+            action="append",
+            default=[],
+            help=(
+                "Comma-separated (or repeatable) source symbol name(s) where upward "
+                "closure stops (destination imports them from source)"
+            ),
+        )
+        parser.add_argument(
+            "--max-symbols",
+            type=int,
+            default=DEFAULT_CLOSURE_MAX_SYMBOLS,
+            help=f"Maximum symbols allowed in the closure (default: {DEFAULT_CLOSURE_MAX_SYMBOLS})",
+        )
+        parser.add_argument(
+            "--preserve-exports",
+            action="store_true",
+            help="Keep source re-exports (TIME-3 compat mode; default omits shims and rewrites callers)",
+        )
+        parser.add_argument(
+            "--docstring",
+            default=None,
+            help="Optional module docstring for a newly created destination module",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return extract_symbol_closure_operation(
+            args.source,
+            args.destination,
+            _split_symbol_list(args.roots),
+            stop_at=_split_symbol_list(args.stop),
+            max_symbols=args.max_symbols,
+            preserve_exports=bool(args.preserve_exports),
+            destination_docstring=args.docstring,
+        )
+
+
+class MoveCodemodVerb(CodemodCliVerb):
+    verb_name = "move"
+    help_text = "Relocate a whole Python module to a new path and rewrite all repo importers"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Source Python module file path")
+        parser.add_argument("destination", help="New Python module file path")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return relocate_module_operation(args.source, args.destination)
+
+
+class DissolveCodemodVerb(CodemodCliVerb):
+    verb_name = "dissolve"
+    help_text = "Dissolve a module and retarget importers to its successor/peer module(s)"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source", help="Source Python module file path to dissolve")
+        parser.add_argument(
+            "--successor",
+            default=None,
+            help="Optional successor module path",
+        )
+        parser.add_argument(
+            "--peer",
+            action="append",
+            default=[],
+            help="Repeatable peer module path receiving dissolved symbols",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return dissolve_module_operation(
+            args.source,
+            successor_path=args.successor,
+            peer_paths=tuple(args.peer),
+        )
+
+
+def _registered_codemod_verbs() -> dict[str, type[CodemodCliVerb]]:
+    return {
+        verb.verb_name: verb
+        for verb in sorted(
+            CodemodCliVerb.__subclasses__(), key=lambda item: item.verb_name
+        )
+    }
+
+
+def _add_shared_codemod_flags(
+    parser: argparse.ArgumentParser,
+    *,
+    suppress_defaults: bool = False,
+) -> None:
+    def _default(value: object) -> object:
+        return argparse.SUPPRESS if suppress_defaults else value
+
+    parser.add_argument(
+        "--root",
+        action="append",
+        default=_default([]),
+        help="Repository root(s) to rewrite imports across (default: .)",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        default=_default(False),
+        help="Write the proved edits to disk (default: dry-run simulation)",
+    )
+    parser.add_argument(
+        "--diff",
+        action="store_true",
+        default=_default(False),
+        help="Print unified diff for all created/modified/deleted files",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        default=_default(False),
+        help="Emit structured JSON execution report",
+    )
+    parser.add_argument(
+        "--exclude-tests",
+        action="store_true",
+        default=_default(False),
+        help="Skip test files when rewriting imports (default: include tests)",
+    )
+
+
+def _build_codemod_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="nra codemod",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Direct proof-checked repo-wide codemods (dry-run by default; add --apply to write).\n\n"
+            "Examples:\n"
+            "  nra codemod extract pkg/monolith.py pkg/wire.py --roots WireCodec,parse_wire --apply\n"
+            "  nra codemod extract pkg/teachers.py pkg/cache.py --roots FeatureCache --stop FeatureTeacher --apply\n"
+            "  nra codemod move pkg/flat_helper.py pkg/subpkg/helper.py --apply\n"
+            "  nra codemod dissolve pkg/old_facade.py --successor pkg/new_owner.py --apply\n\n"
+            "Native Python (multi-stage batches, zero JSON files, one shared parse snapshot):\n"
+            "  from nominal_refactor_advisor.codemod import (\n"
+            "      extract_symbol_closure, relocate_module, run_codemod,\n"
+            "      extract_symbol_closure_operation, relocate_module_operation,\n"
+            "  )\n"
+            "  run_codemod([\n"
+            "      extract_symbol_closure_operation('pkg/a.py', 'pkg/b.py', ('SymA',), stop_at=('Base',)),\n"
+            "      relocate_module_operation('pkg/b.py', 'pkg/sub/b.py'),\n"
+            "  ], paths='.', apply=True)"
+        ),
+    )
+    _add_shared_codemod_flags(parser, suppress_defaults=False)
+    subparsers = parser.add_subparsers(dest="verb", metavar="VERB")
+    for verb_name, verb_cls in _registered_codemod_verbs().items():
+        sub = subparsers.add_parser(
+            verb_name,
+            help=verb_cls.help_text,
+            description=verb_cls.help_text,
+        )
+        _add_shared_codemod_flags(sub, suppress_defaults=True)
+        verb_cls.configure_parser(sub)
+    return parser
+
+
+def _relative_display(path_text: str, cwd: Path) -> str:
+    path = Path(path_text)
+    try:
+        return path.relative_to(cwd).as_posix()
+    except ValueError:
+        return path_text
+
+
+def run_codemod_argv(argv: Sequence[str]) -> int:
+    """Execute `nra codemod <verb> ...` directly in Python without JSON round-trips."""
+
+    parser = _build_codemod_parser()
+    if not argv:
+        parser.print_help()
+        return 0
+    args = parser.parse_args(list(argv))
+    verbs = _registered_codemod_verbs()
+    verb_cls = verbs.get(args.verb or "")
+    if verb_cls is None:
+        parser.print_help()
+        return 2
+
+    roots = tuple(args.root) if args.root else (".",)
+    try:
+        operation = verb_cls.build_operation(args)
+        result = run_codemod(
+            operation,
+            paths=roots,
+            apply=bool(args.apply),
+            include_tests=not bool(args.exclude_tests),
+        )
+    except (
+        CodemodOperationPreflightError,
+        CodemodPlanPreflightError,
+        FileNotFoundError,
+        ValueError,
+    ) as error:
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_type": type(error).__name__,
+                        "error": str(error),
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(f"ERROR ({type(error).__name__}): {error}", file=sys.stderr)
+        return 1
+
+    cwd = Path.cwd().resolve()
+    created = result.created_file_paths
+    deleted = result.deleted_file_paths
+    modified = tuple(
+        path for path in result.changed_file_paths if path not in set(created)
+    )
+    if args.json:
+        payload = {
+            "ok": result.is_clean,
+            "applied": result.applied,
+            "operation": json_report_object(operation),
+            "created_files": list(created),
+            "modified_files": list(modified),
+            "deleted_files": list(deleted),
+            "written_files": list(result.written_paths),
+        }
+        if args.diff:
+            payload["unified_diff"] = result.unified_diff()
+        print(json.dumps(payload, indent=2))
+        return 0 if result.is_clean else 1
+
+    mode_label = "APPLIED" if result.applied else "DRY-RUN"
+    print(
+        f"{mode_label} {operation.operation_key()}: "
+        f"{len(created)} created, {len(modified)} modified, {len(deleted)} deleted"
+    )
+    for path in created:
+        print(f"  + {_relative_display(path, cwd)}")
+    for path in modified:
+        print(f"  ~ {_relative_display(path, cwd)}")
+    for path in deleted:
+        print(f"  - {_relative_display(path, cwd)}")
+    if not result.applied:
+        print("Re-run with --apply to write these edits.")
+    if args.diff:
+        diff_text = result.unified_diff()
+        if diff_text:
+            print(diff_text, end="" if diff_text.endswith("\n") else "\n")
+    return 0 if result.is_clean else 1

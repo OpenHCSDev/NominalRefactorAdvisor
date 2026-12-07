@@ -204,6 +204,17 @@ from nominal_refactor_advisor.codemod_runtime import (
     format_codemod_unified_diff as format_codemod_unified_diff,
     simulate_planned_rewrites as simulate_planned_rewrites,
 )
+from nominal_refactor_advisor.codemod_cli import (
+    CodemodExecutionResult as CodemodExecutionResult,
+    dissolve_module as dissolve_module,
+    dissolve_module_operation as dissolve_module_operation,
+    extract_symbol_closure as extract_symbol_closure,
+    extract_symbol_closure_operation as extract_symbol_closure_operation,
+    relocate_module as relocate_module,
+    relocate_module_operation as relocate_module_operation,
+    run_codemod as run_codemod,
+    snapshot_from_paths as snapshot_from_paths,
+)
 from nominal_refactor_advisor.codemod_target_selectors import (
     CallSiteSelector as CallSiteSelector,
     CallSiteTargetSelector as CallSiteTargetSelector,

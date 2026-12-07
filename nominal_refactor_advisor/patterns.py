@@ -913,6 +913,20 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    BASE_METHOD_SHADOWS_SIBLING_MIXIN = _pattern(
+        stable_id=76,
+        display_name="Base Method Shadows Sibling Mixin in C3 MRO",
+        required_relation=(
+            "In a multiple-inheritance class, an ancestor base's concrete no-op hook "
+            "appears earlier in C3 MRO than a sibling mixin's concrete implementation "
+            "without inheriting from the mixin or calling `super()`, silently turning "
+            "the sibling mixin's override into dead code (Paper1 §4.1 / IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.MRO_ORDERING,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     def __new__(
         cls,

@@ -3096,6 +3096,10 @@ class DependencyClosureModuleSymbolSelectionOperationABC(
     maximum_moved_symbol_count: int = codemod_payload_field(
         RequiredIntegerPayloadValueCodec()
     )
+    stop_at_source_symbols: tuple[str, ...] = codemod_payload_field(
+        StringArrayPayloadValueCodec(),
+        default=(),
+    )
 
     def moved_symbol_count_limit(self) -> int:
         return self.maximum_moved_symbol_count
@@ -3109,6 +3113,7 @@ class DependencyClosureModuleSymbolSelectionOperationABC(
             source_path,
             context.module_nodes_by_file_path[source_path],
             self.root_symbol_qualnames,
+            stop_at_source_symbols=self.stop_at_source_symbols,
         )
 
 

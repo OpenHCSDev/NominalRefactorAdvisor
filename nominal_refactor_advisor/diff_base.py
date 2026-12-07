@@ -219,6 +219,7 @@ def _filter_rel_paths_for_request(
     explicit_dirs: Sequence[Path],
     source_policy: PythonSourcePathPolicy,
     *,
+    explicit_files: frozenset[str] = frozenset(),
     require_on_disk: bool,
 ) -> tuple[str, ...]:
     selected: list[str] = []
@@ -226,8 +227,12 @@ def _filter_rel_paths_for_request(
         abs_path = resolved_root / rel_posix
         if require_on_disk and not abs_path.is_file():
             continue
-        if explicit_dirs and not any(
-            abs_path.is_relative_to(directory) for directory in explicit_dirs
+        if (
+            explicit_dirs
+            and rel_posix not in explicit_files
+            and not any(
+                abs_path.is_relative_to(directory) for directory in explicit_dirs
+            )
         ):
             continue
         if not source_policy.allows_file_path(abs_path):
@@ -261,6 +266,7 @@ def _discover_diff_scope(
         base_files = _existing_at_ref(resolved_root, base_commit, head_files)
         return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
 
+    explicit_file_set = frozenset(explicit_files)
     head_candidates = {
         *git_changes.present_in_head,
         *untracked_paths,
@@ -275,6 +281,7 @@ def _discover_diff_scope(
         head_candidates,
         explicit_dirs,
         source_policy,
+        explicit_files=explicit_file_set,
         require_on_disk=True,
     )
     base_files = _filter_rel_paths_for_request(
@@ -282,6 +289,7 @@ def _discover_diff_scope(
         base_candidates,
         explicit_dirs,
         source_policy,
+        explicit_files=explicit_file_set,
         require_on_disk=False,
     )
     return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)

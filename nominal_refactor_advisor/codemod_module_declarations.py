@@ -1404,8 +1404,11 @@ class SourceTopLevelSymbolMoveSelection:
         source_path: str,
         module: ast.Module,
         root_symbol_qualnames: Iterable[str],
+        *,
+        stop_at_source_symbols: Iterable[str] = (),
     ) -> SourceTopLevelSymbolMoveSelection:
-        """Derive movable transitive source dependencies from semantic roots."""
+        """Derive movable transitive source dependencies from semantic roots,
+        stopping before any source symbol named in `stop_at_source_symbols`."""
 
         declaration_index = SourceTopLevelDeclarationIndex(
             source_path=source_path,
@@ -1416,6 +1419,16 @@ class SourceTopLevelSymbolMoveSelection:
             module,
             root_symbol_qualnames,
         )
+        stopped = frozenset(stop_at_source_symbols)
+        selected_by_name = {
+            declaration.name: declaration for declaration in root_selection.declarations
+        }
+        overlapping_stops = tuple(sorted(stopped & frozenset(selected_by_name)))
+        if overlapping_stops:
+            raise ValueError(
+                "stop_at_source_symbols cannot overlap root_symbol_qualnames: "
+                f"{overlapping_stops!r}"
+            )
         named_register_handlers_by_owner: dict[str, list[SourceTopLevelDeclaration]] = defaultdict(list)
         for candidate in declaration_index.declarations:
             owner = _any_singledispatch_register_owner(candidate.node)
@@ -1423,9 +1436,6 @@ class SourceTopLevelSymbolMoveSelection:
                 unambiguous = declaration_index.declaration_if_unambiguous(candidate.name)
                 if unambiguous is not None:
                     named_register_handlers_by_owner[owner].append(unambiguous)
-        selected_by_name = {
-            declaration.name: declaration for declaration in root_selection.declarations
-        }
         pending_declarations = deque(root_selection.declarations)
         while pending_declarations:
             declaration = pending_declarations.popleft()
@@ -1436,7 +1446,7 @@ class SourceTopLevelSymbolMoveSelection:
                         declaration.statements
                     ).names
                 )
-                if name not in selected_by_name
+                if name not in selected_by_name and name not in stopped
             )
             for name in source_dependencies:
                 dependency = declaration_index.declaration_if_unambiguous(name)
@@ -1445,7 +1455,7 @@ class SourceTopLevelSymbolMoveSelection:
                 selected_by_name[dependency.name] = dependency
                 pending_declarations.append(dependency)
             for handler in named_register_handlers_by_owner.get(declaration.name, ()):
-                if handler.name not in selected_by_name:
+                if handler.name not in selected_by_name and handler.name not in stopped:
                     selected_by_name[handler.name] = handler
                     pending_declarations.append(handler)
         return cls(
