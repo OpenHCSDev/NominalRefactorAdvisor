@@ -156,6 +156,13 @@ class ModuleImportBindingIdentity(DataclassJsonReport, ABC):
 
         raise NotImplementedError
 
+    def imports_module(self, target_module_name: str) -> bool:
+        """Whether executing this runtime import loads `target_module_name`."""
+
+        return self.module_name == target_module_name or self.module_name.startswith(
+            f"{target_module_name}."
+        )
+
     def read_homes(
         self,
         moved_modules: Mapping[str, str],
@@ -224,6 +231,12 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
     @property
     def imported_name(self) -> str:
         return self.member_name
+
+    def imports_module(self, target_module_name: str) -> bool:
+        return (
+            super().imports_module(target_module_name)
+            or f"{self.module_name}.{self.member_name}" == target_module_name
+        )
 
     def read_homes(
         self,
