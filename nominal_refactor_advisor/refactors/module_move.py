@@ -58,6 +58,7 @@ from nominal_refactor_advisor.codemod_imports import (
 )
 from nominal_refactor_advisor.codemod_module_declarations import (
     is_script_guard,
+    ModuleLoggerDeclaration,
     stays_in_shell,
     ModuleSymbolTable,
     MovedTopLevelDeclarationSource,
@@ -1877,6 +1878,43 @@ class SourceTopLevelSymbolClosureMoveRequest:
         return self.selection.source_path
 
 
+_NOQA_F401_RE = re.compile(
+    r"#\s*noqa\b(?:\s*:\s*[^#\n]*\bF401\b|\s*(?:$|\())",
+    re.IGNORECASE,
+)
+
+
+def _stranded_noqa_f401_imports(
+    source_table: ModuleSymbolTable,
+    *,
+    removed_import_names: frozenset[str],
+    kept_reexports: frozenset[str],
+) -> tuple[str, ...]:
+    """Top-level `# noqa: F401` (or bare `# noqa`) imports left behind in an emptied
+    source module that are neither removed nor re-exported."""
+
+    source_lines = source_table.source.splitlines()
+    stranded: list[str] = []
+    for statement in source_table.module.body:
+        if not isinstance(statement, (ast.Import, ast.ImportFrom)):
+            continue
+        start = max(0, statement.lineno - 1)
+        end = min(len(source_lines), statement.end_lineno or statement.lineno)
+        if not any(_NOQA_F401_RE.search(line) for line in source_lines[start:end]):
+            continue
+        projection = ImportBoundNameProjection(statement)
+        for alias in statement.names:
+            bound_name = projection.alias_bound_name(alias)
+            if (
+                bound_name
+                and bound_name not in removed_import_names
+                and bound_name not in kept_reexports
+                and bound_name not in source_table.explicit_reexport_bound_names
+            ):
+                stranded.append(f"{alias.name} (line {statement.lineno})")
+    return tuple(stranded)
+
+
 def _direct_attribute_names_on(
     statements: Iterable[ast.stmt],
     root_name: str,
@@ -2383,15 +2421,70 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         source_dependency_import_names = tuple(sorted(source_import_binding_by_name))
         resolved_import_names = frozenset(source_import_binding_by_name)
         ambiguous_import_name_set = frozenset(ambiguous_import_names)
+        candidate_source_locals = (
+            external_names
+            - moved_names
+            - resolved_import_names
+            - ambiguous_import_name_set
+        ) & source_table.top_level_names
+        synthesized_module_loggers_list: list[ModuleLoggerDeclaration] = []
+        synthesized_logger_import_sources_list: list[str] = []
+        satisfied_logger_names: set[str] = set()
+        logger_conflict_names: list[str] = []
+        for name in sorted(candidate_source_locals):
+            logger_decl = ModuleLoggerDeclaration.from_module_table(
+                source_table, name, import_graph
+            )
+            if logger_decl is None:
+                continue
+            if name in destination_table.top_level_names:
+                if (
+                    ModuleLoggerDeclaration.from_module_table(
+                        destination_table, name, import_graph
+                    )
+                    is not None
+                ):
+                    satisfied_logger_names.add(name)
+                else:
+                    logger_conflict_names.append(name)
+                continue
+            if name in destination_table.import_bindings_by_name:
+                logger_conflict_names.append(name)
+                continue
+            helper_binding = source_table.import_binding_for_dependency(
+                logger_decl.helper_name,
+                import_graph=import_graph,
+                permits_guarded_import=False,
+            )
+            if helper_binding is not None:
+                _, helper_identity = helper_binding
+                if destination_table.conflicts_with_import_binding(
+                    logger_decl.helper_name,
+                    helper_identity,
+                    import_graph=import_graph,
+                ):
+                    logger_conflict_names.append(logger_decl.helper_name)
+                    continue
+                if not destination_table.satisfies_import_binding(
+                    logger_decl.helper_name,
+                    helper_identity,
+                    ModuleImportScope.RUNTIME,
+                    import_graph=import_graph,
+                ):
+                    if (
+                        logger_decl.required_import_source
+                        not in synthesized_logger_import_sources_list
+                    ):
+                        synthesized_logger_import_sources_list.append(
+                            logger_decl.required_import_source
+                        )
+            synthesized_module_loggers_list.append(logger_decl)
+            satisfied_logger_names.add(name)
         source_local_names = tuple(
             sorted(
-                (
-                    external_names
-                    - moved_names
-                    - resolved_import_names
-                    - ambiguous_import_name_set
-                )
-                & source_table.top_level_names
+                candidate_source_locals
+                - satisfied_logger_names
+                - frozenset(logger_conflict_names)
             )
         )
         source_local_resolution = operation.source_local_dependency_resolution(
@@ -2473,6 +2566,20 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             destination_dependency_names,
             (dependency.scope for dependency in import_dependencies),
         )
+        source_removal_names = frozenset(
+            dependency.name
+            for dependency in import_dependencies
+            if dependency.source_removal_required
+        )
+        stranded_side_effect_import_names = (
+            _stranded_noqa_f401_imports(
+                source_table,
+                removed_import_names=source_removal_names,
+                kept_reexports=kept_reexports,
+            )
+            if not (source_table.declared_names - moved_names)
+            else ()
+        )
         return ModuleMoveDependencyReport(
             selection=selection,
             destination_path=destination_table.file_path,
@@ -2484,6 +2591,10 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             source_annotation_evaluation_mode=source_annotation_mode,
             destination_annotation_evaluation_mode=(destination_annotation_mode),
             moved_annotation_count=moved_dependencies.annotation_count,
+            synthesized_module_loggers=tuple(synthesized_module_loggers_list),
+            synthesized_logger_import_sources=tuple(
+                synthesized_logger_import_sources_list
+            ),
             obstacles=(
                 ModuleMoveObstacle(
                     ModuleMoveObstacleKind.SOURCE_LOCAL_DEPENDENCY,
@@ -2519,6 +2630,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                             {
                                 *destination_import_conflict_names,
                                 *source_local_resolution.destination_conflict_names,
+                                *logger_conflict_names,
                             }
                         )
                     ),
@@ -2528,6 +2640,10 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                     destination_mode=destination_annotation_mode,
                     annotation_count=moved_dependencies.annotation_count,
                 ),
+                ModuleMoveObstacle(
+                    ModuleMoveObstacleKind.STRANDED_SIDE_EFFECT_IMPORT,
+                    stranded_side_effect_import_names,
+                ),
             ),
         )
 
@@ -2536,6 +2652,14 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         context: CodemodSelectorContext,
     ) -> tuple[NominalSourceEdit, ...]:
         self.dependency_report.require_clean()
+        emitted_destination_imports = {
+            dependency.destination_source(
+                context.module_import_graph,
+                self.destination_path,
+                BatchModuleMove.modules_for(self.batch, context, dependency.identity),
+            )
+            for dependency in self.dependency_report.destination_import_dependencies
+        }
         edits: list[NominalSourceEdit] = [
             *(
                 ModuleImportMutation.from_source(
@@ -2553,6 +2677,20 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                     ),
                 )
                 for dependency in self.dependency_report.destination_import_dependencies
+            ),
+            *(
+                ModuleImportMutation.from_source(
+                    file_path=self.destination_path,
+                    import_source=import_source,
+                    scope=ModuleImportScope.RUNTIME,
+                    rationale=self.rationale
+                    or (
+                        "Ensure logging import for synthesized module logger in "
+                        f"{self.destination_path!r}."
+                    ),
+                )
+                for import_source in self.dependency_report.synthesized_logger_import_sources
+                if import_source not in emitted_destination_imports
             ),
             *(
                 ModuleImportMutation.from_source(
@@ -2645,6 +2783,12 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             )
             for block in self.source_blocks
         )
+        if self.dependency_report.synthesized_module_loggers:
+            logger_prefix = "\n".join(
+                logger_decl.declaration_source
+                for logger_decl in self.dependency_report.synthesized_module_loggers
+            )
+            moved_source = f"{logger_prefix}\n\n\n{moved_source}"
         spacing = DestinationInsertionSpacing.from_source(
             destination_source,
             insertion_line,
@@ -3787,8 +3931,15 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(
         )
         read_back = tuple(
             sorted(
-                DeclarationDependencyProjection.from_declarations(moved_statements).names
-                & defined_in_source
+                name
+                for name in (
+                    DeclarationDependencyProjection.from_declarations(moved_statements).names
+                    & defined_in_source
+                )
+                if ModuleLoggerDeclaration.from_module_table(
+                    source_table, name, context.module_import_graph
+                )
+                is None
             )
         )
         if read_back:

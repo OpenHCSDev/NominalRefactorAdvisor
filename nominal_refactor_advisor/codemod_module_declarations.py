@@ -1359,6 +1359,100 @@ class SourceTopLevelDeclarationIndex:
 
 
 @dataclass(frozen=True)
+class ModuleLoggerDeclaration:
+    """One module-level `logger = logging.getLogger(__name__)` or `getLogger(__name__)`
+    binding synthesized with the destination module's own `__name__` on extraction."""
+
+    name: str
+    helper_name: str
+    required_import_source: str
+    declaration_source: str
+    is_module_attr_call: bool
+
+    @staticmethod
+    def _call_shape(statements: tuple[ast.stmt, ...]) -> tuple[str, str, bool] | None:
+        if len(statements) != 1:
+            return None
+        statement = statements[0]
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value):
+                pass
+            case ast.AnnAssign(target=ast.Name(id=name), value=value) if (
+                value is not None
+            ):
+                pass
+            case _:
+                return None
+        match value:
+            case ast.Call(
+                func=ast.Attribute(value=ast.Name(id=mod_name), attr="getLogger"),
+                args=[ast.Name(id="__name__")],
+                keywords=[],
+            ):
+                return (name, mod_name, True)
+            case ast.Call(
+                func=ast.Name(id=fn_name),
+                args=[ast.Name(id="__name__")],
+                keywords=[],
+            ):
+                return (name, fn_name, False)
+            case _:
+                return None
+
+    @classmethod
+    def is_logger_declaration_statements(
+        cls, statements: tuple[ast.stmt, ...]
+    ) -> bool:
+        return cls._call_shape(statements) is not None
+
+    @classmethod
+    def from_module_table(
+        cls,
+        table: ModuleSymbolTable,
+        name: str,
+        import_graph: SourceModuleImportGraph,
+    ) -> ModuleLoggerDeclaration | None:
+        statements = table.binding_statements(name)
+        shape = cls._call_shape(statements)
+        if shape is None:
+            return None
+        bound_name, helper_name, is_module_attr_call = shape
+        binding = table.import_binding_for_dependency(
+            helper_name,
+            import_graph=import_graph,
+            permits_guarded_import=False,
+        )
+        if binding is None:
+            return None
+        _import_binding, identity = binding
+        if is_module_attr_call:
+            if identity.module_name != "logging" or identity.imported_name is not None:
+                return None
+            required_import_source = (
+                "import logging"
+                if helper_name == "logging"
+                else f"import logging as {helper_name}"
+            )
+            declaration_source = f"{bound_name} = {helper_name}.getLogger(__name__)"
+        else:
+            if identity.module_name != "logging" or identity.imported_name != "getLogger":
+                return None
+            required_import_source = (
+                "from logging import getLogger"
+                if helper_name == "getLogger"
+                else f"from logging import getLogger as {helper_name}"
+            )
+            declaration_source = f"{bound_name} = {helper_name}(__name__)"
+        return cls(
+            name=bound_name,
+            helper_name=helper_name,
+            required_import_source=required_import_source,
+            declaration_source=declaration_source,
+            is_module_attr_call=is_module_attr_call,
+        )
+
+
+@dataclass(frozen=True)
 class SourceTopLevelSymbolMoveSelection:
     """Exact movable declarations selected from one source module."""
 
@@ -1451,6 +1545,10 @@ class SourceTopLevelSymbolMoveSelection:
             for name in source_dependencies:
                 dependency = declaration_index.declaration_if_unambiguous(name)
                 if dependency is None:
+                    continue
+                if ModuleLoggerDeclaration.is_logger_declaration_statements(
+                    dependency.statements
+                ):
                     continue
                 selected_by_name[dependency.name] = dependency
                 pending_declarations.append(dependency)

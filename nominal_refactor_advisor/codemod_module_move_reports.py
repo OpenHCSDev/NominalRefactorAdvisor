@@ -18,6 +18,7 @@ from nominal_refactor_advisor.codemod_import_scopes import (
     ModuleImportScope as ModuleImportScope,
 )
 from nominal_refactor_advisor.codemod_module_declarations import (
+    ModuleLoggerDeclaration,
     SourceTopLevelSymbolMoveSelection,
 )
 from nominal_refactor_advisor.json_reports import (
@@ -145,6 +146,10 @@ class ModuleMoveObstacleKind(StrEnum):
         "destination_read_before_definition",
         "destination statements read a moved symbol, when the module runs, above where it must land",
     )
+    STRANDED_SIDE_EFFECT_IMPORT = (
+        "stranded_side_effect_import_names",
+        "moving every declaration out of source strands `# noqa: F401` side-effect imports",
+    )
 
     def __new__(
         cls,
@@ -207,6 +212,12 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
     destination_annotation_evaluation_mode: type[ModuleAnnotationEvaluationMode]
     moved_annotation_count: int
     obstacles: tuple[ModuleMoveObstacle, ...] = json_report_field(included=False)
+    synthesized_module_loggers: tuple[ModuleLoggerDeclaration, ...] = json_report_field(
+        default=(), included=False
+    )
+    synthesized_logger_import_sources: tuple[str, ...] = json_report_field(
+        default=(), included=False
+    )
 
     @json_report_property()
     def source_path(self) -> str:
