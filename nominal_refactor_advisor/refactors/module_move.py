@@ -349,6 +349,7 @@ class ModuleNameRedirect:
                 file_path=consumer_path,
                 retargeted=retargets.bindings,
                 source_removed=self.whole_module_home is not None,
+                selector_context=context,
             )
             if module_reads.names:
                 edits.extend(
@@ -1560,6 +1561,65 @@ class _SourceModuleObjectReads:
             sorted({name for _node, name in self.reads if name not in self.imported_names})
         )
 
+    _MODULE_METADATA_ATTRS = frozenset(
+        (
+            "__name__",
+            "__file__",
+            "__package__",
+            "__spec__",
+            "__loader__",
+            "__path__",
+            "__doc__",
+            "__cached__",
+        )
+    )
+
+    @classmethod
+    def _stored_only_for_module_metadata(
+        cls,
+        outermost: ast.expr,
+        parents: Mapping[ast.AST, ast.AST],
+        selector_context: CodemodSelectorContext,
+    ) -> bool:
+        """Whether `outermost` is stored only in a class attribute whose every read
+        across the repository accesses module metadata (`__name__`, `__file__`, ...),
+        never a moved symbol."""
+
+        stmt = parents.get(outermost)
+        attr_name: str | None = None
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if value is outermost:
+                attr_name = name
+            case ast.AnnAssign(target=ast.Name(id=name), value=value) if value is outermost:
+                attr_name = name
+        if attr_name is None or stmt is None or not isinstance(parents.get(stmt), ast.ClassDef):
+            return False
+        for path, source in selector_context.sources_by_file_path.items():
+            if attr_name not in source:
+                continue
+            if path not in selector_context.module_nodes_by_file_path:
+                continue
+            scanned = selector_context.parsed_module_for_source_path(path)
+            scanned_parents = scanned.syntax_index.parent_index
+            for _idx, call in scanned.syntax_index.indexed_nodes_of_type(ast.Call):
+                match call:
+                    case ast.Call(
+                        func=ast.Name(id="getattr"),
+                        args=[_, ast.Constant(value=str() as accessed), *_],
+                    ) if accessed == attr_name:
+                        return False
+            for _idx, attr_node in scanned.syntax_index.indexed_nodes_of_type(ast.Attribute):
+                if attr_node.attr != attr_name or not isinstance(attr_node.ctx, ast.Load):
+                    continue
+                match scanned_parents.get(attr_node):
+                    case ast.Attribute(value=target, attr=meta_attr, ctx=ast.Load()) if (
+                        target is attr_node and meta_attr in cls._MODULE_METADATA_ATTRS
+                    ):
+                        continue
+                    case _:
+                        return False
+        return True
+
     @classmethod
     def of(
         cls,
@@ -1571,6 +1631,7 @@ class _SourceModuleObjectReads:
         file_path: str,
         retargeted: frozenset[str] = frozenset(),
         source_removed: bool = False,
+        selector_context: CodemodSelectorContext,
     ) -> _SourceModuleObjectReads:
         source_parts = tuple(source_module_name.split("."))
         if not any(
@@ -1626,6 +1687,10 @@ class _SourceModuleObjectReads:
                 elif parts == chain and outermost in aliasing:
                     continue
                 elif parts == chain:
+                    if not source_removed and cls._stored_only_for_module_metadata(
+                        outermost, parents, selector_context
+                    ):
+                        continue
                     raise ValueError(
                         f"{file_path!r} uses the source module object "
                         f"{'.'.join(parts)!r} other than by reading an attribute"

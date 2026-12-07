@@ -164,8 +164,8 @@ def namespace_feeds_get_type_hints_localns(
                 return False
 
 
-def single_assigned_module_constant_str(parsed: ParsedModule, attr_name: str) -> str | None:
-    """The string literal `attr_name` holds in `parsed` when bound once at module top
+def single_assigned_module_expr(parsed: ParsedModule, attr_name: str) -> ast.expr | None:
+    """The RHS expression `attr_name` holds in `parsed` when bound once at module top
     level and never rebound, deleted, or declared global."""
 
     if any(
@@ -173,21 +173,19 @@ def single_assigned_module_constant_str(parsed: ParsedModule, attr_name: str) ->
         for node in ast.walk(parsed.module)
     ):
         return None
-    found: str | None = None
+    found: ast.expr | None = None
     for statement in parsed.module.body:
         match statement:
-            case ast.Assign(targets=[ast.Name(id=target)], value=ast.Constant(value=str() as text)) if (
-                target == attr_name
+            case ast.Assign(targets=[ast.Name(id=target)], value=value) if target == attr_name:
+                if found is not None:
+                    return None
+                found = value
+            case ast.AnnAssign(target=ast.Name(id=target), value=value) if (
+                target == attr_name and value is not None
             ):
                 if found is not None:
                     return None
-                found = text
-            case ast.AnnAssign(target=ast.Name(id=target), value=ast.Constant(value=str() as text)) if (
-                target == attr_name
-            ):
-                if found is not None:
-                    return None
-                found = text
+                found = value
             case _:
                 for child in ast.walk(statement):
                     match child:
@@ -208,14 +206,22 @@ def single_assigned_module_constant_str(parsed: ParsedModule, attr_name: str) ->
     return found
 
 
-def resolve_module_constant_str(
-    snapshot: CodemodSourceSnapshot, module: ParsedModule, name: str
-) -> str | None:
-    """Resolve a module-level or top-level imported string constant in `module`."""
+def single_assigned_module_constant_str(parsed: ParsedModule, attr_name: str) -> str | None:
+    """The string literal `attr_name` holds in `parsed` when bound once at module top
+    level and never rebound, deleted, or declared global."""
 
-    direct = single_assigned_module_constant_str(module, name)
+    expr = single_assigned_module_expr(parsed, attr_name)
+    return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else None
+
+
+def resolve_module_expr(
+    snapshot: CodemodSourceSnapshot, module: ParsedModule, name: str
+) -> tuple[ast.expr, ParsedModule] | None:
+    """Resolve a module-level or top-level imported single-assigned expression in `module`."""
+
+    direct = single_assigned_module_expr(module, name)
     if direct is not None:
-        return direct
+        return (direct, module)
     imported_from: tuple[str, str] | None = None
     for statement in module.module.body:
         match statement:
@@ -248,7 +254,36 @@ def resolve_module_constant_str(
     ) or InstalledModule.parsed(target_mod)
     if parsed is None:
         return None
-    return single_assigned_module_constant_str(parsed, target_attr)
+    resolved = single_assigned_module_expr(parsed, target_attr)
+    if resolved is None:
+        return None
+    return (resolved, parsed)
+
+
+def resolve_module_constant_str(
+    snapshot: CodemodSourceSnapshot, module: ParsedModule, name: str
+) -> str | None:
+    """Resolve a module-level or top-level imported string constant in `module`."""
+
+    resolved = resolve_module_expr(snapshot, module, name)
+    if resolved is None:
+        return None
+    expr, _ = resolved
+    return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else None
+
+
+def resolve_module_call_expr(
+    snapshot: CodemodSourceSnapshot, module: ParsedModule, expr: ast.expr
+) -> tuple[ast.Call, ParsedModule] | None:
+    """Resolve `expr` to a call node (directly, or through a single-assigned module global)."""
+
+    if isinstance(expr, ast.Call):
+        return (expr, module)
+    if isinstance(expr, ast.Name):
+        resolved = resolve_module_expr(snapshot, module, expr.id)
+        if resolved is not None and isinstance(resolved[0], ast.Call):
+            return (resolved[0], resolved[1])
+    return None
 
 
 def _find_class_def_by_qualname(
@@ -325,18 +360,34 @@ def single_assigned_class_constant_str(
     return found
 
 
+def _class_has_enum_base(class_node: ast.ClassDef) -> bool:
+    for base in class_node.bases:
+        match base:
+            case ast.Name(id=name) if name.endswith("Enum"):
+                return True
+            case ast.Attribute(attr=name) if name.endswith("Enum"):
+                return True
+    return False
+
+
 def resolve_class_constant_str(
     snapshot: CodemodSourceSnapshot, module: ParsedModule, expr: ast.Attribute
 ) -> str | None:
-    """Resolve `ClassName.ATTR` to its constant string literal in scanned or installed source."""
+    """Resolve `ClassName.ATTR` or `EnumClass.MEMBER.value` to its constant string literal."""
+
+    require_enum = False
+    target_expr = expr
+    if expr.attr == "value" and isinstance(expr.value, ast.Attribute):
+        target_expr = expr.value
+        require_enum = True
 
     witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-        module, expr.value, line=expr.lineno
+        module, target_expr.value, line=target_expr.lineno
     )
     if witness is not None:
         qualified = witness.qualified_name
-    elif isinstance(expr.value, ast.Name):
-        qualified = f"{module.module_name}.{expr.value.id}"
+    elif isinstance(target_expr.value, ast.Name):
+        qualified = f"{module.module_name}.{target_expr.value.id}"
     else:
         return None
     scanned_roots = frozenset(
@@ -355,7 +406,11 @@ def resolve_class_constant_str(
             ) or InstalledModule.parsed(mod_name)
             if target_parsed is None:
                 continue
-            found = single_assigned_class_constant_str(target_parsed, cls_qual, expr.attr)
+            if require_enum:
+                class_node = _find_class_def_by_qualname(target_parsed.module, cls_qual)
+                if class_node is None or not _class_has_enum_base(class_node):
+                    continue
+            found = single_assigned_class_constant_str(target_parsed, cls_qual, target_expr.attr)
             if found is not None:
                 return found
         return None

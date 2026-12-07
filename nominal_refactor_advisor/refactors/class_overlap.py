@@ -6022,7 +6022,10 @@ class ClassOverlapFindingRecipeSynthesizer(
         elif metrics.move is ExtractMixin:
             pick = metrics.owner_pick
             if pick is not None and pick.finding != finding.stable_id:
-                return self.covered_evaluation(f"the owner pick on {pick.finding}")
+                return self.covered_evaluation(
+                    f"the owner pick on {pick.finding}",
+                    covering_finding_id=pick.finding,
+                )
             try:
                 operations = self.picked_operations(finding, metrics, snapshot)
             except NeedsInput as missing:
