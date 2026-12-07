@@ -344,14 +344,27 @@ class ComposeExisting(ClassOverlapMove):
         co_restating: CompactIndexedClass | None,
     ) -> frozenset[str]:
         """Composing an existing owner deletes copies only from the restating
-        class(es); the owner keeps both its own and its inherited declarations."""
+        class(es); the owner keeps both its own and its inherited declarations.
 
-        del overlap, owner
-        return frozenset(
-            composer.symbol
-            for composer in (restating, co_restating)
-            if composer is not None
-        )
+        A composer that declares at least one shared declaration itself deletes
+        its own copies and inherits the rest identically through the owner; only
+        a composer that declares none of the shared names itself has nothing to
+        delete and stays blocked on `INHERITED_DECLARATION`.
+        """
+
+        del owner
+        checked: list[str] = []
+        for composer in (restating, co_restating):
+            if composer is None:
+                continue
+            has_own_shared = any(
+                (overlap.first.symbol == composer.symbol and shared.first_owner.symbol == composer.symbol)
+                or (overlap.second.symbol == composer.symbol and shared.second_owner.symbol == composer.symbol)
+                for shared in overlap.shared
+            )
+            if not has_own_shared:
+                checked.append(composer.symbol)
+        return frozenset(checked)
 
     @classmethod
     def receiving_classes(

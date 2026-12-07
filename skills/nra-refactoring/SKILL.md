@@ -132,10 +132,13 @@ report is a claim.
 - **Check which NRA you are running.** Installing the target package into the
   NRA venv can replace an editable NRA with the target's pinned wheel. After
   any `uv pip install`, print `nominal_refactor_advisor.__file__`.
-- **Results travel; caches do not.** Finding ids hash detector, pattern,
-  summary and evidence, not the engine build. So picks and plans posted as
-  JSON match on any agent's scan of the same source. `git grep "^class NAME"`
-  every new class name before submitting a pick.
+- **Results travel; caches and checkout-bound `authority_id`s do not.** Finding ids hash detector, pattern,
+  summary and evidence, not the engine build — so picks posted as JSON match across agents. Synthesized plan `authority_id`s, however, hash the absolute `file_path` (`codemod_runtime.py:AuthorityClaimSourceIndexResolver`), so never synthesize a plan on one checkout path and `--codemod-apply` it on another (even rewriting `file_path` strings in JSON fails preflight). Always synthesize directly against the target worktree path, and `git grep "^class NAME"` every new class name before submitting a pick.
+- **Carve monoliths and cut import cycles BEFORE synthesizing ownership/decoding folds (2026-12-06).**
+  Run `ExtractSymbolClosureToNewModuleOperation`, `package_move --package-destination-table`, and `hidden_import_cut`/`promote_guarded_import` first, then synthesize and apply the ownership/decoding folds on the post-carve tree in the same overhaul PR. Carving first avoids stale `target_id`/`authority_id` hashes AND breaks monolith-induced module cycles that otherwise block `semantic_mirror_without_descent` and `hidden_import_cycle` folds. Keep new package `__init__.py` files thin so pure-stdlib callers importing a lightweight submodule don't pull in heavy deps (`torch`, `datasets`, `formbridge`); NRA's `SourceModuleImportGraph.introduced_external_roots` guards `mapping_read_decode` automatically, not hand-written `__init__.py` re-exports.
+- **Watch `--codemod-synthesize-plan` vs `--codemod-apply` `include_tests` parity (`cli.py:2466-2487`).**
+  `--codemod-synthesize-plan` defaults `include_tests=False`, while `--codemod-apply` forces `include_tests=True` (`exact_recipe_execution`) so class/field rewrites don't silently break `test_*.py`. When a synthesized batch contains carrier/field moves (`replace_fields_with_carrier`) and `test_*.py` has unannotated attribute reads, either synthesize with `--include-tests` or filter those recipes before applying the batch.
+- **Do not pass `--no-structural-overlap` during full synthesis** (use it only for fast `--diff-base` self-dogfood runs). Cache defaults to `<target_repo>/.nra_cache`; use `--no-cache` for final apply and closure checks, and delete `.nra_cache` before committing.
 - **A string that must fail by name stays a string.** Evidence that a class
   does not exist yet (`ClassDeclared("Name")`) cannot be written as a
   reference. Every other string standing in for a type is slop, and is work
@@ -221,8 +224,8 @@ Run one synthesis scan and drain its `synthesis_report.action_frontier` in stric
 
 Prove every refactor without writing throwaway unit-test ceremony:
 - **Trace** the declaration, MRO, and every consumer in Python (`cls.__mro__`, `cls.__subclasses__()`, `DeclaredFamily.members_with(...)`).
-- **Verify** the rewritten tree directly (`py_compile`, `ruff check --select F821`, zero relative imports, and focused live Python object probes exercising the rewritten paths on real objects).
-- **Rescan** with NRA after `--codemod-apply` and confirm `0` remaining findings on every rewritten target.
+- **Verify** the rewritten tree directly (`py_compile`, parallel baseline-vs-post-apply subprocess `importlib.import_module` via `ThreadPoolExecutor(max_workers=8)` in the target repo's venv confirming `0` new import regressions against a clean base checkout, `ruff check --select F821`, zero relative imports, and focused live Python object probes exercising the rewritten paths on real objects).
+- **Rescan** with NRA `--no-cache --raw-findings` after `--codemod-apply` and confirm `0` remaining findings on every rewritten target.
 
 Only stop and ask the user when a genuinely irreconcilable external/product contract choice cannot be decided from source, runtime behavior, or git history — and even then, state your concrete default and why.
 
