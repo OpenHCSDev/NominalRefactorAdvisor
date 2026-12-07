@@ -136,6 +136,8 @@ class PythonSourcePathPolicy:
     def allows_file_path(self, path: Path) -> bool:
         if path.suffix != ".py":
             return False
+        if path.name.startswith("."):
+            return False
         if self.include_tests:
             return True
         return not self.is_test_path(path)
@@ -230,7 +232,7 @@ class SourceListing(ABC):
         )
         if ignored.returncode == 0:
             return WalkedSourceListing()
-        listed = subprocess.run(
+        tracked = subprocess.run(
             [
                 "git",
                 "-C",
@@ -238,6 +240,21 @@ class SourceListing(ABC):
                 "ls-files",
                 "-z",
                 "--cached",
+                "--",
+                "*.py",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if tracked.returncode != 0:
+            return WalkedSourceListing()
+        untracked = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "ls-files",
+                "-z",
                 "--others",
                 "--exclude-standard",
                 "--",
@@ -246,7 +263,7 @@ class SourceListing(ABC):
             capture_output=True,
             check=False,
         )
-        if listed.returncode != 0:
+        if untracked.returncode != 0:
             return WalkedSourceListing()
         deleted = subprocess.run(
             [
@@ -267,10 +284,16 @@ class SourceListing(ABC):
             if deleted.returncode == 0
             else set()
         )
-        live_paths = (
-            set(listed.stdout.decode().split("\0")) - deleted_paths - {""}
+        tracked_paths = (
+            set(tracked.stdout.decode().split("\0")) - deleted_paths - {""}
         )
-        return GitSourceListing(tuple(sorted(live_paths)))
+        untracked_paths = (
+            set(untracked.stdout.decode().split("\0")) - deleted_paths - {""}
+        )
+        return GitSourceListing(
+            tuple(sorted(tracked_paths)),
+            untracked_relative_paths=tuple(sorted(untracked_paths)),
+        )
 
     @abstractmethod
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]: ...
@@ -285,14 +308,28 @@ class WalkedSourceListing(SourceListing):
 @dataclass(frozen=True)
 class GitSourceListing(SourceListing):
     relative_paths: tuple[str, ...]
+    untracked_relative_paths: tuple[str, ...] = ()
 
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
-        """The live git-listed Python files that the scan's policy admits."""
+        """The live git-listed Python files that the scan's policy admits.
 
-        return tuple(
-            path
-            for relative in self.relative_paths
-            if discovery.source_policy.allows_file_path(
-                path := discovery.root / relative
-            )
-        )
+        Tracked files stay admitted even inside hidden directories (such as
+        `.github/scripts/`), while untracked files inside hidden or ignored
+        directories (such as `unsloth_compiled_cache/.locks/`) are pruned by
+        `allows_directory_name`.
+        """
+
+        policy = discovery.source_policy
+        admitted: set[str] = set()
+        for relative in self.relative_paths:
+            if policy.allows_file_path(discovery.root / relative):
+                admitted.add(relative)
+        for relative in self.untracked_relative_paths:
+            rel_path = Path(relative)
+            if not all(
+                policy.allows_directory_name(part) for part in rel_path.parts[:-1]
+            ):
+                continue
+            if policy.allows_file_path(discovery.root / relative):
+                admitted.add(relative)
+        return tuple(discovery.root / relative for relative in sorted(admitted))
