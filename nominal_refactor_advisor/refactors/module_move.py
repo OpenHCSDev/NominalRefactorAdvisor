@@ -2089,8 +2089,10 @@ def _source_runtime_imports_destination(
             for binding in bindings:
                 if binding.scope is not ModuleImportScope.RUNTIME:
                     continue
-                target_mod = getattr(binding, "module_name", None)
-                if target_mod == dest_module_name:
+                ident = binding.identity(
+                    context.module_import_graph, source_table.file_path
+                )
+                if ident is not None and ident.imports_module(dest_module_name):
                     return True
     moved_stmt_ids = {
         id(stmt)
