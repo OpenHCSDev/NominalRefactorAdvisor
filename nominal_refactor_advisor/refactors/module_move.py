@@ -346,6 +346,7 @@ class ModuleNameRedirect:
                 moved_names=moved_names,
                 file_path=consumer_path,
                 retargeted=retargets.bindings,
+                source_removed=self.whole_module_home is not None,
             )
             if module_reads.names:
                 edits.extend(
@@ -822,6 +823,22 @@ class ModuleNameRedirect:
             )
 
 
+_WHOLE_MODULE_OBJECT_DUNDERS: frozenset[str] = frozenset(
+    (
+        "__name__",
+        "__doc__",
+        "__package__",
+        "__spec__",
+        "__loader__",
+        "__cached__",
+        "__file__",
+        "__all__",
+        "__annotations__",
+        "__dict__",
+    )
+)
+
+
 @dataclass(frozen=True)
 class RelocationNameRedirect(ModuleNameRedirect):
     """The redirect of one relocation: every moved declaration, and so every
@@ -846,7 +863,11 @@ class RelocationNameRedirect(ModuleNameRedirect):
         return frozenset((self.reader_path,))
 
     def binding_reader_paths(self, name: str) -> frozenset[str]:
-        return frozenset((self.reader_path,)) if name in self.reader_bindings else frozenset()
+        if name in self.reader_bindings or (
+            self.home is not None and name in _WHOLE_MODULE_OBJECT_DUNDERS
+        ):
+            return frozenset((self.reader_path,))
+        return frozenset()
 
     def run_import_edits(
         self,
@@ -1100,6 +1121,9 @@ class _AliasOwners(ABC):
     def access_owners(self, access: _NamedModuleMemberAccess) -> frozenset[str]:
         raise NotImplementedError
 
+    def access_readers(self, access: _NamedModuleMemberAccess) -> frozenset[str]:
+        return self.access_owners(access)
+
     @property
     def whole_module_home(self) -> str | None:
         """The module the source becomes, whole, if any: only a binding of the module
@@ -1139,6 +1163,14 @@ class _RedirectOwners(_AliasOwners):
         if access.member_name not in self.redirect.destinations:
             return frozenset()
         return self._modules(access.reached_paths(self.redirect))
+
+    def access_readers(self, access: _NamedModuleMemberAccess) -> frozenset[str]:
+        owners = self.access_owners(access)
+        if owners:
+            return owners
+        if self.redirect.whole_module_home is not None and access.member_name in _WHOLE_MODULE_OBJECT_DUNDERS:
+            return self._modules(self.redirect.binding_reader_paths(access.member_name))
+        return frozenset()
 
     def _modules(self, paths: Iterable[str]) -> frozenset[str]:
         """The modules at `paths`; a path outside the index reaches no module the
@@ -1425,7 +1457,7 @@ class _SourceModuleAliasRetargets:
                 readable.append(owners.attribute_readers(parent.attr))
             elif access := _NamedModuleMemberAccess.of(node, index.parents):
                 owned.append(owners.access_owners(access))
-                readable.append(owners.access_owners(access))
+                readable.append(owners.access_readers(access))
             else:
                 return ()
         for reached in (owned, readable):
@@ -1536,6 +1568,7 @@ class _SourceModuleObjectReads:
         moved_names: frozenset[str],
         file_path: str,
         retargeted: frozenset[str] = frozenset(),
+        source_removed: bool = False,
     ) -> _SourceModuleObjectReads:
         source_parts = tuple(source_module_name.split("."))
         if not any(
@@ -1571,6 +1604,11 @@ class _SourceModuleObjectReads:
                     if parts[-1] in moved_names:
                         reads.append((outermost, parts[-1]))
                         rewritten_loads[chain[0]] += 1
+                    elif source_removed:
+                        raise ValueError(
+                            f"{file_path!r} reads {'.'.join(parts)!r} through source module "
+                            f"{source_module_name!r}, which moves whole without retargeting {chain[0]!r}"
+                        )
                 elif chain[: len(parts)] == parts and (
                     named := _NamedModuleMemberAccess.of(outermost, parents)
                 ):
