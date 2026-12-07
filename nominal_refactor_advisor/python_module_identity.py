@@ -117,11 +117,20 @@ class PythonModulePathIdentity(SourceFileIdentity):
 
     @property
     def declared_source_relative_path(self) -> Path:
-        module_parts = tuple(self.import_name.split("."))
         if self.is_package_init:
+            module_parts = tuple(self.import_name.split("."))
             if module_parts == ("__init__",):
                 return Path(PACKAGE_INIT_FILE_NAME)
             return Path(*module_parts, PACKAGE_INIT_FILE_NAME)
+        stem = self.path.stem
+        if "." in stem:
+            if self.import_name == stem:
+                return Path(self.path.name)
+            suffix = f".{stem}"
+            if self.import_name.endswith(suffix):
+                prefix = self.import_name[: -len(suffix)]
+                return Path(*prefix.split("."), self.path.name)
+        module_parts = tuple(self.import_name.split("."))
         return Path(*module_parts[:-1], f"{module_parts[-1]}.py")
 
     @cached_property
