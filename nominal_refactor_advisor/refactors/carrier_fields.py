@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import ast
+import builtins
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.ast_tools import (
+    LEXICAL_SCOPE_BINDING_AUTHORITY,
+    PythonSourcePathPolicy,
+)
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.ast_projection import CallKeyword, CallKeywords
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.refactors.class_member_authority import (
     ClassDeclarationPromotionStatement,
     _class_base_source_names,
@@ -19,13 +25,18 @@ from nominal_refactor_advisor.codemod_payload import (
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.stored_records import StoredRecords
-from nominal_refactor_advisor.refactors.answered_method import AnsweredField
+from nominal_refactor_advisor.refactors.answered_method import (
+    AnsweredField,
+    AnsweredMethod,
+    TypedReceiver,
+)
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import (
     ResolvedClassTarget,
 )
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
-    PhysicalSourceEdit,
+    NominalSourceEdit,
     SourceNodeSpan,
     SourceTargetEditor,
     SourceTextGeometry,
@@ -157,7 +168,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(
         self,
         context: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    ) -> tuple[NominalSourceEdit, ...]:
         """Every construction of the class, in any module, passes the projected
         fields off one carrier value and becomes `carrier=value`; every read of a
         projected field on a receiver typed to the class becomes a read through
@@ -200,7 +211,13 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                 "(inherited base fields stay required on construction)",
                 NeededInput.SOURCE_CHANGE,
             )
-        self.require_concrete_carrier(context, fields[0], target.file_path)
+        rationale = self.rationale or (
+            f"Replace projected fields on {target.qualname!r} with carrier "
+            f"field {self.carrier_field_name!r}."
+        )
+        carrier_symbol, carrier_import_edit = self.resolve_carrier_and_import(
+            context, fields[0], target.file_path, rationale
+        )
         self.require_not_stored(context, target_class)
         geometries: dict[str, SourceTextGeometry] = {}
 
@@ -209,19 +226,59 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                 file_path, SourceTextGeometry(context.sources_by_file_path[file_path])
             )
 
+        family_symbols = frozenset((target_symbol, *descendants))
+        family_file_paths = frozenset(
+            cls.file_path
+            for sym in family_symbols
+            if (cls := context.compact_class_index.classes_by_symbol.get(sym)) is not None
+        )
+        family_class_nodes: dict[str, frozenset[int]] = {}
+        for sym in family_symbols:
+            cls = context.compact_class_index.classes_by_symbol.get(sym)
+            if cls is None:
+                continue
+            resolved_cls = ResolvedClassTarget.from_rewrite_target(
+                context,
+                SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname),
+            )
+            existing = family_class_nodes.get(cls.file_path, frozenset())
+            family_class_nodes[cls.file_path] = existing | frozenset((id(resolved_cls.node),))
+
         replacements: dict[str, list[SourceTextSpanReplacement]] = {
             target.file_path: list(self.class_field_replacements(class_node, geometry(target.file_path)))
         }
+        carrier_receivers: list[TypedReceiver] = []
         for parsed in context.parsed_modules:
-            if class_node.name not in parsed.source:
+            in_family_file = parsed.file_path in family_file_paths
+            if not in_family_file and class_node.name not in parsed.source:
                 continue
             parents = parsed.fact(ModuleNodeIndex).parents
+            own_class_ids = family_class_nodes.get(parsed.file_path, frozenset())
             for call in (node for node in ast.walk(parsed.module) if isinstance(node, ast.Call)):
-                if fields[0].class_symbol(parsed.file_path, call.func, parents) != target_symbol:
-                    continue
-                replacements.setdefault(parsed.file_path, []).extend(
-                    self.construction_replacements(call, geometry(parsed.file_path), parsed.file_path)
+                is_target_call = (
+                    fields[0].class_symbol(parsed.file_path, call.func, parents) == target_symbol
+                    or (
+                        bool(own_class_ids)
+                        and self._is_own_class_construction(call, parents, own_class_ids)
+                    )
                 )
+                if not is_target_call:
+                    continue
+                call_replacements, carrier_attr = self.construction_replacements(
+                    call, geometry(parsed.file_path), parsed.file_path
+                )
+                replacements.setdefault(parsed.file_path, []).extend(call_replacements)
+                carrier_receivers.append(
+                    TypedReceiver(
+                        parsed=parsed,
+                        expression=carrier_attr.value,
+                        anchor=carrier_attr,
+                        where=f"{parsed.file_path}:{call.lineno}",
+                        site=None,
+                    )
+                )
+        if carrier_symbol is not None and carrier_receivers:
+            self.require_carrier_receivers_typed(context, carrier_symbol, carrier_receivers)
         reached = fields[0].reaching([reference for field in fields for reference in field.references()])
         for field in fields:
             for use in field.answered_uses(
@@ -240,18 +297,70 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                         ),
                     )
                 )
-        return tuple(
+        edits: list[NominalSourceEdit] = []
+        if carrier_import_edit is not None:
+            edits.append(carrier_import_edit)
+        edits.extend(
             edit
             for file_path, file_replacements in replacements.items()
             for edit in geometry(file_path).physical_edits(
                 file_path=file_path,
                 replacements=tuple(file_replacements),
-                rationale=self.rationale
-                or (
-                    f"Replace projected fields on {target.qualname!r} with carrier "
-                    f"field {self.carrier_field_name!r}."
-                ),
+                rationale=rationale,
             )
+        )
+        return tuple(edits)
+
+    @staticmethod
+    def _is_own_class_construction(
+        call: ast.Call,
+        parents: Mapping[ast.AST, ast.AST],
+        own_class_ids: frozenset[int],
+    ) -> bool:
+        """True when `call` constructs an enclosing target/descendant class via `cls(...)`,
+        `type(self)(...)`, or `self.__class__(...)`."""
+
+        cursor: ast.AST | None = parents.get(call)
+        enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        while cursor is not None:
+            if isinstance(cursor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                enclosing_fn = cursor
+                break
+            if isinstance(cursor, (ast.ClassDef, ast.Lambda, ast.Module)):
+                return False
+            cursor = parents.get(cursor)
+        if enclosing_fn is None or not enclosing_fn.args.args:
+            return False
+        fn_parent = parents.get(enclosing_fn)
+        if not isinstance(fn_parent, ast.ClassDef) or id(fn_parent) not in own_class_ids:
+            return False
+        first_param = enclosing_fn.args.args[0].arg
+        is_classmethod = any(
+            isinstance(dec, ast.Name) and dec.id == "classmethod"
+            for dec in enclosing_fn.decorator_list
+        )
+        is_staticmethod = any(
+            isinstance(dec, ast.Name) and dec.id == "staticmethod"
+            for dec in enclosing_fn.decorator_list
+        )
+        if is_classmethod:
+            return isinstance(call.func, ast.Name) and call.func.id == first_param
+        if is_staticmethod:
+            return False
+        if (
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr == "__class__"
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == first_param
+        ):
+            return True
+        return (
+            isinstance(call.func, ast.Call)
+            and isinstance(call.func.func, ast.Name)
+            and call.func.func.id == "type"
+            and len(call.func.args) == 1
+            and isinstance(call.func.args[0], ast.Name)
+            and call.func.args[0].id == first_param
         )
 
     def require_not_stored(self, context: CodemodSourceSnapshot, target: ResolvedClassTarget) -> None:
@@ -272,36 +381,134 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                 f"keys ({moved}), a migration this move does not carry", NeededInput.OPERATION
             )
 
-    def require_concrete_carrier(
-        self, context: CodemodSourceSnapshot, field: AnsweredField, file_path: str
-    ) -> None:
-        """The held field must be rebuildable from what the record stores: a record
-        typed by an abstract class with members cannot say which member it held, so
-        any decoder of the record (a wire reply, a stored row) fails on it."""
+    def resolve_carrier_and_import(
+        self,
+        context: CodemodSourceSnapshot,
+        field: AnsweredField,
+        file_path: str,
+        rationale: str,
+    ) -> tuple[str | None, ModuleImportMutation | None]:
+        """Resolve the declared carrier annotation in `file_path`, emit a cross-module
+        import when needed and acyclic, and prove the carrier class is concrete."""
 
         declaration = self.carrier_field.parsed_field_statement
         assert isinstance(declaration, ast.AnnAssign)
         annotation = declaration.annotation
         if not isinstance(annotation, ast.Name):
-            return
+            return None, None
+        carrier_name = annotation.id
         binding = field.named_class(
-            file_path, annotation.id, (context.module_nodes_by_file_path[file_path],)
+            file_path, carrier_name, (context.module_nodes_by_file_path[file_path],)
         )
-        if binding is None:
-            return
+        import_edit: ModuleImportMutation | None = None
+        if binding is not None:
+            carrier_symbol = binding.symbol
+        elif hasattr(builtins, carrier_name):
+            return None, None
+        else:
+            candidates = context.compact_class_index.symbols_by_simple_name.get(carrier_name, ())
+            if len(candidates) != 1:
+                raise NeedsInput(
+                    f"carrier type `{carrier_name}` is not bound in `{file_path}` and does not "
+                    "resolve to one unique scanned class",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            carrier_symbol = candidates[0]
+            carrier_cls = context.compact_class_index.classes_by_symbol[carrier_symbol]
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                carrier_cls.file_path, file_path
+            ):
+                raise NeedsInput(
+                    f"test-module carrier `{carrier_name}` cannot be imported into production "
+                    f"module `{file_path}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            if context.module_import_graph.import_would_create_cycle(
+                importing_file_path=file_path,
+                imported_file_path=carrier_cls.file_path,
+            ):
+                raise NeedsInput(
+                    f"importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into "
+                    f"`{file_path}` would create a module import cycle",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
+                context.parsed_module_for_source_path(file_path).module.body
+            )
+            if carrier_name in bound:
+                raise NeedsInput(
+                    f"carrier name `{carrier_name}` is already bound to another declaration "
+                    f"in `{file_path}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            import_edit = ModuleImportMutation.from_source(
+                file_path=file_path,
+                import_source=context.module_import_graph.required_import_source(
+                    importing_file_path=file_path,
+                    imported_file_path=carrier_cls.file_path,
+                    imported_name=carrier_name,
+                ),
+                rationale=rationale,
+            )
+
         compact = context.compact_class_index
-        carrier = compact.classes_by_symbol.get(binding.symbol)
-        members = compact.descendant_symbols(binding.symbol)
+        carrier = compact.classes_by_symbol.get(carrier_symbol)
+        members = compact.descendant_symbols(carrier_symbol)
         if carrier is not None and carrier.is_abstract and members:
             raise NeedsInput(
-                f"`{annotation.id}` is abstract with members {sorted(members)!r}: NRA needs "
+                f"`{carrier_name}` is abstract with members {sorted(members)!r}: NRA needs "
                 "a proof that a record holding it decodes back to the member it held",
                 NeededInput.PROOF,
             )
+        return carrier_symbol, import_edit
+
+    @staticmethod
+    def require_carrier_receivers_typed(
+        context: CodemodSourceSnapshot,
+        carrier_symbol: str,
+        receivers: list[TypedReceiver],
+    ) -> None:
+        """Prove every rewritten construction site actually passes an instance of
+        `carrier_symbol` (or a subclass), never an unrelated look-alike record."""
+
+        carrier_cls = context.compact_class_index.classes_by_symbol.get(carrier_symbol)
+        if carrier_cls is None:
+            raise NeedsInput(
+                f"carrier `{carrier_symbol}` does not resolve to one unique source declaration",
+                NeededInput.PROOF,
+            )
+        carrier_target = ResolvedClassTarget.from_rewrite_target(
+            context,
+            SourceRewriteTarget(file_path=carrier_cls.file_path, qualname=carrier_cls.qualname),
+        )
+        carrier_node = carrier_target.node
+        carrier_stmt = next(
+            (
+                stmt
+                for stmt in carrier_node.body
+                if isinstance(
+                    stmt,
+                    (ast.AnnAssign, ast.Assign, ast.FunctionDef, ast.AsyncFunctionDef),
+                )
+            ),
+            None,
+        )
+        if carrier_stmt is None:
+            return
+        probe = AnsweredMethod(context, carrier_target, carrier_stmt)
+        reached = probe.reaching(receivers)
+        reached_anchors = {id(receiver.anchor) for receiver, _binding in reached}
+        for receiver in receivers:
+            if id(receiver.anchor) not in reached_anchors:
+                raise NeedsInput(
+                    f"{receiver.where} passes `{ast.unparse(receiver.expression)}`, which is not "
+                    f"proved to be an instance of `{carrier_symbol.rpartition('.')[2]}`",
+                    NeededInput.PROOF,
+                )
 
     def construction_replacements(
         self, call: ast.Call, geometry: SourceTextGeometry, file_path: str
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    ) -> tuple[tuple[SourceTextSpanReplacement, ...], ast.Attribute]:
         """One construction with its projected keywords replaced by the carrier: line
         by line when each keyword owns its line, else the argument list in place."""
 
@@ -314,20 +521,25 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         carrier = self.projected_keyword_carrier_source(projected, geometry)
         if carrier is None:
             raise NeedsInput(f"{where} does not read every projected field off one carrier value", NeededInput.SOURCE_CHANGE)
+        carrier_attr = projected[0].value
+        assert isinstance(carrier_attr, ast.Attribute)
         lines = [keyword.value.lineno for keyword in call.keywords]
         if len(set(lines)) == len(lines) and call.lineno not in lines:
             first, *rest = projected
             indent = geometry.line_indent(self.node_start_offset(geometry, first.value))
             return (
-                self.line_span_replacement(
-                    geometry, first.value, f"{indent}{self.carrier_field_name}={carrier},\n"
+                (
+                    self.line_span_replacement(
+                        geometry, first.value, f"{indent}{self.carrier_field_name}={carrier},\n"
+                    ),
+                    *(self.line_span_replacement(geometry, keyword.value, "") for keyword in rest),
                 ),
-                *(self.line_span_replacement(geometry, keyword.value, "") for keyword in rest),
+                carrier_attr,
             )
         replacement = self.carrier_argument_list(call, projected, carrier, geometry)
         if replacement is None:
             raise NeedsInput(f"{where} has an argument whose source this edit cannot keep", NeededInput.OPERATION)
-        return (replacement,)
+        return (replacement,), carrier_attr
 
     def class_field_replacements(
         self,

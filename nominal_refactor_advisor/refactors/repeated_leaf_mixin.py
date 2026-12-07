@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
@@ -18,8 +18,9 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactModuleClassProjection,
 )
-from nominal_refactor_advisor.class_mro import DeclarationMroType
+from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase
 from nominal_refactor_advisor.class_symbols import _referenced_bases
+from nominal_refactor_advisor.declared_c3 import DeclaredC3
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
@@ -53,6 +54,7 @@ from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenc
 from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
 from nominal_refactor_advisor.refactors.class_overlap import (
     OverlapClass,
+    _has_super_call,
     _line_difference_edits,
     in_order_edits,
     obsolete_import_edits,
@@ -108,6 +110,191 @@ def _class_member_names(indexed: CompactIndexedClass) -> frozenset[str]:
             *indexed.method_names,
             *(decl.name for decl in indexed.body_declarations),
         )
+    )
+
+
+def _mixin_lineage_member_names(
+    class_index: CompactClassFamilyIndex,
+    mixin_symbol: str,
+) -> frozenset[str]:
+    classes = class_index.classes_by_symbol
+    names: set[str] = set()
+    for symbol in (mixin_symbol, *class_index.ancestor_symbols(mixin_symbol)):
+        cls = classes.get(symbol)
+        if cls is not None:
+            names.update(_class_member_names(cls))
+    return frozenset(names)
+
+
+def _mros_preserve_lookups(
+    class_index: CompactClassFamilyIndex,
+    affected: tuple[str, ...],
+    before_mros: Mapping[str, tuple[str, ...]],
+    after_mros: Mapping[str, tuple[str, ...]],
+    *,
+    mixin_symbol: str,
+    covered_symbols: frozenset[str],
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> bool:
+    """Verify hoisting `mixin_symbol` onto `base` preserves every inherited member
+    lookup winner, keeps opaque external bases from jumping ahead of `mixin`, and
+    preserves relative MRO order across any `super()`-calling class (Paper 1 Thm 4.17)."""
+
+    classes = class_index.classes_by_symbol
+    covered_lineage: set[str] = set(covered_symbols)
+    for leaf in covered_symbols:
+        covered_lineage.update(class_index.descendant_symbols(leaf))
+    mixin_lineage = frozenset((mixin_symbol, *class_index.ancestor_symbols(mixin_symbol)))
+    mixin_members = _mixin_lineage_member_names(class_index, mixin_symbol)
+    member_cache: dict[str, frozenset[str]] = {}
+    super_cache: dict[str, bool] = {}
+
+    def _members_of(sym: str) -> frozenset[str]:
+        cached = member_cache.get(sym)
+        if cached is None:
+            cls = classes.get(sym)
+            cached = _class_member_names(cls) if cls is not None else frozenset()
+            member_cache[sym] = cached
+        return cached
+
+    def _calls_super(sym: str) -> bool:
+        if snapshot is None or sym not in classes:
+            return False
+        cached = super_cache.get(sym)
+        if cached is None:
+            cached = _has_super_call(OverlapClass.for_symbol(snapshot, sym).node)
+            super_cache[sym] = cached
+        return cached
+
+    for sym in affected:
+        before_mro = before_mros[sym]
+        after_mro = after_mros[sym]
+        all_names: set[str] = set()
+        for anc in before_mro:
+            all_names.update(_members_of(anc))
+        for anc in after_mro:
+            all_names.update(_members_of(anc))
+        is_covered = sym in covered_lineage
+        for name in all_names:
+            was = next((anc for anc in before_mro if name in _members_of(anc)), None)
+            becomes = next((anc for anc in after_mro if name in _members_of(anc)), None)
+            if is_covered:
+                if was != becomes:
+                    return False
+            elif was is not None and becomes != was:
+                return False
+
+        before_pos = {item: idx for idx, item in enumerate(before_mro)}
+        after_pos = {item: idx for idx, item in enumerate(after_mro)}
+        if mixin_members:
+            for m_anc in mixin_lineage:
+                if m_anc not in before_pos or m_anc not in after_pos:
+                    continue
+                for other in before_mro:
+                    if (
+                        other not in classes
+                        and other != NativeMroBase.OBJECT.value
+                        and other in after_pos
+                        and before_pos[m_anc] < before_pos[other]
+                        and after_pos[other] < after_pos[m_anc]
+                    ):
+                        return False
+
+        if snapshot is not None:
+            common = tuple(item for item in before_mro if item in after_pos)
+            for left_idx in range(len(common)):
+                left = common[left_idx]
+                for right_idx in range(left_idx + 1, len(common)):
+                    right = common[right_idx]
+                    if after_pos[right] < after_pos[left]:
+                        if _calls_super(left) or _calls_super(right):
+                            return False
+    return True
+
+
+def _detector_hoist_mro_is_sound(
+    class_index: CompactClassFamilyIndex,
+    base_symbol: str,
+    mixin_symbol: str,
+    covered_symbols: frozenset[str],
+    *,
+    prepend: bool,
+) -> bool:
+    """Check whether hoisting `mixin_symbol` onto `base_symbol` keeps a valid C3 MRO
+    and unchanged member lookup winners across `base_symbol` and all its descendants."""
+
+    classes = class_index.classes_by_symbol
+    authority = class_index.declared_mro_authority
+    mixin_mro = authority.resolve(mixin_symbol).mro_type
+    if mixin_mro is None:
+        return False
+    affected = tuple(
+        sym
+        for sym in (base_symbol, *class_index.descendant_symbols(base_symbol))
+        if sym in classes
+    )
+    affected_set = frozenset(affected)
+    orig_types: dict[str, DeclarationMroType[CompactIndexedClass]] = {}
+    for sym in affected:
+        resolved = authority.resolve(sym).mro_type
+        if resolved is None:
+            return False
+        orig_types[sym] = resolved
+
+    built: dict[str, type] = {}
+
+    def _resolve_after(sym: str) -> type:
+        if sym in built:
+            return built[sym]
+        orig = orig_types[sym]
+        mapped_bases = tuple(
+            _resolve_after(b.declaration.symbol)
+            if isinstance(b, DeclarationMroType) and b.declaration.symbol in affected_set
+            else b
+            for b in orig.__bases__
+        )
+        if sym == base_symbol:
+            new_bases = (
+                (mixin_mro, *mapped_bases)
+                if prepend
+                else (*mapped_bases, mixin_mro)
+            )
+        elif sym in covered_symbols:
+            new_bases = tuple(
+                b
+                for b in mapped_bases
+                if not (
+                    isinstance(b, DeclarationMroType)
+                    and b.declaration.symbol == mixin_symbol
+                )
+            ) or (object,)
+        else:
+            new_bases = mapped_bases
+        built_cls = DeclarationMroType.from_declaration(classes[sym], new_bases)
+        built[sym] = built_cls
+        return built_cls
+
+    try:
+        for sym in affected:
+            _resolve_after(sym)
+    except TypeError:
+        return False
+
+    before_mros = {
+        sym: tuple(DeclaredC3.entry_symbol(entry) for entry in orig_types[sym].__mro__)
+        for sym in affected
+    }
+    after_mros = {
+        sym: tuple(DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)
+        for sym in affected
+    }
+    return _mros_preserve_lookups(
+        class_index,
+        affected,
+        before_mros,
+        after_mros,
+        mixin_symbol=mixin_symbol,
+        covered_symbols=covered_symbols,
     )
 
 
@@ -306,7 +493,7 @@ def repeated_leaf_mixin_candidates(
         )
         if len(direct_subs) < 2:
             continue
-        mixin_members = _class_member_names(mixin_cls)
+        mixin_members = _mixin_lineage_member_names(class_index, mixin_sym)
         mixin_ancestors = frozenset(class_index.ancestor_symbols(mixin_sym))
         is_pure_const = _is_non_discriminating_constant_mixin(mixin_cls, discriminated)
 
@@ -352,6 +539,16 @@ def repeated_leaf_mixin_candidates(
                 continue
             if _has_lineage_member_conflict(
                 class_index, mixin_members, base_sym, frozenset(covered)
+            ):
+                continue
+            covered_set = frozenset(covered)
+            if not (
+                _detector_hoist_mro_is_sound(
+                    class_index, base_sym, mixin_sym, covered_set, prepend=True
+                )
+                or _detector_hoist_mro_is_sound(
+                    class_index, base_sym, mixin_sym, covered_set, prepend=False
+                )
             ):
                 continue
             if all_covered:
@@ -636,7 +833,7 @@ def _reordered_source_moving_mixin_above_base(
     return reordered_source
 
 
-def _c3_order_is_consistent(
+def _hoist_mro_is_sound(
     snapshot: CodemodSourceSnapshot,
     base: OverlapClass,
     mixin: OverlapClass,
@@ -645,7 +842,8 @@ def _c3_order_is_consistent(
     prepend: bool,
 ) -> bool:
     """Verify via Python's real C3 algorithm that hoisting `mixin` onto `base` and
-    dropping it from `covered` leaves a valid MRO for `base` and every descendant."""
+    dropping it from `covered` leaves a valid MRO, identical member lookup winners,
+    no opaque external base jumping ahead of `mixin`, and no `super()` reordering."""
 
     c3 = snapshot.class_overlap_verdicts
     index = snapshot.overlap_class_index
@@ -672,7 +870,9 @@ def _c3_order_is_consistent(
                 else (*current_bases, mixin.symbol)
             )
         elif sym in covered_symbols:
-            new_bases = tuple(b for b in current_bases if b != mixin.symbol)
+            new_bases = tuple(b for b in current_bases if b != mixin.symbol) or (
+                NativeMroBase.OBJECT.value,
+            )
         else:
             new_bases = current_bases
         try:
@@ -689,11 +889,28 @@ def _c3_order_is_consistent(
         return inert_cls
 
     try:
+        before_mros = {
+            sym: tuple(DeclaredC3.entry_symbol(entry) for entry in c3.inert(sym).__mro__)
+            for sym in affected
+        }
         for sym in affected:
             _resolve_inert(sym)
     except NeedsInput:
         return False
-    return True
+
+    after_mros = {
+        sym: tuple(DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)
+        for sym in affected
+    }
+    return _mros_preserve_lookups(
+        index,
+        affected,
+        before_mros,
+        after_mros,
+        mixin_symbol=mixin.symbol,
+        covered_symbols=covered_symbols,
+        snapshot=snapshot,
+    )
 
 
 @dataclass(frozen=True)
@@ -905,7 +1122,7 @@ class RepeatedLeafMixinHoistProof:
         covered_symbols = frozenset(leaf.symbol for leaf in covered_tuple)
         if _has_lineage_member_conflict(
             index,
-            _class_member_names(mixin.facts),
+            _mixin_lineage_member_names(index, mixin.symbol),
             base.symbol,
             covered_symbols,
         ):
@@ -914,13 +1131,14 @@ class RepeatedLeafMixinHoistProof:
                 "inherited by an uncovered descendant (Paper 1 Theorem 4.11)",
                 NeededInput.SOURCE_CHANGE,
             )
-        if _c3_order_is_consistent(snapshot, base, mixin, covered_tuple, prepend=True):
+        if _hoist_mro_is_sound(snapshot, base, mixin, covered_tuple, prepend=True):
             prepend_base = True
-        elif _c3_order_is_consistent(snapshot, base, mixin, covered_tuple, prepend=False):
+        elif _hoist_mro_is_sound(snapshot, base, mixin, covered_tuple, prepend=False):
             prepend_base = False
         else:
             raise NeedsInput(
-                f"hoisting `{mixin.qualname}` onto `{base.qualname}` cannot preserve a valid C3 MRO",
+                f"hoisting `{mixin.qualname}` onto `{base.qualname}` breaks C3 MRO or "
+                "changes inherited member lookup precedence (Paper 1 Theorem 4.17)",
                 NeededInput.SOURCE_CHANGE,
             )
 
