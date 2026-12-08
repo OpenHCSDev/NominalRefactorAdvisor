@@ -24,7 +24,7 @@ from __future__ import annotations
 import ast
 import builtins
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar, NamedTuple
@@ -320,17 +320,71 @@ class SourceShape(metaclass=AutoRegisterMeta):
     decorators: ClassVar[tuple[str, ...] | None] = None
     leading_name: ClassVar[str | None] = None
     describes: ClassVar[str] = "a plain method"
-    keeps_receiver: ClassVar[bool] = False
 
     def __post_init__(self) -> None:
         positional = self.moved.method.args.posonlyargs + self.moved.method.args.args
         if self.leading_name is not None and (not positional or positional[0].arg != self.leading_name):
             raise ValueError(f"{self.moved.name!r} takes no {self.leading_name} parameter")
-        if self.keeps_receiver != (self.moved.receiver_parameter is not None):
+        self._require_receiver_parameter()
+
+    def _require_receiver_parameter(self) -> None:
+        if self.moved.receiver_parameter is not None:
+            raise ValueError(f"{self.moved.name!r} is {self.describes}; receiver_parameter is not taken")
+
+    def require_dropped_receiver(self, call: MethodCall) -> None:
+        if _calls(call.attribute.value):
+            raise ValueError(f"{call.where}: the receiver calls, and the moved call no longer evaluates it")
+
+    def require_moved_argument_order(
+        self,
+        call: MethodCall,
+        parameter_name: str,
+        value: ast.expr,
+        preceding: Sequence[ast.AST],
+    ) -> None:
+        if _calls(value) and any(_calls(each) for each in preceding):
             raise ValueError(
-                f"{self.moved.name!r} is {self.describes}; receiver_parameter is "
-                + ("required" if self.keeps_receiver else "not taken")
+                f"{call.where}: {parameter_name!r} and an earlier argument both call, and "
+                "moving it ahead would reorder their effects"
             )
+
+    def destination_argument_replacement(
+        self,
+        geometry: SourceTextGeometry,
+        call: MethodCall,
+        argument: PassedArgument,
+        passed: Sequence[ast.AST],
+        index: int,
+    ) -> SourceTextSpanReplacement:
+        argument_start, argument_end = geometry.required_node_offsets(argument.node)
+        if index + 1 < len(passed):
+            return SourceTextSpanReplacement.from_offsets(
+                start_offset=argument_start,
+                end_offset=geometry.required_node_offsets(passed[index + 1])[0],
+                replacement_source="",
+            )
+        if index:
+            return SourceTextSpanReplacement.from_offsets(
+                start_offset=geometry.required_node_offsets(passed[index - 1])[1],
+                end_offset=argument_end,
+                replacement_source="",
+            )
+        # The only argument: the parentheses close on it, with no line left for it.
+        call_end = geometry.required_node_offsets(call.call)[1]
+        attribute_end = geometry.required_node_offsets(call.attribute)[1]
+        opening = attribute_end + geometry.source[attribute_end:call_end].index("(") + 1
+        return SourceTextSpanReplacement.from_offsets(
+            start_offset=opening, end_offset=call_end - 1, replacement_source="",
+        )
+
+    def append_classmethod_receiver_replacement(
+        self,
+        replacements: list[SourceTextSpanReplacement],
+        geometry: SourceTextGeometry,
+        call: MethodCall,
+        receiver: str,
+    ) -> None:
+        return
 
     @property
     def positional_parameters(self) -> tuple[ast.arg, ...]:
@@ -375,12 +429,70 @@ class InstanceSource(SourceShape):
 
     decorators: ClassVar[tuple[str, ...] | None] = ()
     leading_name: ClassVar[str | None] = "self"
-    keeps_receiver: ClassVar[bool] = True
 
     def __post_init__(self) -> None:
         super().__post_init__()
         if self.moved.receiver_parameter in self.moved.locals:
             raise ValueError(f"{self.moved.name!r} already binds {self.moved.receiver_parameter!r}")
+
+    def _require_receiver_parameter(self) -> None:
+        if self.moved.receiver_parameter is None:
+            raise ValueError(f"{self.moved.name!r} is {self.describes}; receiver_parameter is required")
+
+    def require_dropped_receiver(self, call: MethodCall) -> None:
+        return
+
+    def require_moved_argument_order(
+        self,
+        call: MethodCall,
+        parameter_name: str,
+        value: ast.expr,
+        preceding: Sequence[ast.AST],
+    ) -> None:
+        super().require_moved_argument_order(
+            call, parameter_name, value, (call.attribute.value, *preceding),
+        )
+
+    def destination_argument_replacement(
+        self,
+        geometry: SourceTextGeometry,
+        call: MethodCall,
+        argument: PassedArgument,
+        passed: Sequence[ast.AST],
+        index: int,
+    ) -> SourceTextSpanReplacement:
+        receiver_start, receiver_end = geometry.required_node_offsets(call.attribute.value)
+        argument_start, argument_end = geometry.required_node_offsets(argument.node)
+        return SourceTextSpanReplacement.from_offsets(
+            start_offset=argument_start,
+            end_offset=argument_end,
+            replacement_source=argument.spelled(
+                str(self.moved.receiver_parameter),
+                geometry.source[receiver_start:receiver_end],
+            ),
+        )
+
+    def append_classmethod_receiver_replacement(
+        self,
+        replacements: list[SourceTextSpanReplacement],
+        geometry: SourceTextGeometry,
+        call: MethodCall,
+        receiver: str,
+    ) -> None:
+        end = geometry.required_node_offsets(call.call)[1]
+        attribute_end = geometry.required_node_offsets(call.attribute)[1]
+        opening = attribute_end + geometry.source[attribute_end:end].index("(") + 1
+        inner = geometry.source[opening:end - 1]
+        lead = inner[: len(inner) - len(inner.lstrip())]
+        if "\n" in lead:
+            inserted, span_end = f"{lead}{receiver},", opening
+        elif inner.strip():
+            inserted, span_end = f"{receiver}, ", opening + len(lead)
+        else:
+            inserted, span_end = receiver, opening + len(lead)
+        replacements.append(SourceTextSpanReplacement.from_offsets(
+            start_offset=opening, end_offset=span_end, replacement_source=inserted,
+        ))
 
     def leading_body_rename_target(self) -> str:
         return str(self.moved.receiver_parameter)
@@ -479,16 +591,10 @@ class DestinationMember:
     def decorator(self, indent: str) -> str:
         return ""
 
-    @property
-    def callers_import_destination(self) -> bool:
-        """Whether a rewritten call spells the destination class, so its module must bind it."""
-
-        return False
-
     def replacement(
         self, geometry: SourceTextGeometry, call: MethodCall,
     ) -> tuple[SourceTextSpanReplacement, ...]:
-        self.dropped_receiver(call)
+        self.moved.source.require_dropped_receiver(call)
         return self._call_replacements(
             geometry,
             call,
@@ -510,10 +616,6 @@ class DestinationMember:
             start_offset=end - len(call.attribute.attr), end_offset=end,
             replacement_source=self.moved.new_name,
         )
-
-    def dropped_receiver(self, call: MethodCall) -> None:
-        if not self.moved.source.keeps_receiver and _calls(call.attribute.value):
-            raise ValueError(f"{call.where}: the receiver calls, and the moved call no longer evaluates it")
 
     def add_caller_destination_import(self, snapshot, call, imports, moved, graph):
         """Import the destination class into the caller module when rewritten calls spell it."""
@@ -613,53 +715,23 @@ class DestinationInstanceMethod(DestinationMember):
             key=lambda each: geometry.required_node_offsets(each)[0],
         )
         index = passed.index(argument.node)
-        earlier = ([receiver] if self.moved.source.keeps_receiver else []) + passed[:index]
-        if _calls(value) and any(_calls(each) for each in earlier):
-            raise ValueError(
-                f"{call.where}: {self.parameter.arg!r} and an earlier argument both call, and "
-                "moving it ahead would reorder their effects"
-            )
+        self.moved.source.require_moved_argument_order(
+            call, self.parameter.arg, value, passed[:index],
+        )
         value_text = geometry.source[slice(*geometry.required_node_offsets(value))]
         atom = isinstance(value, (ast.Name, ast.Attribute, ast.Subscript, ast.Call, ast.Constant))
         receiver_start, receiver_end = geometry.required_node_offsets(receiver)
-        argument_start, argument_end = geometry.required_node_offsets(argument.node)
-        replacements = [
+        return (
             SourceTextSpanReplacement.from_offsets(
                 start_offset=receiver_start,
                 end_offset=receiver_end,
                 replacement_source=value_text if atom else f"({value_text})",
             ),
             renamed_attribute,
-        ]
-        if self.moved.source.keeps_receiver:
-            replacements.append(SourceTextSpanReplacement.from_offsets(
-                start_offset=argument_start,
-                end_offset=argument_end,
-                replacement_source=argument.spelled(
-                    str(self.moved.receiver_parameter), geometry.source[receiver_start:receiver_end],
-                ),
-            ))
-        elif index + 1 < len(passed):
-            replacements.append(SourceTextSpanReplacement.from_offsets(
-                start_offset=argument_start,
-                end_offset=geometry.required_node_offsets(passed[index + 1])[0],
-                replacement_source="",
-            ))
-        elif index:
-            replacements.append(SourceTextSpanReplacement.from_offsets(
-                start_offset=geometry.required_node_offsets(passed[index - 1])[1],
-                end_offset=argument_end,
-                replacement_source="",
-            ))
-        else:
-            # The only argument: the parentheses close on it, with no line left for it.
-            call_end = geometry.required_node_offsets(call.call)[1]
-            attribute_end = geometry.required_node_offsets(call.attribute)[1]
-            opening = attribute_end + geometry.source[attribute_end:call_end].index("(") + 1
-            replacements.append(SourceTextSpanReplacement.from_offsets(
-                start_offset=opening, end_offset=call_end - 1, replacement_source="",
-            ))
-        return tuple(replacements)
+            self.moved.source.destination_argument_replacement(
+                geometry, call, argument, passed, index,
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -686,10 +758,6 @@ class DestinationClassMethod(DestinationMember):
     def decorator(self, indent: str) -> str:
         return f"{indent}@classmethod\n"
 
-    @property
-    def callers_import_destination(self) -> bool:
-        return True
-
     def _call_replacements(
         self,
         geometry: SourceTextGeometry,
@@ -705,23 +773,9 @@ class DestinationClassMethod(DestinationMember):
             ),
             renamed_attribute,
         ]
-        if not self.moved.source.keeps_receiver:
-            return tuple(replacements)
-        receiver = geometry.source[receiver_start:receiver_end]
-        end = geometry.required_node_offsets(call.call)[1]
-        attribute_end = geometry.required_node_offsets(call.attribute)[1]
-        opening = attribute_end + geometry.source[attribute_end:end].index("(") + 1
-        inner = geometry.source[opening:end - 1]
-        lead = inner[: len(inner) - len(inner.lstrip())]
-        if "\n" in lead:
-            inserted, span_end = f"{lead}{receiver},", opening
-        elif inner.strip():
-            inserted, span_end = f"{receiver}, ", opening + len(lead)
-        else:
-            inserted, span_end = receiver, opening + len(lead)
-        replacements.append(SourceTextSpanReplacement.from_offsets(
-            start_offset=opening, end_offset=span_end, replacement_source=inserted,
-        ))
+        self.moved.source.append_classmethod_receiver_replacement(
+            replacements, geometry, call, geometry.source[receiver_start:receiver_end],
+        )
         return tuple(replacements)
 
     def add_caller_destination_import(self, snapshot, call, imports, moved, graph):

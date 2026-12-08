@@ -72,14 +72,27 @@ from nominal_refactor_advisor.local_dataflow import (
 )
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AnalysisDispatchSiteAdapter,
+    AssigningCallSiteMixin,
     CapturedArgument,
     DispatchSite,
+    ElifSiteMixin,
     FunctionEnclosure,
+    InlineCallReplacementMixin,
     InstanceDispatchKind,
+    LocalEscapeCheckedNonPropagatingSiteMixin,
     MAX_DISPATCH_CAPTURED_ARGS,
     OuterReceiverAlias,
+    PrefixGuardedAndReturningSiteMixin,
+    PrefixGuardedAndStatementSiteMixin,
+    PrefixGuardedOrSiteMixin,
+    PushableCallSiteMixin,
     ResolvedMethodAnnotations,
+    ReturningCallSiteMixin,
+    SingleExprSpanSiteMixin,
+    StatementSpanSiteMixin,
     TypeTestDispatchProof,
+    VoidSiteMixin,
+    VoidStatementSiteMixin,
     _always_terminates,
     _always_void_terminates,
     _analyze_arm_bodies,
@@ -376,7 +389,7 @@ def _strip_trailing_continue(statements: Sequence[ast.stmt]) -> tuple[ast.stmt, 
 
 
 @dataclass(frozen=True)
-class ThreadedAbsenceBranchSite(ABC):
+class ThreadedAbsenceBranchSite(PushableCallSiteMixin):
     """One `param is [not] None` branch normalized into absent and held method bodies."""
 
     param_name: str
@@ -384,34 +397,6 @@ class ThreadedAbsenceBranchSite(ABC):
     absent_body: tuple[ast.stmt, ...]
     held_body: tuple[ast.stmt, ...]
     is_whole_function: bool
-
-    @abstractmethod
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        raise NotImplementedError
-
-    @abstractmethod
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        raise NotImplementedError
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return False
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.is_whole_function
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return frozenset()
 
     def with_assigning_targets(
         self,
@@ -437,57 +422,23 @@ class ThreadedAbsenceBranchSite(ABC):
 
 
 @dataclass(frozen=True)
-class ReturningThreadedSite(ThreadedAbsenceBranchSite):
-    """Returning `if param is [not] None:` branch replaced by `return param.method(...)`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"return {call_expr}"
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return True
+class _StatementThreadedSite(StatementSpanSiteMixin, ThreadedAbsenceBranchSite):
+    """Shared base for threaded-absence sites replacing a contiguous tuple of statements."""
 
 
 @dataclass(frozen=True)
-class VoidThreadedSite(ThreadedAbsenceBranchSite):
+class _SingleExprThreadedSite(SingleExprSpanSiteMixin, ThreadedAbsenceBranchSite):
+    """Shared base for threaded-absence sites replacing one expression node inline."""
+
+
+@dataclass(frozen=True)
+class ReturningThreadedSite(ReturningCallSiteMixin, _StatementThreadedSite):
+    """Returning `if param is [not] None:` branch replaced by `return param.method(...)`."""
+
+
+@dataclass(frozen=True)
+class VoidThreadedSite(VoidStatementSiteMixin, _StatementThreadedSite):
     """Void or raising `if param is [not] None:` branch replaced by `param.method(...)`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return call_expr
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return not self.is_whole_function
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
-    @property
-    def is_void_method(self) -> bool:
-        return True
 
     def with_assigning_targets(
         self,
@@ -510,37 +461,10 @@ class VoidThreadedSite(ThreadedAbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class ElifThreadedSite(ThreadedAbsenceBranchSite):
+class ElifThreadedSite(ElifSiteMixin, ThreadedAbsenceBranchSite):
     """`elif` branch rewritten to `else:\\n    <inner replacement>` so mutual exclusion holds."""
 
     inner: ThreadedAbsenceBranchSite
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return self.inner.replaced_offsets(geometry)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        body_indent = f"{line_indent}    "
-        inner_rendered = self.inner.render_call_replacement(call_expr, body_indent)
-        return f"else:\n{body_indent}{inner_rendered}"
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.inner.replaced_ast_nodes()
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return self.inner.checks_local_store_escapes
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.inner.propagates_function_return_type
-
-    @property
-    def is_void_method(self) -> bool:
-        return self.inner.is_void_method
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return self.inner.reassigned_targets
 
     @classmethod
     def wrapping(cls, inner: ThreadedAbsenceBranchSite) -> ElifThreadedSite:
@@ -573,36 +497,13 @@ class ElifThreadedSite(ThreadedAbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class AssigningThreadedSite(ThreadedAbsenceBranchSite):
+class AssigningThreadedSite(AssigningCallSiteMixin, _StatementThreadedSite):
     """Branch computing or updating local(s), replaced by `t1, ... = param.method(...)`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-    target_names: tuple[str, ...]
-    _reassigned_targets: frozenset[str] = frozenset()
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        lhs = ", ".join(self.target_names)
-        return f"{lhs} = {call_expr}"
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return self._reassigned_targets
 
 
 @dataclass(frozen=True)
-class TernaryThreadedSite(ThreadedAbsenceBranchSite):
+class TernaryThreadedSite(InlineCallReplacementMixin, _SingleExprThreadedSite):
     """Inline `a if param is [not] None else b` or compound boolean expression replaced by `param.method(...)`."""
-
-    node: ast.expr
 
     @classmethod
     def from_exprs(
@@ -624,19 +525,9 @@ class TernaryThreadedSite(ThreadedAbsenceBranchSite):
             node=node,
         )
 
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.node)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return call_expr
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.node,)
-
 
 @dataclass(frozen=True)
-class PrefixGuardedTernaryThreadedSite(ThreadedAbsenceBranchSite):
+class PrefixGuardedTernaryThreadedSite(_SingleExprThreadedSite):
     """Inline `a if PREFIX and|or param is [not] None else b` replaced by
     `param.method(...) if PREFIX else b` (for `and`) or `a if PREFIX else param.method(...)` (for `or`)."""
 
@@ -644,9 +535,6 @@ class PrefixGuardedTernaryThreadedSite(ThreadedAbsenceBranchSite):
     guard_expr: ast.expr
     fallback_expr: ast.expr
     guard_selects_call: bool
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.node)
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
@@ -656,113 +544,30 @@ class PrefixGuardedTernaryThreadedSite(ThreadedAbsenceBranchSite):
             return f"{call_expr} if {guard_src} else {fallback_src}"
         return f"{fallback_src} if {guard_src} else {call_expr}"
 
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.node,)
-
 
 @dataclass(frozen=True)
-class PrefixGuardedAndReturningThreadedSite(ThreadedAbsenceBranchSite):
+class PrefixGuardedAndReturningThreadedSite(
+    PrefixGuardedAndReturningSiteMixin, _StatementThreadedSite
+):
     """Returning `if PREFIX and param is [not] None: return ...; return <trivial>` replaced by
     `if PREFIX:\\n    return param.method(...)\\nreturn <trivial>`."""
 
-    replaced_nodes: tuple[ast.stmt, ...]
-    guard_expr: ast.expr
-    fallback_return: ast.Return
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return "\n".join(
-            (
-                f"if {ast.unparse(self.guard_expr)}:",
-                f"{line_indent}    return {call_expr}",
-                f"{line_indent}{ast.unparse(self.fallback_return)}",
-            )
-        )
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return True
-
 
 @dataclass(frozen=True)
-class PrefixGuardedAndThreadedSite(ThreadedAbsenceBranchSite):
+class PrefixGuardedAndThreadedSite(
+    PrefixGuardedAndStatementSiteMixin,
+    LocalEscapeCheckedNonPropagatingSiteMixin,
+    VoidSiteMixin,
+    _StatementThreadedSite,
+):
     """Void `if PREFIX and param is [not] None: body` replaced by
     `if PREFIX:\\n    param.method(...)`."""
 
-    replaced_nodes: tuple[ast.stmt, ...]
-    guard_expr: ast.expr
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}"
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return True
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
-    @property
-    def is_void_method(self) -> bool:
-        return True
-
 
 @dataclass(frozen=True)
-class PrefixGuardedOrThreadedSite(ThreadedAbsenceBranchSite):
+class PrefixGuardedOrThreadedSite(PrefixGuardedOrSiteMixin, _StatementThreadedSite):
     """`if PREFIX or param is [not] None: early_exit` replaced by
     `if PREFIX:\\n    <early_exit>\\n[return ]param.method(...)`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-    guard_expr: ast.expr
-    guard_body: tuple[ast.stmt, ...]
-    returns_value: bool
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        body_lines = _render_indented_statements(self.guard_body, f"{line_indent}    ")
-        call_line = (
-            f"{line_indent}return {call_expr}"
-            if self.returns_value
-            else f"{line_indent}{call_expr}"
-        )
-        return "\n".join(
-            (f"if {ast.unparse(self.guard_expr)}:", *body_lines, call_line)
-        )
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return not self.returns_value
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.returns_value
-
-    @property
-    def is_void_method(self) -> bool:
-        return not self.returns_value
 
 
 def _is_trivial_expr(expr: ast.expr) -> bool:

@@ -20,7 +20,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from nominal_refactor_advisor.ast_annotation_types import _parse_annotation_expr
 from nominal_refactor_advisor.ast_projection import ExpressionReference
@@ -3602,14 +3602,23 @@ class MappingReadDecodeRecipeBuilder(
 ):
     """Auto-discovered builder for `semantic_mirror_without_descent` `MAPPING_READ` findings."""
 
-    def is_applicable(self) -> bool:
-        return self.finding.relation_context.startswith(
+    @classmethod
+    def for_finding(
+        cls,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> Self | None:
+        if not finding.relation_context.startswith(
             f"{PresentationProjectionKind.MAPPING_READ.value} "
-        )
+        ):
+            return None
+        return super().for_finding(finding, context)
 
     @cached_property
     def _outcome(self) -> SemanticMirrorBuilderOutcome:
-        if not self.is_applicable():
+        if not self.finding.relation_context.startswith(
+            f"{PresentationProjectionKind.MAPPING_READ.value} "
+        ):
             return SemanticMirrorBuilderOutcome(
                 recipe=None,
                 rejection_reason="mapping read decode applies only to MAPPING_READ mirror findings",

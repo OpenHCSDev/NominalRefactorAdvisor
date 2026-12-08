@@ -34,12 +34,17 @@ from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 
 @dataclass(frozen=True)
-class DeclaredCallRequirementResolution(DataclassJsonReport):
-    """One proved consumer/provider call relation."""
+class CallRequirementResolution(DataclassJsonReport):
+    """Shared consumer/provider call-count resolution."""
 
     consumer: str
     provider: str
     call_count: int
+
+
+@dataclass(frozen=True)
+class DeclaredCallRequirementResolution(CallRequirementResolution):
+    """One proved consumer/provider call relation."""
 
 
 @dataclass(frozen=True)
@@ -60,12 +65,8 @@ class InheritanceRequirementResolution(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
-class IterationCallRequirementResolution(DataclassJsonReport):
+class IterationCallRequirementResolution(CallRequirementResolution):
     """Provider calls proved outside repeated source regions."""
-
-    consumer: str
-    provider: str
-    call_count: int
 
 
 @dataclass(frozen=True, kw_only=True)

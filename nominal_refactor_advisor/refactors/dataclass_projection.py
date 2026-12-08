@@ -1222,23 +1222,29 @@ class DataclassAuthorityMappingRecipeBuilder(
 ):
     """Shared seed-to-authority workflow for dataclass projection recipes."""
 
-    def is_applicable(self) -> bool:
-        if not isinstance(self.finding.metrics, MappingMetrics):
-            return False
-        seed = SemanticMirrorRecipeSeedLocations.from_finding(self.finding)
+    @classmethod
+    def for_finding(
+        cls,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> Self | None:
+        if not isinstance(finding.metrics, MappingMetrics):
+            return None
+        seed = SemanticMirrorRecipeSeedLocations.from_finding(finding)
         if seed is None:
-            return False
-        resolved_target = self.resolved_authority_target(seed)
-        import_boundary = SemanticMirrorImportBoundary.from_seed(seed, self)
-        return (
-            resolved_target is not None
-            and self.is_dataclass_authority(resolved_target.node)
-            and import_boundary is not None
-            and self.projection_shape_is_applicable(
-                seed,
-                import_boundary.projection_path,
-            )
-        )
+            return None
+        builder = super().for_finding(finding, context)
+        if builder is None:
+            return None
+        resolved_target = builder.resolved_authority_target(seed)
+        if resolved_target is None or not builder.is_dataclass_authority(resolved_target.node):
+            return None
+        import_boundary = SemanticMirrorImportBoundary.from_seed(seed, builder)
+        if import_boundary is None:
+            return None
+        if not builder.projection_shape_is_applicable(seed, import_boundary.projection_path):
+            return None
+        return builder
 
     @cached_property
     def parts(self) -> RecipePartsT | None:

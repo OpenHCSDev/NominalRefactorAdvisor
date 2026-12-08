@@ -288,17 +288,7 @@ class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot):
         return tuple(
             builder
             for builder_type in cls.builder_types()
-            if (
-                builder := builder_type(
-                    source_index=context.source_index,
-                    sources_by_file_path=context.sources_by_file_path,
-                    class_family_index=context.class_family_index,
-                    module_node_cache=context.module_nodes_by_file_path,
-                    ast_target_node_cache=context.ast_target_nodes_by_id,
-                    module_import_graph_cache=context.module_import_graph,
-                    finding=finding,
-                )
-            ).is_applicable()
+            if (builder := builder_type.for_finding(finding, context)) is not None
         )
 
     @staticmethod
@@ -307,10 +297,31 @@ class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot):
     ) -> tuple[FindingRecipeProofObstacle, ...]:
         return tuple(builder.proof_obstacle() for builder in builders)
 
-    def is_applicable(self) -> bool:
-        """Return whether this declaration owns the finding's semantic domain."""
+    @classmethod
+    def _from_context(
+        cls,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> Self:
+        return cls(
+            source_index=context.source_index,
+            sources_by_file_path=context.sources_by_file_path,
+            class_family_index=context.class_family_index,
+            module_node_cache=context.module_nodes_by_file_path,
+            ast_target_node_cache=context.ast_target_nodes_by_id,
+            module_import_graph_cache=context.module_import_graph,
+            finding=finding,
+        )
 
-        return True
+    @classmethod
+    def for_finding(
+        cls,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> Self | None:
+        """Build this declaration when it owns the finding's semantic domain."""
+
+        return cls._from_context(finding, context)
 
     @abstractmethod
     def recipe(self) -> RefactorRecipe | None:

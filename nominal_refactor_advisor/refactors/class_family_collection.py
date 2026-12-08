@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
-from typing import cast
+from typing import Self, cast
 
 from nominal_refactor_advisor.assignment_projection import (
     SingleAssignmentAndValueNameProjection,
@@ -45,7 +45,11 @@ from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.semantic_match import single_item
-from nominal_refactor_advisor.models import DeclaredBasePick, RegistrationMetrics
+from nominal_refactor_advisor.models import (
+    DeclaredBasePick,
+    RefactorFinding,
+    RegistrationMetrics,
+)
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
@@ -766,15 +770,26 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
 ):
     """Build a source-derived class-family projection recipe."""
 
-    def is_applicable(self) -> bool:
+    @classmethod
+    def _base_pick_for(cls, finding: RefactorFinding) -> DeclaredBasePick | None:
+        metrics = finding.metrics
+        return metrics.base_pick if isinstance(metrics, RegistrationMetrics) else None
+
+    @classmethod
+    def for_finding(
+        cls,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> Self | None:
         """A picked base is the other reading of the roster, and its own builder's."""
 
-        return self.base_pick is None
+        if cls._base_pick_for(finding) is not None:
+            return None
+        return cls._from_context(finding, context)
 
     @property
     def base_pick(self) -> DeclaredBasePick | None:
-        metrics = self.finding.metrics
-        return metrics.base_pick if isinstance(metrics, RegistrationMetrics) else None
+        return self._base_pick_for(self.finding)
 
     @cached_property
     def targets(self) -> SemanticMirrorOperationTargets | None:

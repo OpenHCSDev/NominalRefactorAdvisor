@@ -159,9 +159,10 @@ class ModuleBindingResolutionPhase(StrEnum):
 class DeclarationDependencyUse(StrEnum):
     """Execution context and evaluation policy of an external reference."""
 
-    EXECUTION = "execution", True, lambda phase, _eager: phase
+    EXECUTION = "execution", True, False, lambda phase, _eager: phase
     EVALUATED_ANNOTATION = (
         "evaluated_annotation",
+        True,
         True,
         lambda phase, eager: (
             phase if eager else ModuleBindingResolutionPhase.FINAL_MODULE
@@ -170,10 +171,12 @@ class DeclarationDependencyUse(StrEnum):
     DEFERRED_ANNOTATION = (
         "deferred_annotation",
         False,
+        False,
         lambda _phase, _eager: ModuleBindingResolutionPhase.FINAL_MODULE,
     )
 
     is_direct_source: bool
+    is_direct_annotation: bool
     phase_resolver: Callable[
         [ModuleBindingResolutionPhase, bool], ModuleBindingResolutionPhase
     ]
@@ -182,6 +185,7 @@ class DeclarationDependencyUse(StrEnum):
         cls,
         value: str,
         is_direct_source: bool,
+        is_direct_annotation: bool,
         phase_resolver: Callable[
             [ModuleBindingResolutionPhase, bool], ModuleBindingResolutionPhase
         ],
@@ -189,6 +193,7 @@ class DeclarationDependencyUse(StrEnum):
         member = str.__new__(cls, value)
         member._value_ = value
         member.is_direct_source = is_direct_source
+        member.is_direct_annotation = is_direct_annotation
         member.phase_resolver = phase_resolver
         return member
 
@@ -216,10 +221,6 @@ class ModuleNameReferenceSurface(ModuleNameReferenceScope):
     @property
     def binding_snapshot_line(self) -> int | None:
         return self.binding_phase.snapshot_line_for(self.reference)
-
-    @property
-    def is_direct_annotation(self) -> bool:
-        return self.use is DeclarationDependencyUse.EVALUATED_ANNOTATION
 
 
 @dataclass(frozen=True)
@@ -391,7 +392,7 @@ class ModuleLexicalDependencyProjection:
         return tuple(
             surface
             for surface in self.direct_name_surfaces
-            if surface.is_direct_annotation
+            if surface.use.is_direct_annotation
         )
 
     def external_surfaces_named(
