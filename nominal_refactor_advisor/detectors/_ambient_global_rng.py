@@ -44,7 +44,25 @@ _GLOBAL_SEED_CALLS = frozenset(
     }
 )
 _ENTRYPOINT_FUNCTION_NAMES = frozenset({"main", "cli", "entrypoint"})
+_CLI_ARG_NAMESPACE_ANNOTATIONS = frozenset({"Namespace", "argparse.Namespace"})
 _SCOPED_RNG_TOKENS = ("fork_rng", "local_rng", "scoped_rng")
+
+
+def _takes_cli_namespace(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+        annotation = arg.annotation
+        if annotation is None:
+            continue
+        target = ExpressionReference.decoded(annotation).qualified_name or ""
+        if target in _CLI_ARG_NAMESPACE_ANNOTATIONS:
+            return True
+    return False
+
+
+def _is_exempt_entrypoint(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if fn.name.startswith("test_") or fn.name in _ENTRYPOINT_FUNCTION_NAMES:
+        return True
+    return _takes_cli_namespace(fn)
 
 
 class _ContextTargetProbe(ShallowAstNodeProbe):
@@ -110,8 +128,7 @@ class AmbientGlobalRngSiteFamily(RestatingSiteFamily):
         if is_test_module_path(parsed_module.file_path):
             return
         for definition in scoped_definitions(parsed_module):
-            fn_name = definition.node.name
-            if fn_name.startswith("test_") or fn_name in _ENTRYPOINT_FUNCTION_NAMES:
+            if _is_exempt_entrypoint(definition.node):
                 continue
             collector = _AmbientGlobalSeedCollector()
             for stmt in definition.node.body:

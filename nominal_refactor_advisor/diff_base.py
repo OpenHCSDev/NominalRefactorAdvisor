@@ -1391,8 +1391,9 @@ def run_diff_base_analysis(
     anchor_analysis_root = anchor_scope.analysis_roots[0]
 
     with ScanCache.isolated_scope():
-        with InstalledModule.cached_if_unset(
-            None,
+        with InstalledModule.cached_for_parse_cache(
+            parse_cache_dir=cache_dir,
+            use_parse_cache=use_parse_cache,
             repo_root=DeclaredRoot.enclosing_repo_root(anchor_analysis_root),
         ):
             t_head = time.perf_counter()

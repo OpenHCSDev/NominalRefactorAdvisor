@@ -154,6 +154,7 @@ from nominal_refactor_advisor.detectors._base import (
     _module_builder_call_shapes,
     CANDIDATE_COLLECTION_AUTHORITY,
     certified_spec,
+    CompactClassIndexMultiProjectionDetector,
     CompactClassProjectionContextCandidateDetector,
     CompactClassRepositoryCandidateDetector,
     CompactClassRepositoryContext,
@@ -1396,7 +1397,7 @@ def _builder_call_projection_sort_key(
 class RepeatedBuilderCallProjectionDemand(CollectedFamilyDemand):
     """Exact mapping keys capable of producing a repeated-builder finding."""
 
-    exact_mapping_keys: frozenset[tuple[str, str, tuple[str, ...], tuple[str, ...]]]
+    exact_mapping_keys: frozenset[tuple[str, tuple[str, ...], tuple[str, ...]]]
 
     @classmethod
     def from_report_targets(
@@ -1408,7 +1409,6 @@ class RepeatedBuilderCallProjectionDemand(CollectedFamilyDemand):
         return cls(
             exact_mapping_keys=frozenset(
                 (
-                    builder.file_path,
                     builder.callee_name,
                     builder.field_names,
                     builder.value_fingerprint,
@@ -1422,7 +1422,6 @@ class RepeatedBuilderCallProjectionDemand(CollectedFamilyDemand):
         """Return whether one builder participates in the demanded mapping."""
 
         return (
-            builder.file_path,
             builder.callee_name,
             builder.field_names,
             builder.value_fingerprint,
@@ -1446,7 +1445,7 @@ def _collect_repeated_builder_call_ast_demand(
         raise TypeError("repeated-builder demand has the wrong authority type")
     callee_names = frozenset(
         callee_name
-        for _file_path, callee_name, *_remainder in demand.exact_mapping_keys
+        for callee_name, *_remainder in demand.exact_mapping_keys
     )
     return list(
         demand.project(module.fact(ModuleBuilderCallShapes).calling(callee_names))
@@ -1509,12 +1508,15 @@ class RepeatedBuilderCallShapeProjectionFamily(CollectedFamily[BuilderCallShape]
 
 
 class RepeatedBuilderCallDetector(
-    CompactModuleProjectionDetectorMixin[BuilderCallShape],
-    FlattenedModuleCollectorCandidateDetector[BuilderCallShape],
+    CompactClassIndexMultiProjectionDetector,
     SsotAuthorityBoundaryDetector,
     RepeatedBuilderCallFindingRecipeSynthesizer,
+    IssueDetector,
 ):
-    module_projection_family = RepeatedBuilderCallShapeProjectionFamily
+    module_projection_families = (
+        RepeatedBuilderCallShapeProjectionFamily,
+        CompactModuleClassProjectionFamily,
+    )
     detector_id = "repeated_builder_calls"
     finding_spec = certified_spec(
         PatternId.AUTHORITATIVE_SCHEMA,
@@ -1534,46 +1536,60 @@ class RepeatedBuilderCallDetector(
         ),
     )
 
-    candidate_collector = _module_builder_call_shapes
-    candidate_sort_key = staticmethod(
-        lambda item: (item.file_path, item.lineno, item.symbol)
-    )
-
-    def _findings_from_compact_projections(
+    def _findings_from_compact_projection_groups_context(
         self,
-        projections: Sequence[BuilderCallShape],
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
         config: DetectorConfig,
     ) -> list[RefactorFinding]:
-        return self._findings_for_candidates(
-            type(self)._sorted_candidate_items(projections),
-            config,
+        class_projections = CompactModuleClassProjectionFamily.modules_in(
+            projections_by_family
         )
-
-    def _findings_for_candidates(
-        self,
-        candidates: Sequence[BuilderCallShape],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        builders = tuple(candidates)
-        return self._exact_mapping_findings(builders, config)
+        class_index = CompactClassFamilyIndex.require(context)
+        resolver = CompactClassReferenceResolver.from_index(
+            class_projections, class_index
+        )
+        module_name_by_file = {
+            projection.file_path: projection.module_name
+            for projection in class_projections
+        }
+        builders = sorted_tuple(
+            cast(
+                Sequence[BuilderCallShape],
+                projections_by_family[RepeatedBuilderCallShapeProjectionFamily],
+            ),
+            key=lambda item: (item.file_path, item.lineno, item.symbol),
+        )
+        return self._exact_mapping_findings(
+            builders, module_name_by_file, resolver, config
+        )
 
     def _exact_mapping_findings(
         self,
         builders: Sequence[BuilderCallShape],
+        module_name_by_file: Mapping[str, str],
+        resolver: CompactClassReferenceResolver,
         config: DetectorConfig,
     ) -> list[RefactorFinding]:
         grouped: dict[
-            (
-                tuple[str, str, tuple[str, ...], tuple[str, ...]],
-                list[BuilderCallShape],
-            )
+            tuple[str, tuple[str, ...], tuple[str, ...]],
+            list[BuilderCallShape],
         ] = defaultdict(list)
         for builder in builders:
             if len(builder.field_names) < config.min_builder_keywords:
                 continue
+            module_name = module_name_by_file.get(builder.file_path)
+            if module_name is None:
+                continue
+            callee_symbol = resolver.symbol_for(
+                module_name=module_name,
+                reference_parts=(builder.callee_name,),
+                allow_unique_unqualified=False,
+            )
+            if callee_symbol is None:
+                continue
             grouped[
-                builder.file_path,
-                builder.callee_name,
+                callee_symbol,
                 builder.field_names,
                 builder.value_fingerprint,
             ].append(builder)
@@ -1582,7 +1598,10 @@ class RepeatedBuilderCallDetector(
             ordered = sorted_tuple(
                 group, key=lambda item: (item.file_path, item.lineno)
             )
-            if len(ordered) < 2 or len({builder.symbol for builder in ordered}) < 2:
+            if (
+                len(ordered) < 2
+                or len({(builder.file_path, builder.symbol) for builder in ordered}) < 2
+            ):
                 continue
             same_source = all(builder.source_arity == 1 for builder in ordered)
             if len(ordered) < 3 and not same_source:

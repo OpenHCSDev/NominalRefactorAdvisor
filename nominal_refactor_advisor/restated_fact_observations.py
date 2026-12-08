@@ -44,12 +44,14 @@ from nominal_refactor_advisor.ast_tools import (
     AttributeAccessCall,
     BuiltinCall,
     BuiltinCallName,
+    CollectedFamilyCacheContext,
     FocusedSiteModuleFamilyMixin,
     ModuleSyntaxIndex,
     ParsedModule,
 )
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_families import ShapeFamily
@@ -2450,6 +2452,7 @@ class UnreachedModules:
                 }
             )
         )
+        family_cache_dir = InstalledModule.current_family_cache_dir()
         repo_policy = PythonSourcePathPolicy(include_tests=True)
         extra: list[ModuleReferenceFacts] = []
         for repo_root in sorted(repo_roots):
@@ -2473,10 +2476,6 @@ class UnreachedModules:
                         continue
                     if not any(needle in source for needle in needles):
                         continue
-                    try:
-                        tree = ast.parse(source, filename=full_path)
-                    except SyntaxError:
-                        continue
                     rel = path_obj.relative_to(repo_root)
                     parts = list(rel.with_suffix("").parts)
                     if parts and parts[0] == "src" and len(parts) > 1:
@@ -2484,13 +2483,29 @@ class UnreachedModules:
                     if parts and parts[-1] == "__init__":
                         parts = parts[:-1]
                     mod_name = ".".join(parts) or path_obj.stem
+                    cache_context = CollectedFamilyCacheContext.from_source(
+                        path=path_obj,
+                        module_name=mod_name,
+                        source=source,
+                        family_cache_dir=family_cache_dir,
+                    )
+                    cached_items = cache_context.load_items(ModuleReferenceFamily)
+                    if cached_items is not None:
+                        extra.extend(cached_items)
+                        continue
+                    try:
+                        tree = ast.parse(source, filename=full_path)
+                    except SyntaxError:
+                        continue
                     parsed = ParsedModule(
                         path=path_obj,
                         module_name=mod_name,
                         module=tree,
                         source=source,
                     )
-                    extra.extend(ModuleReferenceFamily.collect(parsed))
+                    collected = tuple(ModuleReferenceFamily.collect(parsed))
+                    cache_context.store_items(ModuleReferenceFamily, collected)
+                    extra.extend(collected)
         return tuple(extra)
 
 

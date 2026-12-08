@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from importlib.machinery import PathFinder
@@ -18,6 +18,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     SourceModule,
 )
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_identity import (
@@ -60,6 +61,10 @@ class InstalledModule:
         return cls._repo_root.get()
 
     @classmethod
+    def current_family_cache_dir(cls) -> Path | None:
+        return cls._family_cache_dir.get()
+
+    @classmethod
     @contextmanager
     def cached_in(
         cls,
@@ -76,6 +81,22 @@ class InstalledModule:
         finally:
             cls._repo_root.reset(root_token)
             cls._family_cache_dir.reset(cache_token)
+
+    @classmethod
+    def cached_for_parse_cache(
+        cls,
+        *,
+        parse_cache_dir: Path | None,
+        use_parse_cache: bool,
+        repo_root: Path | None,
+    ) -> AbstractContextManager[None]:
+        """Use the collected-family cache directory derived from `parse_cache_dir` when unset."""
+
+        family_cache_dir = ParseCacheDirectory(
+            parse_cache_dir=parse_cache_dir,
+            use_parse_cache=use_parse_cache,
+        ).collected_family_cache_dir
+        return cls.cached_if_unset(family_cache_dir, repo_root=repo_root)
 
     @classmethod
     @contextmanager

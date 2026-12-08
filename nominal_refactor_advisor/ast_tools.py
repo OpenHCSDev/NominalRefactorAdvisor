@@ -308,12 +308,17 @@ class CollectedFamilySchemaIdentity(CachedDataclassRepresentation):
     ] = ContextVar("nra_worker_family_schemas", default=None)
 
     @classmethod
-    def install_worker_schemas(
+    @contextmanager
+    def with_worker_schemas(
         cls,
         schemas: Mapping[type[CollectedFamily[object]], CollectedFamilySchemaIdentity],
-    ) -> None:
-        """Seed one worker process with family schemas already derived in its parent."""
-        cls._worker_schemas.set(schemas)
+    ) -> Iterator[None]:
+        """Seed forked projection workers with family schemas already derived in their parent."""
+        token = cls._worker_schemas.set(schemas)
+        try:
+            yield
+        finally:
+            cls._worker_schemas.reset(token)
 
     @classmethod
     @ScanCache.cached
@@ -5041,11 +5046,11 @@ def _builder_call_shape(
     if call_node is not None and owned_builder_authority_call(call_node):
         return None
     if call_node is not None:
-        is_local_constructor = (
-            isinstance(call_node.func, ast.Name)
-            and call_node.func.id in module_class_names
+        is_constructor_candidate = isinstance(call_node.func, ast.Name) and (
+            call_node.func.id in module_class_names
+            or call_node.func.id.lstrip("_")[:1].isupper()
         )
-        if not is_local_constructor:
+        if not is_constructor_candidate:
             return None
 
     context = (
