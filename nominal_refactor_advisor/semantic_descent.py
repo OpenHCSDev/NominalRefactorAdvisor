@@ -1875,7 +1875,6 @@ class SemanticAuthorityMatch(DataclassJsonReport):
 @dataclass(frozen=True)
 class SemanticAuthorityProjectionRelation(
     SemanticAuthorityProjectionReference,
-    ABC,
 ):
     """Nominal classification of one authority-projection relationship."""
 
@@ -2926,7 +2925,7 @@ class ProjectionClassSymbolFactMatcher:
 
 
 @dataclass(frozen=True)
-class SemanticDescentCertificate(DataclassJsonReport, ABC):
+class SemanticDescentCertificate(DataclassJsonReport):
     """Nominal certificate emitted by one authority-projection relation leaf."""
 
     edge: SemanticAuthorityProjectionRelation
@@ -3223,6 +3222,23 @@ class SemanticDescentGraph(SemanticDescentGraphSpace):
         if self.class_index is None and identity.cache_token != current_identity.cache_token:
             return None
         return self
+
+    def class_index_file_paths(self) -> tuple[str, ...]:
+        """Return all non-empty file paths recorded in this graph's class index."""
+
+        if self.class_index is None:
+            return ()
+        paths: list[str] = [
+            indexed_class.file_path
+            for indexed_class in self.class_index.classes_by_symbol.values()
+            if indexed_class.file_path
+        ]
+        paths.extend(
+            file_path
+            for file_path, _qualname in self.class_index.symbols_by_file_and_qualname
+            if file_path
+        )
+        return tuple(paths)
 
     def overlay_if_supported(
         self,
@@ -3788,6 +3804,15 @@ class SemanticDescentGraphCacheLookup:
         del modules, roots, current_identity, cache, loaded_graphs
         return None
 
+    def or_nearest_predecessor(
+        self,
+        cache: SemanticDescentGraphCache,
+        identity: SemanticDescentGraphCacheIdentity,
+    ) -> SemanticDescentGraphCacheLookup:
+        """Return this lookup on a hit, otherwise search `cache` for the nearest predecessor."""
+
+        return cache.load_nearest_predecessor(identity, fallback=self)
+
 
 @dataclass(frozen=True)
 class SemanticDescentGraphCacheDisabled(SemanticDescentGraphCacheLookup):
@@ -3805,6 +3830,14 @@ class SemanticDescentGraphCacheHit(SemanticDescentGraphCacheLookup):
 
     graph: SemanticDescentGraph
     identity: SemanticDescentGraphCacheIdentity
+
+    def or_nearest_predecessor(
+        self,
+        cache: SemanticDescentGraphCache,
+        identity: SemanticDescentGraphCacheIdentity,
+    ) -> SemanticDescentGraphCacheLookup:
+        del cache, identity
+        return self
 
     def predecessor_graph(
         self,
@@ -3927,19 +3960,7 @@ def rebase_semantic_descent_graph(
             for file_path in relation.proof_file_paths()
             if file_path
         )
-        if graph.class_index is not None:
-            file_paths.update(
-                indexed_class.file_path
-                for indexed_class in graph.class_index.classes_by_symbol.values()
-                if indexed_class.file_path
-            )
-            file_paths.update(
-                file_path
-                for file_path, _qualname in (
-                    graph.class_index.symbols_by_file_and_qualname
-                )
-                if file_path
-            )
+        file_paths.update(graph.class_index_file_paths())
         for file_path in file_paths:
             checkout_relative_path(file_path, source_roots)
         return graph
@@ -4001,11 +4022,7 @@ class SemanticDescentGraphCacheEntry:
         self,
         requested_identity: SemanticDescentGraphCacheIdentity,
     ) -> SemanticDescentGraphCacheLookup:
-        if (
-            not isinstance(self.identity, SemanticDescentGraphCacheIdentity)
-            or not isinstance(self.graph, SemanticDescentGraph)
-            or self.identity != requested_identity
-        ):
+        if self.identity != requested_identity:
             return SemanticDescentGraphCacheMiss()
         try:
             graph = rebase_semantic_descent_graph(
@@ -4040,12 +4057,7 @@ class SemanticDescentGraphLatestPointer:
         requested_family_identity: SemanticDescentGraphCacheFamilyIdentity,
     ) -> SemanticDescentGraphCacheIdentity | None:
         if (
-            not isinstance(
-                self.family_identity,
-                SemanticDescentGraphCacheFamilyIdentity,
-            )
-            or not isinstance(self.identity, SemanticDescentGraphCacheIdentity)
-            or self.family_identity != requested_family_identity
+            self.family_identity != requested_family_identity
             or SemanticDescentGraphCacheFamilyIdentity.from_identity(self.identity)
             != self.family_identity
         ):
@@ -4135,8 +4147,16 @@ class SemanticDescentGraphCache:
         exact_family_lookup = self.load_latest(
             SemanticDescentGraphCacheFamilyIdentity.from_identity(identity)
         )
-        if exact_family_lookup.graph is not None or self.storage_root is None:
-            return exact_family_lookup
+        return exact_family_lookup.or_nearest_predecessor(self, identity)
+
+    def load_nearest_predecessor(
+        self,
+        identity: SemanticDescentGraphCacheIdentity,
+        *,
+        fallback: SemanticDescentGraphCacheLookup,
+    ) -> SemanticDescentGraphCacheLookup:
+        if self.storage_root is None:
+            return fallback
         nearest_identity = max(
             (
                 candidate
@@ -4150,7 +4170,7 @@ class SemanticDescentGraphCache:
             default=None,
         )
         if nearest_identity is None:
-            return exact_family_lookup
+            return fallback
         return self.load(
             nearest_identity.relocated_to(identity.presentation_roots)
         )

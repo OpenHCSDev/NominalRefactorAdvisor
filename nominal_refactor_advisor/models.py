@@ -2178,6 +2178,14 @@ class RefactorFinding(FindingSemantics):
                 f"{self.detector_id!r} must also occur in evidence."
             )
 
+    def record_compression_certificate(
+        self, target: list[CompressionCertificate]
+    ) -> None:
+        """Append this finding's compression certificate to `target` when present."""
+
+        if self.compression_certificate is not None:
+            target.append(self.compression_certificate)
+
     def semantic_description_length_line(self) -> str | None:
         certificate = self.compression_certificate
         if certificate is None:

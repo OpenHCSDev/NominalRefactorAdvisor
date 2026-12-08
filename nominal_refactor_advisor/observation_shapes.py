@@ -416,6 +416,11 @@ class SubjectReading:
 
         return names
 
+    def or_imported_alias(self, alias_name: str | None) -> SubjectReading:
+        """Preserve a specialized reading, or defer a single imported name to `DeclaredClassScope`."""
+
+        return self if alias_name is None else ImportedTypeAliasSubject(alias_name)
+
 
 @dataclass(frozen=True)
 class AssertedSubject(SubjectReading):
@@ -527,6 +532,10 @@ class ForeignSubject(SubjectReading):
     def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
         return ()
 
+    def or_imported_alias(self, alias_name: str | None) -> SubjectReading:
+        del alias_name
+        return self
+
     @staticmethod
     def proved_a_class(subject: ast.expr, ancestors: Sequence[ast.AST]) -> bool:
         """Whether an `issubclass` test follows `isinstance(subject, type)` in the same
@@ -565,7 +574,24 @@ class ForeignUnionSubject(ForeignSubject):
     members: tuple[str, ...]
 
     def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        if any(not scope.declares_module_of(member) for member in self.members):
+        if scope.union_has_foreign_member(self.members):
+            return ()
+        return names
+
+
+@dataclass(frozen=True)
+class ImportedTypeAliasSubject(ForeignSubject):
+    """A parameter annotated with a single resolved name that may denote a
+    `TypeAlias` union declared in another scanned module (`from mod import Value`).
+    When the scan declares that name as a union containing a foreign type, the
+    value is foreign until decoded, matching `ForeignUnionSubject` in the alias's
+    own module; otherwise the test still restates the family."""
+
+    alias_name: str
+
+    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
+        expanded = scope.expanded_union_members(self.alias_name)
+        if expanded is not None and scope.union_has_foreign_member(expanded):
             return ()
         return names
 
@@ -699,6 +725,29 @@ class DeclaredClassScope:
 
     module_names: tuple[str, ...]
     family_class_symbols: frozenset[str] = frozenset()
+    union_type_aliases: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    @cached_property
+    def _union_type_alias_map(self) -> dict[str, tuple[str, ...]]:
+        return dict(self.union_type_aliases)
+
+    def expanded_union_members(self, name: str) -> tuple[str, ...] | None:
+        """Resolved union alternatives for a scanned `TypeAlias`, or None if `name` is not one."""
+
+        return self._union_type_alias_map.get(name)
+
+    def union_has_foreign_member(self, members: tuple[str, ...]) -> bool:
+        """Whether any member (after expanding scanned union type aliases) lies outside the scan."""
+
+        alias_map = self._union_type_alias_map
+        for member in members:
+            expanded = alias_map.get(member)
+            if expanded is not None:
+                if any(not self.declares_module_of(item) for item in expanded):
+                    return True
+            elif not self.declares_module_of(member):
+                return True
+        return False
 
     @cached_property
     def _module_name_set(self) -> frozenset[str]:
