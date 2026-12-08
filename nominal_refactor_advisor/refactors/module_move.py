@@ -2317,6 +2317,39 @@ def _registration_import_source(
     return f"import {dest_module_name}\n"
 
 
+def _destination_is_existing_runtime_owner(
+    context: CodemodSelectorContext,
+    *,
+    source_table: ModuleSymbolTable,
+    destination_table: ModuleSymbolTable,
+    dest_module_name: str,
+    destination_is_new: bool,
+) -> bool:
+    """Whether `destination_table` is an existing module already reached at runtime:
+    either it already runtime-imports `source_table` (reverse colocation back into
+    an owner module), another indexed module runtime-imports it, or its package
+    `__init__.py` runtime-imports it."""
+
+    if destination_is_new or not dest_module_name:
+        return False
+    import_graph = context.module_import_graph
+    source_module_name = import_graph.module_name_for_file_path(source_table.file_path)
+    if source_module_name and _table_runtime_imports_module(
+        destination_table, source_module_name, import_graph
+    ):
+        return True
+    if any(
+        importer != dest_module_name and dest_module_name in imported
+        for importer, imported in import_graph.import_edges_by_module.items()
+    ):
+        return True
+    if "." in dest_module_name and _package_init_runtime_imports_module(
+        context, destination_table.file_path, dest_module_name
+    ):
+        return True
+    return False
+
+
 class DestinationRegistrationWiring(Case):
     """How a symbol move wires runtime registration imports for its destination."""
 
@@ -2326,9 +2359,17 @@ class DestinationRegistrationWiring(Case):
         *,
         wire_package_init: bool = False,
         import_destination_from_source: bool = False,
+        existing_destination_owner: bool = False,
     ) -> type[DestinationRegistrationWiring]:
         """Decode CLI/API booleans once at the boundary into the nominal wiring case."""
 
+        if existing_destination_owner:
+            if wire_package_init or import_destination_from_source:
+                raise ValueError(
+                    "existing_destination_owner cannot be combined with "
+                    "wire_package_init or import_destination_from_source"
+                )
+            return ExistingDestinationOwnerWiring
         if wire_package_init and import_destination_from_source:
             return PackageInitAndSourceImportWiring
         if wire_package_init:
@@ -2350,10 +2391,13 @@ class DestinationRegistrationWiring(Case):
     def satisfies_source_runtime_import(
         cls,
         *,
-        destination_path: str,
+        context: CodemodSelectorContext,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
         dest_module_name: str,
+        destination_is_new: bool,
     ) -> bool:
-        del destination_path, dest_module_name
+        del context, source_table, destination_table, dest_module_name, destination_is_new
         return False
 
     @classmethod
@@ -2367,6 +2411,7 @@ class DestinationRegistrationWiring(Case):
         source_already_imports_destination_package: bool,
         source_is_emptied: bool,
         destination_imports_source: bool,
+        destination_is_new: bool,
         rationale: str,
     ) -> tuple[ModuleImportMutation, ...]:
         del (
@@ -2377,6 +2422,7 @@ class DestinationRegistrationWiring(Case):
             source_already_imports_destination_package,
             source_is_emptied,
             destination_imports_source,
+            destination_is_new,
             rationale,
         )
         return ()
@@ -2407,15 +2453,21 @@ class _WiresPackageInit:
     def satisfies_source_runtime_import(
         cls,
         *,
-        destination_path: str,
+        context: CodemodSelectorContext,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
         dest_module_name: str,
+        destination_is_new: bool,
     ) -> bool:
         return (
             "." in dest_module_name
-            and _destination_package_init_path(destination_path) is not None
+            and _destination_package_init_path(destination_table.file_path) is not None
         ) or super().satisfies_source_runtime_import(
-            destination_path=destination_path,
+            context=context,
+            source_table=source_table,
+            destination_table=destination_table,
             dest_module_name=dest_module_name,
+            destination_is_new=destination_is_new,
         )
 
     @classmethod
@@ -2429,6 +2481,7 @@ class _WiresPackageInit:
         source_already_imports_destination_package: bool,
         source_is_emptied: bool,
         destination_imports_source: bool,
+        destination_is_new: bool,
         rationale: str,
     ) -> tuple[ModuleImportMutation, ...]:
         import_graph = context.module_import_graph
@@ -2477,6 +2530,7 @@ class _WiresPackageInit:
             source_already_imports_destination_package=source_already_imports_destination_package,
             source_is_emptied=source_is_emptied,
             destination_imports_source=destination_imports_source,
+            destination_is_new=destination_is_new,
             rationale=rationale,
         )
         fallback_source_edits: tuple[ModuleImportMutation, ...] = ()
@@ -2518,10 +2572,13 @@ class _WiresSourceImport:
     def satisfies_source_runtime_import(
         cls,
         *,
-        destination_path: str,
+        context: CodemodSelectorContext,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
         dest_module_name: str,
+        destination_is_new: bool,
     ) -> bool:
-        del destination_path, dest_module_name
+        del context, source_table, destination_table, dest_module_name, destination_is_new
         return True
 
     @classmethod
@@ -2535,6 +2592,7 @@ class _WiresSourceImport:
         source_already_imports_destination_package: bool,
         source_is_emptied: bool,
         destination_imports_source: bool,
+        destination_is_new: bool,
         rationale: str,
     ) -> tuple[ModuleImportMutation, ...]:
         dest_module_name = context.module_import_graph.module_name_for_file_path(
@@ -2577,6 +2635,7 @@ class _WiresSourceImport:
                 source_already_imports_destination_package=source_already_imports_destination_package,
                 source_is_emptied=source_is_emptied,
                 destination_imports_source=destination_imports_source,
+                destination_is_new=destination_is_new,
                 rationale=rationale,
             ),
         )
@@ -2586,6 +2645,75 @@ class NoDestinationRegistrationWiring(DestinationRegistrationWiring):
     """Default: do not add registration wiring imports."""
 
     value = "none"
+
+
+class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
+    """Move registered declarations into an existing runtime-imported destination
+    module without adding a reverse import in the source."""
+
+    value = "existing_destination_owner"
+
+    @classmethod
+    def satisfies_source_runtime_import(
+        cls,
+        *,
+        context: CodemodSelectorContext,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        dest_module_name: str,
+        destination_is_new: bool,
+    ) -> bool:
+        return _destination_is_existing_runtime_owner(
+            context,
+            source_table=source_table,
+            destination_table=destination_table,
+            dest_module_name=dest_module_name,
+            destination_is_new=destination_is_new,
+        )
+
+    @classmethod
+    def wiring_edits(
+        cls,
+        context: CodemodSelectorContext,
+        *,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        source_already_imports_destination: bool,
+        source_already_imports_destination_package: bool,
+        source_is_emptied: bool,
+        destination_imports_source: bool,
+        destination_is_new: bool,
+        rationale: str,
+    ) -> tuple[ModuleImportMutation, ...]:
+        del (
+            source_already_imports_destination,
+            source_already_imports_destination_package,
+            source_is_emptied,
+            destination_imports_source,
+            rationale,
+        )
+        if destination_is_new:
+            raise ValueError(
+                "ExistingDestinationOwnerWiring requires an existing destination module; "
+                f"{destination_table.file_path!r} is being newly created"
+            )
+        dest_module_name = context.module_import_graph.module_name_for_file_path(
+            destination_table.file_path
+        )
+        if not dest_module_name or not _destination_is_existing_runtime_owner(
+            context,
+            source_table=source_table,
+            destination_table=destination_table,
+            dest_module_name=dest_module_name,
+            destination_is_new=False,
+        ):
+            raise ValueError(
+                "ExistingDestinationOwnerWiring requires destination "
+                f"{dest_module_name or destination_table.file_path!r} to be "
+                "runtime-imported by another module or to runtime-import "
+                f"{source_table.file_path!r}"
+            )
+        return ()
 
 
 class PackageInitRegistrationWiring(_WiresPackageInit, DestinationRegistrationWiring):
@@ -2619,6 +2747,7 @@ def _source_runtime_imports_destination(
     moved_names: frozenset[str],
     kept_reexports: frozenset[str],
     registration_wiring: type[DestinationRegistrationWiring] = NoDestinationRegistrationWiring,
+    destination_is_new: bool = False,
 ) -> bool:
     if moved_names & kept_reexports:
         return True
@@ -2629,8 +2758,11 @@ def _source_runtime_imports_destination(
     )
     if dest_module_name:
         if registration_wiring.satisfies_source_runtime_import(
-            destination_path=destination_table.file_path,
+            context=context,
+            source_table=source_table,
+            destination_table=destination_table,
             dest_module_name=dest_module_name,
+            destination_is_new=destination_is_new,
         ):
             return True
         if _table_runtime_imports_module(
@@ -2673,6 +2805,7 @@ def _stranded_import_side_effect_declarations(
     moved_names: frozenset[str],
     kept_reexports: frozenset[str],
     registration_wiring: type[DestinationRegistrationWiring] = NoDestinationRegistrationWiring,
+    destination_is_new: bool = False,
 ) -> tuple[str, ...]:
     """Moved top-level declarations whose import-time registration side effects
     would stop running when `source_table` is imported after a partial extract."""
@@ -2687,6 +2820,7 @@ def _stranded_import_side_effect_declarations(
         moved_names=moved_names,
         kept_reexports=kept_reexports,
         registration_wiring=registration_wiring,
+        destination_is_new=destination_is_new,
     ):
         return ()
     source_module = context.parsed_module_for_source_path(source_table.file_path)
@@ -2857,6 +2991,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 source_table.declared_names - frozenset(moved_symbol_names)
             ),
             destination_imports_source=bool(report.source_local_dependencies),
+            destination_is_new=operation.creates_destination_module,
             rationale=request.rationale,
         )
         added_source_bound_names = cls._added_source_bound_names(
@@ -3669,6 +3804,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 moved_names=moved_names,
                 kept_reexports=kept_reexports,
                 registration_wiring=operation.registration_wiring,
+                destination_is_new=operation.creates_destination_module,
             )
         )
         return ModuleMoveDependencyReport(
@@ -4006,6 +4142,7 @@ class BatchModuleMove(CodemodPayloadRecord):
 class DestinationModuleOperationABC(RepositorySourceReprovedOperation, ABC):
     """A module operation whose destination has one source path."""
 
+    creates_destination_module: ClassVar[bool] = False
     destination_path: str = codemod_payload_field(SourcePathPayloadValueCodec())
 
     def extra_package_inits(self, context: CodemodSelectorContext) -> tuple[str, ...]:
@@ -4018,6 +4155,8 @@ class DestinationModuleOperationABC(RepositorySourceReprovedOperation, ABC):
 @dataclass(frozen=True, kw_only=True)
 class NewModuleCreationOperationABC(DestinationModuleOperationABC, ABC):
     """Create a module and its missing package declarations atomically."""
+
+    creates_destination_module: ClassVar[bool] = True
 
     def source_file_creations(
         self,
