@@ -2744,7 +2744,10 @@ class ClassOverlapVerdicts(DeclaredC3):
                 co_restating = None
                 move = (
                     PromoteToSharedBase
-                    if self.sole_shared_base(first, second) is not None
+                    if self.sole_shared_base(
+                        first, second, tuple(shared.name for shared in extractable)
+                    )
+                    is not None
                     else ExtractMixin
                 )
         else:
@@ -3181,19 +3184,60 @@ class ClassOverlapVerdicts(DeclaredC3):
         return axis
 
     def sole_shared_base(
-        self, first: CompactIndexedClass, second: CompactIndexedClass
+        self,
+        first: CompactIndexedClass,
+        second: CompactIndexedClass,
+        block: Sequence[str] = (),
     ) -> CompactIndexedClass | None:
-        """A scanned direct base of both whose only direct children are these two."""
+        """A scanned direct base of both whose only direct children are these two.
+
+        When both classes share more than one sole direct base (for example a
+        plain method mixin alongside a shared `@dataclass` base), prefer a base
+        that does not already bind a name in `block` and matches whether `block`
+        carries dataclass fields.
+        """
 
         common = set(first.resolved_base_symbols) & set(second.resolved_base_symbols)
+        candidates: list[CompactIndexedClass] = []
         for symbol in sorted(common):
             base = self.class_index.class_for(symbol)
             if base is None:
                 continue
             children = set(self.class_index.children_by_symbol.get(symbol, ()))
             if children == {first.symbol, second.symbol}:
-                return base
-        return None
+                candidates.append(base)
+        if not candidates:
+            return None
+        if len(candidates) == 1 or not block:
+            return candidates[0]
+        block_names = frozenset(block)
+        needs_dataclass_fields = not self.takes_no_field(None, block, first, second)
+        target_runtime = first.dataclass_declaration.runtime_declaration
+
+        def rank(base: CompactIndexedClass) -> tuple[int, int, int, str]:
+            already_binds = int(
+                not block_names.isdisjoint(self.bodies.declarations_of(base.symbol))
+            )
+            if needs_dataclass_fields:
+                dataclass_mismatch = int(
+                    not base.dataclass_declaration.generates_construction
+                    or base.dataclass_declaration.runtime_declaration != target_runtime
+                )
+                frozen_mismatch = int(
+                    not DataclassFrozenness.agree(
+                        (
+                            base.dataclass_declaration.frozenness,
+                            first.dataclass_declaration.frozenness,
+                            second.dataclass_declaration.frozenness,
+                        )
+                    )
+                )
+            else:
+                dataclass_mismatch = int(base.dataclass_declaration.generates_construction)
+                frozen_mismatch = 0
+            return (already_binds, dataclass_mismatch, frozen_mismatch, base.symbol)
+
+        return min(candidates, key=rank)
 
     def _owner_and_restating(
         self, overlap: ClassBodyOverlap
@@ -3591,7 +3635,15 @@ class ClassOverlapVerdicts(DeclaredC3):
             first.class_decorators_are_promotion_safe
             != second.class_decorators_are_promotion_safe
         ):
-            differences.append("decorator safety")
+            unproved = ", ".join(
+                f"`{indexed.qualname}`"
+                for indexed in (first, second)
+                if not indexed.class_decorators_are_promotion_safe
+            )
+            differences.append(
+                f"decorator safety ({unproved} carries an unproved custom class decorator; "
+                "only `@dataclass` and `@final` are statically proved promotion-safe)"
+            )
         if not differences and plain_base:
             return (
                 Receipt(

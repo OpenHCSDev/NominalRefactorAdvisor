@@ -2951,6 +2951,19 @@ _IDENTITY_CALLBACK_CONSUMERS = frozenset(
     {"disconnect", "unsubscribe", "remove", "discard", "pop", "index", "count"}
 )
 
+_NON_LAMBDA_CALLBACK_KEYWORDS = frozenset({"initializer", "target"})
+_INDIRECT_ARGS_KEYWORDS = frozenset({"initargs", "args", "kwargs"})
+_PROCESS_BOUNDARY_METHODS = frozenset(
+    {"submit", "apply", "apply_async", "map", "map_async", "starmap", "starmap_async"}
+)
+_PROCESS_BOUNDARY_MODULES = (
+    "multiprocessing",
+    "concurrent.futures",
+    "threading",
+    "pickle",
+    "copyreg",
+)
+
 
 @dataclass(frozen=True)
 class _CallbackAdapterArg:
@@ -3011,10 +3024,12 @@ def _single_param_callback_lambda_name(
     ref_node: ast.expr,
     parent: ast.AST | None,
     grandparent: ast.AST | None,
+    bindings: ModuleBindingProof,
+    mod: ParsedModule,
 ) -> str | None:
     """Return a non-colliding lambda parameter name when `ref_node` is a sync
     single-parameter callback passed directly to an outer call (not a removal/
-    identity consumer such as `.disconnect(...)`)."""
+    identity consumer such as `.disconnect(...)` or a process/pickling boundary)."""
 
     if isinstance(function, ast.AsyncFunctionDef):
         return None
@@ -3035,12 +3050,27 @@ def _single_param_callback_lambda_name(
         and parent.value is ref_node
         and isinstance(grandparent, ast.Call)
     ):
+        if parent.arg in _NON_LAMBDA_CALLBACK_KEYWORDS:
+            return None
         outer_call = grandparent
     if outer_call is None:
         return None
+    if any(kw.arg in _INDIRECT_ARGS_KEYWORDS for kw in outer_call.keywords):
+        return None
     match outer_call.func:
-        case ast.Attribute(attr=attr) if attr in _IDENTITY_CALLBACK_CONSUMERS:
+        case ast.Attribute(attr=attr) if (
+            attr in _IDENTITY_CALLBACK_CONSUMERS or attr in _PROCESS_BOUNDARY_METHODS
+        ):
             return None
+    outer_witness = bindings.reference_or_builtin_witness_at(
+        mod, outer_call.func, line=outer_call.lineno
+    )
+    if outer_witness is not None and any(
+        outer_witness.qualified_name == prefix
+        or outer_witness.qualified_name.startswith(f"{prefix}.")
+        for prefix in _PROCESS_BOUNDARY_MODULES
+    ):
+        return None
     used_names = {
         node.id for node in ast.walk(ref_node) if isinstance(node, ast.Name)
     }
@@ -3161,6 +3191,7 @@ def _collect_closed_call_args(
                 NeededInput.PROOF,
             )
         target_symbol = f"{source_module.module_name}.{function.name}"
+        proven_call_sites = 0
         for mod in snapshot.parsed_modules:
             if function.name not in mod.source:
                 continue
@@ -3211,15 +3242,17 @@ def _collect_closed_call_args(
                             node_index.parents.get(parent),
                         )
                         if partial_arg is not None:
+                            proven_call_sites += 1
                             raw_args.append((mod.file_path, partial_arg))
                             continue
                     grandparent = (
                         node_index.parents.get(parent) if parent is not None else None
                     )
                     lambda_param = _single_param_callback_lambda_name(
-                        function, param_name, False, node, parent, grandparent
+                        function, param_name, False, node, parent, grandparent, bindings, mod
                     )
                     if lambda_param is not None:
+                        proven_call_sites += 1
                         callback_adapters.append(
                             _CallbackAdapterArg(
                                 mod.file_path, node, lambda_param, has_default
@@ -3230,6 +3263,7 @@ def _collect_closed_call_args(
                         f"{mod.file_path}:{node.lineno} references `{function.name}` as a value; callers are not closed",
                         NeededInput.PROOF,
                     )
+                proven_call_sites += 1
                 arg_expr = _extract_call_argument(
                     parent, param_name, call_pos, has_default
                 )
@@ -3241,9 +3275,11 @@ def _collect_closed_call_args(
                     ) in hierarchy.passthrough_super_args:
                         continue
                     raw_args.append((mod.file_path, arg_expr))
-        if not is_private and not raw_args and not callback_adapters:
+        if proven_call_sites == 0 or (
+            not is_private and not raw_args and not callback_adapters
+        ):
             raise NeedsInput(
-                f"public function `{function.name}` has no scanned callers; cannot prove callers are closed",
+                f"function `{function.name}` has no scanned callers; cannot prove callers are closed",
                 NeededInput.PROOF,
             )
         return _classify_call_args_batched(snapshot, raw_args), tuple(callback_adapters)
@@ -3366,7 +3402,7 @@ def _collect_closed_call_args(
         grandparent = node_index.parents.get(parent) if parent is not None else None
         if (
             _single_param_callback_lambda_name(
-                function, param_name, True, node, parent, grandparent
+                function, param_name, True, node, parent, grandparent, bindings, mod
             )
             is not None
         ):
@@ -3433,7 +3469,7 @@ def _collect_closed_call_args(
                 node_index.parents.get(parent) if parent is not None else None
             )
             lambda_param = _single_param_callback_lambda_name(
-                function, param_name, True, node, parent, grandparent
+                function, param_name, True, node, parent, grandparent, bindings, mod
             )
             if lambda_param is not None:
                 callback_adapters.append(
@@ -3456,9 +3492,9 @@ def _collect_closed_call_args(
                 continue
             raw_args.append((file_path, arg_expr))
 
-    if not is_private and not raw_args and not callback_adapters:
+    if not all_hits or (not is_private and not raw_args and not callback_adapters):
         raise NeedsInput(
-            f"public method `{owner_qualname}.{function.name}` has no scanned callers; cannot prove callers are closed",
+            f"method `{owner_qualname}.{function.name}` has no scanned callers; cannot prove callers are closed",
             NeededInput.PROOF,
         )
     return _classify_call_args_batched(snapshot, raw_args), tuple(callback_adapters)

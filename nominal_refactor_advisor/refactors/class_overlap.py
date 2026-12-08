@@ -6058,7 +6058,7 @@ class ClassOverlapFindingRecipeSynthesizer(
             base = (
                 None
                 if first is None or second is None
-                else verdicts.sole_shared_base(first, second)
+                else verdicts.sole_shared_base(first, second, metrics.shared_declaration_names)
             )
             if base is None:
                 return self.rejected_evaluation(
