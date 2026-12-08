@@ -100,7 +100,6 @@ class FocusedClassOverlapDetectorBase(
 class ClassOverlapDetectorABC(
     FocusedClassOverlapDetectorBase[ClassOverlapCandidate],
     ClassOverlapFindingRecipeSynthesizer,
-    ABC,
 ):
     """One #68 shape read off the scan's shared class-overlap verdicts."""
 

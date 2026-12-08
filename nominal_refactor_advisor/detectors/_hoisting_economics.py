@@ -149,6 +149,18 @@ def _is_partitioned_by_sub_family(
     )
 
 
+def _mro_has_methods(
+    symbol: str,
+    mros: dict[str, tuple[str, ...]],
+    classes: dict[str, CompactIndexedClass],
+) -> bool:
+    for anc in mros.get(symbol, (symbol,)):
+        decl = classes.get(anc)
+        if decl and decl.method_names:
+            return True
+    return False
+
+
 def _mro_has_behavior(
     symbol: str,
     mros: dict[str, tuple[str, ...]],
@@ -190,6 +202,9 @@ def partial_sibling_capability_candidates(
     )
     behavior_bearing: dict[str, bool] = {
         sym: _mro_has_behavior(sym, mros, classes) for sym in classes
+    }
+    method_bearing: dict[str, bool] = {
+        sym: _mro_has_methods(sym, mros, classes) for sym in classes
     }
 
     raw_hits: list[
@@ -233,7 +248,7 @@ def partial_sibling_capability_candidates(
         for mixin_sym, attach_sites in sorted(attach_by_mixin.items()):
             if len(attach_sites) < _MIN_DIRECT_LEAF_MI_SITES:
                 continue
-            if not behavior_bearing[base_sym] and not any(
+            if not method_bearing[base_sym] and not any(
                 base_sym in classes[site].resolved_base_symbols for site in attach_sites
             ):
                 continue
