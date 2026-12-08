@@ -877,6 +877,19 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             known_hashes=self.source_signatures_by_file_path,
         )
 
+    def validate_rewrites(
+        self,
+        rewrites: Iterable[PlannedSourceRewrite],
+        *,
+        backend: CodemodBackend | None = None,
+    ) -> dict[str, str]:
+        return validate_planned_rewrites(
+            self.source_index,
+            rewrites,
+            self.sources_by_file_path,
+            backend=backend,
+        )
+
     def preflight_document(
         self,
         document: CodemodPlanDocument,
@@ -3636,19 +3649,23 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         context: CodemodSelectorContext | None,
     ) -> FindingRecipeEvaluation:
         try:
-            has_effective_rewrites = self.executable_recipe.has_effective_rewrites(
-                context
-            )
-            if has_effective_rewrites and context is not None:
+            if context is None:
+                has_effective_rewrites = bool(self.executable_recipe.operations)
+            else:
                 rewrite_context = self.executable_recipe.rewrite_context(context)
                 rewrite_snapshot = rewrite_context.execution_snapshot()
                 edit_batch = rewrite_snapshot.edit_batch_for_recipes(
                     (self.executable_recipe,)
                 )
-                if edit_batch.planned_rewrites:
-                    edit_batch.compiler.simulate_rewrites(
-                        edit_batch.planned_rewrites,
-                    )
+                planned_rewrites = edit_batch.planned_rewrites
+                has_effective_rewrites = bool(
+                    planned_rewrites
+                    or self.executable_recipe.created_source_paths(context)
+                    or self.executable_recipe.source_file_deletions(context)
+                    or self.executable_recipe.text_file_changes(context)
+                )
+                if planned_rewrites:
+                    edit_batch.compiler.validate_rewrites(planned_rewrites)
         except CodemodOperationPreflightError as error:
             return self.rejected_by_preflight(
                 CodemodPlanPreflightReport((error.report,))
@@ -5719,6 +5736,24 @@ class DiffPathPrefixAuthority:
         return f"{self.prefix}{file_path.removeprefix('/')}"
 
 
+def _resolved_rewrite_span(
+    lines: list[str],
+    resolved_rewrite: ResolvedSourceRewrite,
+) -> tuple[int, int]:
+    target = resolved_rewrite.target
+    start_index = target.line - 1
+    end_index = target.end_line
+    is_empty_module_span = (
+        target.node_kind.is_module and target.line == 1 and target.end_line == 1
+    )
+    if not lines and is_empty_module_span:
+        start_index = 0
+        end_index = 0
+    if start_index < 0 or end_index > len(lines):
+        raise ValueError(f"Target {target.target_id!r} span is outside source")
+    return start_index, end_index
+
+
 @dataclass(frozen=True)
 class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
     """Validate and simulate source-index anchored rewrite batches."""
@@ -5726,46 +5761,88 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
     backend: CodemodBackend
     known_hashes: Mapping[str, str] | None = None
 
-    def simulate(
+    def _resolve_and_group_rewrites(
         self,
         rewrites: Iterable[PlannedSourceRewrite],
-    ) -> CodemodSimulationReport:
+    ) -> dict[str, list[ResolvedSourceRewrite]]:
         resolved = PlannedRewriteSelectionAuthority(
             self.source_index
         ).resolved_rewrites(rewrites)
+        grouped: dict[str, list[ResolvedSourceRewrite]] = {}
         for item in resolved:
-            if item.target.file_path not in self.sources_by_file_path:
-                raise KeyError(f"Missing source text for {item.target.file_path!r}")
+            file_path = item.target.file_path
+            if file_path not in self.sources_by_file_path:
+                raise KeyError(f"Missing source text for {file_path!r}")
             for contributor in item.rewrite.contributors:
                 contributor.require_source(self.sources_by_file_path)
+            grouped.setdefault(file_path, []).append(item)
+        return grouped
 
-        sources = dict(self.sources_by_file_path)
-        simulated: list[SimulatedSourceRewrite] = []
-        rewritten_paths = tuple(sorted({item.target.file_path for item in resolved}))
+    def _validate_rewritten_sources(
+        self,
+        rewritten_paths: tuple[str, ...],
+        changed_sources: Mapping[str, str],
+    ) -> None:
         for file_path in rewritten_paths:
-            file_rewrites = tuple(
-                item for item in resolved if item.target.file_path == file_path
-            )
-            lines = sources[file_path].splitlines(keepends=True)
-            for resolved_rewrite in sorted(
-                file_rewrites,
-                key=lambda item: (item.target.line, item.target.end_line),
-                reverse=True,
-            ):
-                simulated.append(self.apply_resolved_rewrite(lines, resolved_rewrite))
-            sources[file_path] = "".join(lines)
-            self.backend.validate_source(sources[file_path], file_path)
+            self.backend.validate_source(changed_sources[file_path], file_path)
         validate_rewritten_lexical_scopes_batch(
             tuple(
-                (file_path, self.sources_by_file_path[file_path], sources[file_path])
+                (
+                    file_path,
+                    self.sources_by_file_path[file_path],
+                    changed_sources[file_path],
+                )
                 for file_path in rewritten_paths
             )
         )
 
-        changed_sources = {
-            file_path: sources[file_path]
-            for file_path in rewritten_paths
-        }
+    def validate_rewrites(
+        self,
+        rewrites: Iterable[PlannedSourceRewrite],
+    ) -> dict[str, str]:
+        """Apply and validate only touched files without capturing untouched base revisions."""
+
+        grouped = self._resolve_and_group_rewrites(rewrites)
+        rewritten_paths = tuple(sorted(grouped))
+        changed_sources: dict[str, str] = {}
+        for file_path in rewritten_paths:
+            lines = self.sources_by_file_path[file_path].splitlines(keepends=True)
+            for resolved_rewrite in sorted(
+                grouped[file_path],
+                key=lambda item: (item.target.line, item.target.end_line),
+                reverse=True,
+            ):
+                start_index, end_index = _resolved_rewrite_span(
+                    lines,
+                    resolved_rewrite,
+                )
+                lines[start_index:end_index] = (
+                    resolved_rewrite.rewrite.replacement_source.splitlines(
+                        keepends=True
+                    )
+                )
+            changed_sources[file_path] = "".join(lines)
+        self._validate_rewritten_sources(rewritten_paths, changed_sources)
+        return changed_sources
+
+    def simulate(
+        self,
+        rewrites: Iterable[PlannedSourceRewrite],
+    ) -> CodemodSimulationReport:
+        grouped = self._resolve_and_group_rewrites(rewrites)
+        simulated: list[SimulatedSourceRewrite] = []
+        rewritten_paths = tuple(sorted(grouped))
+        changed_sources: dict[str, str] = {}
+        for file_path in rewritten_paths:
+            lines = self.sources_by_file_path[file_path].splitlines(keepends=True)
+            for resolved_rewrite in sorted(
+                grouped[file_path],
+                key=lambda item: (item.target.line, item.target.end_line),
+                reverse=True,
+            ):
+                simulated.append(self.apply_resolved_rewrite(lines, resolved_rewrite))
+            changed_sources[file_path] = "".join(lines)
+        self._validate_rewritten_sources(rewritten_paths, changed_sources)
         return CodemodSimulationReport(
             rewrites=sorted_tuple(
                 simulated,
@@ -5779,7 +5856,7 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
             rewritten_sources=changed_sources,
             parse_validation=CodemodParseValidationReport(
                 backend=self.backend,
-                validated_file_paths=tuple(sorted(changed_sources)),
+                validated_file_paths=rewritten_paths,
                 parse_valid=True,
             ),
             base_revisions=CodemodSourceRevision.capture(
@@ -5795,13 +5872,7 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
     ) -> SimulatedSourceRewrite:
         rewrite = resolved_rewrite.rewrite
         target = resolved_rewrite.target
-        start_index = target.line - 1
-        end_index = target.end_line
-        if target.node_kind.is_module and not lines and target.line == 1 and target.end_line == 1:
-            start_index = 0
-            end_index = 0
-        if start_index < 0 or end_index > len(lines):
-            raise ValueError(f"Target {target.target_id!r} span is outside source")
+        start_index, end_index = _resolved_rewrite_span(lines, resolved_rewrite)
         original_source = "".join(lines[start_index:end_index])
         replacement_lines = rewrite.replacement_source.splitlines(keepends=True)
         lines[start_index:end_index] = replacement_lines
@@ -5833,3 +5904,19 @@ def simulate_planned_rewrites(
         backend=backend or CodemodBackend.AST_SPAN,
         known_hashes=known_hashes,
     ).simulate(rewrites)
+
+
+def validate_planned_rewrites(
+    source_index: SourceIndex,
+    rewrites: Iterable[PlannedSourceRewrite],
+    source_by_path: Mapping[str, str],
+    *,
+    backend: CodemodBackend | None = None,
+) -> dict[str, str]:
+    """Validate source-index target replacements and return rewritten file sources."""
+
+    return SourceRewriteSimulationAuthority(
+        source_index=source_index,
+        sources_by_file_path=source_by_path,
+        backend=backend or CodemodBackend.AST_SPAN,
+    ).validate_rewrites(rewrites)
