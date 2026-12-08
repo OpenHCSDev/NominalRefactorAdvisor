@@ -976,11 +976,11 @@ class _ModuleDiffGateFacts(ast.NodeVisitor):
         self._module = parsed
         self._class_stack: list[tuple[str, bool, bool, list[str]]] = []
         self._scope_stack: list[str] = []
-        self.capability_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
+        self.capability_methods: dict[tuple[str, str], tuple[str, int, str, str]] = {}
         self.domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
         self.producers: dict[
             tuple[str, str],
-            tuple[str, int, str, str, frozenset[str], frozenset[str]],
+            tuple[str, int, str, str, frozenset[str], frozenset[str], str],
         ] = {}
         self.attr_and_name_refs: list[tuple[str, str]] = []
 
@@ -1028,6 +1028,7 @@ class _ModuleDiffGateFacts(ast.NodeVisitor):
                         self._module.file_path,
                         node.lineno,
                         qualname,
+                        ast.dump(node, include_attributes=False),
                     )
         self._scope_stack.append(node.name)
         enclosing_cls = (
@@ -1048,6 +1049,7 @@ class _ModuleDiffGateFacts(ast.NodeVisitor):
                 fn_qual,
                 ret_names,
                 frozenset(body_calls.targets),
+                ast.dump(node, include_attributes=False),
             )
         for child in node.body:
             self.visit(child)
@@ -1091,6 +1093,7 @@ def _newly_introduced_adoption_and_factory_findings(
     *,
     repo_root: Path,
     changed_files: Sequence[str],
+    base_relocation_files: Sequence[str] = (),
 ) -> tuple[RefactorFinding, ...]:
     """Gate new 0-caller capability methods and duplicate domain-type factories in `--diff-base`."""
 
@@ -1104,15 +1107,22 @@ def _newly_introduced_adoption_and_factory_findings(
     )
     if not changed_paths:
         return ()
+    base_scan_paths = changed_paths | frozenset(
+        str((resolved_root / rel_path).resolve())
+        for rel_path in base_relocation_files
+        if not PythonSourcePathPolicy.is_test_path(resolved_root / rel_path)
+    )
 
-    head_cap_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
+    head_cap_methods: dict[tuple[str, str], tuple[str, int, str, str]] = {}
     base_cap_methods: set[tuple[str, str]] = set()
+    base_cap_relocated: set[tuple[str, str, str]] = set()
     head_domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
     head_producers: dict[
         tuple[str, str],
-        tuple[str, int, str, str, frozenset[str], frozenset[str]],
+        tuple[str, int, str, str, frozenset[str], frozenset[str], str],
     ] = {}
     base_producers: set[tuple[str, str]] = set()
+    base_producer_relocated: set[tuple[str, str]] = set()
     refs_by_name: dict[str, set[str]] = defaultdict(set)
 
     for parsed in head_modules:
@@ -1126,21 +1136,32 @@ def _newly_introduced_adoption_and_factory_findings(
             head_producers.update(collector.producers)
 
     for parsed in base_modules:
-        if parsed.resolved_file_path not in changed_paths:
+        if parsed.resolved_file_path not in base_scan_paths:
             continue
         collector = _ModuleDiffGateFacts(parsed)
         collector.visit(parsed.module)
         base_cap_methods.update(collector.capability_methods)
+        base_cap_relocated.update(
+            (qualname, method_name, body_fingerprint)
+            for (_cls_sym, method_name), (_fp, _ln, qualname, body_fingerprint) in collector.capability_methods.items()
+        )
         base_producers.update(collector.producers)
+        base_producer_relocated.update(
+            (fn_qual, body_fingerprint)
+            for (_mod, fn_qual), (_fp, _ln, _enc, _q, _ret, _calls, body_fingerprint) in collector.producers.items()
+        )
 
     findings: list[RefactorFinding] = []
     class_index = CompactClassFamilyIndex.from_modules(head_modules)
 
     # 1. Newly introduced 0-caller capability methods (suitcases).
-    for (cls_symbol, method_name), (file_path, lineno, qualname) in sorted(
+    for (cls_symbol, method_name), (file_path, lineno, qualname, body_fingerprint) in sorted(
         head_cap_methods.items()
     ):
-        if (cls_symbol, method_name) in base_cap_methods:
+        if (
+            (cls_symbol, method_name) in base_cap_methods
+            or (qualname, method_name, body_fingerprint) in base_cap_relocated
+        ):
             continue
         # Skip polymorphic leaf overrides whose strict MRO ancestor already declares method_name.
         ancestors = class_index.ancestor_symbols(cls_symbol)
@@ -1205,8 +1226,12 @@ def _newly_introduced_adoption_and_factory_findings(
         _qual,
         ret_names,
         called_targets,
+        body_fingerprint,
     ) in sorted(head_producers.items()):
-        if (mod_name, fn_qual) in base_producers:
+        if (
+            (mod_name, fn_qual) in base_producers
+            or (fn_qual, body_fingerprint) in base_producer_relocated
+        ):
             continue
         for ret_name in sorted(ret_names):
             entries = domain_by_short.get(ret_name)
@@ -1444,6 +1469,7 @@ def run_diff_base_analysis(
         base_modules,
         repo_root=repo_root,
         changed_files=changed_files,
+        base_relocation_files=git_changes.restore_from_base,
     )
     extra_diff_findings = (*cycle_findings, *adoption_gate_findings)
     if extra_diff_findings:
