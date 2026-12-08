@@ -76,6 +76,18 @@ class ScanJoinedEscapeDetector(
         )
 
 
+class FileScopedEscapeDetector(
+    ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT],
+):
+    """Scan-joined escape detector grouping findings one per declaring file."""
+
+    def restater_of(
+        self, site: ScanSiteT, context: ContextT
+    ) -> tuple[str, str, str]:
+        del context
+        return (site.file_path, "", "")
+
+
 class NumberedSiblingDetector(
     ScanJoinedEscapeDetector[NumberedDefinitionSite, ModuleDefinitionNames, DefinitionNames],
 ):
