@@ -163,6 +163,18 @@ class ModuleImportBindingIdentity(DataclassJsonReport, ABC):
             f"{target_module_name}."
         )
 
+    def may_have_import_side_effects(
+        self,
+        import_graph: SourceModuleImportGraph,
+        *,
+        bound_name: str,
+        binding_count: int,
+    ) -> bool:
+        """Whether pruning an unreferenced import of this binding could drop a side effect."""
+
+        del import_graph, bound_name, binding_count
+        return False
+
     def read_homes(
         self,
         moved_modules: Mapping[str, str],
@@ -202,6 +214,20 @@ class DirectModuleImportBindingIdentity(ModuleImportBindingIdentity):
 
         return bound_name != self.module_name.partition(".")[0]
 
+    def may_have_import_side_effects(
+        self,
+        import_graph: SourceModuleImportGraph,
+        *,
+        bound_name: str,
+        binding_count: int,
+    ) -> bool:
+        return (
+            binding_count > 1
+            or ("." in self.module_name and not self.follows_move(bound_name))
+            or import_graph.unique_source_file_for_module_name(self.module_name)
+            is not None
+        )
+
     def source_for(
         self,
         import_graph: SourceModuleImportGraph,
@@ -236,6 +262,21 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
         return (
             super().imports_module(target_module_name)
             or f"{self.module_name}.{self.member_name}" == target_module_name
+        )
+
+    def may_have_import_side_effects(
+        self,
+        import_graph: SourceModuleImportGraph,
+        *,
+        bound_name: str,
+        binding_count: int,
+    ) -> bool:
+        del bound_name, binding_count
+        return (
+            import_graph.unique_source_file_for_module_name(
+                f"{self.module_name}.{self.member_name}"
+            )
+            is not None
         )
 
     def read_homes(

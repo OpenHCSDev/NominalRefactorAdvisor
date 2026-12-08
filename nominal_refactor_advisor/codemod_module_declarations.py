@@ -789,6 +789,12 @@ class SourceTopLevelDeclaration(
     def name(self) -> str:
         raise NotImplementedError
 
+    @property
+    def bound_names(self) -> tuple[str, ...]:
+        """Every top-level name bound by this declaration, in source order."""
+
+        return (self.name,)
+
     @abstractmethod
     def name_span(self, source: str) -> SourceTextSpan:
         """Return the exact source span that declares this binding name."""
@@ -802,11 +808,10 @@ class SourceTopLevelDeclaration(
         return frozenset()
 
     @property
-    @abstractmethod
     def destination_boundary(self) -> SourceInsertionBoundary:
         """Return the canonical boundary before this moved declaration."""
 
-        raise NotImplementedError
+        return SourceInsertionBoundary.ONE_BLANK_LINE
 
     @cached_property
     def source_span(self) -> SourceNodeSpan:
@@ -866,7 +871,22 @@ class NamedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
 
 
 @dataclass(frozen=True)
-class AssignedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+class DocumentableAssignmentDeclarationABC(SourceTopLevelDeclaration):
+    """Assignment-form declaration that may carry a trailing attribute docstring."""
+
+    def documented_by(self, following: ast.stmt) -> SourceTopLevelDeclaration:
+        if not is_docstring_statement(following):
+            return self
+        return DocumentedAssignedSourceTopLevelDeclaration(
+            source_path=self.source_path,
+            node=self.node,
+            declaration=self,
+            docstring=cast(ast.Expr, following),
+        )
+
+
+@dataclass(frozen=True)
+class AssignedSourceTopLevelDeclaration(DocumentableAssignmentDeclarationABC):
     """Movable direct-name assignment declaration."""
 
     node: ast.Assign | ast.AnnAssign
@@ -904,18 +924,68 @@ class AssignedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     def assigned_binding_names(self) -> frozenset[str]:
         return frozenset((self.name,))
 
-    @property
-    def destination_boundary(self) -> SourceInsertionBoundary:
-        return SourceInsertionBoundary.ONE_BLANK_LINE
 
-    def documented_by(self, following: ast.stmt) -> SourceTopLevelDeclaration:
-        if not is_docstring_statement(following):
-            return self
-        return DocumentedAssignedSourceTopLevelDeclaration(
-            source_path=self.source_path,
-            node=self.node,
-            docstring=cast(ast.Expr, following),
+def _unpacked_target_names(target: ast.expr) -> tuple[str, ...] | None:
+    """Return flattened leaf binding names for a tuple/list unpacking target."""
+
+    if not isinstance(target, ast.Tuple | ast.List) or not target.elts:
+        return None
+    names: list[str] = []
+    stack: list[ast.expr] = list(reversed(target.elts))
+    while stack:
+        current = stack.pop()
+        if isinstance(current, ast.Name):
+            names.append(current.id)
+        elif isinstance(current, ast.Tuple | ast.List) and current.elts:
+            stack.extend(reversed(current.elts))
+        else:
+            return None
+    if len(set(names)) != len(names):
+        return None
+    return tuple(names)
+
+
+@dataclass(frozen=True)
+class UnpackedAssignedSourceTopLevelDeclaration(DocumentableAssignmentDeclarationABC):
+    """Movable tuple/list unpacking assignment binding multiple module constants."""
+
+    node: ast.Assign
+    unpacked_names: tuple[str, ...]
+
+    @classmethod
+    def from_supported_statement(
+        cls,
+        source_path: str,
+        statement: ast.stmt,
+    ) -> SourceTopLevelDeclaration | None:
+        if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
+            return None
+        names = _unpacked_target_names(statement.targets[0])
+        if names is None:
+            return None
+        return cls(
+            source_path=source_path,
+            node=statement,
+            unpacked_names=names,
         )
+
+    @property
+    def name(self) -> str:
+        return self.unpacked_names[0]
+
+    @property
+    def bound_names(self) -> tuple[str, ...]:
+        return self.unpacked_names
+
+    def name_span(self, source: str) -> SourceTextSpan:
+        del source
+        raise ValueError(
+            f"Unpacked assignment {self.unpacked_names!r} does not have a single rename target span"
+        )
+
+    @property
+    def assigned_binding_names(self) -> frozenset[str]:
+        return frozenset(self.unpacked_names)
 
 
 @dataclass(frozen=True)
@@ -946,10 +1016,6 @@ class TypeAliasSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     @property
     def assigned_binding_names(self) -> frozenset[str]:
         return frozenset((self.name,))
-
-    @property
-    def destination_boundary(self) -> SourceInsertionBoundary:
-        return SourceInsertionBoundary.ONE_BLANK_LINE
 
 
 @dataclass(frozen=True)
@@ -987,43 +1053,6 @@ class AnnotatedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     def assigned_binding_names(self) -> frozenset[str]:
         return frozenset((self.name,))
 
-    @property
-    def destination_boundary(self) -> SourceInsertionBoundary:
-        return SourceInsertionBoundary.ONE_BLANK_LINE
-
-
-@dataclass(frozen=True)
-class DocumentedAssignedSourceTopLevelDeclaration(AssignedSourceTopLevelDeclaration):
-    """An assignment and the attribute docstring under it, which moves with it."""
-
-    docstring: ast.Expr
-
-    @classmethod
-    def from_supported_statement(
-        cls,
-        source_path: str,
-        statement: ast.stmt,
-    ) -> SourceTopLevelDeclaration | None:
-        """A documented assignment spans two statements, so no single statement
-        decodes as one; `AssignedSourceTopLevelDeclaration.documented_by` builds it."""
-
-        return None
-
-    @cached_property
-    def source_span(self) -> SourceNodeSpan:
-        return ExtendedNodeSpan(
-            self.node,
-            decorator_policy=Include,
-            through=self.docstring,
-        )
-
-    def documented_by(self, following: ast.stmt) -> SourceTopLevelDeclaration:
-        return self
-
-    @property
-    def statements(self) -> tuple[ast.stmt, ...]:
-        return (self.node, self.docstring)
-
 
 @dataclass(frozen=True)
 class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
@@ -1045,6 +1074,10 @@ class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     def name(self) -> str:
         return self.declaration.name
 
+    @property
+    def bound_names(self) -> tuple[str, ...]:
+        return self.declaration.bound_names
+
     def name_span(self, source: str) -> SourceTextSpan:
         return self.declaration.name_span(source)
 
@@ -1055,6 +1088,25 @@ class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
     @property
     def destination_boundary(self) -> SourceInsertionBoundary:
         return self.declaration.destination_boundary
+
+
+@dataclass(frozen=True)
+class DocumentedAssignedSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
+    """An assignment and the attribute docstring under it, which moves with it."""
+
+    docstring: ast.Expr
+
+    @cached_property
+    def source_span(self) -> SourceNodeSpan:
+        return ExtendedNodeSpan(
+            self.node,
+            decorator_policy=Include,
+            through=self.docstring,
+        )
+
+    @property
+    def statements(self) -> tuple[ast.stmt, ...]:
+        return (*self.declaration.statements, self.docstring)
 
 
 @dataclass(frozen=True)
@@ -1294,7 +1346,8 @@ class SourceTopLevelDeclarationIndex:
     ) -> dict[str, tuple[SourceTopLevelDeclaration, ...]]:
         declarations: dict[str, list[SourceTopLevelDeclaration]] = {}
         for declaration in self.declarations:
-            declarations.setdefault(declaration.name, []).append(declaration)
+            for bound_name in declaration.bound_names:
+                declarations.setdefault(bound_name, []).append(declaration)
         return {
             name: tuple(named_declarations)
             for name, named_declarations in declarations.items()
@@ -1323,15 +1376,16 @@ class SourceTopLevelDeclarationIndex:
         name: str,
     ) -> SourceTopLevelDeclaration | None:
         declarations = self.declarations_by_name.get(name, ())
-        binding_statements = self.binding_statements_by_name.get(name, ())
-        if (
-            len(declarations) != 1
-            or len(binding_statements) != 1
-            or declarations[0].node is not binding_statements[0]
-            or not self._occupies_distinct_source_lines(declarations[0])
-        ):
+        if len(declarations) != 1:
             return None
-        return declarations[0]
+        declaration = declarations[0]
+        if not all(
+            len(self.declarations_by_name.get(bound_name, ())) == 1
+            and self.binding_statements_by_name.get(bound_name, ()) == (declaration.node,)
+            for bound_name in declaration.bound_names
+        ) or not self._occupies_distinct_source_lines(declaration):
+            return None
+        return declaration
 
     def _occupies_distinct_source_lines(
         self,
@@ -1382,12 +1436,14 @@ class SourceTopLevelDeclarationIndex:
         self,
         names: Iterable[str],
     ) -> tuple[SourceTopLevelDeclaration, ...]:
-        declarations = tuple(self.required_declaration(name) for name in names)
-        if len({declaration.name for declaration in declarations}) != len(declarations):
+        requested_names = tuple(names)
+        if len(set(requested_names)) != len(requested_names):
             raise ValueError(
                 "Module symbol move requires unique top-level declaration names"
             )
-        return declarations
+        return tuple(
+            dict.fromkeys(self.required_declaration(name) for name in requested_names)
+        )
 
 
 @dataclass(frozen=True)
@@ -1497,11 +1553,23 @@ class SourceTopLevelSymbolMoveSelection:
 
     @property
     def requested_symbol_qualnames(self) -> tuple[str, ...]:
-        return tuple(declaration.name for declaration in self.requested_declarations)
+        return tuple(
+            dict.fromkeys(
+                name
+                for declaration in self.requested_declarations
+                for name in declaration.bound_names
+            )
+        )
 
     @property
     def symbol_qualnames(self) -> tuple[str, ...]:
-        return tuple(declaration.name for declaration in self.declarations)
+        return tuple(
+            dict.fromkeys(
+                name
+                for declaration in self.declarations
+                for name in declaration.bound_names
+            )
+        )
 
     @classmethod
     def exact(
@@ -1516,7 +1584,12 @@ class SourceTopLevelSymbolMoveSelection:
         )
         names = tuple(symbol_qualnames)
         declarations = declaration_index.required_declarations(names)
-        if ModuleSymbolTable.declared_names_of(module) <= set(names):
+        selected_names = frozenset(
+            bound_name
+            for declaration in declarations
+            for bound_name in declaration.bound_names
+        )
+        if ModuleSymbolTable.declared_names_of(module) <= selected_names:
             return WholeModuleSymbolMoveSelection.of(declaration_index, declarations)
         return cls(
             source_path=source_path,
@@ -1547,7 +1620,9 @@ class SourceTopLevelSymbolMoveSelection:
         )
         stopped = frozenset(stop_at_source_symbols)
         selected_by_name = {
-            declaration.name: declaration for declaration in root_selection.declarations
+            bound_name: declaration
+            for declaration in root_selection.declarations
+            for bound_name in declaration.bound_names
         }
         overlapping_stops = tuple(sorted(stopped & frozenset(selected_by_name)))
         if overlapping_stops:
@@ -1578,22 +1653,28 @@ class SourceTopLevelSymbolMoveSelection:
                 dependency = declaration_index.declaration_if_unambiguous(name)
                 if dependency is None:
                     continue
+                if stopped & frozenset(dependency.bound_names):
+                    continue
                 if ModuleLoggerDeclaration.is_logger_declaration_statements(
                     dependency.statements
                 ):
                     continue
-                selected_by_name[dependency.name] = dependency
+                for bound_name in dependency.bound_names:
+                    selected_by_name[bound_name] = dependency
                 pending_declarations.append(dependency)
             for handler in named_register_handlers_by_owner.get(declaration.name, ()):
-                if handler.name not in selected_by_name and handler.name not in stopped:
-                    selected_by_name[handler.name] = handler
+                if handler.name not in selected_by_name and not (
+                    stopped & frozenset(handler.bound_names)
+                ):
+                    for bound_name in handler.bound_names:
+                        selected_by_name[bound_name] = handler
                     pending_declarations.append(handler)
         return cls(
             source_path=source_path,
             requested_declarations=root_selection.declarations,
             declarations=tuple(
                 sorted(
-                    selected_by_name.values(),
+                    dict.fromkeys(selected_by_name.values()),
                     key=lambda declaration: declaration.node.lineno,
                 )
             ),

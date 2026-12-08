@@ -41,6 +41,7 @@ from nominal_refactor_advisor.codemod_runtime import (
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.refactors.module_move import (
     DependencyClosureModuleSymbolSelectionOperationABC,
+    DestinationRegistrationWiring,
     DissolveModuleOperation,
     ExtractSymbolClosureToNewModuleOperation,
     MoveSymbolClosureToModuleOperation,
@@ -202,18 +203,31 @@ def extract_symbol_closure_operation(
     max_symbols: int = DEFAULT_CLOSURE_MAX_SYMBOLS,
     preserve_exports: bool = False,
     destination_docstring: str | None = None,
+    wire_package_init: bool = False,
+    import_destination_from_source: bool = False,
+    registration_wiring: type[DestinationRegistrationWiring] | None = None,
     rationale: str = "",
 ) -> DependencyClosureModuleSymbolSelectionOperationABC:
     """Build the canonical closure-move operation for carving symbols out of a module.
 
     Defaults to relocating bindings with zero compatibility re-exports (`TIME-3`).
     Pass `preserve_exports=True` only when external callers require source re-exports.
+    Pass `wire_package_init=True` and/or `import_destination_from_source=True` (or a
+    `DestinationRegistrationWiring` case) to wire runtime registration imports atomically.
     """
 
     root_names = tuple(dict.fromkeys(roots))
     if not root_names:
         raise ValueError("roots must contain at least one top-level symbol name")
     stop_names = tuple(dict.fromkeys(stop_at))
+    resolved_wiring = (
+        registration_wiring
+        if registration_wiring is not None
+        else DestinationRegistrationWiring.from_options(
+            wire_package_init=wire_package_init,
+            import_destination_from_source=import_destination_from_source,
+        )
+    )
     resolved_source = _resolved_posix(source_path)
     resolved_destination = _resolved_posix(destination_path)
     destination_exists = Path(resolved_destination).exists()
@@ -226,6 +240,7 @@ def extract_symbol_closure_operation(
                 root_symbol_qualnames=root_names,
                 maximum_moved_symbol_count=max_symbols,
                 stop_at_source_symbols=stop_names,
+                registration_wiring=resolved_wiring,
                 rationale=rationale,
             )
         return RelocateSymbolClosureToModuleOperation(
@@ -234,6 +249,7 @@ def extract_symbol_closure_operation(
             root_symbol_qualnames=root_names,
             maximum_moved_symbol_count=max_symbols,
             stop_at_source_symbols=stop_names,
+            registration_wiring=resolved_wiring,
             rationale=rationale,
         )
     if preserve_exports:
@@ -244,6 +260,7 @@ def extract_symbol_closure_operation(
             maximum_moved_symbol_count=max_symbols,
             stop_at_source_symbols=stop_names,
             destination_docstring=destination_docstring,
+            registration_wiring=resolved_wiring,
             rationale=rationale,
         )
     return RelocateSymbolClosureToNewModuleOperation(
@@ -253,6 +270,7 @@ def extract_symbol_closure_operation(
         maximum_moved_symbol_count=max_symbols,
         stop_at_source_symbols=stop_names,
         destination_docstring=destination_docstring,
+        registration_wiring=resolved_wiring,
         rationale=rationale,
     )
 
@@ -266,6 +284,9 @@ def extract_symbol_closure(
     max_symbols: int = DEFAULT_CLOSURE_MAX_SYMBOLS,
     preserve_exports: bool = False,
     destination_docstring: str | None = None,
+    wire_package_init: bool = False,
+    import_destination_from_source: bool = False,
+    registration_wiring: type[DestinationRegistrationWiring] | None = None,
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
     include_tests: bool = True,
@@ -283,6 +304,9 @@ def extract_symbol_closure(
         max_symbols=max_symbols,
         preserve_exports=preserve_exports,
         destination_docstring=destination_docstring,
+        wire_package_init=wire_package_init,
+        import_destination_from_source=import_destination_from_source,
+        registration_wiring=registration_wiring,
     )
     return run_codemod(
         operation,
@@ -453,6 +477,23 @@ class ExtractCodemodVerb(CodemodCliVerb):
             default=None,
             help="Optional module docstring for a newly created destination module",
         )
+        parser.add_argument(
+            "--wire-package-init",
+            action="store_true",
+            help=(
+                "Register the destination submodule in its package __init__.py "
+                "(creating the __init__.py atomically if absent) so import-time "
+                "registrations fire on package import"
+            ),
+        )
+        parser.add_argument(
+            "--import-destination-from-source",
+            action="store_true",
+            help=(
+                "Emit a runtime import of the destination module in the source module "
+                "so importing the source continues executing destination import-time registrations"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -464,6 +505,8 @@ class ExtractCodemodVerb(CodemodCliVerb):
             max_symbols=args.max_symbols,
             preserve_exports=bool(args.preserve_exports),
             destination_docstring=args.docstring,
+            wire_package_init=bool(args.wire_package_init),
+            import_destination_from_source=bool(args.import_destination_from_source),
         )
 
 

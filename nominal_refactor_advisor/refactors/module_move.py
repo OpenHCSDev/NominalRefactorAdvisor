@@ -24,6 +24,7 @@ from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
 from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
@@ -55,6 +56,7 @@ from nominal_refactor_advisor.codemod_imports import (
     ImportLayout,
     ModuleImportInsertionPoint,
     ModuleImportMutation,
+    RequestedImportStatement,
 )
 from nominal_refactor_advisor.codemod_module_declarations import (
     is_script_guard,
@@ -78,6 +80,7 @@ from nominal_refactor_advisor.codemod_paths import (
     SourcePathResolutionAuthority,
 )
 from nominal_refactor_advisor.codemod_payload import (
+    CasePayloadValueCodec,
     CodemodPayloadRecord,
     OptionalStringPayloadValueCodec,
     PayloadRecordArrayValueCodec,
@@ -962,9 +965,13 @@ class _RunOnlyImports:
                     "only to run it, and it runs nothing now"
                 )
             start, end = geometry.required_node_offsets(statement)
+            indent = " " * statement.col_offset
+            replacement_source = f"\n{indent}".join(f"import {name}" for name in names)
             replacements.append(
                 SourceTextSpanReplacement.from_offsets(
-                    start_offset=start, end_offset=end, replacement_source=f"import {', '.join(names)}"
+                    start_offset=start,
+                    end_offset=end,
+                    replacement_source=replacement_source,
                 )
             )
         return geometry.nominal_edit(file_path=self.file_path, replacements=tuple(replacements))
@@ -2069,6 +2076,400 @@ def _class_has_import_time_registration(
     return False
 
 
+def _noqa_f401_bound_names(source_table: ModuleSymbolTable) -> frozenset[str]:
+    """Bound names on import statements carrying `# noqa: F401` or bare `# noqa`."""
+
+    source_lines = source_table.source.splitlines()
+    protected: set[str] = set()
+    for scope in ModuleImportScope:
+        for statement in scope.import_statements(source_table.module):
+            start = max(0, statement.lineno - 1)
+            end = min(len(source_lines), statement.end_lineno or statement.lineno)
+            if not any(_NOQA_F401_RE.search(line) for line in source_lines[start:end]):
+                continue
+            projection = ImportBoundNameProjection(statement)
+            for alias in statement.names:
+                bound_name = projection.alias_bound_name(alias)
+                if bound_name:
+                    protected.add(bound_name)
+    return frozenset(protected)
+
+
+def _destination_package_init_path(destination_path: str) -> str | None:
+    """Return the immediate package `__init__.py` path for a non-init submodule."""
+
+    dest = PurePosixPath(destination_path)
+    if dest.name == PACKAGE_INIT_FILE_NAME or dest.parent == dest:
+        return None
+    return (dest.parent / PACKAGE_INIT_FILE_NAME).as_posix()
+
+
+def _table_runtime_imports_module(
+    table: ModuleSymbolTable,
+    target_module_name: str,
+    import_graph: SourceModuleImportGraph,
+) -> bool:
+    """Whether `table` executes a runtime import that loads `target_module_name`."""
+
+    for bindings in table.import_bindings_by_name.values():
+        for binding in bindings:
+            if binding.scope is not ModuleImportScope.RUNTIME:
+                continue
+            ident = binding.identity(import_graph, table.file_path)
+            if ident is not None and ident.imports_module(target_module_name):
+                return True
+    return False
+
+
+def _source_runtime_imports_package(
+    context: CodemodSelectorContext,
+    source_table: ModuleSymbolTable,
+    package_name: str,
+) -> bool:
+    """Whether importing `source_table` executes `package_name`'s `__init__.py`."""
+
+    import_graph = context.module_import_graph
+    source_module_name = import_graph.module_name_for_file_path(source_table.file_path)
+    if source_module_name is not None and (
+        source_module_name == package_name
+        or source_module_name.startswith(f"{package_name}.")
+    ):
+        return True
+    return _table_runtime_imports_module(source_table, package_name, import_graph)
+
+
+def _package_init_runtime_imports_module(
+    context: CodemodSelectorContext,
+    destination_path: str,
+    dest_module_name: str,
+) -> bool:
+    """Whether `destination_path`'s package `__init__.py` already runtime-imports it."""
+
+    pkg_init_path = _destination_package_init_path(destination_path)
+    if pkg_init_path is None or pkg_init_path not in context.sources_by_file_path:
+        return False
+    pkg_init_table = ModuleSymbolTable(
+        file_path=pkg_init_path,
+        source=context.sources_by_file_path[pkg_init_path],
+        module=context.module_nodes_by_file_path[pkg_init_path],
+    )
+    return _table_runtime_imports_module(
+        pkg_init_table,
+        dest_module_name,
+        context.module_import_graph,
+    )
+
+
+def _registration_import_source(
+    dest_module_name: str,
+    *,
+    target_explicit_names: frozenset[str],
+) -> str:
+    """Render a lint-clean (`F401`-free) runtime import statement for `dest_module_name`."""
+
+    if "." in dest_module_name:
+        pkg_name, _, leaf_name = dest_module_name.rpartition(".")
+        if leaf_name not in target_explicit_names:
+            return f"from {pkg_name} import {leaf_name} as {leaf_name}\n"
+        return f"import {dest_module_name}\n"
+    if dest_module_name not in target_explicit_names:
+        return f"import {dest_module_name} as {dest_module_name}\n"
+    return f"import {dest_module_name}\n"
+
+
+class DestinationRegistrationWiring(Case):
+    """How a symbol move wires runtime registration imports for its destination."""
+
+    @classmethod
+    def from_options(
+        cls,
+        *,
+        wire_package_init: bool = False,
+        import_destination_from_source: bool = False,
+    ) -> type[DestinationRegistrationWiring]:
+        """Decode CLI/API booleans once at the boundary into the nominal wiring case."""
+
+        if wire_package_init and import_destination_from_source:
+            return PackageInitAndSourceImportWiring
+        if wire_package_init:
+            return PackageInitRegistrationWiring
+        if import_destination_from_source:
+            return SourceImportRegistrationWiring
+        return NoDestinationRegistrationWiring
+
+    @classmethod
+    def extra_package_inits(
+        cls,
+        destination_path: str,
+        existing_sources: Mapping[str, str],
+    ) -> tuple[str, ...]:
+        del destination_path, existing_sources
+        return ()
+
+    @classmethod
+    def satisfies_source_runtime_import(
+        cls,
+        *,
+        destination_path: str,
+        dest_module_name: str,
+    ) -> bool:
+        del destination_path, dest_module_name
+        return False
+
+    @classmethod
+    def wiring_edits(
+        cls,
+        context: CodemodSelectorContext,
+        *,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        source_already_imports_destination: bool,
+        source_already_imports_destination_package: bool,
+        source_is_emptied: bool,
+        destination_imports_source: bool,
+        rationale: str,
+    ) -> tuple[ModuleImportMutation, ...]:
+        del (
+            context,
+            source_table,
+            destination_table,
+            source_already_imports_destination,
+            source_already_imports_destination_package,
+            source_is_emptied,
+            destination_imports_source,
+            rationale,
+        )
+        return ()
+
+
+class _WiresPackageInit:
+    """Capability: wire the moved destination submodule into its package `__init__.py`."""
+
+    @classmethod
+    def extra_package_inits(
+        cls,
+        destination_path: str,
+        existing_sources: Mapping[str, str],
+    ) -> tuple[str, ...]:
+        init_path = _destination_package_init_path(destination_path)
+        own = (
+            (init_path,)
+            if init_path is not None and init_path not in existing_sources
+            else ()
+        )
+        return tuple(
+            dict.fromkeys(
+                (*own, *super().extra_package_inits(destination_path, existing_sources))
+            )
+        )
+
+    @classmethod
+    def satisfies_source_runtime_import(
+        cls,
+        *,
+        destination_path: str,
+        dest_module_name: str,
+    ) -> bool:
+        return (
+            "." in dest_module_name
+            and _destination_package_init_path(destination_path) is not None
+        ) or super().satisfies_source_runtime_import(
+            destination_path=destination_path,
+            dest_module_name=dest_module_name,
+        )
+
+    @classmethod
+    def wiring_edits(
+        cls,
+        context: CodemodSelectorContext,
+        *,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        source_already_imports_destination: bool,
+        source_already_imports_destination_package: bool,
+        source_is_emptied: bool,
+        destination_imports_source: bool,
+        rationale: str,
+    ) -> tuple[ModuleImportMutation, ...]:
+        import_graph = context.module_import_graph
+        dest_module_name = import_graph.module_name_for_file_path(
+            destination_table.file_path
+        )
+        pkg_init_path = _destination_package_init_path(destination_table.file_path)
+        if dest_module_name is None or "." not in dest_module_name or pkg_init_path is None:
+            raise ValueError(
+                f"Package __init__.py registration wiring requires a package submodule destination; "
+                f"got {destination_table.file_path!r}"
+            )
+        if pkg_init_path not in context.sources_by_file_path:
+            raise ValueError(
+                f"Package __init__.py {pkg_init_path!r} is missing from the source index"
+            )
+        pkg_init_table = ModuleSymbolTable(
+            file_path=pkg_init_path,
+            source=context.sources_by_file_path[pkg_init_path],
+            module=context.module_nodes_by_file_path[pkg_init_path],
+        )
+        pkg_edits: tuple[ModuleImportMutation, ...] = ()
+        if not _table_runtime_imports_module(
+            pkg_init_table, dest_module_name, import_graph
+        ):
+            pkg_edits = (
+                ModuleImportMutation.from_source(
+                    file_path=pkg_init_path,
+                    import_source=_registration_import_source(
+                        dest_module_name,
+                        target_explicit_names=pkg_init_table.explicit_names,
+                    ),
+                    scope=ModuleImportScope.RUNTIME,
+                    rationale=rationale
+                    or (
+                        f"Register destination submodule {dest_module_name!r} "
+                        f"in package init {pkg_init_path!r}."
+                    ),
+                ),
+            )
+        downstream = super().wiring_edits(
+            context,
+            source_table=source_table,
+            destination_table=destination_table,
+            source_already_imports_destination=source_already_imports_destination,
+            source_already_imports_destination_package=source_already_imports_destination_package,
+            source_is_emptied=source_is_emptied,
+            destination_imports_source=destination_imports_source,
+            rationale=rationale,
+        )
+        fallback_source_edits: tuple[ModuleImportMutation, ...] = ()
+        if (
+            not source_is_emptied
+            and not source_already_imports_destination_package
+            and not any(
+                edit.file_path == source_table.file_path for edit in downstream
+            )
+        ):
+            if destination_imports_source:
+                raise ValueError(
+                    f"Cannot wire runtime import of {dest_module_name!r} into "
+                    f"{source_table.file_path!r} while {destination_table.file_path!r} "
+                    "imports source-local declarations: source and destination would import each other"
+                )
+            fallback_source_edits = (
+                ModuleImportMutation.from_source(
+                    file_path=source_table.file_path,
+                    import_source=_registration_import_source(
+                        dest_module_name,
+                        target_explicit_names=source_table.explicit_names,
+                    ),
+                    scope=ModuleImportScope.RUNTIME,
+                    rationale=rationale
+                    or (
+                        f"Ensure importing {source_table.file_path!r} loads "
+                        f"registered destination {dest_module_name!r}."
+                    ),
+                ),
+            )
+        return (*pkg_edits, *downstream, *fallback_source_edits)
+
+
+class _WiresSourceImport:
+    """Capability: wire a runtime import of the moved destination into the source module."""
+
+    @classmethod
+    def satisfies_source_runtime_import(
+        cls,
+        *,
+        destination_path: str,
+        dest_module_name: str,
+    ) -> bool:
+        del destination_path, dest_module_name
+        return True
+
+    @classmethod
+    def wiring_edits(
+        cls,
+        context: CodemodSelectorContext,
+        *,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        source_already_imports_destination: bool,
+        source_already_imports_destination_package: bool,
+        source_is_emptied: bool,
+        destination_imports_source: bool,
+        rationale: str,
+    ) -> tuple[ModuleImportMutation, ...]:
+        dest_module_name = context.module_import_graph.module_name_for_file_path(
+            destination_table.file_path
+        )
+        if dest_module_name is None:
+            raise ValueError(
+                f"Destination module identity is unavailable for {destination_table.file_path!r}"
+            )
+        source_edits: tuple[ModuleImportMutation, ...] = ()
+        if not source_already_imports_destination:
+            if destination_imports_source:
+                raise ValueError(
+                    f"Cannot wire runtime import of {dest_module_name!r} into "
+                    f"{source_table.file_path!r} while {destination_table.file_path!r} "
+                    "imports source-local declarations: source and destination would import each other"
+                )
+            source_edits = (
+                ModuleImportMutation.from_source(
+                    file_path=source_table.file_path,
+                    import_source=_registration_import_source(
+                        dest_module_name,
+                        target_explicit_names=source_table.explicit_names,
+                    ),
+                    scope=ModuleImportScope.RUNTIME,
+                    rationale=rationale
+                    or (
+                        f"Keep destination {dest_module_name!r} runtime-imported "
+                        f"from {source_table.file_path!r}."
+                    ),
+                ),
+            )
+        return (
+            *source_edits,
+            *super().wiring_edits(
+                context,
+                source_table=source_table,
+                destination_table=destination_table,
+                source_already_imports_destination=source_already_imports_destination,
+                source_already_imports_destination_package=source_already_imports_destination_package,
+                source_is_emptied=source_is_emptied,
+                destination_imports_source=destination_imports_source,
+                rationale=rationale,
+            ),
+        )
+
+
+class NoDestinationRegistrationWiring(DestinationRegistrationWiring):
+    """Default: do not add registration wiring imports."""
+
+    value = "none"
+
+
+class PackageInitRegistrationWiring(_WiresPackageInit, DestinationRegistrationWiring):
+    """Register the destination submodule in its package `__init__.py`."""
+
+    value = "package_init"
+
+
+class SourceImportRegistrationWiring(_WiresSourceImport, DestinationRegistrationWiring):
+    """Runtime-import the destination module from the source module."""
+
+    value = "source_import"
+
+
+class PackageInitAndSourceImportWiring(
+    _WiresPackageInit,
+    _WiresSourceImport,
+    DestinationRegistrationWiring,
+):
+    """Wire both package `__init__.py` and a direct source runtime import."""
+
+    value = "package_init_and_source_import"
+
+
 def _source_runtime_imports_destination(
     context: CodemodSelectorContext,
     source_table: ModuleSymbolTable,
@@ -2077,23 +2478,35 @@ def _source_runtime_imports_destination(
     *,
     moved_names: frozenset[str],
     kept_reexports: frozenset[str],
-    source_annotation_mode: ModuleAnnotationEvaluationMode,
+    registration_wiring: type[DestinationRegistrationWiring] = NoDestinationRegistrationWiring,
 ) -> bool:
     if moved_names & kept_reexports:
+        return True
+    if source_table.referenced_names_excluding(moved_names, moved_names) & moved_names:
         return True
     dest_module_name = context.module_import_graph.module_name_for_file_path(
         destination_table.file_path
     )
     if dest_module_name:
-        for bindings in source_table.import_bindings_by_name.values():
-            for binding in bindings:
-                if binding.scope is not ModuleImportScope.RUNTIME:
-                    continue
-                ident = binding.identity(
-                    context.module_import_graph, source_table.file_path
-                )
-                if ident is not None and ident.imports_module(dest_module_name):
-                    return True
+        if registration_wiring.satisfies_source_runtime_import(
+            destination_path=destination_table.file_path,
+            dest_module_name=dest_module_name,
+        ):
+            return True
+        if _table_runtime_imports_module(
+            source_table,
+            dest_module_name,
+            context.module_import_graph,
+        ):
+            return True
+        if "." in dest_module_name:
+            dest_pkg = dest_module_name.rpartition(".")[0]
+            if _package_init_runtime_imports_module(
+                context,
+                destination_table.file_path,
+                dest_module_name,
+            ) and _source_runtime_imports_package(context, source_table, dest_pkg):
+                return True
     moved_stmt_ids = {
         id(stmt)
         for decl in selection.declarations
@@ -2108,14 +2521,7 @@ def _source_runtime_imports_destination(
     if not remaining_statements:
         return False
     remaining_deps = DeclarationDependencyProjection.from_declarations(remaining_statements)
-    if remaining_deps.execution_names & moved_names:
-        return True
-    if (
-        source_annotation_mode.annotations_execute_at_declaration
-        and remaining_deps.evaluated_annotation_names & moved_names
-    ):
-        return True
-    return False
+    return bool(remaining_deps.names & moved_names)
 
 
 def _stranded_import_side_effect_declarations(
@@ -2126,7 +2532,7 @@ def _stranded_import_side_effect_declarations(
     *,
     moved_names: frozenset[str],
     kept_reexports: frozenset[str],
-    source_annotation_mode: ModuleAnnotationEvaluationMode,
+    registration_wiring: type[DestinationRegistrationWiring] = NoDestinationRegistrationWiring,
 ) -> tuple[str, ...]:
     """Moved top-level declarations whose import-time registration side effects
     would stop running when `source_table` is imported after a partial extract."""
@@ -2140,7 +2546,7 @@ def _stranded_import_side_effect_declarations(
         selection,
         moved_names=moved_names,
         kept_reexports=kept_reexports,
-        source_annotation_mode=source_annotation_mode,
+        registration_wiring=registration_wiring,
     ):
         return ()
     source_module = context.parsed_module_for_source_path(source_table.file_path)
@@ -2196,6 +2602,8 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
     source_blocks: tuple[MovedTopLevelDeclarationSource, ...]
     dependency_report: ModuleMoveDependencyReport
     source_binding_import_sources: tuple[str, ...]
+    unused_source_import_removals: tuple[tuple[str, ModuleImportScope], ...] = ()
+    registration_wiring_edits: tuple[ModuleImportMutation, ...] = ()
     name_redirect: RelocationNameRedirect
     consumer_edits: tuple[NominalSourceEdit, ...]
     batch: tuple[BatchModuleMove, ...] = ()
@@ -2218,7 +2626,13 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             module=context.module_nodes_by_file_path[request.destination_path],
         )
         declarations = request.selection.declarations
-        moved_symbol_names = tuple(declaration.name for declaration in declarations)
+        moved_symbol_names = tuple(
+            dict.fromkeys(
+                bound_name
+                for declaration in declarations
+                for bound_name in declaration.bound_names
+            )
+        )
         self_binding_removals = cls._destination_self_binding_removals(
             context,
             source_path=request.source_path,
@@ -2239,13 +2653,14 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             )
             for declaration in declarations
         )
+        kept_reexports = cls._kept_reexports(context, source_table)
         report = cls._dependency_report(
             context,
             source_table,
             destination_table,
             request,
             operation,
-            kept_reexports=cls._kept_reexports(context, source_table),
+            kept_reexports=kept_reexports,
         )
         reader_bindings = operation.reader_bindings(
             context, report, source_table, frozenset(moved_symbol_names)
@@ -2263,6 +2678,49 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             request.destination_path
         )
         source_module_name = import_graph.module_name_for_file_path(request.source_path)
+        source_already_imports_destination = bool(source_binding_import_sources) or (
+            destination_module_name is not None
+            and _table_runtime_imports_module(
+                source_table, destination_module_name, import_graph
+            )
+        )
+        dest_pkg = (
+            destination_module_name.rpartition(".")[0]
+            if destination_module_name is not None and "." in destination_module_name
+            else None
+        )
+        source_already_imports_destination_package = (
+            source_already_imports_destination
+            or (
+                dest_pkg is not None
+                and _source_runtime_imports_package(context, source_table, dest_pkg)
+            )
+        )
+        registration_wiring_edits = operation.registration_wiring.wiring_edits(
+            context,
+            source_table=source_table,
+            destination_table=destination_table,
+            source_already_imports_destination=source_already_imports_destination,
+            source_already_imports_destination_package=source_already_imports_destination_package,
+            source_is_emptied=not (
+                source_table.declared_names - frozenset(moved_symbol_names)
+            ),
+            destination_imports_source=bool(report.source_local_dependencies),
+            rationale=request.rationale,
+        )
+        added_source_bound_names = cls._added_source_bound_names(
+            source_path=request.source_path,
+            source_binding_import_sources=source_binding_import_sources,
+            registration_wiring_edits=registration_wiring_edits,
+        )
+        unused_source_import_removals = cls._unused_source_import_removals(
+            context,
+            source_table=source_table,
+            moved_symbol_names=moved_symbol_names,
+            report=report,
+            kept_reexports=kept_reexports,
+            added_source_bound_names=added_source_bound_names,
+        )
         destination_localizations = (
             ()
             if destination_module_name is None or source_module_name is None
@@ -2332,10 +2790,109 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             ),
             dependency_report=report,
             source_binding_import_sources=source_binding_import_sources,
+            unused_source_import_removals=unused_source_import_removals,
+            registration_wiring_edits=registration_wiring_edits,
             name_redirect=name_redirect,
             consumer_edits=consumer_edits,
             rationale=request.rationale,
         )
+
+    @staticmethod
+    def _added_source_bound_names(
+        *,
+        source_path: str,
+        source_binding_import_sources: tuple[str, ...],
+        registration_wiring_edits: tuple[ModuleImportMutation, ...],
+    ) -> frozenset[str]:
+        names: set[str] = set()
+        for import_source in source_binding_import_sources:
+            for requested in RequestedImportStatement.from_source(import_source):
+                names.update(requested.bound_names)
+        for edit in registration_wiring_edits:
+            if edit.file_path == source_path:
+                for addition in edit.additions:
+                    names.update(addition.bound_names)
+        return frozenset(names)
+
+    @staticmethod
+    def _unused_source_import_removals(
+        context: CodemodSelectorContext,
+        *,
+        source_table: ModuleSymbolTable,
+        moved_symbol_names: tuple[str, ...],
+        report: ModuleMoveDependencyReport,
+        kept_reexports: frozenset[str],
+        added_source_bound_names: frozenset[str],
+    ) -> tuple[tuple[str, ModuleImportScope], ...]:
+        """Unused top-level imports in `source_table` not already scheduled for removal,
+        excluding `__init__.py`, `__future__`, explicit re-exports, `# noqa: F401`,
+        externally imported names, and side-effect submodule imports."""
+
+        if PurePosixPath(source_table.file_path).name == PACKAGE_INIT_FILE_NAME:
+            return ()
+        import_graph = context.module_import_graph
+        source_module_name = import_graph.module_name_for_file_path(
+            source_table.file_path
+        )
+        external_imported_names = frozenset(
+            context.execution_snapshot().names_imported_from_module(
+                source_table.file_path, source_module_name
+            )
+        )
+        already_removed = frozenset(
+            dependency.name for dependency in report.source_removal_dependencies
+        )
+        noqa_names = _noqa_f401_bound_names(source_table)
+        protected_names = (
+            already_removed
+            | kept_reexports
+            | source_table.explicit_reexport_bound_names
+            | external_imported_names
+            | noqa_names
+            | added_source_bound_names
+        )
+        candidate_names = tuple(
+            sorted(
+                name
+                for name in source_table.import_bindings_by_name
+                if name not in protected_names
+            )
+        )
+        if not candidate_names:
+            return ()
+        remaining_references = source_table.referenced_names_excluding(
+            moved_symbol_names,
+            candidate_names,
+        )
+        removals: list[tuple[str, ModuleImportScope]] = []
+        for name in candidate_names:
+            if name in remaining_references:
+                continue
+            bindings = source_table.import_bindings_by_name[name]
+            if not bindings:
+                continue
+            safe_to_prune = True
+            for binding in bindings:
+                if not binding.supports_bound_name_removal:
+                    safe_to_prune = False
+                    break
+                identity = binding.identity(import_graph, source_table.file_path)
+                if (
+                    identity is None
+                    or identity.module_name == "__future__"
+                    or identity.may_have_import_side_effects(
+                        import_graph,
+                        bound_name=name,
+                        binding_count=len(bindings),
+                    )
+                ):
+                    safe_to_prune = False
+                    break
+            if not safe_to_prune:
+                continue
+            for scope in dict.fromkeys(binding.scope for binding in bindings):
+                removals.append((name, scope))
+        return tuple(removals)
 
     @classmethod
     def _removed_binding_owners(
@@ -2584,7 +3141,11 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
     ) -> ModuleMoveDependencyReport:
         selection = request.selection
         declarations = selection.declarations
-        moved_names = frozenset(declaration.name for declaration in declarations)
+        moved_names = frozenset(
+            bound_name
+            for declaration in declarations
+            for bound_name in declaration.bound_names
+        )
         moved_dependencies = DeclarationDependencyProjection.from_declarations(
             tuple(statement for declaration in declarations for statement in declaration.statements)
         )
@@ -2885,7 +3446,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 selection,
                 moved_names=moved_names,
                 kept_reexports=kept_reexports,
-                source_annotation_mode=source_annotation_mode,
+                registration_wiring=operation.registration_wiring,
             )
         )
         return ModuleMoveDependencyReport(
@@ -3042,6 +3603,19 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             for scope in dependency.source_scopes
         )
         edits.extend(
+            ModuleImportMutation.remove_bound_names(
+                file_path=self.source_path,
+                names=(name,),
+                scope=scope,
+                rationale=self.rationale
+                or (
+                    "Prune unused source imports after moving symbols "
+                    f"{self.dependency_report.moved_symbol_names!r}."
+                ),
+            )
+            for name, scope in self.unused_source_import_removals
+        )
+        edits.extend(
             ModuleImportMutation.from_source(
                 file_path=self.source_path,
                 import_source=import_source,
@@ -3053,6 +3627,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             )
             for import_source in self.source_binding_import_sources
         )
+        edits.extend(self.registration_wiring_edits)
         edits.extend(self.consumer_edits)
         return tuple(edits)
 
@@ -3195,6 +3770,12 @@ class DestinationModuleOperationABC(RepositorySourceReprovedOperation, ABC):
 
     destination_path: str = codemod_payload_field(SourcePathPayloadValueCodec())
 
+    def extra_package_inits(self, context: CodemodSelectorContext) -> tuple[str, ...]:
+        """Additional package `__init__.py` files required by this operation."""
+
+        del context
+        return ()
+
 
 @dataclass(frozen=True, kw_only=True)
 class NewModuleCreationOperationABC(DestinationModuleOperationABC, ABC):
@@ -3219,7 +3800,12 @@ class NewModuleCreationOperationABC(DestinationModuleOperationABC, ABC):
                         source_index=context.source_index,
                         source="",
                     )
-                    for init_path in self.undeclared_package_inits(context)
+                    for init_path in dict.fromkeys(
+                        (
+                            *self.undeclared_package_inits(context),
+                            *self.extra_package_inits(context),
+                        )
+                    )
                 ),
             )
         )
@@ -3259,6 +3845,20 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
     """The other moves of the same stage. Every move derives from the stage's
     starting state, so the code this one carries names each batch module at its
     new home, and this move leaves the batch's sources to their own moves."""
+    registration_wiring: type[DestinationRegistrationWiring] = codemod_payload_field(
+        CasePayloadValueCodec(
+            DestinationRegistrationWiring,
+            declared_default=NoDestinationRegistrationWiring,
+        ),
+        default=NoDestinationRegistrationWiring,
+    )
+    """Runtime registration import wiring for the moved destination module."""
+
+    def extra_package_inits(self, context: CodemodSelectorContext) -> tuple[str, ...]:
+        return self.registration_wiring.extra_package_inits(
+            self.indexed_destination_path(context),
+            context.sources_by_file_path,
+        )
 
     def module_context_names_following(
         self,
@@ -3371,28 +3971,29 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
             for source_file in context.source_index.files
         )
         for declaration in self.move_selection(context, source_path).declarations:
-            symbol = index.symbol_for(file_path=source_path, qualname=declaration.name)
-            if symbol is None:
-                continue
-            families = (symbol, *index.ancestor_symbols(symbol))
-            roots = (
-                *(
-                    (declared.qualname, declared.registry_facts.walk_root)
-                    for family in families
-                    if (declared := index.class_for(family)) is not None
-                ),
-                *(
-                    (receiver.rpartition(".")[2], root)
-                    for receiver, root in family_walk_roots(modules, frozenset(families))
-                ),
-            )
-            for family_name, root in roots:
-                reason = root.leaving_reason(source, destination)
-                if reason is not None:
-                    raise ValueError(
-                        f"{declaration.name} is a member of the {family_name} family, "
-                        f"and moving it to {destination} would stop it registering: {reason}"
-                    )
+            for bound_name in declaration.bound_names:
+                symbol = index.symbol_for(file_path=source_path, qualname=bound_name)
+                if symbol is None:
+                    continue
+                families = (symbol, *index.ancestor_symbols(symbol))
+                roots = (
+                    *(
+                        (declared.qualname, declared.registry_facts.walk_root)
+                        for family in families
+                        if (declared := index.class_for(family)) is not None
+                    ),
+                    *(
+                        (receiver.rpartition(".")[2], root)
+                        for receiver, root in family_walk_roots(modules, frozenset(families))
+                    ),
+                )
+                for family_name, root in roots:
+                    reason = root.leaving_reason(source, destination)
+                    if reason is not None:
+                        raise ValueError(
+                            f"{bound_name} is a member of the {family_name} family, "
+                            f"and moving it to {destination} would stop it registering: {reason}"
+                        )
 
     def preflight_reports(
         self,
@@ -3515,6 +4116,15 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
     ) -> tuple[NominalSourceEdit, ...]:
         return self.move_plan(context).source_edits(context)
 
+    def source_edits_from_snapshot(
+        self,
+        context: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        return (
+            *self.source_file_creations(context),
+            *self.move_source_edits(context),
+        )
+
 
 @dataclass(frozen=True, kw_only=True)
 class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation, ABC):
@@ -3577,11 +4187,21 @@ class DependencyClosureModuleSymbolSelectionOperationABC(
 class ExistingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation, ABC):
     """Module move whose destination already belongs to the source index."""
 
-    def source_edits_from_snapshot(
+    def source_file_creations(
         self,
-        context: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        return self.move_source_edits(context)
+        context: CodemodSelectorContext,
+    ) -> tuple[SourceFileCreation, ...]:
+        return self.required_reproof(
+            lambda: tuple(
+                SourceFileCreation.from_operation(
+                    self,
+                    requested_path=init_path,
+                    source_index=context.source_index,
+                    source="",
+                )
+                for init_path in self.extra_package_inits(context)
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -3951,15 +4571,6 @@ class NewModuleSymbolMoveOperationABC(
         ):
             return f"{ast.get_source_segment(context.sources_by_file_path[source_path], docstring)}\n\n{prelude}"
         return prelude
-
-    def source_edits_from_snapshot(
-        self,
-        context: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        return (
-            *self.source_file_creations(context),
-            *self.move_source_edits(context),
-        )
 
 
 @dataclass(frozen=True, kw_only=True)
