@@ -1224,6 +1224,50 @@ class PatternId(IntEnum):
         ),
     )
 
+    BORROWED_CONTEXT_MANAGER_ENTRY = _pattern(
+        stable_id=97,
+        display_name="Borrowed Context-Manager Entry on Caller-Owned Parameter",
+        required_relation=(
+            "Entering `with param:` or `async with param:` on a parameter a function "
+            "did not construct invokes `param.__exit__` on return and silently closes "
+            "or tears down the caller's open handle; lifecycle ownership belongs to "
+            "the constructing scope or an explicit sub-context factory (Paper1 §2; IDEN-1)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
+    IMPORT_ONLY_FOR_MODULE_NAME = _pattern(
+        stable_id=98,
+        display_name="Non-Stdlib Module Imported Solely to Read `__name__`",
+        required_relation=(
+            "Importing a non-stdlib module at runtime solely to evaluate `mod.__name__` "
+            "(for example, to spell a `python -m <mod>` subprocess argument) executes "
+            "the module and pulls its entire transitive dependency graph into import "
+            "time just to obtain a dotted module path string (Paper1 §2; BOUND-8)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    DEAD_PRIVATE_FUNCTION = _pattern(
+        stable_id=99,
+        display_name="Unreferenced Private Top-Level Function",
+        required_relation=(
+            "An undecorated top-level private function (`def _*`) with zero AST name, "
+            "attribute, import, or string-literal references anywhere in the scanned "
+            "repository is dead code carried across refactors (TIME-6)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,

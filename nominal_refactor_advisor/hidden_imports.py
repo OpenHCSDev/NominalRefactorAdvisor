@@ -872,8 +872,14 @@ class HiddenImportPlan(ParsedModuleSetFact):
                 try:
                     exports.require_bound(hidden.bindings)
                     hidden.require_promotable(scope)
+                    already_bound = bool(hidden.bindings) and all(
+                        scope.already_bound(binding) for binding in hidden.bindings
+                    )
                 except NeedsInput as need:
                     refused.append(UnpromotableImport(hidden, need))
+                    continue
+                if already_bound:
+                    accepted.append(hidden)
                     continue
                 reaching = next(
                     (
@@ -1394,10 +1400,14 @@ class CompactHiddenImportPlan:
                     unpromotable_count += 1
                     continue
                 try:
-                    for binding in hidden.bindings:
-                        scope.already_bound(binding)
+                    already_bound = bool(hidden.bindings) and all(
+                        scope.already_bound(binding) for binding in hidden.bindings
+                    )
                 except NeedsInput:
                     unpromotable_count += 1
+                    continue
+                if already_bound:
+                    accepted_lines.append(hidden.lineno)
                     continue
                 reaching = next(
                     (

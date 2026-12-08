@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import ClassVar, Generic, Protocol
 
 from nominal_refactor_advisor.detectors._relocation_escapes import (
-    ScanJoinedEscapeDetector,
+    FileScopedEscapeDetector,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -65,7 +65,7 @@ class ClassNameUses:
 
 
 class UnreadCapabilityMarkerDetector(
-    ScanJoinedEscapeDetector[RestatingSite, ModuleNameUses, ClassNameUses],
+    FileScopedEscapeDetector[RestatingSite, ModuleNameUses, ClassNameUses],
     UnreadCapabilityMarkerFindingRecipeSynthesizer,
 ):
     """A member-less class that other classes inherit and nothing else names."""
@@ -104,9 +104,6 @@ class UnreadCapabilityMarkerDetector(
             and context.is_unasked(site.group)
             and context.lineage_is_unasked(site.group)
         )
-
-    def restater_of(self, site: RestatingSite, context: ClassNameUses) -> tuple[str, str, str]:
-        return (site.file_path, "", "")
 
     def describe(self, sites: Sequence[RestatingSite], context: ClassNameUses) -> str:
         named = _listed(
