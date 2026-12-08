@@ -78,6 +78,7 @@ from nominal_refactor_advisor.refactors.foreign_absence_branch import (
     PushForeignAbsenceBranchOperation,
 )
 from nominal_refactor_advisor.refactors.optional_ast_field import (
+    OptionalAstFieldDecoder,
     RouteOptionalAstFieldProbesOperation,
 )
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
@@ -959,6 +960,25 @@ def _probe_owner_context_from_files(
     return query.answered(SourceFiles(query.file_paths))
 
 
+def _has_optional_ast_field_decoder(qualified_name: str, field_name: str) -> bool:
+    """Whether a registered `OptionalAstFieldDecoder` owns `(qualified_name, field_name)`."""
+
+    module_name, _, short_name = qualified_name.rpartition(".")
+    if module_name not in {"ast", "_ast"}:
+        return False
+    for decoder in OptionalAstFieldDecoder.for_field(field_name):
+        if short_name in decoder.classes_with(field_name):
+            return True
+        if any(
+            base.__name__ == short_name
+            for node_type, owned in decoder.fields.items()
+            if owned == field_name
+            for base in node_type.__mro__
+        ):
+            return True
+    return False
+
+
 class ForeignAbsenceProbeDetector(
     JoinedRestatedFactDetector[ProbeOwnerContext, ForeignAbsenceSite],
     ForeignAbsenceProbeFindingRecipeSynthesizer,
@@ -1074,19 +1094,19 @@ class ForeignAbsenceProbeDetector(
         )
 
     def restates(self, site: ForeignAbsenceSite, context: ProbeOwnerContext) -> bool:
-        """A method of `C` inspecting an instance of `C` or a subclass of `C`
-        (such as a `@classmethod` or mixin method over `Iterable[Sub]`) reads
-        its own class family, not a foreign one."""
+        """A probe restates state only when its owner is a scanned class outside
+        the enclosing class family (or unresolved/top-type, or an external `ast.*`
+        field owned by a registered `OptionalAstFieldDecoder`), never an external
+        stdlib/third-party class the project cannot subclass."""
 
-        resolved = site.owner.resolved_in(context).class_symbols()
-        if not resolved:
-            return True
-        enclosing = context.classes.enclosing_class_symbol(site.file_path, site.symbol)
-        if enclosing is None:
-            return True
-        return not all(
-            context.classes.is_ancestor_or_self(enclosing, symbol)
-            for symbol in resolved
+        field_name = site.detail[0]
+        scope = context.classes.enclosing_scope(site.file_path, site.symbol)
+        return site.owner.resolved_in(context).is_foreign_scanned_owner(
+            context.classes,
+            scope,
+            external_decoded=lambda qualified_name: _has_optional_ast_field_decoder(
+                qualified_name, field_name
+            ),
         )
 
     def finding_context(

@@ -121,6 +121,14 @@ class ScannedClasses:
                     pending.append(base_symbol)
         return False
 
+    def enclosing_scope(self, file_path: str, symbol: str) -> EnclosingClassScope:
+        """Scope owning the probe site's enclosing scanned class family, if any."""
+
+        enclosing = self.enclosing_class_symbol(file_path, symbol)
+        if enclosing is None:
+            return _NO_ENCLOSING_CLASS_SCOPE
+        return ScannedEnclosingClassScope(self, enclosing)
+
     def describe_field(self, qualified_name: str, field_name: str) -> str:
         if qualified_name not in self.by_symbol:
             return f"owner `{qualified_name}` is not a scanned class"
@@ -133,6 +141,36 @@ class ScannedClasses:
                     f"{member.annotation_expression}`"
                 )
         return f"owner {where} declares no `{field_name}` directly"
+
+
+class EnclosingClassScope(ABC):
+    """Whether a scanned class symbol belongs to the probe site's enclosing class family."""
+
+    @abstractmethod
+    def owns(self, symbol: str) -> bool:
+        raise NotImplementedError
+
+
+class NoEnclosingClassScope(EnclosingClassScope):
+    """Probe site outside any scanned class (module-level or top-level function)."""
+
+    def owns(self, symbol: str) -> bool:
+        del symbol
+        return False
+
+
+@dataclass(frozen=True)
+class ScannedEnclosingClassScope(EnclosingClassScope):
+    """Probe site inside `enclosing_symbol`, owning itself and every subclass."""
+
+    classes: ScannedClasses
+    enclosing_symbol: str
+
+    def owns(self, symbol: str) -> bool:
+        return self.classes.is_ancestor_or_self(self.enclosing_symbol, symbol)
+
+
+_NO_ENCLOSING_CLASS_SCOPE = NoEnclosingClassScope()
 
 
 @dataclass(frozen=True)
@@ -177,6 +215,19 @@ class ProbeOwner(ABC):
         del typing
         return ()
 
+    def is_foreign_scanned_owner(
+        self,
+        classes: ScannedClasses,
+        scope: EnclosingClassScope,
+        *,
+        external_decoded: Callable[[str], bool] = lambda _: False,
+    ) -> bool:
+        """Whether probing this owner restates state of a scanned class outside
+        `scope` (or an unresolved/top-type/decoded-external receiver)."""
+
+        del classes, scope, external_decoded
+        return True
+
 
 @dataclass(frozen=True)
 class ResolvedProbeOwner(ProbeOwner):
@@ -189,6 +240,19 @@ class ResolvedProbeOwner(ProbeOwner):
 
     def class_symbols(self) -> tuple[str, ...]:
         return (self.qualified_name,)
+
+    def is_foreign_scanned_owner(
+        self,
+        classes: ScannedClasses,
+        scope: EnclosingClassScope,
+        *,
+        external_decoded: Callable[[str], bool] = lambda _: False,
+    ) -> bool:
+        if self.qualified_name == "builtins.object":
+            return True
+        if self.qualified_name not in classes.by_symbol:
+            return external_decoded(self.qualified_name)
+        return not scope.owns(self.qualified_name)
 
 
 @dataclass(frozen=True)
@@ -206,6 +270,41 @@ class TypeCheckerProbeOwner(ProbeOwner):
 
     def class_symbols(self) -> tuple[str, ...]:
         return (self.qualified_name,)
+
+    def is_foreign_scanned_owner(
+        self,
+        classes: ScannedClasses,
+        scope: EnclosingClassScope,
+        *,
+        external_decoded: Callable[[str], bool] = lambda _: False,
+    ) -> bool:
+        del classes, external_decoded
+        return not scope.owns(self.qualified_name)
+
+
+@dataclass(frozen=True)
+class ExternalProbeOwner(ProbeOwner):
+    """The type checker proves the receiver is an instance of external unscanned class(es)."""
+
+    qualified_names: tuple[str, ...]
+    inferred: str
+
+    def describe(self, field_name: str, context: ProbeOwnerContext) -> str:
+        del field_name, context
+        return (
+            f"owner external: the type checker infers `{self.inferred}`, "
+            "which is not a scanned class"
+        )
+
+    def is_foreign_scanned_owner(
+        self,
+        classes: ScannedClasses,
+        scope: EnclosingClassScope,
+        *,
+        external_decoded: Callable[[str], bool] = lambda _: False,
+    ) -> bool:
+        del classes, scope
+        return any(external_decoded(name) for name in self.qualified_names)
 
 
 @dataclass(frozen=True)
@@ -302,6 +401,15 @@ class InferredReceiverType(ReceiverType):
         match self.classes:
             case (symbol,) if symbol in classes.by_symbol:
                 return TypeCheckerProbeOwner(symbol, self.spelled)
+            case symbols if (
+                symbols
+                and self.instances
+                and all(
+                    symbol != "builtins.object" and symbol not in classes.by_symbol
+                    for symbol in symbols
+                )
+            ):
+                return ExternalProbeOwner(symbols, self.spelled)
             case (_,):
                 return UnresolvedProbeOwner(
                     f"the type checker infers `{self.spelled}`, which is not a scanned class"
@@ -368,6 +476,24 @@ class DeclaredFamilyProbeOwner(ProbeOwner):
 
     def class_symbols(self) -> tuple[str, ...]:
         return self.qualified_names
+
+    def is_foreign_scanned_owner(
+        self,
+        classes: ScannedClasses,
+        scope: EnclosingClassScope,
+        *,
+        external_decoded: Callable[[str], bool] = lambda _: False,
+    ) -> bool:
+        if not self.qualified_names or any(
+            name == "builtins.object" for name in self.qualified_names
+        ):
+            return True
+        scanned = tuple(
+            name for name in self.qualified_names if name in classes.by_symbol
+        )
+        if not scanned:
+            return any(external_decoded(name) for name in self.qualified_names)
+        return not all(scope.owns(symbol) for symbol in scanned)
 
 
 @dataclass(frozen=True)
@@ -734,9 +860,12 @@ class MethodOwnerReceiverProof:
 __all__ = (
     "DeclaredFamilyProbeOwner",
     "DeclaredPathProbeOwner",
+    "EnclosingClassScope",
+    "ExternalProbeOwner",
     "FailedReceiverType",
     "InferredReceiverType",
     "MethodOwnerReceiverProof",
+    "NoEnclosingClassScope",
     "ProbeOwner",
     "ProbeOwnerContext",
     "ProbeOwnerResolver",
@@ -744,6 +873,7 @@ __all__ = (
     "ReceiverType",
     "ResolvedProbeOwner",
     "ScannedClasses",
+    "ScannedEnclosingClassScope",
     "TypeCheckerProbeOwner",
     "UndeclaredProbeOwner",
     "UnresolvedProbeOwner",

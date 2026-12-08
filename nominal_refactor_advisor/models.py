@@ -357,6 +357,22 @@ class CheckoutPaths(CheckoutPathField):
         return tuple(rebase(path) for path in cast(tuple[str, ...], value))
 
 
+def _local_symbol_for_file(file_path: str, symbol: str) -> str:
+    """Return `symbol` with any leading module path derived from `file_path` stripped."""
+
+    if not symbol or symbol == "<module>":
+        return ""
+    stem = file_path[:-3] if file_path.endswith(".py") else file_path
+    parts = [part for part in stem.split("/") if part]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    for start in range(len(parts)):
+        prefix = ".".join(parts[start:]) + "."
+        if symbol.startswith(prefix):
+            return symbol[len(prefix) :]
+    return symbol
+
+
 class FindingMetrics(SemanticRecord, ABC):
     """Base class for typed metric bags attached to findings."""
 
@@ -453,6 +469,24 @@ class FindingMetrics(SemanticRecord, ABC):
             finding.title,
             "" if primary is None else primary.file_path,
             "" if primary is None else primary.symbol,
+        )
+
+    def relocated_diff_delta_key(
+        self, finding: RefactorFinding
+    ) -> tuple[str, ...] | None:
+        """File-independent `--diff-base` key for matching a symbol carved/moved to another file."""
+
+        primary = finding.primary_evidence
+        if primary is None:
+            return None
+        local_symbol = _local_symbol_for_file(primary.file_path, primary.symbol)
+        if not local_symbol:
+            return None
+        return (
+            finding.detector_id,
+            str(finding.pattern_id.value),
+            finding.title,
+            local_symbol,
         )
 
     def regressed_against(self, base: FindingMetrics) -> bool:
@@ -636,6 +670,11 @@ class AggregateSiteCountMetrics(FindingMetrics):
             finding.title,
             self.aggregate_identity_key(),
         )
+
+    def relocated_diff_delta_key(
+        self, finding: RefactorFinding
+    ) -> tuple[str, ...] | None:
+        return self.diff_delta_key(finding)
 
     def regressed_against(self, base: FindingMetrics) -> bool:
         return base.has_fewer_sites_than(self.site_count)
@@ -1374,6 +1413,12 @@ class ConstantSubtypeAnswerMetrics(DeclaredBasePickMetrics):
     def base_pick_owner_label(self) -> str:
         return "consumer"
 
+    def relocated_diff_delta_key(
+        self, finding: RefactorFinding
+    ) -> tuple[str, ...] | None:
+        base_key = super().relocated_diff_delta_key(finding)
+        return None if base_key is None else (*base_key, self.member_name)
+
     def default_base_pick_spec(
         self,
         authority_evidence: SourceLocation | None,
@@ -1504,6 +1549,12 @@ class ForeignAbsenceProbeMetrics(DeclaredBasePickMetrics):
             return f"lines:{lines}"
         return self.subject_source or None
 
+    def relocated_diff_delta_key(
+        self, finding: RefactorFinding
+    ) -> tuple[str, ...] | None:
+        base_key = super().relocated_diff_delta_key(finding)
+        return None if base_key is None else (*base_key, self.subject_source)
+
     def default_base_pick_spec(
         self,
         authority_evidence: SourceLocation | None,
@@ -1553,6 +1604,12 @@ class ThreadedAbsenceMetrics(DeclaredBasePickMetrics):
         if lines:
             return f"{self.parameter_name}@{lines}"
         return self.parameter_name
+
+    def relocated_diff_delta_key(
+        self, finding: RefactorFinding
+    ) -> tuple[str, ...] | None:
+        base_key = super().relocated_diff_delta_key(finding)
+        return None if base_key is None else (*base_key, self.parameter_name)
 
     def default_base_pick_spec(
         self,

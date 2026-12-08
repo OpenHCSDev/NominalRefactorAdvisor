@@ -930,6 +930,9 @@ def _conjunctions_of(
         case types.Instance():
             conj = _instance_conjunction(proper, types)
             return (conj,) if conj else ()
+        case types.TupleType():
+            conj = _instance_conjunction(proper.partial_fallback, types)
+            return (conj,) if conj else ()
         case types.TypeType():
             return _conjunctions_of(proper.item, types)
         case types.CallableType() | types.Overloaded() if proper.is_type_obj():
@@ -956,6 +959,8 @@ def _classes_of(found: Type, mypy_types: ModuleType | None = None) -> tuple[str,
     match proper:
         case types.Instance():
             return _instance_conjunction(proper, types)
+        case types.TupleType():
+            return _instance_conjunction(proper.partial_fallback, types)
         case types.TypeType():
             return _classes_of(proper.item, types)
         case types.CallableType() | types.Overloaded() if proper.is_type_obj():
