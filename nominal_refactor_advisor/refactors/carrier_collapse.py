@@ -46,6 +46,7 @@ from nominal_refactor_advisor.codemod_selection_context import (
     ResolvedClassTarget,
 )
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     SourceTextGeometry,
@@ -677,11 +678,15 @@ class CarrierCollapseFindingRecipeSynthesizer(
         context: CodemodSelectorContext | None = None,
     ) -> FindingRecipeEvaluation:
         if context is None:
-            return self.rejected_evaluation("carrier collapse requires source context")
+            return self.rejected_evaluation(
+                "carrier collapse requires source context",
+                (NeededInput.PROOF,),
+            )
         authority_location = finding.authority_evidence
         if authority_location is None:
             return self.rejected_evaluation(
-                "carrier-collapse finding lacks authority evidence"
+                "carrier-collapse finding lacks authority evidence",
+                (NeededInput.PROOF,),
             )
         try:
             authority_target = context.required_class_target_for_authority_evidence(

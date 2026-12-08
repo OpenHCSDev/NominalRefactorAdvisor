@@ -16,6 +16,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.hidden_imports import HiddenImportPlan
 from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactor_concepts import HiddenImportPromotionConcept
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
@@ -63,7 +64,10 @@ class HiddenImportFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation("promoting hidden imports needs source context and its module")
+            return self.rejected_evaluation(
+                "promoting hidden imports needs source context and its module",
+                (NeededInput.PROOF,),
+            )
         operation = PromoteHiddenImportsOperation(target=SourceRewriteTarget(file_path=evidence.file_path))
         plan = context.module_set.fact(HiddenImportPlan)
         accepted = plan.accepted_in(evidence.file_path)

@@ -46,6 +46,7 @@ from nominal_refactor_advisor.codemod_selection_context import (
     ResolvedClassTarget,
 )
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     PhysicalSourceEdit,
@@ -391,12 +392,14 @@ class SourceReprovedLineWitnessFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "line-witness recipe synthesis requires source context"
+                "line-witness recipe synthesis requires source context",
+                (NeededInput.PROOF,),
             )
         evidence = finding.primary_evidence
         if evidence is None:
             return self.rejected_evaluation(
-                "line-witness recipe synthesis requires primary evidence"
+                "line-witness recipe synthesis requires primary evidence",
+                (NeededInput.PROOF,),
             )
         try:
             source_path = SourcePathResolutionAuthority.from_source_index(

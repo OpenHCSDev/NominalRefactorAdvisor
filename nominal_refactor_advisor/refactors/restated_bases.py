@@ -142,13 +142,19 @@ class RestatedBaseFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation("dropping a restated base needs source context and its class")
+            return self.rejected_evaluation(
+                "dropping a restated base needs source context and its class",
+                (NeededInput.PROOF,),
+            )
         snapshot = context.execution_snapshot()
         index = snapshot.overlap_class_index
         symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
         indexed = None if symbol is None else index.classes_by_symbol.get(symbol)
         if indexed is None:
-            return self.rejected_evaluation(f"`{evidence.symbol}` left the source")
+            return self.rejected_evaluation(
+                f"`{evidence.symbol}` left the source",
+                (NeededInput.PROOF,),
+            )
         operation = DropRestatedBasesOperation(target=source_rewrite_target(indexed))
         try:
             recipe = RefactorRecipe(

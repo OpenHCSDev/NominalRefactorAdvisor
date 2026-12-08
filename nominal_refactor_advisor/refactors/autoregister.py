@@ -720,12 +720,14 @@ class InheritedAutoRegisterConfigBoilerplateFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "inherited AutoRegister cleanup requires source context"
+                "inherited AutoRegister cleanup requires source context",
+                (NeededInput.PROOF,),
             )
         evidence = finding.primary_evidence
         if evidence is None:
             return self.rejected_evaluation(
-                "inherited AutoRegister cleanup lacks class evidence"
+                "inherited AutoRegister cleanup lacks class evidence",
+                (NeededInput.PROOF,),
             )
         try:
             snapshot = context.execution_snapshot()
@@ -1265,26 +1267,33 @@ class AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "MRO ordering extraction requires a source selector context"
+                "MRO ordering extraction requires a source selector context",
+                (NeededInput.PROOF,),
             )
-        recipe, rejection_reason = self.recipe_for_finding(finding, context)
-        if recipe is None:
-            return self.rejected_evaluation(rejection_reason)
-        return self.executable_evaluation(recipe)
+        return self.recipe_for_finding(finding, context)
 
     def recipe_for_finding(
         self,
         finding: RefactorFinding,
         context: CodemodSelectorContext,
-    ) -> tuple[RefactorRecipe | None, str]:
+    ) -> FindingRecipeEvaluation:
         source_path = self.source_path(finding)
         evidence = finding.primary_evidence
         if source_path is None or evidence is None:
-            return None, "MRO ordering extraction requires one source file and root"
+            return self.rejected_evaluation(
+                "MRO ordering extraction requires one source file and root",
+                (NeededInput.PROOF,),
+            )
         if not isinstance(finding.metrics, MappingMetrics):
-            return None, "MRO ordering extraction requires mapping metrics"
+            return self.rejected_evaluation(
+                "MRO ordering extraction requires mapping metrics",
+                (NeededInput.PROOF,),
+            )
         if len(finding.metrics.plan_field_names) != 1:
-            return None, "MRO ordering extraction requires one priority field"
+            return self.rejected_evaluation(
+                "MRO ordering extraction requires one priority field",
+                (NeededInput.PROOF,),
+            )
         root = ClassMemberPromotionTargets.optional_class_target(
             context.source_index,
             context.ast_target_nodes_by_id,
@@ -1292,7 +1301,10 @@ class AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer(
             class_name=evidence.symbol,
         )
         if root is None:
-            return None, "MRO ordering extraction cannot resolve the family root"
+            return self.rejected_evaluation(
+                "MRO ordering extraction cannot resolve the family root",
+                (NeededInput.PROOF,),
+            )
         root_target = root.target
         try:
             derivation = AutoRegisterMroOrderingDerivation.discover(
@@ -1300,13 +1312,16 @@ class AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer(
                 SourceRewriteTarget(target_id=root_target.target_id),
             )
         except ValueError as error:
-            return None, str(error)
+            return self.stopped_evaluation(error)
         if derivation.ordering_field_name != finding.metrics.plan_field_names[0]:
-            return None, "MRO ordering extraction axis differs from finding evidence"
+            return self.rejected_evaluation(
+                "MRO ordering extraction axis differs from finding evidence",
+                (NeededInput.PROOF,),
+            )
         if len(derivation.ordering_axis_targets) != finding.metrics.mapping_site_count:
-            return (
-                None,
+            return self.rejected_evaluation(
                 "MRO ordering extraction priority sites do not match finding evidence",
+                (NeededInput.PROOF,),
             )
         operation = DeriveAutoRegisterMroOrderingOperation(
             target=SourceRewriteTarget(target_id=root_target.target_id),
@@ -1318,10 +1333,7 @@ class AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer(
                 "Derive registered-family precedence from one nominal MRO composition."
             ),
         ).with_operation(operation)
-        return (
-            recipe,
-            "",
-        )
+        return self.executable_evaluation(recipe)
 
 
 @dataclass(frozen=True)
@@ -1344,7 +1356,8 @@ class ManualClassRegistrationFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "manual-registry conversion requires a source selector context"
+                "manual-registry conversion requires a source selector context",
+                (NeededInput.PROOF,),
             )
         try:
             parts = self.recipe_parts_for_finding(finding, context)

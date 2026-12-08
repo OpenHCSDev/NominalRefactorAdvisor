@@ -704,7 +704,8 @@ class PrefixedCapabilityClassFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "renaming a prefixed capability class requires source context"
+                "renaming a prefixed capability class requires source context",
+                (NeededInput.PROOF,),
             )
         return self._evaluate_with_context(finding, finding.evidence, context)
 
@@ -716,14 +717,18 @@ class PrefixedCapabilityClassFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if not evidence_items:
             return self.rejected_evaluation(
-                "renaming a prefixed capability class requires its class witness"
+                "renaming a prefixed capability class requires its class witness",
+                (NeededInput.PROOF,),
             )
         evidence = evidence_items[0]
         snapshot = context.execution_snapshot()
         index = snapshot.overlap_class_index
         symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
         if symbol is None:
-            return self.rejected_evaluation(f"`{evidence.symbol}` left the source")
+            return self.rejected_evaluation(
+                f"`{evidence.symbol}` left the source",
+                (NeededInput.PROOF,),
+            )
         parsed_by_path = {
             mod.file_path: mod.module for mod in snapshot.parsed_modules
         }
@@ -742,7 +747,8 @@ class PrefixedCapabilityClassFindingRecipeSynthesizer(
             if sibling.members[0].symbol == symbol:
                 return sibling.synthesize_recipe(finding, context, self)
         return self.rejected_evaluation(
-            f"`{evidence.symbol}` no longer matches a prefixed capability class candidate"
+            f"`{evidence.symbol}` no longer matches a prefixed capability class candidate",
+            (NeededInput.PROOF,),
         )
 
 

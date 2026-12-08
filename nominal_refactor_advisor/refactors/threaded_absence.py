@@ -4160,11 +4160,13 @@ class ThreadedAbsenceFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation(
-                "threaded-absence refactoring requires source context and finding evidence"
+                "threaded-absence refactoring requires source context and finding evidence",
+                (NeededInput.PROOF,),
             )
         if not isinstance(finding.metrics, ThreadedAbsenceMetrics):
             return self.rejected_evaluation(
-                "threaded-absence finding is missing structured metrics"
+                "threaded-absence finding is missing structured metrics",
+                (NeededInput.PROOF,),
             )
         metrics = finding.metrics
         snapshot = context.execution_snapshot()

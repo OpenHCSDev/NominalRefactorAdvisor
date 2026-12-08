@@ -38,6 +38,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.models import (
     DeclarationReferenceMetrics,
     RefactorFinding,
@@ -159,8 +160,9 @@ class DeclarationReferenceOperation(SourceReprovedOperation, ABC):
         path = self.required_source_path(snapshot, type(self).__name__)
         rewrites = self.proved_rewrites(snapshot, path)
         if not rewrites:
-            raise ValueError(
-                f"{path} spells no declaration this operation can reference"
+            raise NeedsInput(
+                f"{path} spells no declaration this operation can reference",
+                NeededInput.PROOF,
             )
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[path])
         return (
@@ -262,8 +264,9 @@ class DeclarationReferenceOperation(SourceReprovedOperation, ABC):
 
         expected = ast.dump(Substituted().visit(ast.parse(source)))
         if ast.dump(ast.parse(rewritten)) != expected:
-            raise ValueError(
-                "the rewrite would change more than the spelled declarations"
+            raise NeedsInput(
+                "the rewrite would change more than the spelled declarations",
+                NeededInput.PROOF,
             )
 
 
@@ -622,7 +625,8 @@ class DeclarationReferenceFindingRecipeSynthesizer(
         evidence = finding.primary_evidence
         if context is None or evidence is None:
             return self.rejected_evaluation(
-                "a declaration reference needs the current source and a primary witness"
+                "a declaration reference needs the current source and a primary witness",
+                (NeededInput.PROOF,),
             )
         carried = self.carried(finding)
         if not carried:
@@ -638,13 +642,20 @@ class DeclarationReferenceFindingRecipeSynthesizer(
                 )
                 try:
                     rewritten = operation.rewritten_lines(context)
-                except (SyntaxError, ValueError) as error:
+                except SyntaxError as error:
                     return self.rejected_evaluation(
-                        f"{operation_type.__name__} on {file_path}: {error}"
+                        f"{operation_type.__name__} on {file_path}: {error}",
+                        (NeededInput.SOURCE_CHANGE,),
+                    )
+                except ValueError as error:
+                    return self.rejected_evaluation(
+                        f"{operation_type.__name__} on {file_path}: {error}",
+                        NeedsInput.needs_of(error),
                     )
                 if not rewritten:
                     return self.rejected_evaluation(
-                        f"{operation_type.__name__} no longer rewrites {file_path}"
+                        f"{operation_type.__name__} no longer rewrites {file_path}",
+                        (NeededInput.PROOF,),
                     )
                 recipe = recipe.with_operation(operation)
         return self.executable_evaluation(recipe)

@@ -143,7 +143,8 @@ class LegacyPathErasureFindingRecipeSynthesizer(
         evidence = finding.primary_evidence
         if context is None or evidence is None:
             return self.rejected_evaluation(
-                "legacy path erasure requires source context and a primary witness"
+                "legacy path erasure requires source context and a primary witness",
+                (NeededInput.PROOF,),
             )
         targets = [
             context.source_index.target_by_id[target_id]
@@ -161,7 +162,8 @@ class LegacyPathErasureFindingRecipeSynthesizer(
         if len(targets) != 1:
             return self.rejected_evaluation(
                 f"`{evidence.symbol}` at line {evidence.line} is not a function or "
-                "class declaration, so only a reader can retire it"
+                "class declaration, so only a reader can retire it",
+                (NeededInput.SOURCE_CHANGE,),
             )
         (target,) = targets
         snapshot = context.execution_snapshot()
