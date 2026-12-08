@@ -809,3 +809,47 @@ class SourceModuleImportGraph:
                         cycle,
                     )
         return tuple(best_by_site[key] for key in sorted(best_by_site))
+
+    def runtime_cycle_for_added_edge(
+        self,
+        importer_module: str,
+        target_module: str,
+        *,
+        added_runtime_import_sources: tuple[tuple[str, tuple[str, ...]], ...] = (),
+    ) -> tuple[str, ...] | None:
+        """Return a shortest top-level runtime cycle if `importer_module` importing
+        `target_module` (with planned runtime imports added to moved modules) closes
+        a cycle through Python's package-init execution order."""
+
+        runtime_edges, _ = self._runtime_edges_and_lines()
+        if added_runtime_import_sources:
+            runtime_edges = dict(runtime_edges)
+            for mod_name, import_sources in added_runtime_import_sources:
+                if not import_sources:
+                    continue
+                source_file = self.unique_source_file_for_module_name(mod_name)
+                if source_file is None:
+                    continue
+                extra: set[str] = set()
+                for import_source in import_sources:
+                    try:
+                        parsed = ast.parse(import_source)
+                    except SyntaxError:
+                        continue
+                    for stmt in parsed.body:
+                        extra.update(self.runtime_statement_edges(source_file, stmt))
+                if extra:
+                    runtime_edges[mod_name] = (
+                        runtime_edges.get(mod_name, frozenset()) | extra
+                    )
+        importer_ancestors = _strict_ancestor_packages(importer_module)
+        triggered = self._runtime_targets_for_reference(
+            importer_module=importer_module,
+            importer_ancestors=importer_ancestors,
+            target_module=target_module,
+        )
+        for start in sorted(triggered):
+            path = _shortest_directed_path(runtime_edges, start, importer_module)
+            if path is not None:
+                return (importer_module, *path)
+        return None
