@@ -25,13 +25,21 @@ import time
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.adoption_reach import (
+    Adoption,
+    AdoptionCells,
+    AdoptionMatrixPage,
+    ClassGraph,
+    ConsumerUnit,
+    UnitReach,
+)
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     variadic_parameters,
@@ -46,6 +54,10 @@ from nominal_refactor_advisor.import_cycle_cuts import (
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.query_report_rows import (
+    CapabilityReportRow,
+    QueryReportRow,
+)
 from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
@@ -1727,7 +1739,7 @@ class RepositoryQueryIndex:
         cache_dir: Path,
     ) -> tuple[Path, Path, Path, Path]:
         digest = hashlib.sha256(
-            f"{resolved_root}::tests={include_tests}".encode("utf-8")
+            f"{resolved_root}::tests={include_tests}".encode()
         ).hexdigest()[:20]
         prefix = f"v{_QUERY_CACHE_SCHEMA_VERSION}-{digest}"
         return (
@@ -3444,24 +3456,6 @@ class SliceQueryVerb(QueryVerb):
 
 
 @dataclass(frozen=True)
-class QueryReportRow:
-    """Base for frozen dataclass report rows that serialize via `asdict`."""
-
-    location: str
-
-    def to_payload(self) -> dict[str, object]:
-        return asdict(self)
-
-
-@dataclass(frozen=True)
-class CapabilityReportRow(QueryReportRow):
-    """Shared identity and source location for adoption-matrix report rows."""
-
-    capability: str
-    capability_fqn: str
-
-
-@dataclass(frozen=True)
 class ZeroCallerCapabilityMethod(CapabilityReportRow):
     """One public concrete capability method with zero external callers."""
 
@@ -3530,6 +3524,34 @@ class AdoptionMatrixQueryVerb(QueryVerb):
                 "Use concrete leaf subclasses of the named base class(es) as consumer "
                 "columns instead of subpackages under --consumers"
             ),
+        )
+        parser.add_argument(
+            "--consumer-entry",
+            dest="consumer_entries",
+            action="append",
+            default=[],
+            metavar="[LABEL=]MODULE_PATH",
+            help=(
+                "Use one module as a consumer column (repeatable), e.g. "
+                "vision=train_offbox/stages/vision/integrated_vision_stage.py. "
+                "Takes precedence over --consumer-base and subtree units"
+            ),
+        )
+        parser.add_argument(
+            "--hops",
+            type=int,
+            default=2,
+            help=(
+                "How far to follow the classes a consumer names when asking whether it "
+                "inherits a capability (default: 2; 0 = only the consumer's own classes)"
+            ),
+        )
+        parser.add_argument(
+            "--html",
+            dest="html_path",
+            default="",
+            metavar="PATH",
+            help="Also write the consumer x capability matrix as one HTML page",
         )
         parser.add_argument(
             "--limit",
@@ -3631,7 +3653,28 @@ class AdoptionMatrixQueryVerb(QueryVerb):
         unit_modules: dict[str, set[str]] = defaultdict(set)
         unit_classes: dict[str, set[str]] = defaultdict(set)
         unit_mode = "subtrees"
-        if consumer_base_names:
+        consumer_entries = tuple(
+            (label or Path(path).stem, path.replace("\\", "/").lstrip("./"))
+            for label, _sep, path in (
+                raw.rpartition("=") for raw in args.consumer_entries if raw.strip()
+            )
+        )
+        if consumer_entries:
+            unit_mode = "consumer-entry"
+            modules_by_relpath = {
+                index.relpath(mod.source_path).replace("\\", "/").lstrip("./"): mod
+                for mod in index.modules
+            }
+            unknown_entries = [path for _label, path in consumer_entries if path not in modules_by_relpath]
+            if unknown_entries:
+                raise SystemExit(
+                    f"adoption-matrix: no indexed module at {', '.join(unknown_entries)}"
+                )
+            for label, path in consumer_entries:
+                entry_mod = modules_by_relpath[path]
+                unit_modules[label].add(entry_mod.source_path)
+                unit_classes[label].update(cls_rec.fqn for cls_rec in entry_mod.classes)
+        elif consumer_base_names:
             unit_mode = "consumer-base"
             base_fqns: list[str] = []
             for base_name in consumer_base_names:
@@ -3671,7 +3714,11 @@ class AdoptionMatrixQueryVerb(QueryVerb):
                 for cls_rec in mod.classes:
                     unit_classes[unit_name].add(cls_rec.fqn)
 
-        consumer_unit_names = tuple(sorted(set(unit_modules) | set(unit_classes)))
+        consumer_unit_names = (
+            tuple(label for label, _path in consumer_entries)
+            if consumer_entries
+            else tuple(sorted(set(unit_modules) | set(unit_classes)))
+        )
         calls_by_path = index.call_sites_by_path
         refs_by_path = index.references_by_path
         fields_by_path = index.field_accesses_by_path
@@ -3855,6 +3902,93 @@ class AdoptionMatrixQueryVerb(QueryVerb):
                 f"  ... +{len(partial_rows) - limit} more (pass --limit 0 to expand)"
             )
 
+        # 3. Inherited-versus-hand-wired cells (Capability x Consumer unit, by reach).
+        named_in_module: dict[str, set[str]] = defaultdict(set)
+        named_in_class: dict[str, set[str]] = defaultdict(set)
+        for mod in index.modules:
+            scopes = sorted((cls_rec.fqn for cls_rec in mod.classes), key=len, reverse=True)
+            for target_sym, _ln, scope, role, _expr in refs_by_path.get(mod.source_path, ()):
+                if role == "base" or target_sym not in classes_by_fqn:
+                    continue
+                named_in_module[mod.source_path].add(target_sym)
+                for owner_fqn in scopes:
+                    if scope == owner_fqn or scope.startswith(f"{owner_fqn}."):
+                        named_in_class[owner_fqn].add(target_sym)
+                        break
+        mro_cache: dict[str, tuple[str, ...]] = {}
+
+        def _cached_mro(fqn: str) -> tuple[str, ...]:
+            cached_mro = mro_cache.get(fqn)
+            if cached_mro is None:
+                cached_mro = index.c3_mro(fqn)
+                mro_cache[fqn] = cached_mro
+            return cached_mro
+
+        class_graph = ClassGraph(
+            lineage=_cached_mro,
+            named_in_class={fqn: frozenset(named) for fqn, named in named_in_class.items()},
+            named_in_module={path: frozenset(named) for path, named in named_in_module.items()},
+        )
+        hops = max(0, int(args.hops))
+        reach_by_unit = {
+            unit_name: UnitReach.of(
+                ConsumerUnit(
+                    name=unit_name,
+                    classes=frozenset(unit_classes.get(unit_name, ())),
+                    modules=frozenset(unit_modules.get(unit_name, ())),
+                ),
+                class_graph,
+                hops,
+            )
+            for unit_name in consumer_unit_names
+        }
+        cell_rows: list[AdoptionCells] = []
+        for cap in capability_classes:
+            cap_mod = modules_by_name.get(cap.owner_module)
+            cap_rel = index.relpath(cap_mod.source_path) if cap_mod else cap.owner_module
+            cell_rows.append(
+                AdoptionCells(
+                    capability=cap.short_name,
+                    capability_fqn=cap.fqn,
+                    location=f"{cap_rel}:{cap.line_span[0]}",
+                    units=consumer_unit_names,
+                    cells=tuple(
+                        Adoption.of(cap.fqn, reach_by_unit[unit_name])
+                        for unit_name in consumer_unit_names
+                    ),
+                )
+            )
+        hand_wired_rows = sorted(
+            (row for row in cell_rows if row.is_hand_wired_beside_inheritors),
+            key=lambda row: (-len(row.hand_wired_units), row.capability),
+        )
+        lines.append("")
+        lines.append(
+            f"INHERITED BY SOME, WIRED BY HAND BY OTHERS ({len(hand_wired_rows)}, hops={hops}):"
+        )
+        shown_hand_wired = hand_wired_rows if limit <= 0 else hand_wired_rows[:limit]
+        for cell_row in shown_hand_wired:
+            lines.append(
+                f"  {cell_row.capability} ({cell_row.location})  "
+                f"inherits=[{', '.join(cell_row.inheriting_units)}]  "
+                f"by_hand=[{', '.join(cell_row.hand_wired_units)}]  "
+                f"missing=[{', '.join(cell_row.missing_units)}]"
+            )
+        if limit > 0 and len(hand_wired_rows) > limit:
+            lines.append(
+                f"  ... +{len(hand_wired_rows) - limit} more (pass --limit 0 to expand)"
+            )
+        if args.html_path:
+            html_path = Path(args.html_path)
+            html_path.write_text(
+                AdoptionMatrixPage(
+                    root=str(index.root), globs=cap_globs, hops=hops, rows=cell_rows
+                ).render(),
+                encoding="utf-8",
+            )
+            lines.append("")
+            lines.append(f"matrix page written to {html_path}")
+
         if unadopted_rows:
             lines.append("")
             lines.append(f"UNADOPTED IN CONSUMERS ({len(unadopted_rows)}):")
@@ -3883,6 +4017,9 @@ class AdoptionMatrixQueryVerb(QueryVerb):
                 "partial_adoption": [r.to_payload() for r in partial_rows],
                 "full_adoption": [r.to_payload() for r in full_rows],
                 "unadopted": [r.to_payload() for r in unadopted_rows],
+                "hops": hops,
+                "adoption_cells": [row.to_payload() for row in cell_rows if row.holders],
+                "hand_wired_beside_inheritors": [row.to_payload() for row in hand_wired_rows],
             },
         )
 
