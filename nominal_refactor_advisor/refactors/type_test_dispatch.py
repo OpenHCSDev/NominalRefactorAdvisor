@@ -86,7 +86,10 @@ from nominal_refactor_advisor.fresh_names import (
     require_fresh_declaration_name,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.relocation_observations import (
     CallParamChurchRole,
     ChurchDispatchRole,
@@ -5747,6 +5750,7 @@ def _strip_cyclic_local_annotations(
 
 
 MAX_CYCLE_BREAKING_FORWARDED_GLOBALS = 2
+MAX_DISPATCH_CAPTURED_ARGS = 5
 
 
 def _forward_unimportable_consumer_globals(
@@ -5768,6 +5772,12 @@ def _forward_unimportable_consumer_globals(
     bindings = snapshot.module_binding_proof
     import_graph = snapshot.module_import_graph
     scanned_module_names = frozenset(import_graph.source_files_by_module_name)
+    classes_by_symbol = snapshot.required_class_family_index.classes_by_symbol
+    source_module_class_names = frozenset(
+        indexed.simple_name
+        for indexed in classes_by_symbol.values()
+        if indexed.file_path == source_module.file_path
+    )
     existing_params = frozenset((receiver, *(arg.param_name for arg in captured_args)))
     all_body_bound = frozenset().union(
         *(body_bound_names(body) for _, body in targets_and_bodies)
@@ -5783,6 +5793,7 @@ def _forward_unimportable_consumer_globals(
         else frozenset()
     )
     forwarded_names: set[str] = set()
+    forbidden_forwarded_names: set[str] = set()
     for destination, body in targets_and_bodies:
         if destination.file_path == source_module.file_path:
             continue
@@ -5805,6 +5816,8 @@ def _forward_unimportable_consumer_globals(
             if expected is None:
                 if name in source_top_level:
                     forwarded_names.add(name)
+                    if name.startswith("_") or name in source_module_class_names:
+                        forbidden_forwarded_names.add(name)
                 continue
             actual = bindings.reference_or_builtin_witness_at(
                 dest_module, reference, line=dest_end_line
@@ -5825,6 +5838,8 @@ def _forward_unimportable_consumer_globals(
                 imported_file_path=imported_file,
             ):
                 forwarded_names.add(name)
+                if name.startswith("_") or expected.qualified_name in classes_by_symbol:
+                    forbidden_forwarded_names.add(name)
 
     if not forwarded_names:
         return captured_args, frozenset()
@@ -5849,6 +5864,19 @@ def _forward_unimportable_consumer_globals(
         and name not in function_locals
         and name not in remaining_annotations
     )
+    forbidden_injected = tuple(
+        arg.param_name
+        for arg in extra_captures
+        if arg.param_name in forbidden_forwarded_names
+    )
+    if forbidden_injected:
+        names_text = ", ".join(forbidden_injected)
+        raise NeedsInput(
+            f"pushing `{function.name}` would forward class or private module binding(s) "
+            f"({names_text}) as positional parameters to work around an import cycle; "
+            "break the module cycle or move the consumer helper onto its owner instead",
+            NeededInput.SOURCE_CHANGE,
+        )
     if len(extra_captures) > MAX_CYCLE_BREAKING_FORWARDED_GLOBALS:
         injected = ", ".join(arg.param_name for arg in extra_captures)
         raise NeedsInput(
@@ -8032,6 +8060,102 @@ def _church_body_role(
     return probe.classified()
 
 
+class _CalledCapturedParamCollector(ast.NodeVisitor):
+    """Collect captured parameter names invoked directly as callables (`param(...)`)."""
+
+    def __init__(self, param_names: frozenset[str]) -> None:
+        self._param_names = param_names
+        self.called: set[str] = set()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee = ExpressionReference.decoded(node.func).identifier
+        if callee in self._param_names:
+            self.called.add(callee)
+        self.generic_visit(node)
+
+
+def _selective_callback_trampoline_reason(
+    base_qualname: str,
+    arm_bodies: tuple[tuple[ast.stmt, ...], ...],
+    param_names: frozenset[str],
+) -> str | None:
+    """Refuse when a captured callable/thunk parameter is invoked only in some arms (Pattern 81)."""
+
+    if not param_names or len(arm_bodies) < 2:
+        return None
+    called_per_arm: list[frozenset[str]] = []
+    for body in arm_bodies:
+        collector = _CalledCapturedParamCollector(param_names)
+        for stmt in body:
+            collector.visit(stmt)
+        called_per_arm.append(frozenset(collector.called))
+    all_called = frozenset().union(*called_per_arm)
+    selective = sorted(
+        name for name in all_called if any(name not in arm_called for arm_called in called_per_arm)
+    )
+    if not selective:
+        return None
+    names_text = ", ".join(f"`{name}`" for name in selective)
+    return (
+        f"pushing this branch onto `{base_qualname}` would synthesize a Church-encoded "
+        f"callback trampoline invoking {names_text} only in selected subtypes (Pattern 81); "
+        f"move the actual domain behavior or value onto `{base_qualname}` and its subtypes instead"
+    )
+
+
+def _require_non_church_dispatch(
+    base_qualname: str,
+    arm_bodies: tuple[tuple[ast.stmt, ...], ...],
+    param_names: frozenset[str],
+    receiver: str,
+) -> None:
+    """Refuse Church-encoded callback or selector trampolines (Pattern 81)."""
+
+    selective_reason = _selective_callback_trampoline_reason(
+        base_qualname,
+        arm_bodies,
+        param_names,
+    )
+    if selective_reason is not None:
+        raise NeedsInput(selective_reason, NeededInput.SOURCE_CHANGE)
+    church_reason = _church_encoded_dispatch_reason(
+        base_qualname,
+        arm_bodies,
+        param_names,
+        receiver,
+    )
+    if church_reason is not None:
+        raise NeedsInput(church_reason, NeededInput.SOURCE_CHANGE)
+
+
+def require_non_trampoline_dispatch(
+    base_qualname: str,
+    arm_bodies: tuple[tuple[ast.stmt, ...], ...],
+    captured_args: tuple[CapturedArgument, ...],
+    receiver: str,
+    *,
+    check_church: bool = True,
+) -> None:
+    """Refuse giant parameter-bag trampolines and Church-encoded callback/selector dispatch."""
+
+    if len(captured_args) > MAX_DISPATCH_CAPTURED_ARGS:
+        names_text = ", ".join(arg.param_name for arg in captured_args)
+        raise NeedsInput(
+            f"pushing this branch onto `{base_qualname}` would synthesize a "
+            f"{len(captured_args)}-parameter trampoline ({names_text}; limit "
+            f"{MAX_DISPATCH_CAPTURED_ARGS}); move the owning state onto `{base_qualname}` "
+            "or split the consumer helper first",
+            NeededInput.SOURCE_CHANGE,
+        )
+    if check_church:
+        _require_non_church_dispatch(
+            base_qualname,
+            arm_bodies,
+            frozenset(arg.param_name for arg in captured_args),
+            receiver,
+        )
+
+
 def _church_encoded_dispatch_reason(
     base_qualname: str,
     arm_bodies: tuple[tuple[ast.stmt, ...], ...],
@@ -8538,21 +8662,18 @@ class TypeTestDispatchProof:
                     f"method name `{method_name}` uses a numbered suffix; choose a domain method name",
                     NeededInput.OWNER_PICK,
                 )
-            church_params = (
-                frozenset(
+            arm_bodies = (*(arm.body for arm in rewritten_arms), rewritten_default)
+            if is_in_place_base_method:
+                in_place_params = frozenset(
                     p for p in _function_signature_param_names(function.args) if p != receiver
                 )
-                if is_in_place_base_method
-                else frozenset(arg.param_name for arg in captured_args)
-            )
-            church_reason = _church_encoded_dispatch_reason(
-                base.qualname,
-                (*(arm.body for arm in rewritten_arms), rewritten_default),
-                church_params,
-                receiver,
-            )
-            if church_reason is not None:
-                raise NeedsInput(church_reason, NeededInput.SOURCE_CHANGE)
+                _require_non_church_dispatch(
+                    base.qualname, arm_bodies, in_place_params, receiver
+                )
+            else:
+                require_non_trampoline_dispatch(
+                    base.qualname, arm_bodies, captured_args, receiver
+                )
 
         # Verify cross-module imports are cycle-free and unambiguous during proof.
         if is_in_place_base_method:

@@ -123,6 +123,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _rewrite_loop_continues_to_returns,
     _rewrite_subject_to_receiver,
     _statement_list_children,
+    require_non_trampoline_dispatch,
     _trivial_pure_return,
 )
 
@@ -3397,6 +3398,13 @@ class ForeignAbsenceBranchProof:
         )
         if trampoline_reason is not None:
             raise NeedsInput(trampoline_reason, NeededInput.SOURCE_CHANGE)
+        require_non_trampoline_dispatch(
+            resolved_owner.qualname,
+            (rewritten_body,),
+            captured_args,
+            dispatch_kind.receiver,
+            check_church=False,
+        )
 
         # Verify cross-module imports are cycle-free and resolvable.
         source_module = snapshot.parsed_module_for_source_path(source_path)

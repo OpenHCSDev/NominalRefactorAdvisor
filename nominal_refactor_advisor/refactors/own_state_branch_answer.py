@@ -114,6 +114,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _rewrite_subject_to_receiver,
     _strip_cyclic_local_annotations,
     _upgrade_dispatch_site_to_assigning,
+    require_non_trampoline_dispatch,
 )
 from nominal_refactor_advisor.relocation_observations import (
     calls_only_pure_builtins,
@@ -1794,6 +1795,12 @@ def _prove_consumer(
         if forwarded_names:
             false_body = _strip_cyclic_local_annotations(false_body, forwarded_names)
             true_body = _strip_cyclic_local_annotations(true_body, forwarded_names)
+        require_non_trampoline_dispatch(
+            base_owner_target.qualname,
+            (false_body, true_body),
+            captured_args,
+            receiver,
+        )
         false_body, false_stages = _fold_second_stage(
             snapshot,
             parsed_source,

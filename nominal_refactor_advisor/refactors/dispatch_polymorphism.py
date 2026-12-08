@@ -2951,8 +2951,15 @@ class DispatchPolymorphismFunction:
         candidates: list[Self] = []
         for axis in axes:
             extracted = _DispatchExtractor(node=node, axis=axis).extract()
-            if extracted is not None:
-                candidates.append(cls(node=node, axis=axis, extraction=extracted))
+            if extracted is None:
+                continue
+            distinct_arm_bodies = {
+                ast.dump(ast.Module(body=list(arm.statements), type_ignores=[]))
+                for arm in extracted.arms
+            }
+            if len(distinct_arm_bodies) < 2:
+                continue
+            candidates.append(cls(node=node, axis=axis, extraction=extracted))
         return tuple(candidates)
 
     @property
