@@ -1466,6 +1466,95 @@ class SourceTopLevelDeclarationIndex:
             return None
         return declaration
 
+    @cached_property
+    def named_singledispatch_handlers_by_owner(
+        self,
+    ) -> dict[str, tuple[SourceTopLevelDeclaration, ...]]:
+        grouped: dict[str, list[SourceTopLevelDeclaration]] = defaultdict(list)
+        for candidate in self.declarations:
+            owner = _any_singledispatch_register_owner(candidate.node)
+            if owner is not None and owner != candidate.name:
+                unambiguous = self.declaration_if_unambiguous(candidate.name)
+                if unambiguous is not None:
+                    grouped[owner].append(unambiguous)
+        return {owner: tuple(handlers) for owner, handlers in grouped.items()}
+
+    def stop_boundary_names(
+        self,
+        stop_at_source_symbols: Iterable[str],
+    ) -> frozenset[str]:
+        """Expand stopped source symbols to their cycle-convex closure in the
+        intra-module declaration graph.
+
+        Any declaration both reachable from and reaching stopped symbols cannot
+        move to the destination without forcing source and destination to import
+        each other; for one stopped symbol this is identically its declaration
+        SCC.
+        """
+
+        initial = frozenset(stop_at_source_symbols)
+        if not initial:
+            return initial
+        decl_by_canonical: dict[str, SourceTopLevelDeclaration] = {}
+        bound_to_canonical: dict[str, str] = {}
+        for candidate in self.declarations:
+            unambiguous = self.declaration_if_unambiguous(candidate.name)
+            if unambiguous is None:
+                continue
+            if ModuleLoggerDeclaration.is_logger_declaration_statements(
+                unambiguous.statements
+            ):
+                continue
+            canonical = unambiguous.name
+            if canonical in decl_by_canonical:
+                continue
+            decl_by_canonical[canonical] = unambiguous
+            for bound_name in unambiguous.bound_names:
+                bound_to_canonical[bound_name] = canonical
+        seed_nodes = frozenset(
+            bound_to_canonical[name] for name in initial if name in bound_to_canonical
+        )
+        if not seed_nodes:
+            return initial
+        fwd_edges: dict[str, set[str]] = {name: set() for name in decl_by_canonical}
+        rev_edges: dict[str, set[str]] = {name: set() for name in decl_by_canonical}
+        named_handlers = self.named_singledispatch_handlers_by_owner
+        for canonical, declaration in decl_by_canonical.items():
+            for dep_name in DeclarationDependencyProjection.from_declarations(
+                declaration.statements
+            ).names:
+                target = bound_to_canonical.get(dep_name)
+                if target is not None and target != canonical:
+                    fwd_edges[canonical].add(target)
+                    rev_edges[target].add(canonical)
+            for handler in named_handlers.get(canonical, ()):
+                target = bound_to_canonical.get(handler.name)
+                if target is not None and target != canonical:
+                    fwd_edges[canonical].add(target)
+                    rev_edges[target].add(canonical)
+
+        def _reachable(
+            seeds: frozenset[str],
+            adjacency: Mapping[str, set[str]],
+        ) -> frozenset[str]:
+            visited = set(seeds)
+            queue = deque(seeds)
+            while queue:
+                current = queue.popleft()
+                for neighbor in adjacency[current]:
+                    if neighbor not in visited:
+                        visited.add(neighbor)
+                        queue.append(neighbor)
+            return frozenset(visited)
+
+        closed_nodes = _reachable(seed_nodes, fwd_edges) & _reachable(
+            seed_nodes, rev_edges
+        )
+        expanded = set(initial)
+        for node in closed_nodes:
+            expanded.update(decl_by_canonical[node].bound_names)
+        return frozenset(expanded)
+
     def _occupies_distinct_source_lines(
         self,
         declaration: SourceTopLevelDeclaration,
@@ -1883,25 +1972,36 @@ class SourceTopLevelSymbolMoveSelection:
             module,
             root_symbol_qualnames,
         )
-        stopped = frozenset(stop_at_source_symbols)
+        initial_stopped = frozenset(stop_at_source_symbols)
         selected_by_name = {
             bound_name: declaration
             for declaration in root_selection.declarations
             for bound_name in declaration.bound_names
         }
-        overlapping_stops = tuple(sorted(stopped & frozenset(selected_by_name)))
+        overlapping_stops = tuple(sorted(initial_stopped & frozenset(selected_by_name)))
         if overlapping_stops:
             raise ValueError(
                 "stop_at_source_symbols cannot overlap root_symbol_qualnames: "
                 f"{overlapping_stops!r}"
             )
-        named_register_handlers_by_owner: dict[str, list[SourceTopLevelDeclaration]] = defaultdict(list)
-        for candidate in declaration_index.declarations:
-            owner = _any_singledispatch_register_owner(candidate.node)
-            if owner is not None and owner != candidate.name:
-                unambiguous = declaration_index.declaration_if_unambiguous(candidate.name)
-                if unambiguous is not None:
-                    named_register_handlers_by_owner[owner].append(unambiguous)
+        stopped = (
+            declaration_index.stop_boundary_names(initial_stopped)
+            if initial_stopped
+            else initial_stopped
+        )
+        cycle_overlapping_stops = tuple(
+            sorted((stopped - initial_stopped) & frozenset(selected_by_name))
+        )
+        if cycle_overlapping_stops:
+            raise ValueError(
+                f"stop_at_source_symbols {tuple(sorted(initial_stopped))!r} cannot be "
+                f"kept in source while moving root_symbol_qualnames "
+                f"{cycle_overlapping_stops!r}: they share a declaration cycle or "
+                "dependency path that would create a source<->destination import cycle"
+            )
+        named_register_handlers_by_owner = (
+            declaration_index.named_singledispatch_handlers_by_owner
+        )
         pending_declarations = deque(root_selection.declarations)
         while pending_declarations:
             declaration = pending_declarations.popleft()

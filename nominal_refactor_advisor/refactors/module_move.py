@@ -2020,6 +2020,14 @@ _INERT_MOVE_DECORATORS = frozenset(
         "typing_extensions.overload",
         "typing_extensions.override",
         "typing_extensions.runtime_checkable",
+        "numba.njit",
+        "numba.jit",
+        "numba.vectorize",
+        "numba.guvectorize",
+        "numba.stencil",
+        "numba.cfunc",
+        "numba.core.decorators.njit",
+        "numba.core.decorators.jit",
     )
 )
 _INERT_MOVE_DECORATOR_SHORT_NAMES = frozenset(
@@ -3073,13 +3081,17 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         indexed = context.module_import_graph.unique_source_file_for_module_name(identity.module_name)
         if identity.imported_name != dependency.name or indexed is None:
             return destination_path
-        owner = ImportedNameOwner.declaring_path(context, identity.module_name, dependency.name)
-        if owner is None:
+        owner, cycled = ImportedNameOwner._trace_declaring_path(
+            context, identity.module_name, dependency.name
+        )
+        if owner is not None:
+            return owner
+        if cycled:
             raise ValueError(
                 f"{dependency.name!r} is imported from indexed module {identity.module_name!r}, "
-                "but no indexed module declares it: its re-imports cycle or leave the index"
+                "but its re-imports cycle within the index"
             )
-        return owner
+        return indexed.file_path
 
     @staticmethod
     def _destination_self_binding_removals(
@@ -5244,6 +5256,73 @@ class ImportedNameOwner:
         )
 
     @staticmethod
+    def _trace_declaring_path(
+        context: CodemodSelectorContext,
+        module_name: str,
+        name: str,
+    ) -> tuple[str | None, bool]:
+        """Trace `(module_name, name)` through re-importing indexed modules.
+
+        Returns `(declaring_file_path, cycled)`: `(path, False)` when an indexed
+        module declares it, `(None, False)` when the chain cleanly leaves the
+        index to an external/stdlib module, and `(None, True)` when indexed
+        re-imports cycle without declaring it.
+        """
+
+        cache: dict[tuple[str, str], tuple[str | None, bool]] = (
+            context.retained_operation_derivation(
+                (ImportedNameOwner, "trace_declaring_path"),
+                dict,
+            )
+        )
+        start_key = (module_name, name)
+        if start_key in cache:
+            return cache[start_key]
+        import_graph = context.module_import_graph
+        seen: set[tuple[str, str]] = set()
+        result: tuple[str | None, bool] = (None, False)
+        current_module: str | None = module_name
+        while current_module is not None:
+            current_key = (current_module, name)
+            if current_key in seen:
+                result = (None, True)
+                break
+            if current_key in cache:
+                result = cache[current_key]
+                break
+            seen.add(current_key)
+            source_file = import_graph.unique_source_file_for_module_name(current_module)
+            if source_file is None:
+                result = (None, False)
+                break
+            top_level_names, imports_by_bound_name = ImportedNameOwner._module_binding_index(
+                context, source_file.file_path
+            )
+            if name in top_level_names:
+                result = (source_file.file_path, False)
+                break
+            binding = imports_by_bound_name.get(name)
+            if binding is None:
+                submodule = import_graph.unique_source_file_for_module_name(
+                    f"{current_module}.{name}"
+                )
+                result = ((submodule or source_file).file_path, False)
+                break
+            node, alias = binding
+            if isinstance(node, ast.Import):
+                bound = alias.name if alias.asname else alias.name.split(".")[0]
+                module = import_graph.unique_source_file_for_module_name(bound)
+                result = (None if module is None else module.file_path, False)
+                break
+            current_module = source_file.module_path_identity.resolve_import_from_module(
+                imported_module=node.module,
+                level=node.level,
+            )
+            name = alias.name
+        cache[start_key] = result
+        return result
+
+    @staticmethod
     def declaring_path(
         context: CodemodSelectorContext,
         module_name: str | None,
@@ -5259,50 +5338,10 @@ class ImportedNameOwner:
 
         if module_name is None:
             return None
-        cache: dict[tuple[str, str], str | None] = context.retained_operation_derivation(
-            (ImportedNameOwner, "declaring_path"),
-            dict,
+        owner, _cycled = ImportedNameOwner._trace_declaring_path(
+            context, module_name, name
         )
-        start_key = (module_name, name)
-        if start_key in cache:
-            return cache[start_key]
-        import_graph = context.module_import_graph
-        seen: set[tuple[str, str]] = set()
-        result: str | None = None
-        while module_name is not None and (module_name, name) not in seen:
-            current_key = (module_name, name)
-            if current_key in cache:
-                result = cache[current_key]
-                break
-            seen.add(current_key)
-            source_file = import_graph.unique_source_file_for_module_name(module_name)
-            if source_file is None:
-                result = None
-                break
-            top_level_names, imports_by_bound_name = ImportedNameOwner._module_binding_index(
-                context, source_file.file_path
-            )
-            if name in top_level_names:
-                result = source_file.file_path
-                break
-            binding = imports_by_bound_name.get(name)
-            if binding is None:
-                submodule = import_graph.unique_source_file_for_module_name(f"{module_name}.{name}")
-                result = (submodule or source_file).file_path
-                break
-            node, alias = binding
-            if isinstance(node, ast.Import):
-                bound = alias.name if alias.asname else alias.name.split(".")[0]
-                module = import_graph.unique_source_file_for_module_name(bound)
-                result = None if module is None else module.file_path
-                break
-            module_name = source_file.module_path_identity.resolve_import_from_module(
-                imported_module=node.module,
-                level=node.level,
-            )
-            name = alias.name
-        cache[start_key] = result
-        return result
+        return owner
 
 
 @dataclass(frozen=True)
