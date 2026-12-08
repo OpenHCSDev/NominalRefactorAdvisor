@@ -515,11 +515,40 @@ class CollectedFamilyContentSignatureIndex:
             temp_path.unlink(missing_ok=True)
 
 
+class CollectedFamilyDemand:
+    """Base type for report-derived projection demands on a `CollectedFamily`."""
+
+    def load_context_signature(
+        self,
+        source: object,
+        family: type[CollectedFamily[object]],
+        empty_signature: str,
+        demand_signature: str,
+    ) -> str | None:
+        del empty_signature
+        return source.load_content_signature(family, demand_signature)  # type: ignore[attr-defined]
+
+    def with_header_core_only(self) -> Self:
+        return self
+
+
 @dataclass(frozen=True)
-class CollectedFamilyPresenceDemand:
+class CollectedFamilyPresenceDemand(CollectedFamilyDemand):
     """Whether context facts can share evidence with any report-target fact."""
 
     include_context: bool
+
+    def load_context_signature(
+        self,
+        source: object,
+        family: type[CollectedFamily[object]],
+        empty_signature: str,
+        demand_signature: str,
+    ) -> str | None:
+        del demand_signature
+        if not self.include_context:
+            return empty_signature
+        return source.load_content_signature(family)  # type: ignore[attr-defined]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2505,7 +2534,7 @@ class CollectedFamily(
         cls,
         target_items: tuple[object, ...],
         config: object,
-    ) -> object | None:
+    ) -> CollectedFamilyDemand | None:
         """Derive context demand from complete report-target family items."""
 
         if cls.report_presence_predicate is not None:
@@ -2528,6 +2557,12 @@ class CollectedFamily(
         if isinstance(demand, CollectedFamilyPresenceDemand):
             return not demand.include_context or cls.source_collector is not None
         return cls.source_demand_collector is not None
+
+    @classmethod
+    def can_collect_source(cls, demand: object | None = None) -> bool:
+        if demand is not None:
+            return cls.can_collect_demanded_source(demand)
+        return cls.source_collector is not None
 
     @classmethod
     def project_cached_demand(

@@ -165,6 +165,18 @@ class DeclarationMroType(ABCMeta, Generic[MroDeclarationT]):
         return cls(declaration.qualified_name, bases, {"declaration": declaration})
 
     @property
+    def declared_mro_entries(self) -> tuple[DeclarationMroType[MroDeclarationT], ...]:
+        return tuple(
+            entry for entry in self.__mro__ if isinstance(entry, DeclarationMroType)
+        )
+
+    @property
+    def declared_base_entries(self) -> tuple[DeclarationMroType[MroDeclarationT], ...]:
+        return tuple(
+            entry for entry in self.__mro__[1:] if isinstance(entry, DeclarationMroType)
+        )
+
+    @property
     def declarations(self) -> tuple[MroDeclarationT, ...]:
         return self.declarations_before(lambda entry: False)
 
@@ -213,7 +225,7 @@ class ResolvedClassMro(ClassMroResolution):
 
 
 @dataclass(frozen=True)
-class OpenClassMro(ClassMroResolution, ABC):
+class OpenClassMro(ClassMroResolution):
     """A class whose MRO stays open; each subclass is why. ``class_symbol`` is the class
     where it opened: the requested class or one of its ancestors."""
 

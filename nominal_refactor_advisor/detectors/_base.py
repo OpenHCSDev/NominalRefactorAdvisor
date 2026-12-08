@@ -1104,6 +1104,13 @@ class CompactClassRepositoryContext:
             self._derived[key] = builder()
         return cast(CompactDerivedContextT, self._derived[key])
 
+    @classmethod
+    def shared_context_key(cls) -> CompactProjectionContextCacheKey:
+        return CompactProjectionContextCacheKey(
+            CompactModuleClassProjectionFamily,
+            cast(CompactProjectionContextBuilder, cls.from_projections),
+        )
+
     def release_derived(self) -> None:
         """Release single-family indexes after their detector group completes."""
 
@@ -1230,6 +1237,16 @@ class CompactModuleProjectionDetectorMixin(Generic[CompactProjectionItemT]):
     ) -> list[RefactorFinding]:
         del context
         return self._findings_from_compact_projections(projections, config)
+
+    @classmethod
+    def builds_single_family_shared_context_for(
+        cls,
+        family: type[CollectedFamily],
+    ) -> bool:
+        return (
+            cls.compact_shared_context_builder is not None
+            and cls.module_projection_family is family
+        )
 
     @classmethod
     def prebuild_in_memory_shared_context(
@@ -1381,6 +1398,14 @@ class CompactMultiModuleProjectionDetectorMixin(
     ) -> CompactFindingStream | None:
         del projections_by_family, context, config
         return None
+
+    @classmethod
+    def builds_single_family_shared_context_for(
+        cls,
+        family: type[CollectedFamily],
+    ) -> bool:
+        del family
+        return False
 
     @classmethod
     def prebuild_in_memory_shared_context(
