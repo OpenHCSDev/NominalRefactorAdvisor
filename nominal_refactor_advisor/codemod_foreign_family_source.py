@@ -5,8 +5,9 @@ from __future__ import annotations
 import ast
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from importlib import import_module
 from typing import ClassVar, Self
 
@@ -169,16 +170,36 @@ class FilterSiteABC(ABC):
     iterable: ast.expr
 
     @classmethod
-    @abstractmethod
     def in_scope(cls, root: ast.AST) -> tuple[Self, ...]:
         """Every site of this shape under `root`, nested scopes included."""
+        sites: list[Self] = []
+        for node in ast.walk(root):
+            candidate = cls._candidate_from_node(node)
+            if candidate is None:
+                continue
+            target, call, iterable, build = candidate
+            if cls.tested_variable(call, target):
+                sites.append(build(target.id, call, iterable))
+        return tuple(sites)
+
+    @classmethod
+    @abstractmethod
+    def _candidate_from_node(
+        cls, node: ast.AST
+    ) -> tuple[ast.Name, ast.Call, ast.expr, Callable[[str, ast.Call, ast.expr], Self]] | None:
         raise NotImplementedError
 
-    @abstractmethod
     def replacements(
         self, fit: RewrittenLineFit, family_name: str
     ) -> tuple[SourceTextSpanReplacement, ...]:
         """Wrap the iterable in `family.within` and delete the type test."""
+        end_offset, extra = self._replacement_end_and_extra(fit)
+        return (self.within_replacement(fit, family_name, end_offset), *extra)
+
+    @abstractmethod
+    def _replacement_end_and_extra(
+        self, fit: RewrittenLineFit
+    ) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
         raise NotImplementedError
 
     @staticmethod
@@ -209,19 +230,21 @@ class ComprehensionFilterSite(FilterSiteABC):
     """`for V in ITER if isinstance(V, T)` as a comprehension's first condition."""
 
     @classmethod
-    def in_scope(cls, root: ast.AST) -> tuple[Self, ...]:
-        return tuple(
-            cls(clause.target.id, clause.ifs[0], clause.iter)
-            for clause in ast.walk(root)
-            if isinstance(clause, ast.comprehension)
-            and clause.ifs
-            and isinstance(clause.target, ast.Name)
-            and cls.tested_variable(clause.ifs[0], clause.target)
-        )
+    def _candidate_from_node(
+        cls, node: ast.AST
+    ) -> tuple[ast.Name, ast.Call, ast.expr, Callable[[str, ast.Call, ast.expr], Self]] | None:
+        match node:
+            case ast.comprehension(
+                target=ast.Name() as target,
+                iter=iterable,
+                ifs=[ast.Call() as call, *_],
+            ):
+                return (target, call, iterable, cls)
+        return None
 
-    def replacements(
-        self, fit: RewrittenLineFit, family_name: str
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    def _replacement_end_and_extra(
+        self, fit: RewrittenLineFit
+    ) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
         geometry = fit.geometry
         condition_start, condition_end = geometry.required_node_offsets(self.condition)
         _, iterable_end = geometry.required_node_offsets(self.iterable)
@@ -232,7 +255,7 @@ class ComprehensionFilterSite(FilterSiteABC):
             raise ValueError("Comprehension filter layout is not a bare `if` clause")
         if geometry.span_contains_comment(SourceTextSpan(iterable_end, condition_end)):
             raise ValueError("Comprehension filter rewrite would discard a comment")
-        return (self.within_replacement(fit, family_name, condition_end),)
+        return (condition_end, ())
 
 
 @dataclass(frozen=True)
@@ -242,29 +265,29 @@ class ContinueFilterSite(FilterSiteABC):
     statement: ast.If
 
     @classmethod
-    def in_scope(cls, root: ast.AST) -> tuple[Self, ...]:
-        sites = []
-        for loop in ast.walk(root):
-            match loop:
-                case ast.For(
-                    target=ast.Name() as target,
-                    iter=iterable,
-                    body=[
-                        ast.If(
-                            test=ast.UnaryOp(op=ast.Not(), operand=ast.Call() as call),
-                            body=[ast.Continue()],
-                            orelse=[],
-                        ) as statement,
-                        _,
-                        *_,
-                    ],
-                ) if cls.tested_variable(call, target):
-                    sites.append(cls(target.id, call, iterable, statement))
-        return tuple(sites)
+    def _candidate_from_node(
+        cls, node: ast.AST
+    ) -> tuple[ast.Name, ast.Call, ast.expr, Callable[[str, ast.Call, ast.expr], Self]] | None:
+        match node:
+            case ast.For(
+                target=ast.Name() as target,
+                iter=iterable,
+                body=[
+                    ast.If(
+                        test=ast.UnaryOp(op=ast.Not(), operand=ast.Call() as call),
+                        body=[ast.Continue()],
+                        orelse=[],
+                    ) as statement,
+                    _,
+                    *_,
+                ],
+            ):
+                return (target, call, iterable, partial(cls, statement=statement))
+        return None
 
-    def replacements(
-        self, fit: RewrittenLineFit, family_name: str
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    def _replacement_end_and_extra(
+        self, fit: RewrittenLineFit
+    ) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
         geometry = fit.geometry
         statement_span = SourceTextSpan(
             *geometry.line_span_offsets(
@@ -285,9 +308,13 @@ class ContinueFilterSite(FilterSiteABC):
         )
         _, iterable_end = geometry.required_node_offsets(self.iterable)
         return (
-            self.within_replacement(fit, family_name, iterable_end),
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start_offset, end_offset=end_offset, replacement_source=""
+            iterable_end,
+            (
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=start_offset,
+                    end_offset=end_offset,
+                    replacement_source="",
+                ),
             ),
         )
 

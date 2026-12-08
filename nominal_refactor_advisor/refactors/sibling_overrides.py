@@ -33,6 +33,7 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactModuleClassProjection,
 )
+from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.class_references import ClassReferenceRole
@@ -2254,13 +2255,13 @@ def _creation_keywords_for_intermediate(
     verdicts = snapshot.class_overlap_verdicts
     order = verdicts.linearized(parent.symbol)
     for symbol in order:
-        if symbol.rsplit(".", 1)[-1] == "DeclaredFamily":
+        if symbol.rsplit(".", 1)[-1] == DeclaredFamily.__name__:
             return ("declared_name",)
         indexed = index.class_for(symbol)
         if indexed is None:
             continue
         if any(
-            base.rsplit(".", 1)[-1] == "DeclaredFamily"
+            base.rsplit(".", 1)[-1] == DeclaredFamily.__name__
             for base in indexed.declared_base_names
         ):
             return ("declared_name",)

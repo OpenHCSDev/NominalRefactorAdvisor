@@ -2708,9 +2708,7 @@ class SiblingReceiptTemplateDerivation(
             )
         except ValueError:
             return None
-        if not kind.supports_sibling_receipt_template():
-            return None
-        if expected_kind is not None and kind != expected_kind:
+        if kind.sibling_receipt_kind(expected_kind) is None:
             return None
         if expected_is_async is not None and (
             isinstance(method, ast.AsyncFunctionDef) != expected_is_async
@@ -2963,7 +2961,7 @@ class SiblingReceiptTemplateDerivation(
                 )
             except ValueError:
                 return None
-            if not declaring_kind.supports_sibling_receipt_template():
+            if declaring_kind.sibling_receipt_kind() is None:
                 return None
             if _calls_super_member(declaring_method, member_name):
                 return None
