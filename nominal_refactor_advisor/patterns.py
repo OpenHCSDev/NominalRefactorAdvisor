@@ -1015,6 +1015,51 @@ class PatternId(IntEnum):
             CapabilityTag.NOMINAL_IDENTITY,
         ),
     )
+    NUMBERED_SIBLING = _pattern(
+        stable_id=83,
+        display_name="Numbered Sibling Of An Existing Definition",
+        required_relation=(
+            "A definition is named as an existing definition plus a counter "
+            "(`Stem2`, `stem_3`) and is not a member of the family that stem names: "
+            "the name was taken, so a second declaration was numbered beside the "
+            "first instead of joining its owner (BOUND-1 / IDEN-3)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    SINGLE_SITE_FAMILY = _pattern(
+        stable_id=84,
+        display_name="Class Family Built And Asked At One Site",
+        required_relation=(
+            "A class family confined to one module has every member constructed in "
+            "one function and each shared method asked at one site: the branch that "
+            "function decides is restated as a family no second site shares, so the "
+            "decision stays where it was under more declarations "
+            "(Paper1 Theorem 4.6 / BOUND-1)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    ATTRIBUTE_ALIAS_METHOD = _pattern(
+        stable_id=85,
+        display_name="Method That Renames One Of Its Receiver's Attributes",
+        required_relation=(
+            "A method's whole body returns one public attribute of its own receiver "
+            "under another public name, and either several classes spell that same "
+            "body or no class declares the method any other way: one answer is "
+            "written once per class, or two names answer one fact and a consumer "
+            "reading the second restates the first where no detector sees its "
+            "spelling (BOUND-8 / IDEN-3)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
     MANUAL_PRODUCT_ENUMERATION = _pattern(
         stable_id=86,
         display_name="Manually Enumerated Crossing Capability Product",

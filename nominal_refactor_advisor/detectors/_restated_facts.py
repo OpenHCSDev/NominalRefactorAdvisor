@@ -237,16 +237,22 @@ class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT], ABC):
 
         return {}
 
+    def restater_of(self, site: SiteT, context: ContextT) -> tuple[str, str, str]:
+        """The restater one finding covers: the site's group within its symbol and
+        file, unless the fact is restated across symbols or files."""
+
+        return (site.file_path, site.symbol, site.group)
+
     def findings_from_sites(
         self, sites: Iterable[SiteT], context: ContextT
     ) -> list[RefactorFinding]:
         groups: dict[tuple[str, str, str], list[SiteT]] = defaultdict(list)
         for site in sites:
             if self.restates(site, context):
-                groups[(site.file_path, site.symbol, site.group)].append(site)
+                groups[self.restater_of(site, context)].append(site)
         findings = []
         for _key, group in sorted(groups.items()):
-            ordered = sorted(group, key=lambda site: (site.lineno, site.detail))
+            ordered = sorted(group, key=lambda site: (site.file_path, site.lineno, site.detail))
             if not self.admits(ordered, context):
                 continue
             summary = (
