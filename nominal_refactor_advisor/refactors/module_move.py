@@ -23,7 +23,12 @@ from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+    StatementValues,
+)
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -2035,14 +2040,6 @@ _INERT_MOVE_DECORATOR_SHORT_NAMES = frozenset(
 )
 _REGISTERING_METACLASS_OR_BASE_NAMES = frozenset(("AutoRegisterMeta", "DeclaredFamily"))
 _SELF_OWNED_METACLASS_NAMES = frozenset(("AutoRegisterMeta",))
-_EXTERNAL_REGISTRY_CLASS_ATTRS = frozenset(
-    (
-        "__registry__",
-        "__registry_config__",
-        "__registry_family__",
-        "__secondary_registries__",
-    )
-)
 _INERT_REGISTRATION_BASE_NAMES = frozenset(
     (
         "object",
@@ -2056,6 +2053,168 @@ _INERT_REGISTRATION_BASE_NAMES = frozenset(
         "Flag",
     )
 )
+
+
+class _EmptyDictOrNoneProbe(ShallowAstNodeProbe):
+    """Whether an expression is a fresh empty dict (`{}`, `dict()`) or `None`."""
+
+    is_self_owned: bool = False
+
+    def visit_Dict(self, node: ast.Dict) -> None:
+        self.is_self_owned = not node.keys
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_self_owned = node.value is None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.is_self_owned = (
+            ExpressionReference.decoded(node.func).qualified_name == "dict"
+            and not node.args
+            and not node.keywords
+        )
+
+    @classmethod
+    def matches(cls, node: ast.expr) -> bool:
+        probe = cls()
+        probe.visit(node)
+        return probe.is_self_owned
+
+
+class _EmptySequenceOrNoneProbe(ShallowAstNodeProbe):
+    """Whether an expression is `None` or an empty sequence (`[]`, `()`, `list()`, `tuple()`)."""
+
+    is_empty: bool = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_empty = node.value is None
+
+    def visit_List(self, node: ast.List) -> None:
+        self.is_empty = not node.elts
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self.is_empty = not node.elts
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.is_empty = (
+            ExpressionReference.decoded(node.func).qualified_name in {"list", "tuple"}
+            and not node.args
+            and not node.keywords
+        )
+
+    @classmethod
+    def matches(cls, node: ast.expr) -> bool:
+        probe = cls()
+        probe.visit(node)
+        return probe.is_empty
+
+
+class _StarredExprProbe(ShallowAstNodeProbe):
+    """Whether an argument expression is starred (`*args`)."""
+
+    is_starred: bool = False
+
+    def visit_Starred(self, node: ast.Starred) -> None:
+        self.is_starred = True
+
+    @classmethod
+    def matches(cls, node: ast.expr) -> bool:
+        probe = cls()
+        probe.visit(node)
+        return probe.is_starred
+
+
+class _SelfOwnedRegistryConfigProbe(ShallowAstNodeProbe):
+    """Whether a `RegistryConfig(...)` expression allocates only a class-owned registry."""
+
+    is_self_owned: bool = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_self_owned = node.value is None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if ExpressionReference.decoded(node.func).terminal_name != "RegistryConfig":
+            return
+        if any(_StarredExprProbe.matches(arg) for arg in node.args):
+            return
+        keywords = CallKeywords.of(node.keywords)
+        if keywords.splats:
+            return
+        kw_map = {entry.name: entry.value for entry in keywords.named}
+        dict_expr = kw_map.get("registry_dict")
+        if dict_expr is None and node.args:
+            dict_expr = node.args[0]
+        if dict_expr is None or not _EmptyDictOrNoneProbe.matches(dict_expr):
+            return
+        sec_expr = kw_map.get("secondary_registries")
+        if sec_expr is None and len(node.args) >= 5:
+            sec_expr = node.args[4]
+        if sec_expr is not None and not _EmptySequenceOrNoneProbe.matches(sec_expr):
+            return
+        self.is_self_owned = True
+
+    @classmethod
+    def matches(cls, node: ast.expr) -> bool:
+        probe = cls()
+        probe.visit(node)
+        return probe.is_self_owned
+
+
+_SELF_OWNED_REGISTRY_ATTR_PROBES: Mapping[str, Callable[[ast.expr], bool]] = {
+    "__registry__": _EmptyDictOrNoneProbe.matches,
+    "__secondary_registries__": _EmptySequenceOrNoneProbe.matches,
+    "__registry_config__": _SelfOwnedRegistryConfigProbe.matches,
+}
+_EXTERNAL_REGISTRY_CLASS_ATTRS = frozenset(_SELF_OWNED_REGISTRY_ATTR_PROBES)
+
+
+class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
+    """Inspect a class-body statement for bindings to external registry targets."""
+
+    handled: bool = False
+    declares_external: bool = False
+
+    def _check_attr_value(self, attr_name: str, value: ast.expr) -> None:
+        validator = _SELF_OWNED_REGISTRY_ATTR_PROBES.get(attr_name)
+        if validator is not None and not validator(value):
+            self.declares_external = True
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.handled = True
+        for target in node.targets:
+            name = ExpressionReference.decoded(target).identifier
+            if name is not None:
+                self._check_attr_value(name, node.value)
+            elif (
+                LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))
+                & _EXTERNAL_REGISTRY_CLASS_ATTRS
+            ):
+                self.declares_external = True
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.handled = True
+        name = ExpressionReference.decoded(node.target).identifier
+        if name is not None:
+            for value in StatementValues.of((node,)).values:
+                self._check_attr_value(name, value)
+        elif (
+            LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))
+            & _EXTERNAL_REGISTRY_CLASS_ATTRS
+        ):
+            self.declares_external = True
+
+    @classmethod
+    def body_declares_external(cls, body: Iterable[ast.stmt]) -> bool:
+        for stmt in body:
+            probe = cls()
+            probe.visit(stmt)
+            if probe.declares_external:
+                return True
+            if not probe.handled and (
+                LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt,))
+                & _EXTERNAL_REGISTRY_CLASS_ATTRS
+            ):
+                return True
+        return False
 
 
 def _decorator_is_inert_for_move(
@@ -2087,8 +2246,12 @@ def _class_declares_external_registry_target(class_node: ast.ClassDef) -> bool:
     meta_name = _metaclass_short_name(class_node)
     if meta_name is not None and meta_name not in _SELF_OWNED_METACLASS_NAMES:
         return True
-    bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(class_node.body)
-    return bool(bound & _EXTERNAL_REGISTRY_CLASS_ATTRS)
+    for kw in CallKeywords.of(class_node.keywords).named:
+        if kw.name == "registry_config" and not _SelfOwnedRegistryConfigProbe.matches(
+            kw.value
+        ):
+            return True
+    return _ExternalRegistryAttrProbe.body_declares_external(class_node.body)
 
 
 def _linearized_or_direct_bases(
@@ -2796,6 +2959,56 @@ def _source_runtime_imports_destination(
     return bool(remaining_deps.names & moved_names)
 
 
+def _left_behind_registered_source_subclasses(
+    context: CodemodSelectorContext,
+    source_table: ModuleSymbolTable,
+    source_module: ParsedModule,
+    destination_table: ModuleSymbolTable,
+    moved_class_defs_by_symbol: Mapping[str, ast.ClassDef],
+) -> tuple[str, ...]:
+    """Unmoved subclasses in `source_table` of a moved registering class whose
+    registration would stop running when callers import the moved root from `dest`."""
+
+    dest_module_name = context.module_import_graph.module_name_for_file_path(
+        destination_table.file_path
+    )
+    if _table_runtime_imports_module(
+        destination_table,
+        source_module.module_name,
+        context.module_import_graph,
+    ):
+        return ()
+    dest_pkg = dest_module_name.rpartition(".")[0] if dest_module_name else ""
+    if (
+        dest_pkg
+        and source_module.module_name.rpartition(".")[0] == dest_pkg
+        and _package_init_runtime_imports_module(
+            context,
+            source_table.file_path,
+            source_module.module_name,
+        )
+    ):
+        return ()
+    class_index = context.required_class_family_index
+    left_behind: list[str] = []
+    for moved_symbol, class_node in moved_class_defs_by_symbol.items():
+        if not (
+            _metaclass_declares_registration(context, source_module, class_node)
+            or _symbol_declares_registration(context, moved_symbol)
+        ):
+            continue
+        for desc_symbol in sorted(class_index.descendant_symbols(moved_symbol)):
+            if desc_symbol in moved_class_defs_by_symbol:
+                continue
+            desc = class_index.class_for(desc_symbol)
+            if desc is None or desc.file_path != source_table.file_path:
+                continue
+            left_behind.append(
+                f"{class_node.name} (leaves registered subclass {desc.qualname} in source)"
+            )
+    return tuple(left_behind)
+
+
 def _stranded_import_side_effect_declarations(
     context: CodemodSelectorContext,
     source_table: ModuleSymbolTable,
@@ -2812,6 +3025,24 @@ def _stranded_import_side_effect_declarations(
 
     if not (source_table.declared_names - moved_names):
         return ()
+    source_module = context.parsed_module_for_source_path(source_table.file_path)
+    moved_class_stmts: list[ast.ClassDef] = [
+        stmt
+        for declaration in selection.declarations
+        for stmt in declaration.statements
+        if isinstance(stmt, ast.ClassDef)
+    ]
+    moved_class_defs_by_symbol = {
+        f"{source_module.module_name}.{stmt.name}": stmt
+        for stmt in moved_class_stmts
+    }
+    left_behind = _left_behind_registered_source_subclasses(
+        context,
+        source_table,
+        source_module,
+        destination_table,
+        moved_class_defs_by_symbol,
+    )
     if _source_runtime_imports_destination(
         context,
         source_table,
@@ -2822,10 +3053,10 @@ def _stranded_import_side_effect_declarations(
         registration_wiring=registration_wiring,
         destination_is_new=destination_is_new,
     ):
-        return ()
-    source_module = context.parsed_module_for_source_path(source_table.file_path)
-    stranded: list[str] = []
-    moved_class_stmts: list[ast.ClassDef] = []
+        return left_behind
+    moved_class_names = frozenset(stmt.name for stmt in moved_class_stmts)
+    stranded: list[str] = list(left_behind)
+    decorated_class_names: set[str] = set()
     for declaration in selection.declarations:
         for stmt in declaration.statements:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -2836,14 +3067,11 @@ def _stranded_import_side_effect_declarations(
                 ]
                 if non_inert:
                     stranded.append(f"{stmt.name} (@{ast.unparse(non_inert[0])})")
-                    continue
-            if isinstance(stmt, ast.ClassDef):
-                moved_class_stmts.append(stmt)
-    moved_class_defs_by_symbol = {
-        f"{source_module.module_name}.{stmt.name}": stmt
-        for stmt in moved_class_stmts
-    }
+                    if stmt.name in moved_class_names:
+                        decorated_class_names.add(stmt.name)
     for stmt in moved_class_stmts:
+        if stmt.name in decorated_class_names:
+            continue
         if _class_has_import_time_registration(
             context,
             source_module,
