@@ -76,6 +76,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     DispatchSite,
     FunctionEnclosure,
     InstanceDispatchKind,
+    MAX_DISPATCH_CAPTURED_ARGS,
     OuterReceiverAlias,
     ResolvedMethodAnnotations,
     TypeTestDispatchProof,
@@ -1673,6 +1674,10 @@ class _CallArgWrapping(ABC):
     def uses_from_optional(self) -> bool:
         return False
 
+    @property
+    def is_always_held(self) -> bool:
+        return False
+
 
 @dataclass(frozen=True)
 class _AbsentArgWrap(_CallArgWrapping):
@@ -1691,6 +1696,10 @@ class _HeldArgWrap(_CallArgWrapping):
     """Provably non-None expression `expr` becomes `Held<Family>(expr)`."""
 
     expr: ast.expr
+
+    @property
+    def is_always_held(self) -> bool:
+        return True
 
     def render(self, source: str, family_name: str) -> str:
         geometry = SourceTextGeometry(source)
@@ -3765,21 +3774,50 @@ class ThreadedAbsenceProof:
                 hierarchy,
             )
 
+        all_callers_always_held = bool(call_args) and all(
+            item.wrapping.is_always_held for item in call_args
+        )
+        if all_callers_always_held and not callback_adapters and default_expr is None:
+            raise NeedsInput(
+                f"every caller of `{function.name}` passes a non-None value for "
+                f"`{parameter_name}`; narrow `{parameter_name}` to non-optional and delete "
+                "the dead `is None` branch instead of minting an `Absent`/`Held` family",
+                NeededInput.SOURCE_CHANGE,
+            )
         single_branch = (
             forwarded_callee is None
             and len(primary_specs) == 1
             and not all_passive_overrides
             and not all_branching_overrides
         )
-        if single_branch and len(call_args) + len(callback_adapters) <= 1:
+        all_callers_local = (
+            not callback_adapters
+            and all(item.file_path == source_path for item in call_args)
+        )
+        if single_branch and (
+            len(call_args) + len(callback_adapters) <= 1
+            or (all_callers_local and len(call_args) <= 2)
+        ):
             presence_hint = _existing_shared_presence_hint(snapshot)
             raise NeedsInput(
-                f"`{function.name}` has at most 1 call site and 1 probe on "
-                f"`{parameter_name}` — not a threaded absence boundary; declare the "
-                f"default on the owning request/config class or reuse `OptionalPresence[T]`"
-                f"{presence_hint} instead of minting a per-site 3-class `*Presence` family",
+                f"`{function.name}` is a single-probe function with at most "
+                f"{len(call_args) + len(callback_adapters)} local call site(s) on "
+                f"`{parameter_name}` — minting a 3-class `Absent`/`Held` family would "
+                "violate Pattern 84 (`single_site_family`); split into two non-optional "
+                f"entrypoints, narrow `{parameter_name}`, or declare the default on the "
+                f"owning request/config class{presence_hint} instead",
                 NeededInput.SOURCE_CHANGE,
             )
+        for spec in (*primary_specs, *all_branching_overrides):
+            if len(spec.captured_args) > MAX_DISPATCH_CAPTURED_ARGS:
+                names_text = ", ".join(arg.param_name for arg in spec.captured_args)
+                raise NeedsInput(
+                    f"pushing `{spec.function.name}` onto `{family_name}` would synthesize a "
+                    f"{len(spec.captured_args)}-parameter trampoline ({names_text}; limit "
+                    f"{MAX_DISPATCH_CAPTURED_ARGS}); split the consumer or move the owning "
+                    "state first",
+                    NeededInput.SOURCE_CHANGE,
+                )
         needs_from_optional = (
             any(item.wrapping.uses_from_optional for item in call_args)
             or bool(callback_adapters)

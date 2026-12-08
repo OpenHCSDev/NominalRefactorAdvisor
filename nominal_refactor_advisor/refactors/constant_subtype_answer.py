@@ -102,6 +102,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _ends_with_continue_only,
     _expr_occurs_in_nodes,
     _forward_unimportable_consumer_globals,
+    require_non_trampoline_dispatch,
     _has_any_return,
     _has_break_or_continue,
     _has_loop_break_or_yield,
@@ -2450,6 +2451,12 @@ class ConstantAnswerPushProof:
                     )
                     for target_cls, override_body in overrides
                 )
+            require_non_trampoline_dispatch(
+                owner_target.qualname,
+                (base_body, *(override_body for _, override_body in overrides)),
+                captured_args,
+                receiver,
+            )
             local_exclusions = frozenset(
                 (receiver, *(arg.param_name for arg in captured_args))
             )
