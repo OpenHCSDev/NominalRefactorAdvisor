@@ -4737,8 +4737,41 @@ class MixinCreation:
         """`home` is the subject of the new-mixin candidate that proves the
         creation, when the mixin is declared away from the anchor's module."""
 
-        anchor = OverlapClass.require(snapshot, anchor_reference)
+        anchor = cls._validated_anchor(snapshot, anchor_reference, name, docstring)
         module_name = snapshot.parsed_module_for_source_path(anchor.file_path).module_name
+        _, owner = require_owner_candidate(
+            snapshot, anchor.symbol, NewMixinOwner, home or (module_name,), member_names,
+            tolerate_inherited=True,
+        )
+        return cls._build_for_anchor(snapshot, anchor, member_names, name, docstring, owner.composers)
+
+    @classmethod
+    def require_for_composers(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        anchor_reference: SourceRewriteTarget,
+        member_names: tuple[str, ...],
+        name: str,
+        docstring: str,
+        composer_symbols: Sequence[str],
+    ) -> Self:
+        """Prove a new mixin over an explicit set of verified composer symbols."""
+
+        anchor = cls._validated_anchor(snapshot, anchor_reference, name, docstring)
+        peer_symbols = tuple(
+            dict.fromkeys(symbol for symbol in composer_symbols if symbol != anchor.symbol)
+        )
+        return cls._build_for_anchor(snapshot, anchor, member_names, name, docstring, peer_symbols)
+
+    @classmethod
+    def _validated_anchor(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        anchor_reference: SourceRewriteTarget,
+        name: str,
+        docstring: str,
+    ) -> OverlapClass:
+        anchor = OverlapClass.require(snapshot, anchor_reference)
         bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
             snapshot.parsed_module_for_source_path(anchor.file_path).module.body
         )
@@ -4746,10 +4779,18 @@ class MixinCreation:
             lambda: cls.require_pickable(name, docstring, bound, anchor.file_path),
             lambda: anchor.dataclass_options_key,
         )
-        _, owner = require_owner_candidate(
-            snapshot, anchor.symbol, NewMixinOwner, home or (module_name,), member_names,
-            tolerate_inherited=True,
-        )
+        return anchor
+
+    @classmethod
+    def _build_for_anchor(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        anchor: OverlapClass,
+        member_names: tuple[str, ...],
+        name: str,
+        docstring: str,
+        composer_symbols: Sequence[str],
+    ) -> Self:
         restated = RestatedDeclarations.require(snapshot, anchor, anchor, member_names)
         NeedsInput.every(
             lambda: movable_members(
@@ -4768,7 +4809,7 @@ class MixinCreation:
         # A composer keeps its fields only if they stay in order and it matches the
         # mixin's keyword-only-ness: one already keyword-only, made so by an earlier
         # step, needs a keyword-only mixin just as a reordered one does.
-        composers = tuple(OverlapClass.for_symbol(snapshot, symbol) for symbol in owner.composers)
+        composers = tuple(OverlapClass.for_symbol(snapshot, symbol) for symbol in composer_symbols)
         if abstract_names:
             NeedsInput.every(
                 lambda: cls.abc_import(snapshot, anchor),
@@ -5511,7 +5552,24 @@ class KeywordizeConstructionOperation(RepositorySourceReprovedOperation):
         )
 
 
+class PrewarmSynthesizerMixin:
+    """Shared parallel-synthesis prewarm for synthesizers backed by class-overlap verdicts."""
+
+    prefers_parallel_synthesis = True
+
+    @classmethod
+    def prewarm_parallel_synthesis(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        findings: Sequence[RefactorFinding],
+    ) -> None:
+        del findings
+        _ = snapshot.class_overlap_verdicts
+        _ = snapshot.module_import_graph
+
+
 class ClassOverlapFindingRecipeSynthesizer(
+    PrewarmSynthesizerMixin,
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     ClassBodyCompositionConcept,
@@ -5524,8 +5582,6 @@ class ClassOverlapFindingRecipeSynthesizer(
     `picked_operations`. Deleting a class changes identities and stays a
     finding.
     """
-
-    prefers_parallel_synthesis = True
 
     def action_keys_for_evaluation(
         self,
@@ -5571,16 +5627,6 @@ class ClassOverlapFindingRecipeSynthesizer(
             else key
             for key in keys
         )
-
-    @classmethod
-    def prewarm_parallel_synthesis(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        findings: Sequence[RefactorFinding],
-    ) -> None:
-        del findings
-        _ = snapshot.class_overlap_verdicts
-        _ = snapshot.module_import_graph
 
     @classmethod
     def parallel_synthesis_priority(
