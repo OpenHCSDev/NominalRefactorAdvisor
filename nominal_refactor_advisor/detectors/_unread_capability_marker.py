@@ -1,0 +1,116 @@
+"""Detect capability markers nothing asks about (PatternId 96)."""
+
+from __future__ import annotations
+
+from abc import ABC
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import ClassVar, Generic, Protocol
+
+from nominal_refactor_advisor.detectors._relocation_escapes import (
+    ScanJoinedEscapeDetector,
+)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
+from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule
+from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.unread_marker_observations import (
+    MemberlessClassSiteFamily,
+    ModuleNameUses,
+)
+
+
+@dataclass(frozen=True)
+class ClassNameUses:
+    """The scan's class names: how many classes declare each, the bases each is
+    written with, how many headers inherit each, and which are read anywhere else."""
+
+    declarations: Counter[str]
+    bases_by_class: dict[str, frozenset[str]]
+    inheritors: Counter[str]
+    read: frozenset[str]
+    NEUTRAL_BASES: ClassVar[frozenset[str]] = frozenset(
+        {object.__name__, ABC.__name__, Generic.__name__, Protocol.__name__}
+    )
+
+    def ancestors(self, name: str) -> frozenset[str]:
+        seen: set[str] = set()
+        pending = [name]
+        while pending:
+            for base in self.bases_by_class.get(pending.pop(), frozenset()):
+                if base not in seen:
+                    seen.add(base)
+                    pending.append(base)
+        return frozenset(seen)
+
+    def is_unasked(self, name: str) -> bool:
+        """Whether the scan declares the class once and reads its name nowhere but
+        base lists."""
+
+        return self.declarations[name] == 1 and name not in self.read
+
+    def lineage_is_unasked(self, name: str) -> bool:
+        """Whether every ancestor is a neutral base or a scanned class nothing reads.
+        A read ancestor can enumerate its subclasses; an unscanned one can register them."""
+
+        return all(
+            ancestor in self.NEUTRAL_BASES or self.is_unasked(ancestor)
+            for ancestor in self.ancestors(name)
+        )
+
+
+class UnreadCapabilityMarkerDetector(
+    ScanJoinedEscapeDetector[RestatingSite, ModuleNameUses, ClassNameUses],
+):
+    """A member-less class that other classes inherit and nothing else names."""
+
+    module_projection_family = MemberlessClassSiteFamily
+
+    def joined(self, modules: Sequence[ScanModule[RestatingSite, ModuleNameUses]]) -> ClassNameUses:
+        headers = tuple(header for module in modules for header in module.facts.headers)
+        return ClassNameUses(
+            declarations=Counter(header.name for header in headers),
+            bases_by_class={header.name: frozenset(header.bases) for header in headers},
+            inheritors=Counter(base for header in headers for base in header.bases),
+            read=frozenset(name for module in modules for name in module.facts.read),
+        )
+
+    restated = RestatedFact(
+        fact="The class has no members, other classes inherit it, and the scan names it nowhere but base lists: no isinstance or issubclass test, no registry query, no annotation. Inheriting it changes no lookup and answers no question, so the capability its name declares is implemented, if at all, by code this class does not own, and a class that lacks that code looks the same as one that has it.",
+        owner="The owner of a capability is the class that carries its behaviour. A member-less marker is the owner of one fact, membership, and that fact exists when a consumer asks for it by this name.",
+        factoring="Move the behaviour the name promises onto this class so every inheritor gets it and a class without the base visibly lacks it; or have the consumer that depends on the capability ask for it by this class. If neither exists, delete the class and its base-list entries.",
+    )
+    finding_spec = restated.spec(
+        PatternId.UNREAD_CAPABILITY_MARKER,
+        "Capability marker nothing asks about",
+        "the capability's behaviour on the class that names it, or a consumer that asks for the class by name",
+        "a module-level class whose body is at most a docstring, with no decorator, no class keyword and at most one base, declared once in the scan, inherited by at least one class, whose name and whose ancestors' names are read nowhere but base lists, every ancestor being scanned or neutral",
+        (
+            CapabilityTag.CAPABILITY_MARKER_IDENTITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+
+    def restates(self, site: RestatingSite, context: ClassNameUses) -> bool:
+        return (
+            context.inheritors[site.group] > 0
+            and context.is_unasked(site.group)
+            and context.lineage_is_unasked(site.group)
+        )
+
+    def restater_of(self, site: RestatingSite, context: ClassNameUses) -> tuple[str, str, str]:
+        return (site.file_path, "", "")
+
+    def describe(self, sites: Sequence[RestatingSite], context: ClassNameUses) -> str:
+        named = _listed(
+            f"`{site.group}` (inherited by {context.inheritors[site.group]})" for site in sites
+        )
+        return (
+            f"{len(sites)} class(es) with no members are named only in base lists: {named}."
+        )
+
+
+__all__ = ("UnreadCapabilityMarkerDetector",)

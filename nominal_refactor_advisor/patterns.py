@@ -1207,6 +1207,23 @@ class PatternId(IntEnum):
         ),
     )
 
+    UNREAD_CAPABILITY_MARKER = _pattern(
+        stable_id=96,
+        display_name="Capability Marker Nothing Asks About",
+        required_relation=(
+            "A member-less class is a pure name, and a name is a fact when something "
+            "asks for it. A member-less class that other classes inherit and that the "
+            "scan reads nowhere but base lists changes no lookup and answers no "
+            "question: the capability it declares is implemented by code it does not "
+            "own, so a class missing that code is indistinguishable from one that has "
+            "it (IDEN-3 / BOUND-8)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CAPABILITY_MARKER_IDENTITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,
