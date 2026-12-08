@@ -1482,32 +1482,34 @@ class RegistrationSemanticMirrorRecipeStrategy(
             *loaded_concrete_nominal_descendants(RegistrationSemanticMirrorRecipeBuilder),
         )
 
-    def evaluate_recipe_for_finding(
+    def _select_recipe_for_finding(
         self,
         finding: RefactorFinding,
         context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    ) -> tuple[tuple[RefactorRecipe, type[object]] | None, RejectedRecipeEvaluation | None]:
         contextual_builders = (
             RegistrationSemanticMirrorRecipeBuilder.builders_from_context(
                 finding,
                 context,
             )
         )
-        contextual_evaluations = tuple(
-            self.evaluation_from_recipe(finding, recipe, type(builder))
+        contextual_candidates: list[tuple[RefactorRecipe, type[object]]] = [
+            (recipe, type(builder))
             for builder in contextual_builders
             if (recipe := builder.recipe()) is not None
+        ]
+        manual_evaluation = (
+            ManualClassRegistrationFindingRecipeSynthesizer.evaluate_recipe_for_finding(
+                self,
+                finding,
+                context,
+            )
         )
-        manual_evaluation = super().evaluate_recipe_for_finding(
-            finding,
-            context,
-        )
-        evaluations = (
-            *contextual_evaluations,
+        candidates = (
+            *contextual_candidates,
             *(
                 (
-                    self.evaluation_from_recipe(
-                        finding,
+                    (
                         manual_evaluation.required_recipe,
                         manual_evaluation.required_executable_declaration_type,
                     ),
@@ -1516,13 +1518,13 @@ class RegistrationSemanticMirrorRecipeStrategy(
                 else ()
             ),
         )
-        if len(evaluations) > 1:
+        if len(candidates) > 1:
             raise ValueError(
                 "Registration mirror finding matched multiple recipe declarations: "
-                f"{tuple(evaluation.recipe_id for evaluation in evaluations)!r}"
+                f"{tuple(recipe.recipe_id for recipe, _decl in candidates)!r}"
             )
-        if evaluations:
-            return evaluations[0]
+        if candidates:
+            return candidates[0], None
         obstacles = (
             *RegistrationSemanticMirrorRecipeBuilder.proof_obstacles(
                 contextual_builders,
@@ -1535,7 +1537,7 @@ class RegistrationSemanticMirrorRecipeStrategy(
             ),
         )
         offer = next((obstacle for obstacle in obstacles if obstacle.needs), None)
-        return RejectedRecipeEvaluation(
+        return None, RejectedRecipeEvaluation(
             reason=(
                 "a class-family recipe needs a proof of an executable exact "
                 "derivation; no declaration has one yet"

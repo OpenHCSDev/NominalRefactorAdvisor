@@ -786,9 +786,7 @@ class SourceDesignLeadRecipeSynthesizer(
         )
 
 
-class SemanticMirrorFindingRecipeEvaluator(
-    DelegatedRecipeDeclaration, FindingRecipeEvaluator
-):
+class SemanticMirrorFindingRecipeEvaluator(DelegatedRecipeDeclaration):
     """Evaluate a declared semantic-mirror finding through its metric contract."""
 
     @classmethod
@@ -821,7 +819,7 @@ class SemanticMirrorFindingRecipeEvaluator(
                 "semantic mirror metrics have no registered recipe strategy",
                 (NeededInput.OPERATION,),
             )
-        return strategy.evaluate_recipe_for_finding(finding, context)
+        return strategy.evaluate_mirror_recipe(finding, context)
 
 
 class SingleEvidenceSiteFindingRecipeSynthesizer(FindingRecipeSynthesizer):

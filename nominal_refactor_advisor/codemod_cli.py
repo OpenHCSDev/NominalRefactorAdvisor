@@ -40,6 +40,7 @@ from nominal_refactor_advisor.codemod_runtime import (
 )
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.refactors.class_base import (
+    DeleteUnusedBaseOperation,
     HoistSharedBaseOperation,
 )
 from nominal_refactor_advisor.refactors.module_move import (
@@ -468,6 +469,47 @@ def hoist_shared_base(
             hoisted_base_class,
             prepend=prepend,
         ),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        snapshot=snapshot,
+    )
+
+
+def delete_unused_base_operation(
+    target_path: str | Path,
+    target_class: str,
+    *,
+    rationale: str = "",
+) -> DeleteUnusedBaseOperation:
+    """Build an atomic operation deleting an empty unread capability marker class."""
+
+    return DeleteUnusedBaseOperation(
+        target=SourceRewriteTarget(
+            file_path=_resolved_posix(target_path),
+            qualname=target_class,
+        ),
+        rationale=rationale,
+    )
+
+
+def delete_unused_base(
+    target_path: str | Path,
+    target_class: str,
+    *,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Delete an empty unread capability marker class, drop it from subclasses, and prune dead imports."""
+
+    return run_codemod(
+        delete_unused_base_operation(target_path, target_class),
         paths=paths,
         apply=apply,
         include_tests=include_tests,

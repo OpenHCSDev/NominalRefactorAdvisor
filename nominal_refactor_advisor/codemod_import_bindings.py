@@ -163,6 +163,15 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
             f"{target_module_name}."
         )
 
+    def attribute_reference_for_symbol(
+        self, target_module_name: str, symbol_name: str
+    ) -> str:
+        """Return `symbol_name` when this binding imports `target_module_name`
+        directly as a module namespace, or ``""`` otherwise."""
+
+        del target_module_name, symbol_name
+        return ""
+
     def may_have_import_side_effects(
         self,
         import_graph: SourceModuleImportGraph,
@@ -194,6 +203,11 @@ class DirectModuleImportBindingIdentity(ModuleImportBindingIdentity):
     @property
     def imported_name(self) -> None:
         return None
+
+    def attribute_reference_for_symbol(
+        self, target_module_name: str, symbol_name: str
+    ) -> str:
+        return symbol_name if self.module_name == target_module_name else ""
 
     def moved(
         self, moved_modules: Mapping[str, str], bound_name: str

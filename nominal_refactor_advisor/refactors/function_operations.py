@@ -12,7 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredProperty,
@@ -525,6 +528,7 @@ class _Forwarder(ABC):
     """A member whose body only forwards: what it reads besides self, whether its
     value is read, and its body rewritten for one use."""
 
+    answered_type: ClassVar[type[AnsweredMethod]] = AnsweredMethod
     method: ast.FunctionDef | ast.AsyncFunctionDef
     imports: tuple[ast.Import | ast.ImportFrom, ...]
     returns: bool
@@ -670,63 +674,135 @@ class _ForwarderBody(_Forwarder):
         return ast.unparse(Substitute().visit(copy.deepcopy(self.call)))
 
 
-@dataclass(frozen=True)
-class _PropertyForwarderBody(_Forwarder):
-    """A property whose whole body returns an attribute chain on self: every read of
-    it becomes that chain on the read's receiver."""
+class _SyncFunctionDefProbe(ShallowAstNodeProbe):
+    """Extract an `ast.FunctionDef` (non-async) without a foreign type test."""
+
+    function: ast.FunctionDef | None = None
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.function = node
+
+
+class _SingleReturnValueProbe(ShallowAstNodeProbe):
+    """Extract the returned expression of an `ast.Return` statement."""
+
+    value: ast.expr | None = None
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self.value = node.value
+
+
+class _CallArgumentPresenceProbe(ShallowAstNodeProbe):
+    """Check whether a call node passes any positional or keyword arguments."""
+
+    has_arguments: bool = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.has_arguments = bool(node.args or node.keywords)
+
+
+class _SelfAttributeChainProbe(ShallowAstNodeProbe):
+    """Match `self.<attr_chain>` or (optionally) `str(self.<attr_chain>)`."""
+
+    def __init__(self, self_name: str, *, allow_str_coercion: bool) -> None:
+        self._self_name = self_name
+        self._allow_str_coercion = allow_str_coercion
+        self._matched_expr: ast.expr | None = None
+        self._matched_attr: ast.Attribute | None = None
+        self._free_names: frozenset[str] = frozenset()
+
+    @classmethod
+    def match_expression(
+        cls,
+        node: ast.expr,
+        self_name: str,
+        *,
+        allow_str_coercion: bool,
+    ) -> tuple[ast.expr, frozenset[str]] | None:
+        probe = cls(self_name, allow_str_coercion=allow_str_coercion)
+        probe.visit(node)
+        if probe._matched_expr is None:
+            return None
+        return probe._matched_expr, probe._free_names
+
+    @classmethod
+    def match_attribute(
+        cls, node: ast.expr, self_name: str
+    ) -> ast.Attribute | None:
+        probe = cls(self_name, allow_str_coercion=False)
+        probe.visit(node)
+        return probe._matched_attr
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _SelfExpressionForwarder.chain_root(node) == self._self_name:
+            self._matched_expr = node
+            self._matched_attr = node
+            self._free_names = frozenset()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if not self._allow_str_coercion or node.keywords or len(node.args) != 1:
+            return
+        name_probe = _NameIdProbe()
+        name_probe.visit(node.func)
+        if name_probe.identifier != str.__name__:
+            return
+        matched_attr = self.match_attribute(node.args[0], self._self_name)
+        if matched_attr is not None:
+            self._matched_expr = node
+            self._matched_attr = matched_attr
+            self._free_names = frozenset((str.__name__,))
+
+
+class _NameIdProbe(ShallowAstNodeProbe):
+    """Extract `node.id` from an `ast.Name` expression."""
+
+    identifier: str | None = None
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.identifier = node.id
+
+
+class _SelfExpressionForwarder(_Forwarder):
+    """A forwarder whose body returns an expression built solely from an attribute
+    chain on self (bare or wrapped in `str(...)`)."""
 
     method: ast.FunctionDef
-    value: ast.Attribute
-
+    value: ast.expr
     imports: tuple[ast.Import | ast.ImportFrom, ...] = ()
     returns: bool = True
 
-    @property
-    def free_names(self) -> frozenset[str]:
-        """A chain on self reads nothing else."""
-
-        return frozenset()
-
-    @classmethod
-    def of(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str) -> _PropertyForwarderBody | None:
-        """The property's chain, or None when the method is no property."""
-
-        match method.decorator_list:
-            case [ast.Name(id="property")]:
-                pass
-            case _:
-                return None
-        body = [
-            statement
-            for statement in method.body
-            if not (
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Constant)
-                and isinstance(statement.value.value, str)
-            )
-        ]
-        self_name = method.args.args[0].arg if method.args.args else None
-        match body:
-            case [ast.Return(value=ast.Attribute() as value)] if (
-                isinstance(method, ast.FunctionDef) and cls.chain_root(value) == self_name
-            ):
-                return cls(method, value)
-        raise NeedsInput(
-            f"{qualname!r} is not a property returning an attribute of self",
-            NeededInput.OPERATION,
-        )
+    @staticmethod
+    def _body_without_docstring(
+        method: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> list[ast.stmt]:
+        start_idx = 1 if ast.get_docstring(method) is not None else 0
+        return list(method.body[start_idx:])
 
     @staticmethod
     def chain_root(value: ast.expr) -> str | None:
         while isinstance(value, ast.Attribute):
             value = value.value
-        return value.id if isinstance(value, ast.Name) else None
+        name_probe = _NameIdProbe()
+        name_probe.visit(value)
+        return name_probe.identifier
+
+    @staticmethod
+    def _single_returned_expr(
+        method: ast.FunctionDef,
+    ) -> ast.expr | None:
+        body = _SelfExpressionForwarder._body_without_docstring(method)
+        if len(body) != 1:
+            return None
+        probe = _SingleReturnValueProbe()
+        probe.visit(body[0])
+        return probe.value
 
     def value_used(self, use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
+        del use, parents
         return True
 
-    def inlined(self, use: ast.Attribute, receiver: ast.expr, file_path: str) -> str:
-        """The chain with self replaced by the read's receiver, which it evaluates once."""
+    def _substitute_self(self, receiver: ast.expr) -> str:
+        """Rewrite the returned expression with self replaced by the read's receiver."""
 
         self_name = self.method.args.args[0].arg
 
@@ -735,6 +811,114 @@ class _PropertyForwarderBody(_Forwarder):
                 return receiver if node.id == self_name else node
 
         return ast.unparse(Substitute().visit(copy.deepcopy(self.value)))
+
+
+@dataclass(frozen=True)
+class _PropertyForwarderBody(_SelfExpressionForwarder):
+    """A property whose whole body returns an attribute chain on self (bare or
+    through `str(...)`): every read of it becomes that expression on the receiver."""
+
+    answered_type: ClassVar[type[AnsweredMethod]] = AnsweredProperty
+    method: ast.FunctionDef
+    value: ast.expr
+    _free_names: frozenset[str] = frozenset()
+
+    @property
+    def free_names(self) -> frozenset[str]:
+        return self._free_names
+
+    @classmethod
+    def of(
+        cls, method: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str
+    ) -> _PropertyForwarderBody | None:
+        """The property's expression, or None when the method is no property."""
+
+        if len(method.decorator_list) != 1:
+            return None
+        dec_probe = _NameIdProbe()
+        dec_probe.visit(method.decorator_list[0])
+        if dec_probe.identifier != "property":
+            return None
+        fn_probe = _SyncFunctionDefProbe()
+        fn_probe.visit(method)
+        sync_method = fn_probe.function
+        self_name = method.args.args[0].arg if method.args.args else None
+        if sync_method is not None and self_name is not None:
+            returned = cls._single_returned_expr(sync_method)
+            if returned is not None:
+                matched = _SelfAttributeChainProbe.match_expression(
+                    returned, self_name, allow_str_coercion=True
+                )
+                if matched is not None:
+                    expr, free_names = matched
+                    return cls(sync_method, expr, free_names)
+        raise NeedsInput(
+            f"{qualname!r} is not a property returning an attribute of self",
+            NeededInput.OPERATION,
+        )
+
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str) -> str:
+        del use, file_path
+        return self._substitute_self(receiver)
+
+
+@dataclass(frozen=True)
+class _MethodAttributeAliasBody(_SelfExpressionForwarder):
+    """A zero-argument method whose whole body returns an attribute chain on self:
+    every call `x.alias()` becomes `x.<attr>`."""
+
+    method: ast.FunctionDef
+    value: ast.Attribute
+
+    @property
+    def free_names(self) -> frozenset[str]:
+        return frozenset()
+
+    @staticmethod
+    def _has_only_self_parameter(arguments: ast.arguments) -> bool:
+        return len(arguments.args) == 1 and not any(
+            (
+                arguments.posonlyargs,
+                arguments.kwonlyargs,
+                arguments.vararg,
+                arguments.kwarg,
+            )
+        )
+
+    @classmethod
+    def of(
+        cls, method: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodAttributeAliasBody | None:
+        """The attribute chain, or None when the method is not a bare attribute alias."""
+
+        fn_probe = _SyncFunctionDefProbe()
+        fn_probe.visit(method)
+        sync_method = fn_probe.function
+        if (
+            sync_method is None
+            or sync_method.decorator_list
+            or not cls._has_only_self_parameter(sync_method.args)
+        ):
+            return None
+        returned = cls._single_returned_expr(sync_method)
+        if returned is None:
+            return None
+        matched_attr = _SelfAttributeChainProbe.match_attribute(
+            returned, sync_method.args.args[0].arg
+        )
+        if matched_attr is None:
+            return None
+        return cls(sync_method, matched_attr)
+
+    def inlined(self, use: ast.expr, receiver: ast.expr, file_path: str) -> str:
+        args_probe = _CallArgumentPresenceProbe()
+        args_probe.visit(use)
+        if args_probe.has_arguments:
+            raise NeedsInput(
+                f"{file_path!r}:{use.lineno} passes arguments to attribute alias {self.method.name!r}",
+                NeededInput.PROOF,
+            )
+        return self._substitute_self(receiver)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -792,9 +976,12 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                 f"{qualname!r} is not declared in {source_path!r}",
                 NeededInput.PROOF,
             )
-        prop = _PropertyForwarderBody.of(method, qualname)
-        forwarder = prop or _ForwarderBody.of(method, qualname)
-        answered = (AnsweredMethod if prop is None else AnsweredProperty)(snapshot, source_class, method)
+        forwarder: _Forwarder = (
+            _PropertyForwarderBody.of(method, qualname)
+            or _MethodAttributeAliasBody.of(method)
+            or _ForwarderBody.of(method, qualname)
+        )
+        answered = forwarder.answered_type(snapshot, source_class, method)
         answered.require_sole_dispatch("inlining it")
         _MethodNameStrings.require_none(answered)
         replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(method, "")]}

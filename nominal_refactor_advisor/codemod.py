@@ -211,6 +211,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     simulate_planned_rewrites as simulate_planned_rewrites,
 )
 from nominal_refactor_advisor.refactors.class_base import (
+    DeleteUnusedBaseOperation as DeleteUnusedBaseOperation,
     HoistSharedBaseOperation as HoistSharedBaseOperation,
 )
 from nominal_refactor_advisor.refactors.module_move import (
@@ -223,6 +224,8 @@ from nominal_refactor_advisor.refactors.module_move import (
 )
 from nominal_refactor_advisor.codemod_cli import (
     CodemodExecutionResult as CodemodExecutionResult,
+    delete_unused_base as delete_unused_base,
+    delete_unused_base_operation as delete_unused_base_operation,
     dissolve_module as dissolve_module,
     dissolve_module_operation as dissolve_module_operation,
     extract_symbol_closure as extract_symbol_closure,

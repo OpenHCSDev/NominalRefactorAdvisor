@@ -125,12 +125,24 @@ class SemanticMirrorFindingRecipeStrategy(ABC, metaclass=AutoRegisterMeta):
             strategy_type=type(self),
         )
 
-    @abstractmethod
-    def evaluate_recipe_for_finding(
+    def evaluate_mirror_recipe(
         self,
         finding: RefactorFinding,
         context: CodemodSelectorContext | None = None,
     ) -> FindingRecipeEvaluation:
+        selected, rejection = self._select_recipe_for_finding(finding, context)
+        if selected is not None:
+            recipe, declaration_type = selected
+            return self.evaluation_from_recipe(finding, recipe, declaration_type)
+        assert rejection is not None
+        return rejection
+
+    @abstractmethod
+    def _select_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> tuple[tuple[RefactorRecipe, type[object]] | None, RejectedRecipeEvaluation | None]:
         raise NotImplementedError
 
 
@@ -396,23 +408,19 @@ class MappingSemanticMirrorRecipeStrategy(SemanticMirrorFindingRecipeStrategy):
             *loaded_concrete_nominal_descendants(MappingSemanticMirrorRecipeBuilder),
         )
 
-    def evaluate_recipe_for_finding(
+    def _select_recipe_for_finding(
         self,
         finding: RefactorFinding,
         context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    ) -> tuple[tuple[RefactorRecipe, type[object]] | None, RejectedRecipeEvaluation | None]:
         builders = MappingSemanticMirrorRecipeBuilder.builders_from_context(
             finding,
             context,
         )
         selection = SemanticMirrorRecipeSelection.from_builders(builders)
         if selection is not None:
-            return self.evaluation_from_recipe(
-                finding,
-                selection.recipe,
-                type(selection.builder),
-            )
-        return self.rejected_evaluation(
+            return (selection.recipe, type(selection.builder)), None
+        return None, self.rejected_evaluation(
             finding,
             context,
             builders=builders,

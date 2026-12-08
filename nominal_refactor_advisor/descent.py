@@ -19,7 +19,7 @@ import re
 import textwrap
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -957,12 +957,46 @@ class Rewritten(Descent, ABC):
         raise NotImplementedError
 
 
+@dataclass(frozen=True)
+class PreparedEnumRewrite:
+    """Target binding and rewrite applicator prepared for one ``Enumerated`` descent."""
+
+    target_module: ParsedModule
+    target_name: str
+    apply: Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None]
+
+    @classmethod
+    def on_enum(
+        cls,
+        enum: EnumDeclaration,
+        apply: Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None],
+    ) -> PreparedEnumRewrite:
+        return cls(enum.module, enum.node.name, apply)
+
+
 class Enumerated(Rewritten, ABC):
     """Input forms that read one enum; every end state deletes it.
 
     Member references become the class each member maps to, enum annotations
     become ``type[root]``, and imports of the enum expand to the classes used.
     """
+
+    def rewrite(self, snapshot: CodemodSourceSnapshot) -> Rewrite:
+        enum = self.enum(snapshot)
+        prepared = self.prepare_enum_rewrite(snapshot, enum)
+        rewrite = Rewrite(snapshot)
+        aliases = self.aliases(snapshot, enum, prepared.target_module, prepared.target_name)
+        prepared.apply(rewrite, aliases)
+        self.rebind_imports(rewrite, aliases, enum, prepared.target_module)
+        return rewrite
+
+    @abstractmethod
+    def prepare_enum_rewrite(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        enum: EnumDeclaration,
+    ) -> PreparedEnumRewrite:
+        raise NotImplementedError
 
     def enum(self, snapshot: CodemodSourceSnapshot) -> EnumDeclaration:
         return self.admitted(EnumDeclaration.decoded(*self.target_class(snapshot)))
@@ -1586,26 +1620,29 @@ class Fold(Cases, ABC):
             )
         return holder
 
-    def rewrite(self, snapshot: CodemodSourceSnapshot) -> Rewrite:
-        enum = self.enum(snapshot)
+    def prepare_enum_rewrite(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        enum: EnumDeclaration,
+    ) -> PreparedEnumRewrite:
         holder = self.holder(snapshot, enum)
-        rewrite = Rewrite(snapshot)
-        answer = Answers(self.names)
-        aliases = self.aliases(snapshot, enum, holder.module, holder.name)
-        family = self.family(enum, holder)
-        branches = self.branches(snapshot, enum, holder, family, aliases, answer)
-        handled: set[int] = set()
-        groups = self.groups(enum, holder, family, branches, answer)
-        for branch in branches:
-            handled.update(id(node) for node in ast.walk(branch.function))
-            self.descend(rewrite, family, holder, branch)
-        self.fold_holder(rewrite, enum, holder, family, groups, branches)
-        for module, names in aliases.items():
-            self.rewrite_reads(rewrite, module, names, enum, holder, handled)
-        rewrite.delete_statement(enum.module, enum.node)
-        answer.require_complete()
-        self.rebind_imports(rewrite, aliases, enum, holder.module)
-        return rewrite
+
+        def apply(rewrite: Rewrite, aliases: dict[ParsedModule, ModuleNames]) -> None:
+            answer = Answers(self.names)
+            family = self.family(enum, holder)
+            branches = self.branches(snapshot, enum, holder, family, aliases, answer)
+            handled: set[int] = set()
+            groups = self.groups(enum, holder, family, branches, answer)
+            for branch in branches:
+                handled.update(id(node) for node in ast.walk(branch.function))
+                self.descend(rewrite, family, holder, branch)
+            self.fold_holder(rewrite, enum, holder, family, groups, branches)
+            for module, names in aliases.items():
+                self.rewrite_reads(rewrite, module, names, enum, holder, handled)
+            rewrite.delete_statement(enum.module, enum.node)
+            answer.require_complete()
+
+        return PreparedEnumRewrite(holder.module, holder.name, apply)
 
     def family(self, enum: EnumDeclaration, holder: Holder) -> Family:
         classes = Family.declared(holder.module, holder.name).classes
@@ -2484,8 +2521,11 @@ class KeyedMirror(Mirror, Keyed, Enumerated, Descent):
             module, end, end, "\n\n" + textwrap.indent(source, indent).rstrip("\n")
         )
 
-    def rewrite(self, snapshot: CodemodSourceSnapshot) -> Rewrite:
-        enum = self.enum(snapshot)
+    def prepare_enum_rewrite(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        enum: EnumDeclaration,
+    ) -> PreparedEnumRewrite:
         keyed = self.keyed(snapshot, enum)
         if set(keyed.values) != set(enum.members_by_name):
             raise NeedsInput(
@@ -2495,27 +2535,27 @@ class KeyedMirror(Mirror, Keyed, Enumerated, Descent):
         family = self.mirrored(
             snapshot, keyed.module, keyed.root, keyed.values.values(), keyed.site
         )
-        rewrite = Rewrite(snapshot)
-        handled = {id(node) for node in ast.walk(enum.node)}
-        handled.update(id(node) for node in ast.walk(keyed.method))
-        rewrite.delete_statement(keyed.module, keyed.method)
-        rewrite.delete_statement(enum.module, enum.node)
-        for subscript in keyed.consumers():
-            rewrite.replace(
-                keyed.module,
-                subscript,
-                ast.get_source_segment(keyed.module.source, subscript.slice),
-            )
-            handled.update(id(node) for node in ast.walk(subscript.value))
-        for method, key, value in keyed.reverse_queries():
-            self.iterate_family(rewrite, keyed, method, key, value, handled)
-        root = family.classes[keyed.root].node
-        self.emit_family(rewrite, keyed.module, root)
-        aliases = self.aliases(snapshot, enum, keyed.module, keyed.root)
-        for module, names in aliases.items():
-            self.mirror_reads(rewrite, module, names, enum, keyed, handled)
-        self.rebind_imports(rewrite, aliases, enum, keyed.module)
-        return rewrite
+
+        def apply(rewrite: Rewrite, aliases: dict[ParsedModule, ModuleNames]) -> None:
+            handled = {id(node) for node in ast.walk(enum.node)}
+            handled.update(id(node) for node in ast.walk(keyed.method))
+            rewrite.delete_statement(keyed.module, keyed.method)
+            rewrite.delete_statement(enum.module, enum.node)
+            for subscript in keyed.consumers():
+                rewrite.replace(
+                    keyed.module,
+                    subscript,
+                    ast.get_source_segment(keyed.module.source, subscript.slice),
+                )
+                handled.update(id(node) for node in ast.walk(subscript.value))
+            for method, key, value in keyed.reverse_queries():
+                self.iterate_family(rewrite, keyed, method, key, value, handled)
+            root = family.classes[keyed.root].node
+            self.emit_family(rewrite, keyed.module, root)
+            for module, names in aliases.items():
+                self.mirror_reads(rewrite, module, names, enum, keyed, handled)
+
+        return PreparedEnumRewrite(keyed.module, keyed.root, apply)
 
     def iterate_family(
         self,

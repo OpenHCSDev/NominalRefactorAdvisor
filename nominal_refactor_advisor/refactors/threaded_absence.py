@@ -2044,24 +2044,30 @@ class _PassiveOverrideParamEdit:
 
 
 @dataclass(frozen=True)
-class _FamilyMethodSpec:
-    """One branching method (primary or concrete override) pushed onto the Held/Absent family."""
+class _ProvedBranch:
+    """One proved absence branch ready to become a method on the Held/Absent family."""
 
-    file_path: str
     probe_line: int
-    function: FunctionNode
-    enclosure: FunctionEnclosure
-    param_name: str
-    param_annotations: tuple[ast.expr, ...]
-    default_exprs: tuple[ast.expr, ...]
     site: ThreadedAbsenceBranchSite
-    method_name: str
-    method_docstring: str | None
     absent_body: tuple[ast.stmt, ...]
     held_body: tuple[ast.stmt, ...]
     captured_args: tuple[CapturedArgument, ...]
     is_async: bool
     outer_receiver_aliases: tuple[OuterReceiverAlias, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FamilyMethodSpec(_ProvedBranch):
+    """One branching method (primary or concrete override) pushed onto the Held/Absent family."""
+
+    file_path: str
+    function: FunctionNode
+    enclosure: FunctionEnclosure
+    param_name: str
+    param_annotations: tuple[ast.expr, ...]
+    default_exprs: tuple[ast.expr, ...]
+    method_name: str
+    method_docstring: str | None
 
     @property
     def absent_is_noop(self) -> bool:
@@ -2188,19 +2194,6 @@ def _collect_param_probe_lines(
     for stmt in function.body:
         _visit(stmt)
     return tuple(lines)
-
-
-@dataclass(frozen=True)
-class _ProvedBranch:
-    """One proved absence branch ready to become a method on the Held/Absent family."""
-
-    probe_line: int
-    site: ThreadedAbsenceBranchSite
-    absent_body: tuple[ast.stmt, ...]
-    held_body: tuple[ast.stmt, ...]
-    captured_args: tuple[CapturedArgument, ...]
-    is_async: bool
-    outer_receiver_aliases: tuple[OuterReceiverAlias, ...]
 
 
 def _resolve_local_store_escapes(

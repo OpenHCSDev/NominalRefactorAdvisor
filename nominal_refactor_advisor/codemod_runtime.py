@@ -4007,47 +4007,6 @@ class FindingRecipePlanSimulation(
         return self.document_simulation.simulation_payload()
 
 
-class DelegatedRecipeDeclaration(ABC):
-    """An evaluator whose findings each go to one of several derivations; only
-    evaluating a finding says which declaration owns it."""
-
-    @abstractmethod
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        raise NotImplementedError
-
-    def evaluation_declaration_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> type[object]:
-        return self.evaluate_recipe_for_finding(
-            finding, context
-        ).required_evaluation_declaration_type
-
-    @classmethod
-    def possible_declaration_types(
-        cls,
-        finding: RefactorFinding,
-    ) -> tuple[type[object], ...] | None:
-        """Finite superset of evaluation declaration types this evaluator can return."""
-
-        del finding
-        return None
-
-    def matches_concept(self, finding, concept_type, selector_context):
-        possible = self.possible_declaration_types(finding)
-        if possible is not None:
-            if not any((issubclass(cand, concept_type) for cand in possible)):
-                return False
-            if all((issubclass(cand, concept_type) for cand in possible)):
-                return True
-        return super().matches_concept(finding, concept_type, selector_context)
-
-
 class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
     """Declaration-owned proof evaluation for one detector finding.
 
@@ -4175,6 +4134,39 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
     def matches_concept(self, finding, concept_type, selector_context):
         """Return whether this evaluator's declaration matches concept_type."""
         return issubclass(self.evaluation_declaration_for_finding(finding, selector_context), concept_type)
+
+
+class DelegatedRecipeDeclaration(FindingRecipeEvaluator):
+    """An evaluator whose findings each go to one of several derivations; only
+    evaluating a finding says which declaration owns it."""
+
+    def evaluation_declaration_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> type[object]:
+        return self.evaluate_recipe_for_finding(
+            finding, context
+        ).required_evaluation_declaration_type
+
+    @classmethod
+    def possible_declaration_types(
+        cls,
+        finding: RefactorFinding,
+    ) -> tuple[type[object], ...] | None:
+        """Finite superset of evaluation declaration types this evaluator can return."""
+
+        del finding
+        return None
+
+    def matches_concept(self, finding, concept_type, selector_context):
+        possible = self.possible_declaration_types(finding)
+        if possible is not None:
+            if not any((issubclass(cand, concept_type) for cand in possible)):
+                return False
+            if all((issubclass(cand, concept_type) for cand in possible)):
+                return True
+        return super().matches_concept(finding, concept_type, selector_context)
 
 
 @dataclass(frozen=True)

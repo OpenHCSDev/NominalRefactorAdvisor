@@ -168,6 +168,10 @@ class PartialSiblingCapabilityConcept(ClassFamilyAuthorityConcept):
     """Make a dedicated sibling capability mixin inherit its shared owning base so leaves stop repeating both bases."""
 
 
+class UnreadCapabilityMarkerConcept(ClassFamilyAuthorityConcept):
+    """Delete an empty capability marker class that nothing queries and drop it from subclass base lists."""
+
+
 class RestatedOverrideConcept(ClassFamilyAuthorityConcept):
     """Delete a member that restates the declaration its class would inherit."""
 
@@ -329,6 +333,12 @@ class FalseDistinctionErasureConcept(NominalBoundaryConcept):
 
 class ForwarderInlineConcept(NominalBoundaryConcept):
     """Read the held object directly where a facade only forwarded to it."""
+
+    search_nice = 5
+
+
+class AttributeAliasMethodConcept(NominalBoundaryConcept):
+    """Read an aliased attribute directly, or lift a repeated alias onto its shared base."""
 
     search_nice = 5
 

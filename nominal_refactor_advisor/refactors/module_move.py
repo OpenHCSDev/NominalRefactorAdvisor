@@ -2039,6 +2039,16 @@ _INERT_MOVE_DECORATORS = frozenset(
         "numba.core.decorators.jit",
     )
 )
+_INERT_JIT_DECORATOR_NAMES = frozenset(
+    (
+        "njit",
+        "jit",
+        "vectorize",
+        "guvectorize",
+        "stencil",
+        "cfunc",
+    )
+)
 _INERT_MOVE_DECORATOR_SHORT_NAMES = frozenset(
     name.rpartition(".")[2] for name in _INERT_MOVE_DECORATORS
 )
@@ -2231,7 +2241,13 @@ def _decorator_is_inert_for_move(
         source_module, callee, line=decorator.lineno
     )
     if witness is not None:
-        return witness.qualified_name in _INERT_MOVE_DECORATORS
+        if witness.qualified_name in _INERT_MOVE_DECORATORS:
+            return True
+        short_name = witness.qualified_name.rpartition(".")[2]
+        return short_name == "njit" or (
+            short_name in _INERT_JIT_DECORATOR_NAMES
+            and "numba" in witness.qualified_name.lower()
+        )
     if isinstance(callee, ast.Name):
         return callee.id in _INERT_MOVE_DECORATOR_SHORT_NAMES
     if isinstance(callee, ast.Attribute):
@@ -2445,12 +2461,79 @@ def _source_runtime_imports_package(
     return _table_runtime_imports_module(source_table, package_name, import_graph)
 
 
+class _DunderPathNameProbe(ShallowAstNodeProbe):
+    """Whether an expression is the identifier `__path__`."""
+
+    is_dunder_path: bool = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.is_dunder_path = node.id == "__path__"
+
+
+class _CalleeTerminalNameProbe(ShallowAstNodeProbe):
+    """Extract the terminal identifier from a bare name or attribute call target."""
+
+    terminal_name: str | None = None
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.terminal_name = node.id
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.terminal_name = node.attr
+
+
+class _PackageDynamicSubmoduleDiscoveryProbe(ast.NodeVisitor):
+    """Detect whether a package `__init__.py` dynamically discovers and imports
+    sibling submodules via `pkgutil.iter_modules(__path__)` or `walk_packages(__path__, ...)`."""
+
+    _ITER_NAMES: ClassVar[frozenset[str]] = frozenset({"iter_modules", "walk_packages"})
+    _IMPORT_NAMES: ClassVar[frozenset[str]] = frozenset({"import_module", "__import__"})
+
+    def __init__(self) -> None:
+        self.iterates_path = False
+        self.imports_modules = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee_probe = _CalleeTerminalNameProbe()
+        callee_probe.visit(node.func)
+        callee = callee_probe.terminal_name
+        if callee in self._ITER_NAMES and self._passes_dunder_path(node):
+            self.iterates_path = True
+        elif callee in self._IMPORT_NAMES:
+            self.imports_modules = True
+        self.generic_visit(node)
+
+    @staticmethod
+    def _passes_dunder_path(call: ast.Call) -> bool:
+        if call.args:
+            probe = _DunderPathNameProbe()
+            probe.visit(call.args[0])
+            if probe.is_dunder_path:
+                return True
+        for keyword in call.keywords:
+            if keyword.arg == "path":
+                probe = _DunderPathNameProbe()
+                probe.visit(keyword.value)
+                if probe.is_dunder_path:
+                    return True
+        return False
+
+
+def _package_init_dynamically_discovers_submodules(module: ast.Module) -> bool:
+    """Whether `module` (`pkg/__init__.py`) discovers and imports sibling modules via `__path__`."""
+
+    probe = _PackageDynamicSubmoduleDiscoveryProbe()
+    probe.visit(module)
+    return probe.iterates_path and probe.imports_modules
+
+
 def _package_init_runtime_imports_module(
     context: CodemodSelectorContext,
     destination_path: str,
     dest_module_name: str,
 ) -> bool:
-    """Whether `destination_path`'s package `__init__.py` already runtime-imports it."""
+    """Whether `destination_path`'s package `__init__.py` already runtime-imports it
+    (either statically or via `pkgutil.iter_modules(__path__)` / `walk_packages`)."""
 
     pkg_init_path = _destination_package_init_path(destination_path)
     if pkg_init_path is None or pkg_init_path not in context.sources_by_file_path:
@@ -2460,6 +2543,8 @@ def _package_init_runtime_imports_module(
         source=context.sources_by_file_path[pkg_init_path],
         module=context.module_nodes_by_file_path[pkg_init_path],
     )
+    if _package_init_dynamically_discovers_submodules(pkg_init_table.module):
+        return True
     return _table_runtime_imports_module(
         pkg_init_table,
         dest_module_name,
@@ -2737,8 +2822,8 @@ class _WiresPackageInit:
                 module=context.module_nodes_by_file_path[pkg_init_path],
             )
             pkg_module_name = dest_module_name.rpartition(".")[0]
-            if not _table_runtime_imports_module(
-                pkg_init_table, dest_module_name, import_graph
+            if not _package_init_runtime_imports_module(
+                context, destination_table.file_path, dest_module_name
             ):
                 cycle = import_graph.runtime_cycle_for_added_edge(
                     pkg_module_name,
@@ -2859,8 +2944,10 @@ class _WiresPackageInit:
     ) -> None:
         if source_module_name.rpartition(".")[0] != pkg_module_name:
             return
-        if _table_runtime_imports_module(
-            pkg_init_table, source_module_name, import_graph
+        if _package_init_dynamically_discovers_submodules(pkg_init_table.module) or (
+            _table_runtime_imports_module(
+                pkg_init_table, source_module_name, import_graph
+            )
         ):
             return
         src_pkg_cycle = import_graph.runtime_cycle_for_added_edge(
@@ -3023,12 +3110,20 @@ class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
         dest_module_name: str,
         destination_is_new: bool,
     ) -> bool:
+        if destination_is_new:
+            return (
+                bool(dest_module_name)
+                and "." in dest_module_name
+                and _package_init_runtime_imports_module(
+                    context, destination_table.file_path, dest_module_name
+                )
+            )
         return _destination_is_existing_runtime_owner(
             context,
             source_table=source_table,
             destination_table=destination_table,
             dest_module_name=dest_module_name,
-            destination_is_new=destination_is_new,
+            destination_is_new=False,
         )
 
     @classmethod
@@ -3062,14 +3157,22 @@ class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
             self_owned_complete_registration_move,
             wire_source_for_left_behind_subclasses,
         )
+        dest_module_name = context.module_import_graph.module_name_for_file_path(
+            destination_table.file_path
+        )
         if destination_is_new:
+            if (
+                dest_module_name
+                and "." in dest_module_name
+                and _package_init_runtime_imports_module(
+                    context, destination_table.file_path, dest_module_name
+                )
+            ):
+                return ()
             raise ValueError(
                 "ExistingDestinationOwnerWiring requires an existing destination module; "
                 f"{destination_table.file_path!r} is being newly created"
             )
-        dest_module_name = context.module_import_graph.module_name_for_file_path(
-            destination_table.file_path
-        )
         if not dest_module_name or not _destination_is_existing_runtime_owner(
             context,
             source_table=source_table,
@@ -6061,11 +6164,7 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
         ).intersection(moved_symbol_names)
         if not retained_names:
             return ()
-        defined_in_source = (
-            source_table.top_level_names
-            - frozenset(source_table.import_bindings_by_name)
-            - frozenset(moved_symbol_names)
-        )
+        defined_in_source = source_table.declared_names - frozenset(moved_symbol_names)
         moved_selection = SourceTopLevelSymbolMoveSelection.exact(
             source_path,
             source_table.module,
