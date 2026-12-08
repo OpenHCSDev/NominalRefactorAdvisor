@@ -745,14 +745,14 @@ class ThreadedAbsenceDetector(
     compact_shared_group_context_builder = staticmethod(family_class_symbols)
     restated = RestatedFact(
         fact="The caller already knows whether the value is there, yet passes it as `X | None` and the callee asks again, so absence is restated at every function the value is threaded through.",
-        owner="The owner is the value's type: a holding family (a held member and an absent member) that the caller builds once.",
-        factoring="Pass a member of a held/absent family instead of `X | None`; the callee calls one method on it whose overrides hold the two branch bodies, and the parameter's `is None` probes are deleted.",
+        owner="The owner is the caller's contract or the value's type: narrow `X | None` to `X` if all callers pass non-optional values, split literal-`None` callers into two non-optional methods, or use a holding family when genuine runtime optionality must cross boundaries.",
+        factoring="First check whether all callers already pass non-optional `X` (narrow the parameter to `X`) or pass literal `None` (split into two non-optional methods, or read the default from its owner). Only when genuine runtime absence crosses boundaries, pass a member of a held/absent family instead of `X | None` so the callee calls one method on it and deletes the `is None` probes.",
         operations=(ThreadedAbsenceToFamilyOperation,),
     )
     finding_spec = restated.spec(
         PatternId.THREADED_ABSENCE,
         "Absence is threaded through a parameter and asked again",
-        "a held/absent family passed instead of `X | None`, with the callee's branches as its methods",
+        "check if callers already pass non-optional `X` or literal `None` -> narrow the parameter or split methods first; otherwise pass a held/absent family instead of `X | None` with the callee's branches as its methods",
         "a parameter annotated `X | None` or `Optional[X]` without a default, compared with None in the function's own body other than to choose between itself and a replacement",
         (),
         (ObservationTag.ATTRIBUTE_PROBE,),

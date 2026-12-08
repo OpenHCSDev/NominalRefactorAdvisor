@@ -22,18 +22,20 @@ Use this 4-step loop on **every** Python task (bug fix, feature edit, architectu
    nra query external-deps train_offbox.specs.pbt_spec /repo   # transitive 3rd-party roots + shortest import chain
    nra query external-deps --pkg keystone /repo                # every module pulling in `keystone` and the exact shortest chain
    nra query slice train_offbox/compact_prune_stage.py         # intra-module declaration SCCs & extractable monolith closures
+   nra query adoption-matrix train_offbox/ --consumers train_offbox/stages/ --capabilities "*Capability,*Policy,*Mixin,*Controller"  # 0-caller suitcase capabilities + Capability x Consumer adoption skew matrix
    ```
    Pass `--include-tests` to include `tests/` / `test_*.py`, `--json` for structured output, or `--no-cache` to bypass disk cache. Use `python -c` only when you need live runtime values, `__subclasses__()` of dynamic registrations, or real object dumps; reserve `git grep` strictly for string literals, comments, and non-Python files.
 
 2. **Read ONLY the exact `file:line` spans `nra query` gave you** — or pass `--source` to `nra query symbol` so you never slice a 2,000-line file in 150-line windows.
 
 3. **Let NRA execute mechanical & repo-wide edits directly (never hand-nibble 40 call sites, never round-trip through `/tmp/*.json`):**
-   - Carve monoliths, relocate modules, or dissolve facades directly from the CLI (dry-run by default; add `--apply` to write; zero `TIME-3` re-export shims):
+   - Carve monoliths, relocate modules, dissolve facades, or hoist shared capability bases directly from the CLI (dry-run by default; add `--apply` to write; zero `TIME-3` re-export shims):
      ```bash
      nra codemod extract pkg/monolith.py pkg/wire.py --roots WireCodec,parse_wire --apply
      nra codemod extract pkg/teachers.py pkg/cache.py --roots FeatureCache --stop FeatureTeacher --apply
      nra codemod move pkg/flat_helper.py pkg/subpkg/helper.py --apply
      nra codemod dissolve pkg/old_facade.py --successor pkg/new_owner.py --apply
+     nra codemod hoist-base pkg/base.py SharedBase pkg/cap.py SharedCapability --apply
      ```
    - Compose multi-stage carves + relocations in native Python with one shared parse snapshot and zero JSON files:
      ```python
@@ -90,12 +92,14 @@ migration's binding, MRO, effects and behavioral obligations.
 Do not turn an unresolved proof into a reason to praise the existing mirror:
 record the blocker and work toward proving or refining the nominal design.
 
-## The front door: count, declare the family, let NRA fold it
+## The front door: count, declare the family, hoist to `edit locations = 1`, let NRA fold it
 
-The rule this whole skill serves: **a consumer that knows which subclass it has
-is under-abstracting.** Every `isinstance`, `match` class pattern or member
-comparison outside the family's own decoder restates a case decision the family
-should answer once. m consumers × n cases of restated decisions become m + n.
+Two laws govern every nominal refactor (Paper 1 Theorem 4.6, Theorem 4.14, Corollary 6.2):
+1. **Collapse `m × n -> m + n` (eliminate consumer case awareness):** a consumer that knows which subclass it has is under-abstracting. Every `isinstance`, `match` class pattern, or member comparison outside the family's own decoder restates a case decision the family should answer once.
+2. **Hoist to `edit locations = 1` (eliminate leaf-level memory tests):** inheritance at the wrong hoisting level is still slop. If adding the next stage, sidecar, or subclass requires remembering to attach a capability mixin onto the leaf (`partial_sibling_capability_inheritance`), overriding a hook in `>1` sibling, or adding the new class to a `_ = (SubA, SubB, ...)` import suitcase (`subclass_import_suitcase`), then `edit locations > 1` — the first sibling that forgets silently drops the capability at runtime while `NRA` or tests stay green. Every proposed fix must answer: **"Does adding the next case/stage/sidecar take `edit locations = 1`?"**
+   - Audit capability reach and 0-caller "suitcase" capabilities in ~0.2s with `nra query adoption-matrix ROOT --consumers PATH --capabilities "*Capability,*Policy,*Mixin,*Controller"`.
+   - Hoist shared capability mixins onto the owning base atomically (proving C3 MRO, cycle freedom, same-file declaration order, and stripping redundant leaf bases + imports) with `nra codemod hoist-base BASE_FILE BaseClass CAP_FILE CapabilityMixin --apply`.
+   - When fixing `threaded_absence`, check first whether all callers already pass non-optional `T` (narrow `T | None` -> `T`) or pass literal `None` (split into two non-optional methods) before introducing a held/absent family.
 
 1. **Count first.** `python -m nominal_refactor_advisor PKG --count-member-awareness
    [--json]` lists, per family (foreign modules such as
