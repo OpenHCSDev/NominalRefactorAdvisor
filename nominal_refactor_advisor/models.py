@@ -11,6 +11,7 @@ import hashlib
 import keyword
 import re
 from abc import ABC, abstractmethod
+from collections import Counter
 from dataclasses import (
     dataclass,
     field,
@@ -466,6 +467,32 @@ class FindingMetrics(SemanticRecord, ABC):
         del head_site_count
         return False
 
+    def aggregate_site_count(self) -> int | None:
+        """Aggregate site count when this metrics bag counts sites, else ``None``."""
+
+        return None
+
+    def focus_diff_regression(
+        self,
+        head_finding: RefactorFinding,
+        base_finding: RefactorFinding,
+        changed_files: frozenset[str],
+    ) -> RefactorFinding:
+        """Anchor a regressed diff-base finding on newly added/changed evidence site(s)."""
+
+        del base_finding, changed_files
+        return head_finding
+
+    def focus_diff_addition(
+        self,
+        head_finding: RefactorFinding,
+        changed_files: frozenset[str],
+    ) -> RefactorFinding:
+        """Anchor a newly entered diff-base finding on evidence in changed file(s)."""
+
+        del changed_files
+        return head_finding
+
     def has_fewer_sibling_steps_than(
         self, head_overrider_count: int, head_step_count: int
     ) -> bool:
@@ -473,6 +500,65 @@ class FindingMetrics(SemanticRecord, ABC):
 
         del head_overrider_count, head_step_count
         return False
+
+
+def _focused_addition_evidence(
+    head_finding: RefactorFinding,
+    changed_files: frozenset[str],
+) -> tuple[SourceLocation, ...]:
+    """Select evidence sites residing in changed files."""
+
+    if not changed_files:
+        return ()
+    return tuple(loc for loc in head_finding.evidence if loc.file_path in changed_files)
+
+
+def _focused_regression_evidence(
+    head_finding: RefactorFinding,
+    base_finding: RefactorFinding,
+    changed_files: frozenset[str],
+) -> tuple[SourceLocation, ...]:
+    """Select newly added evidence sites, resilient to line shifts in unchanged functions."""
+
+    remaining_base = Counter(
+        (loc.file_path, loc.symbol) for loc in base_finding.evidence
+    )
+    added: list[SourceLocation] = []
+    for loc in head_finding.evidence:
+        key = (loc.file_path, loc.symbol)
+        if remaining_base[key] > 0:
+            remaining_base[key] -= 1
+        else:
+            added.append(loc)
+    changed_added = tuple(
+        loc for loc in added if not changed_files or loc.file_path in changed_files
+    )
+    if changed_added:
+        return changed_added
+    if added:
+        return tuple(added)
+    return _focused_addition_evidence(head_finding, changed_files)
+
+
+def _with_focused_diff_evidence(
+    head_finding: RefactorFinding,
+    focused: tuple[SourceLocation, ...],
+    *,
+    summary_prefix: str = "",
+) -> RefactorFinding:
+    if not focused and not summary_prefix:
+        return head_finding
+    focused_set = frozenset(focused)
+    reordered = (
+        *focused,
+        *(loc for loc in head_finding.evidence if loc not in focused_set),
+    )
+    summary = (
+        f"{summary_prefix}{head_finding.summary}"
+        if summary_prefix
+        else head_finding.summary
+    )
+    return replace(head_finding, evidence=reordered, summary=summary)
 
 
 @dataclass(frozen=True)
@@ -500,6 +586,23 @@ class SiblingOverrideStepMetrics(FindingMetrics):
 
     def regressed_against(self, base: FindingMetrics) -> bool:
         return base.has_fewer_sibling_steps_than(self.overrider_count, self.step_count)
+
+    def focus_diff_regression(
+        self,
+        head_finding: RefactorFinding,
+        base_finding: RefactorFinding,
+        changed_files: frozenset[str],
+    ) -> RefactorFinding:
+        focused = _focused_regression_evidence(head_finding, base_finding, changed_files)
+        return _with_focused_diff_evidence(head_finding, focused)
+
+    def focus_diff_addition(
+        self,
+        head_finding: RefactorFinding,
+        changed_files: frozenset[str],
+    ) -> RefactorFinding:
+        focused = _focused_addition_evidence(head_finding, changed_files)
+        return _with_focused_diff_evidence(head_finding, focused)
 
     def has_fewer_sibling_steps_than(
         self, head_overrider_count: int, head_step_count: int
@@ -539,6 +642,47 @@ class AggregateSiteCountMetrics(FindingMetrics):
 
     def has_fewer_sites_than(self, head_site_count: int) -> bool:
         return self.site_count < head_site_count
+
+    def aggregate_site_count(self) -> int | None:
+        return self.site_count
+
+    def focus_diff_regression(
+        self,
+        head_finding: RefactorFinding,
+        base_finding: RefactorFinding,
+        changed_files: frozenset[str],
+    ) -> RefactorFinding:
+        focused = _focused_regression_evidence(head_finding, base_finding, changed_files)
+        base_count = base_finding.metrics.aggregate_site_count()
+        summary_prefix = ""
+        if base_count is not None and self.site_count > base_count:
+            delta = self.site_count - base_count
+            summary_prefix = (
+                f"[+{delta} site(s) in diff: {base_count} -> {self.site_count}] "
+            )
+        return _with_focused_diff_evidence(
+            head_finding,
+            focused,
+            summary_prefix=summary_prefix,
+        )
+
+    def focus_diff_addition(
+        self,
+        head_finding: RefactorFinding,
+        changed_files: frozenset[str],
+    ) -> RefactorFinding:
+        focused = _focused_addition_evidence(head_finding, changed_files)
+        summary_prefix = (
+            f"[+{len(focused)} site(s) in changed file(s); "
+            f"{self.site_count} repo-wide] "
+            if focused and len(focused) < self.site_count
+            else ""
+        )
+        return _with_focused_diff_evidence(
+            head_finding,
+            focused,
+            summary_prefix=summary_prefix,
+        )
 
 
 @dataclass(frozen=True)

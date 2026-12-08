@@ -31,14 +31,20 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.ast_field_decoders import (
+    declared_annotations,
+    variadic_parameters,
+)
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
 )
 
-_QUERY_CACHE_SCHEMA_VERSION = 5
+_QUERY_CACHE_SCHEMA_VERSION = 6
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -685,6 +691,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._local_top_level = local_top_level
         self._scope_stack: list[str] = []
         self._local_imports: dict[str, str] = {}
+        self._local_bound_stack: list[frozenset[str]] = []
+        self._covered_ref_node_ids: set[int] = set()
         self._loop_depth: int = 0
         self.references: list[ReferenceSiteTuple] = []
         self.field_accesses: list[FieldAccessTuple] = []
@@ -698,11 +706,17 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
     def _resolve_head(self, name: str) -> str | None:
         if name in self._local_imports:
             return self._local_imports[name]
+        if any(name in frame for frame in self._local_bound_stack):
+            return None
         if name in self._top_bindings:
             return self._top_bindings[name]
         if name in self._local_top_level:
             return f"{self._module_name}.{name}"
         return None
+
+    def _mark_covered_dotted(self, node: ast.expr) -> None:
+        for descendant in ast.walk(node):
+            self._covered_ref_node_ids.add(id(descendant))
 
     def _add_ref(self, target: str, *, line: int, role: str, expr: str) -> None:
         self.references.append((target, line, self._scope(), role, expr))
@@ -736,14 +750,21 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         generators: Sequence[ast.comprehension],
         value_nodes: Sequence[ast.expr],
     ) -> None:
+        pushed = 0
         for gen in generators:
             self.visit(gen.iter)
             self._loop_depth += 1
+            comp_bound: set[str] = set()
+            _collect_bound_targets(gen.target, comp_bound)
+            self._local_bound_stack.append(frozenset(comp_bound))
+            pushed += 1
             self.visit(gen.target)
             for cond in gen.ifs:
                 self.visit(cond)
         for value_node in value_nodes:
             self.visit(value_node)
+        for _ in range(pushed):
+            self._local_bound_stack.pop()
         self._loop_depth -= len(generators)
 
     def visit_For(self, node: ast.For) -> None:
@@ -814,8 +835,12 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                 if resolved:
                     target = f"{resolved}.{rest}" if sep else resolved
                     self._add_ref(target, line=base.lineno, role="base", expr=dotted)
+                    self._mark_covered_dotted(base)
             self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw.value)
         saved_depth = self._loop_depth
+        saved_local_imports = dict(self._local_imports)
         self._loop_depth = 0
         self._scope_stack.append(node.name)
         for stmt in node.body:
@@ -844,50 +869,72 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                 case _:
                     self.visit(stmt)
         self._scope_stack.pop()
+        self._local_imports = saved_local_imports
+        self._loop_depth = saved_depth
+
+    def _visit_function(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        for arg in (
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+            *variadic_parameters(node.args),
+        ):
+            for annotation in declared_annotations(arg):
+                self.visit(annotation)
+        for annotation in declared_annotations(node):
+            self.visit(annotation)
+        saved_depth = self._loop_depth
+        saved_local_imports = dict(self._local_imports)
+        local_names = ScopeBindingProjection.from_nodes(
+            node.body,
+            LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node),
+            node=node,
+        ).local_names
+        self._loop_depth = 0
+        self._scope_stack.append(node.name)
+        self._local_bound_stack.append(local_names)
+        for stmt in node.body:
+            self.visit(stmt)
+        self._local_bound_stack.pop()
+        self._scope_stack.pop()
+        self._local_imports = saved_local_imports
         self._loop_depth = saved_depth
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        for dec in node.decorator_list:
-            self.visit(dec)
-        saved_depth = self._loop_depth
-        self._loop_depth = 0
-        self._scope_stack.append(node.name)
-        self.generic_visit(node)
-        self._scope_stack.pop()
-        self._loop_depth = saved_depth
+        self._visit_function(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        for dec in node.decorator_list:
-            self.visit(dec)
-        saved_depth = self._loop_depth
-        self._loop_depth = 0
-        self._scope_stack.append(node.name)
-        self.generic_visit(node)
-        self._scope_stack.pop()
-        self._loop_depth = saved_depth
+        self._visit_function(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        self._local_bound_stack.append(
+            LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node)
+        )
+        self.visit(node.body)
+        self._local_bound_stack.pop()
 
     def visit_Call(self, node: ast.Call) -> None:
         match node.func:
-            case ast.Name(id=fn_name):
-                self._add_call(
-                    fn_name,
-                    fn_name,
-                    line=node.lineno,
-                    expr=f"{fn_name}(...)",
-                )
-            case ast.Attribute(value=owner_expr, attr=attr_name):
-                owner_label = _compact_expr_label(owner_expr)
-                callee_dotted = f"{owner_label}.{attr_name}"
-                self._add_call(
-                    attr_name,
-                    callee_dotted,
-                    line=node.lineno,
-                    expr=f"{callee_dotted}(...)",
-                )
-        match node.func:
-            case ast.Name(id="isinstance" | "issubclass") if len(node.args) >= 2:
+            case ast.Name(id=("isinstance" | "issubclass") as fn_name) if len(node.args) >= 2:
+                self._add_call(fn_name, fn_name, line=node.lineno, expr=f"{fn_name}(...)")
                 self._record_type_test(node.args[1], node.lineno)
-            case ast.Name(id="getattr" | "hasattr") if len(node.args) >= 2:
+            case ast.Name(id=("getattr" | "hasattr") as fn_name) if len(node.args) >= 2:
+                self._add_call(fn_name, fn_name, line=node.lineno, expr=f"{fn_name}(...)")
                 attr_name = _constant_str(node.args[1])
                 if attr_name:
                     self._add_field(
@@ -897,6 +944,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                         owner_hint=_compact_expr_label(node.args[0]),
                     )
             case ast.Name(id="setattr") if len(node.args) >= 2:
+                self._add_call("setattr", "setattr", line=node.lineno, expr="setattr(...)")
                 attr_name = _constant_str(node.args[1])
                 if attr_name:
                     self._add_field(
@@ -906,12 +954,22 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                         owner_hint=_compact_expr_label(node.args[0]),
                     )
             case ast.Name(id=fn_name):
+                self._add_call(fn_name, fn_name, line=node.lineno, expr=f"{fn_name}(...)")
                 resolved = self._resolve_head(fn_name)
                 if resolved:
                     self._add_ref(
                         resolved, line=node.lineno, role="call", expr=f"{fn_name}(...)"
                     )
-            case ast.Attribute():
+                    self._mark_covered_dotted(node.func)
+            case ast.Attribute(value=owner_expr, attr=attr_name):
+                owner_label = _compact_expr_label(owner_expr)
+                callee_dotted = f"{owner_label}.{attr_name}"
+                self._add_call(
+                    attr_name,
+                    callee_dotted,
+                    line=node.lineno,
+                    expr=f"{callee_dotted}(...)",
+                )
                 dotted = _dotted_name(node.func)
                 if dotted:
                     head, sep, rest = dotted.partition(".")
@@ -924,6 +982,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                             role="call",
                             expr=f"{dotted}(...)",
                         )
+                        self._mark_covered_dotted(node.func)
         self.generic_visit(node)
 
     def _record_type_test(self, arg: ast.expr, line: int) -> None:
@@ -932,6 +991,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                 resolved = self._resolve_head(name)
                 if resolved:
                     self._add_ref(resolved, line=line, role="type_test", expr=name)
+                    self._mark_covered_dotted(arg)
             case ast.Attribute():
                 dotted = _dotted_name(arg)
                 if dotted:
@@ -940,6 +1000,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                     if resolved:
                         target = f"{resolved}.{rest}" if sep else resolved
                         self._add_ref(target, line=line, role="type_test", expr=dotted)
+                        self._mark_covered_dotted(arg)
             case ast.Tuple(elts=elts):
                 for elt in elts:
                     self._record_type_test(elt, line)
@@ -959,25 +1020,43 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             mode=mode,
             owner_hint=owner_hint,
         )
-        match node.value:
-            case ast.Name() | ast.Attribute():
-                dotted_owner = _dotted_name(node.value)
-                if dotted_owner:
-                    head, sep, rest = dotted_owner.partition(".")
-                    resolved = self._resolve_head(head)
-                    if resolved and head not in ("self", "cls"):
-                        target = (
-                            f"{resolved}.{rest}.{node.attr}"
-                            if sep
-                            else f"{resolved}.{node.attr}"
-                        )
-                        self._add_ref(
-                            target,
-                            line=node.lineno,
-                            role="reference",
-                            expr=f"{dotted_owner}.{node.attr}",
-                        )
+        if id(node) not in self._covered_ref_node_ids:
+            match node.value:
+                case ast.Name() | ast.Attribute():
+                    dotted_owner = _dotted_name(node.value)
+                    if dotted_owner:
+                        head, sep, rest = dotted_owner.partition(".")
+                        resolved = self._resolve_head(head)
+                        if resolved and head not in ("self", "cls"):
+                            target = (
+                                f"{resolved}.{rest}.{node.attr}"
+                                if sep
+                                else f"{resolved}.{node.attr}"
+                            )
+                            self._add_ref(
+                                target,
+                                line=node.lineno,
+                                role="reference",
+                                expr=f"{dotted_owner}.{node.attr}",
+                            )
+                            self._mark_covered_dotted(node)
         self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if id(node) in self._covered_ref_node_ids:
+            return
+        match node.ctx:
+            case ast.Load():
+                if node.id in ("self", "cls"):
+                    return
+                resolved = self._resolve_head(node.id)
+                if resolved:
+                    self._add_ref(
+                        resolved,
+                        line=node.lineno,
+                        role="reference",
+                        expr=node.id,
+                    )
 
 
 def _classify_import_roots(

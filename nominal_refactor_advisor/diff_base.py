@@ -71,6 +71,8 @@ def _finding_delta_key(finding: RefactorFinding) -> tuple[str, ...]:
 def _diff_normalized_findings(
     head_findings: Sequence[RefactorFinding],
     base_findings: Sequence[RefactorFinding],
+    *,
+    changed_files: frozenset[str] = frozenset(),
 ) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...], int]:
     base_by_key: dict[tuple[str, ...], deque[RefactorFinding]] = defaultdict(deque)
     for finding in base_findings:
@@ -83,11 +85,22 @@ def _diff_normalized_findings(
         if bucket:
             base_finding = bucket.popleft()
             if finding.metrics.regressed_against(base_finding.metrics):
-                new_findings.append(finding)
+                new_findings.append(
+                    finding.metrics.focus_diff_regression(
+                        finding,
+                        base_finding,
+                        changed_files,
+                    )
+                )
             else:
                 unchanged_count += 1
         else:
-            new_findings.append(finding)
+            new_findings.append(
+                finding.metrics.focus_diff_addition(
+                    finding,
+                    changed_files,
+                )
+            )
 
     gone_findings = tuple(
         finding for bucket in base_by_key.values() for finding in bucket
@@ -551,6 +564,7 @@ def run_diff_base_analysis(
     new_findings, gone_findings, unchanged_count = _diff_normalized_findings(
         head_findings,
         base_findings,
+        changed_files=frozenset(changed_files),
     )
     return DiffBaseReport(
         base_ref=base_ref,
