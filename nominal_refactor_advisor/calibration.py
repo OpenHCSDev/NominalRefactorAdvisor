@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 from time import perf_counter
 from typing import Generic, TypeVar, cast
@@ -158,20 +158,85 @@ class DetectorExpectation(SemanticRecord):
         return None
 
 
+def _manifest_path(value: object, context: str, manifest_dir: Path) -> str:
+    raw_path = MANIFEST_STRING(value, context)
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = manifest_dir / path
+    return str(path)
+
+
+def _manifest_expected_detectors(
+    value: object, context: str, _manifest_dir: Path
+) -> tuple[DetectorExpectation, ...]:
+    return tuple(
+        DetectorExpectation.from_manifest(item)
+        for item in MANIFEST_SEQUENCE(value, context)
+    )
+
+
+def _manifest_forbidden_detectors(
+    value: object, context: str, _manifest_dir: Path
+) -> tuple[str, ...]:
+    return sorted_tuple(
+        MANIFEST_STRING(item, f"{context} item")
+        for item in MANIFEST_SEQUENCE(value, context)
+    )
+
+
+def _manifest_decoder(
+    decoder: Callable[[object, str], ManifestT],
+    *,
+    context: str | None = None,
+) -> dict[str, object]:
+    metadata: dict[str, object] = {
+        "manifest_decoder": lambda value, ctx, _manifest_dir: decoder(value, ctx)
+    }
+    if context is not None:
+        metadata["manifest_context"] = context
+    return metadata
+
+
 @dataclass(frozen=True)
 class CalibrationTarget(SemanticRecord):
     """One corpus target with detector and payoff contracts."""
 
-    name: str
-    path: str
-    expected_detectors: tuple[DetectorExpectation, ...] = field(default_factory=tuple)
-    forbidden_detectors: tuple[str, ...] = field(default_factory=tuple)
-    max_production_findings: int | None = None
-    max_test_only_findings: int | None = None
-    require_payoff_guard: bool = True
-    max_scan_seconds: float = _DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS
-    min_certified_description_length_savings: int = 0
-    min_backend_lower_bound_removable_loc: int = 0
+    name: str = field(metadata=_manifest_decoder(MANIFEST_STRING, context="target.name"))
+    path: str = field(
+        metadata={"manifest_decoder": _manifest_path, "manifest_context": "target.path"}
+    )
+    expected_detectors: tuple[DetectorExpectation, ...] = field(
+        default_factory=tuple,
+        metadata={"manifest_decoder": _manifest_expected_detectors},
+    )
+    forbidden_detectors: tuple[str, ...] = field(
+        default_factory=tuple,
+        metadata={"manifest_decoder": _manifest_forbidden_detectors},
+    )
+    max_production_findings: int | None = field(
+        default=None,
+        metadata=_manifest_decoder(_optional_non_negative_int),
+    )
+    max_test_only_findings: int | None = field(
+        default=None,
+        metadata=_manifest_decoder(_optional_non_negative_int),
+    )
+    require_payoff_guard: bool = field(
+        default=True,
+        metadata=_manifest_decoder(MANIFEST_BOOL),
+    )
+    max_scan_seconds: float = field(
+        default=_DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS,
+        metadata=_manifest_decoder(MANIFEST_FLOAT),
+    )
+    min_certified_description_length_savings: int = field(
+        default=0,
+        metadata=_manifest_decoder(_non_negative_int),
+    )
+    min_backend_lower_bound_removable_loc: int = field(
+        default=0,
+        metadata=_manifest_decoder(_non_negative_int),
+    )
 
     @classmethod
     def from_manifest(
@@ -181,54 +246,23 @@ class CalibrationTarget(SemanticRecord):
         manifest_dir: Path,
     ) -> CalibrationTarget:
         row = MANIFEST_MAPPING(value, "calibration target")
-        name = MANIFEST_STRING(row.get("name"), "target.name")
-        raw_path = MANIFEST_STRING(row.get("path"), "target.path")
-        path = Path(raw_path)
-        if not path.is_absolute():
-            path = manifest_dir / path
-        expected = tuple(
-            (
-                DetectorExpectation.from_manifest(item)
-                for item in MANIFEST_SEQUENCE(
-                    row.get("expected_detectors"), "expected_detectors"
-                )
+        decoded: dict[str, object] = {}
+        for target_field in fields(cls):
+            decoder = cast(
+                Callable[[object, str, Path], object],
+                target_field.metadata["manifest_decoder"],
             )
-        )
-        forbidden = sorted_tuple(
-            (
-                MANIFEST_STRING(item, "forbidden_detectors item")
-                for item in MANIFEST_SEQUENCE(
-                    row.get("forbidden_detectors"), "forbidden_detectors"
-                )
+            context = cast(
+                str,
+                target_field.metadata.get("manifest_context", target_field.name),
             )
-        )
-        return cls(
-            name=name,
-            path=str(path),
-            expected_detectors=expected,
-            forbidden_detectors=forbidden,
-            max_production_findings=_optional_non_negative_int(
-                row.get("max_production_findings"), "max_production_findings"
-            ),
-            max_test_only_findings=_optional_non_negative_int(
-                row.get("max_test_only_findings"), "max_test_only_findings"
-            ),
-            require_payoff_guard=MANIFEST_BOOL(
-                row.get("require_payoff_guard", True), "require_payoff_guard"
-            ),
-            max_scan_seconds=MANIFEST_FLOAT(
-                row.get("max_scan_seconds", _DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS),
-                "max_scan_seconds",
-            ),
-            min_certified_description_length_savings=_non_negative_int(
-                row.get("min_certified_description_length_savings", 0),
-                "min_certified_description_length_savings",
-            ),
-            min_backend_lower_bound_removable_loc=_non_negative_int(
-                row.get("min_backend_lower_bound_removable_loc", 0),
-                "min_backend_lower_bound_removable_loc",
-            ),
-        )
+            raw = (
+                row.get(target_field.name, target_field.default)
+                if target_field.default is not MISSING
+                else row.get(target_field.name)
+            )
+            decoded[target_field.name] = decoder(raw, context, manifest_dir)
+        return cls(**decoded)  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)

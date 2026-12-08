@@ -1733,7 +1733,19 @@ class ResolvedIdentity:
         return replace(site, group=self.identity)
 
 
-class TypeSpelling(IdentitySpelling):
+class ClassLiteralSpelling:
+    """Capability for IdentitySpelling positions that resolve declared class names."""
+
+    tag: ClassVar[str]
+
+    @classmethod
+    def class_literal_tags(cls) -> frozenset[str]:
+        """Tags of every spelling position that can spell a declared class name."""
+
+        return frozenset(position.tag for position in cls.__subclasses__())
+
+
+class TypeSpelling(IdentitySpelling, ClassLiteralSpelling):
     """A class name inside a quoted annotation, base, TypeVar bound or cast type."""
 
     tag = "type"
@@ -1747,7 +1759,7 @@ class TypeSpelling(IdentitySpelling):
         return identities.class_named(site.detail[-1])
 
 
-class LazyAnnotationSpelling(IdentitySpelling):
+class LazyAnnotationSpelling(IdentitySpelling, ClassLiteralSpelling):
     """A class name quoted in an annotation that only an eager interpreter needs quoted.
 
     The name is not bound when the annotation would run eagerly (a later class,
@@ -1774,7 +1786,7 @@ TypeSpelling.rewrite_kind = TypeSpelling
 LazyAnnotationSpelling.rewrite_kind = TypeSpelling
 
 
-class WordSpelling(IdentitySpelling):
+class WordSpelling(IdentitySpelling, ClassLiteralSpelling):
     """A multi-word string passed or returned: a class's name there.
 
     A one-word class name (Read, Open) is also an ordinary word, so only a
@@ -1794,7 +1806,7 @@ class WordSpelling(IdentitySpelling):
         return identities.class_named(site.detail[-1])
 
 
-class ComparedWordSpelling(IdentitySpelling):
+class ComparedWordSpelling(IdentitySpelling, ClassLiteralSpelling):
     """A multi-word string compared or matched: a class's name or a family member's spelling.
 
     Comparing a value with the spelling asks which declaration it is; a
@@ -1827,7 +1839,7 @@ class ComparedWordSpelling(IdentitySpelling):
         return identities.class_named(literal) or identities.member_named(literal)
 
 
-class ClassNameSpelling(IdentitySpelling):
+class ClassNameSpelling(IdentitySpelling, ClassLiteralSpelling):
     """A string compared with a `__name__` or `__qualname__`: a class name, one word or more.
 
     Every value position that can hold a class name (this one, a passed or
