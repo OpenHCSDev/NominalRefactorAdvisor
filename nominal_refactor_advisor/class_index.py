@@ -1645,6 +1645,17 @@ class CompactIndexedClass(CompactClassHeader):
         return None if declaration is None else declaration.value.constant_string
 
     @property
+    def keyed_registry_axis_binding(self) -> tuple[str, str] | None:
+        """Return `(key_type_name, registry_key_attr_name)` when this class declares both."""
+
+        if self.keyed_family_key_type_name is None:
+            return None
+        registry_key_attr_name = self.constant_string_assignment("registry_key_attr")
+        if registry_key_attr_name is None:
+            return None
+        return (self.keyed_family_key_type_name, registry_key_attr_name)
+
+    @property
     def direct_assignment_expressions(self) -> tuple[tuple[str, str | None], ...]:
         return tuple(self.assignments_by_name.items())
 

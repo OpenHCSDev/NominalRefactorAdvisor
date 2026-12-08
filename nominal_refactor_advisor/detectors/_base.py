@@ -1245,12 +1245,12 @@ class CompactModuleProjectionDetectorMixin(Generic[CompactProjectionItemT]):
         if key not in shared_contexts:
             context = builder(projections_by_family[family], config)
             shared_contexts[key] = context
-            if isinstance(context, CompactClassRepositoryContext):
+            if builder is CompactClassRepositoryContext.from_projections:
                 shared_contexts.setdefault(
                     CompactProjectionGroupContextCacheKey(
                         CompactClassFamilyIndex.from_projection_groups
                     ),
-                    context.class_index,
+                    CompactClassRepositoryContext.require(context).class_index,
                 )
 
     def detect_with_prepared_projections(
@@ -4154,6 +4154,11 @@ class _KeyedTableAxisSpec(_FileAxisCaseSpec):
     table_name: str
     value_shape_name: str | None
 
+    def value_shape_clause(self) -> str:
+        if self.value_shape_name is None:
+            return ""
+        return f" of `{self.value_shape_name}` records"
+
     def name_overlap_with(self, family_name: str) -> float:
         table_overlap = SUPPORT_PROJECTION_AUTHORITY.identifier_name_overlap(
             self.table_name, family_name
@@ -5879,9 +5884,7 @@ def _carrier_family_tokens(class_name: str) -> tuple[str, ...]:
             if token.lower() not in _GENERIC_FAMILY_CLASS_TOKENS
         )
     )
-    if not tokens:
-        return ()
-    return (tokens[-1],)
+    return tokens[-1:]
 
 
 def _witness_carrier_family_candidates(
@@ -6412,6 +6415,13 @@ class LatentImplementationRosterCandidate(ClassLineWitnessCandidate):
     key_attr_name: str | None
     base_location: SourceLocation | None = None
 
+    @property
+    def evidence_locations(self) -> tuple[SourceLocation, ...]:
+        primary = cast(SourceLocation, self.evidence)
+        if self.base_location is None:
+            return (primary,)
+        return (primary, self.base_location)
+
 
 @dataclass(frozen=True)
 class ManualConcreteSubclassRosterCandidate(ClassLineWitnessCandidate):
@@ -6839,6 +6849,15 @@ class ParallelKeyedAxisFamilyCandidate:
     def evidence(self) -> tuple[SourceLocation, ...]:
         return (self.left.evidence, self.right.evidence)
 
+    @property
+    def shared_family_label_clause(self) -> str:
+        if (
+            self.left.family_label is not None
+            and self.left.family_label == self.right.family_label
+        ):
+            return f" Both declare family label `{self.left.family_label}`."
+        return ""
+
 
 @dataclass(frozen=True)
 class ParallelKeyedTableAndFamilyCandidate:
@@ -6858,6 +6877,10 @@ class ParallelKeyedTableAndFamilyCandidate:
     @property
     def table_name(self) -> str:
         return self.table.table_name
+
+    @property
+    def value_shape_clause(self) -> str:
+        return self.table.value_shape_clause()
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
@@ -7051,6 +7074,20 @@ class RegistryProjectionSurfaceCandidate(LineWitnessCandidate):
         if self.projection_coverage_ratio >= 1.0 or self.subset_policy_hint is None:
             return None
         return (self.registry_class_name, self.key_type_name, self.subset_policy_hint)
+
+    @property
+    def coverage_note(self) -> str:
+        if self.projection_coverage_ratio >= 1.0:
+            return ""
+        if self.subset_policy_hint is not None:
+            return (
+                f" Subset policy hint `{self.subset_policy_hint}` names the quotient; "
+                "repeated use should be owned by a projection policy authority."
+            )
+        return (
+            f" Missing keys {self.missing_key_names} and types "
+            f"{self.missing_type_names} need a named projection policy."
+        )
 
     @property
     def missing_key_names(self) -> tuple[str, ...]:

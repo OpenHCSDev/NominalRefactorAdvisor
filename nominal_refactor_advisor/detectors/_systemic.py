@@ -673,12 +673,7 @@ def _native_dataclass_namespace_cli_projections(
         dataclasses: list[_DataclassNamespaceProjection] = []
         for class_node in syntax_index.top_level_declarations("class"):
             class_source = syntax_index.source_for(class_node)
-            decorated_source = (
-                syntax_index.source_for(class_node.parent)
-                if class_node.parent is not None
-                and class_node.parent.type == "decorated_definition"
-                else class_source
-            )
+            decorated_source = syntax_index.decorated_source_for(class_node)
             if b"dataclass" not in decorated_source or b"from_namespace" not in (
                 class_source
             ):
@@ -1660,20 +1655,11 @@ class ParallelKeyedAxisFamilyDetector(
         self, family_candidate: ParallelKeyedAxisFamilyCandidate
     ) -> RefactorFinding:
         shared_cases = ", ".join(family_candidate.shared_case_names[:4])
-        label_clause = ""
-        if (
-            family_candidate.left.family_label is not None
-            and family_candidate.left.family_label
-            == family_candidate.right.family_label
-        ):
-            label_clause = (
-                f" Both declare family label `{family_candidate.left.family_label}`."
-            )
         return self.build_finding(
             (
                 f"Axis `{family_candidate.key_type_name}` is owned in parallel by "
                 f"`{family_candidate.left.family_name}` and `{family_candidate.right.family_name}` "
-                f"across cases {shared_cases}.{label_clause}"
+                f"across cases {shared_cases}.{family_candidate.shared_family_label_clause}"
             ),
             family_candidate.evidence,
             metrics=DISPATCH_ALGEBRA_AUTHORITY.axis_dispatch_metrics(
@@ -1722,15 +1708,10 @@ class ParallelKeyedTableAndFamilyDetector(
     def _finding_for_candidate(
         self, table_candidate: ParallelKeyedTableAndFamilyCandidate
     ) -> RefactorFinding:
-        shape_clause = (
-            ""
-            if table_candidate.table.value_shape_name is None
-            else f" of `{table_candidate.table.value_shape_name}` records"
-        )
         return self.build_finding(
             (
                 f"Axis `{table_candidate.key_type_name}` is split between keyed table `{table_candidate.table_name}`"
-                f"{shape_clause} and keyed family `{table_candidate.family_name}` across cases "
+                f"{table_candidate.value_shape_clause} and keyed family `{table_candidate.family_name}` across cases "
                 f"{', '.join(table_candidate.shared_case_names[:4])}."
             ),
             table_candidate.evidence,
@@ -2320,14 +2301,13 @@ def _compact_keyed_registry_axis_facts(
         class_index,
     )
     registry_classes = tuple(
-        indexed_class
+        (indexed_class, binding)
         for indexed_class in class_index.classes_by_symbol.values()
-        if indexed_class.keyed_family_key_type_name is not None
-        and indexed_class.constant_string_assignment("registry_key_attr") is not None
+        if (binding := indexed_class.keyed_registry_axis_binding) is not None
     )
     relevant_consumer_keys = frozenset(
         (family_name, method_name)
-        for indexed_class in registry_classes
+        for indexed_class, _ in registry_classes
         for family_name in (
             _compact_registry_class_display_name(indexed_class, class_index),
         )
@@ -2339,14 +2319,10 @@ def _compact_keyed_registry_axis_facts(
     min_case_count = max(2, config.min_registration_sites)
     min_consumer_count = max(2, config.min_registration_sites)
     facts: list[KeyedRegistryAxisFact] = []
-    for indexed_class in sorted(registry_classes, key=lambda item: item.symbol):
+    for indexed_class, (key_type_name, registry_key_attr_name) in sorted(
+        registry_classes, key=lambda item: item[0].symbol
+    ):
         if PythonSourcePathPolicy.is_test_path(Path(indexed_class.file_path)):
-            continue
-        key_type_name = indexed_class.keyed_family_key_type_name
-        registry_key_attr_name = indexed_class.constant_string_assignment(
-            "registry_key_attr"
-        )
-        if key_type_name is None or registry_key_attr_name is None:
             continue
         family_name = _compact_registry_class_display_name(indexed_class, class_index)
         lookup_method_names = indexed_class.keyed_registry_lookup_method_names
@@ -2906,16 +2882,7 @@ declare_candidate_rule_detector(
         f"target `{candidate.projection_target_name}`, "
         f"materialization `{candidate.materialization_rule}`, "
         f"decompression key `{candidate.decompression_key}`."
-        + (
-            f" Subset policy hint `{candidate.subset_policy_hint}` names the quotient; repeated use should be owned by a projection policy authority."
-            if candidate.subset_policy_hint is not None
-            and candidate.projection_coverage_ratio < 1.0
-            else (
-                f" Missing keys {candidate.missing_key_names} and types {candidate.missing_type_names} need a named projection policy."
-                if candidate.projection_coverage_ratio < 1.0
-                else ""
-            )
-        )
+        + candidate.coverage_note
     ),
     evidence=lambda candidate: (
         SourceLocation(candidate.file_path, candidate.line, candidate.surface_name),

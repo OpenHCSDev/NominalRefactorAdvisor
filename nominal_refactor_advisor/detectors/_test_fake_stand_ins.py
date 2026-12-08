@@ -40,6 +40,7 @@ from unittest.mock import (
 )
 
 from nominal_refactor_advisor.annotation_semantics import TYPING_MODULES
+from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipeEvaluation,
     RefactorRecipe,
@@ -306,9 +307,7 @@ def _is_field_init_false(value: ast.expr | None) -> bool:
     )
 
 
-def _is_field_defaulted(value: ast.expr | None) -> bool:
-    if value is None:
-        return False
+def _is_field_defaulted(value: ast.expr) -> bool:
     if isinstance(value, ast.Call) and isinstance(value.func, (ast.Name, ast.Attribute)):
         callee_name = (
             value.func.id
@@ -417,6 +416,38 @@ class _ProductionCallee:
         if self.parameter_owners is not None:
             return self.parameter_owners.get(parameter, self.owner)
         return self.owner
+
+    def annotation_for(self, parameter: str) -> str | None:
+        if self.signature is None:
+            return None
+        return self.signature.annotations_by_name.get(parameter)
+
+    def bind_call_arguments(
+        self, call: ast.Call
+    ) -> Iterator[tuple[str | None, ast.expr]]:
+        """Each argument with the parameter this callee binds it to, when exact."""
+
+        arguments = (*call.args, *(keyword.value for keyword in call.keywords))
+        if self.signature is None:
+            yield from ((None, argument) for argument in arguments)
+            return
+        binding = self.signature.bind(
+            tuple(
+                CompactCallArgument(argument, isinstance(argument, ast.Starred))
+                for argument in call.args
+            ),
+            tuple(
+                CompactKeywordArgument(keyword.arg, keyword.value)
+                for keyword in call.keywords
+            ),
+        )
+        if not binding.is_exact:
+            yield from ((None, argument) for argument in arguments)
+            return
+        for parameter in self.signature.parameters:
+            bound = binding.argument_for(parameter.name)
+            if bound is not None:
+                yield from ((parameter.name, value) for value in bound.values)
 
 
 @dataclass(frozen=True)
@@ -815,7 +846,9 @@ class _TestModuleFakeFlow:
                 field_kw_only = kw_only_section or _is_field_keyword_true(
                     stmt.value, "kw_only"
                 )
-                field_defaulted = _is_field_defaulted(stmt.value)
+                field_defaulted = any(
+                    _is_field_defaulted(value) for value in optional_values(stmt)
+                )
                 arg_node = ast.arg(arg=stmt.target.id, annotation=stmt.annotation)
                 ordered_fields[stmt.target.id] = (
                     arg_node,
@@ -909,31 +942,10 @@ class _TestModuleFakeFlow:
     ) -> Iterator[tuple[str | None, ast.expr]]:
         """Each argument with the parameter the callee binds it to, when the binding is exact."""
 
-        arguments = (*call.args, *(keyword.value for keyword in call.keywords))
-        if callee.signature is None:
-            yield from ((None, argument) for argument in arguments)
-            return
-        binding = callee.signature.bind(
-            tuple(
-                CompactCallArgument(argument, isinstance(argument, ast.Starred))
-                for argument in call.args
-            ),
-            tuple(
-                CompactKeywordArgument(keyword.arg, keyword.value)
-                for keyword in call.keywords
-            ),
-        )
-        if not binding.is_exact:
-            yield from ((None, argument) for argument in arguments)
-            return
-        for parameter in callee.signature.parameters:
-            bound = binding.argument_for(parameter.name)
-            if bound is not None:
-                yield from ((parameter.name, value) for value in bound.values)
+        return callee.bind_call_arguments(call)
 
     def declares_callable(self, callee: _ProductionCallee, parameter: str) -> bool:
-        assert callee.signature is not None
-        annotation = callee.signature.annotations_by_name.get(parameter)
+        annotation = callee.annotation_for(parameter)
         if annotation is None:
             return False
         return CallableAnnotation(callee.owner_for(parameter).fact(QualifiedNames)).holds(
@@ -1117,13 +1129,12 @@ class _TestModuleFakeFlow:
                         continue
                     if (
                         parameter is None
-                        or callee.signature is None
                         or self.references.imported_name_for_node(fake.func)
                         in FakeConstructor.member_names()
                     ):
                         blocked_fakes.add(fake)
                         continue
-                    annotation = callee.signature.annotations_by_name.get(parameter)
+                    annotation = callee.annotation_for(parameter)
                     if annotation is None:
                         blocked_fakes.add(fake)
                         continue
@@ -1200,9 +1211,7 @@ class _TestModuleFakeFlow:
 
         if self.references.imported_name_for_node(fake.func) in FakeConstructor.member_names():
             return False
-        if callee.signature is None:
-            return False
-        annotation = callee.signature.annotations_by_name.get(parameter)
+        annotation = callee.annotation_for(parameter)
         if annotation is None:
             return False
         try:

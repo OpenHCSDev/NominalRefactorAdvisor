@@ -1172,14 +1172,35 @@ def _newly_introduced_adoption_and_factory_findings(
         ):
             continue
         own_prefix = f"{cls_symbol}."
+        own_method_scope = f"{cls_symbol}.{method_name}"
+        all_refs = refs_by_name.get(method_name, ())
         ext_refs = [
             scope
-            for scope in refs_by_name.get(method_name, ())
+            for scope in all_refs
             if scope != cls_symbol and not scope.startswith(own_prefix)
         ]
         if ext_refs:
             continue
+        internal_refs = sorted(
+            scope
+            for scope in all_refs
+            if scope != own_method_scope
+            and (scope == cls_symbol or scope.startswith(own_prefix))
+        )
         rel_path = _relative_posix(file_path, repo_root)
+        if internal_refs:
+            summary = (
+                f"`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced as a "
+                f"public capability method with 0 external callers (called only internally from "
+                f"`{internal_refs[0]}`); make it private (`_{method_name}`) if it is an internal "
+                f"helper, or wire external consumers to call it."
+            )
+        else:
+            summary = (
+                f"`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced on a "
+                f"capability class with 0 callers across the repository "
+                "(IMPL-12 / TIME-6); wire consumers to call it or delete the unused suitcase."
+            )
         findings.append(
             RefactorFinding(
                 pattern_id=PatternId.ZERO_CALLER_CAPABILITY_METHOD,
@@ -1203,11 +1224,7 @@ def _newly_introduced_adoption_and_factory_findings(
                     CapabilityTag.PROVENANCE,
                 ),
                 observation_tags=(ObservationTag.METHOD_ROLE,),
-                summary=(
-                    f"`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced on a "
-                    f"capability class with 0 external callers across the repository "
-                    "(IMPL-12 / TIME-6); wire consumers to call it or delete the unused suitcase."
-                ),
+                summary=summary,
                 evidence=(SourceLocation(rel_path, lineno, f"{qualname}.{method_name}"),),
             )
         )

@@ -51,12 +51,24 @@ class FindingSpecSemanticKeyword:
             ),
         )
 
+    def apply_override(
+        self, defaults: FindingSpecSemanticDefaults
+    ) -> FindingSpecSemanticDefaults:
+        if self.semantic_value is None:
+            return defaults
+        return replace(defaults, **{self.field.value: self.semantic_value})
+
     def is_redundant_against(self, defaults: FindingSpecSemanticDefaults) -> bool:
         return (
             self.semantic_value is not None
             and self.value_name is not None
             and self.semantic_value == defaults.value_for_field(self.field)
         )
+
+    @property
+    def redundant_value_name(self) -> str:
+        assert self.value_name is not None
+        return self.value_name
 
 
 @dataclass(frozen=True)
@@ -87,12 +99,10 @@ class FindingSpecSemanticKeywords:
         self,
         defaults: FindingSpecSemanticDefaults,
     ) -> FindingSpecSemanticDefaults:
-        overrides = {
-            semantic_keyword.field.value: semantic_keyword.semantic_value
-            for semantic_keyword in self.items
-            if semantic_keyword.semantic_value is not None
-        }
-        return defaults if not overrides else replace(defaults, **overrides)
+        resolved = defaults
+        for semantic_keyword in self.items:
+            resolved = semantic_keyword.apply_override(resolved)
+        return resolved
 
     def redundant_against(
         self,
@@ -150,9 +160,7 @@ class FindingSpecCallSemantics:
                 keyword.field.value for keyword in redundant_keywords
             ),
             redundant_keyword_values=tuple(
-                keyword.value_name
-                for keyword in redundant_keywords
-                if keyword.value_name is not None
+                keyword.redundant_value_name for keyword in redundant_keywords
             ),
         )
 

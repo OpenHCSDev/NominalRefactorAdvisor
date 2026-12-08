@@ -169,6 +169,14 @@ class NativePythonSyntaxIndex:
     def source_for(self, node: Node) -> bytes:
         return self.source_bytes[node.start_byte : node.end_byte]
 
+    def decorated_source_for(self, node: Node) -> bytes:
+        """Return source bytes including any enclosing ``decorated_definition``."""
+
+        parent = node.parent
+        if parent is not None and parent.type == "decorated_definition":
+            return self.source_for(parent)
+        return self.source_for(node)
+
     def declared_name(self, node: Node) -> str:
         """Return the source name declared by a class or function node."""
 

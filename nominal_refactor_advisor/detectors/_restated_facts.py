@@ -15,7 +15,7 @@ from collections import defaultdict
 from collections.abc import Hashable, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import ClassVar, Generic, TypeVar
+from typing import ClassVar, Generic, TypeVar, cast
 
 from nominal_refactor_advisor.refactors.target_deletion import (
     EraseDeadCompatibilityOperation,
@@ -1058,8 +1058,8 @@ class ForeignAbsenceProbeDetector(
         key = CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of)
         cached_query = shared_contexts.get(key)
         query = (
-            cached_query
-            if isinstance(cached_query, ProbeOwnerQuery)
+            cast(ProbeOwnerQuery, cached_query)
+            if cached_query is not None
             else ProbeOwnerQuery.of(grouped)
         )
         return self._normalize_findings(
