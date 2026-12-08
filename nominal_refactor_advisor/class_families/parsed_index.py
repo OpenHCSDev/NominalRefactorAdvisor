@@ -250,7 +250,8 @@ class ClassReferenceSymbolCollector(ast.NodeVisitor):
         self.symbols: set[str] = set()
 
     def visit_Call(self, node: ast.Call) -> None:
-        self._add_symbol(self.resolver._direct_constructor_symbol(node))
+        if (symbol := self.resolver._direct_constructor_symbol(node)) is not None:
+            self.symbols.add(symbol)
         for argument in node.args:
             self.visit(argument)
         for keyword in node.keywords:
