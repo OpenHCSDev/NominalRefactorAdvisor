@@ -140,6 +140,7 @@ from nominal_refactor_advisor.registration_facets import FamilyWalkRoot
 from nominal_refactor_advisor.public_exports import (
     CompactModulePublicExportContract,
     ModulePublicExportSourceAuthority,
+    lazy_export_table_rewrites,
     module_public_export_contract,
 )
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
@@ -2567,6 +2568,18 @@ class DestinationRegistrationWiring(Case):
         return False
 
     @classmethod
+    def wires_left_behind_source_subclasses(
+        cls,
+        *,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        source_module_name: str,
+        dest_module_name: str,
+    ) -> bool:
+        del source_table, destination_table, source_module_name, dest_module_name
+        return False
+
+    @classmethod
     def wiring_edits(
         cls,
         context: CodemodSelectorContext,
@@ -2580,8 +2593,10 @@ class DestinationRegistrationWiring(Case):
         destination_is_new: bool,
         rationale: str,
         destination_runtime_import_sources: tuple[str, ...] = (),
+        source_runtime_import_sources: tuple[str, ...] = (),
         needs_registration_wiring: bool = True,
         self_owned_complete_registration_move: bool = False,
+        wire_source_for_left_behind_subclasses: bool = False,
     ) -> tuple[ModuleImportMutation, ...]:
         del (
             context,
@@ -2594,8 +2609,10 @@ class DestinationRegistrationWiring(Case):
             destination_is_new,
             rationale,
             destination_runtime_import_sources,
+            source_runtime_import_sources,
             needs_registration_wiring,
             self_owned_complete_registration_move,
+            wire_source_for_left_behind_subclasses,
         )
         return ()
 
@@ -2643,6 +2660,24 @@ class _WiresPackageInit:
         )
 
     @classmethod
+    def wires_left_behind_source_subclasses(
+        cls,
+        *,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        source_module_name: str,
+        dest_module_name: str,
+    ) -> bool:
+        del source_table
+        if "." not in dest_module_name:
+            return False
+        dest_pkg = dest_module_name.rpartition(".")[0]
+        return (
+            source_module_name.rpartition(".")[0] == dest_pkg
+            and _destination_package_init_path(destination_table.file_path) is not None
+        )
+
+    @classmethod
     def wiring_edits(
         cls,
         context: CodemodSelectorContext,
@@ -2656,21 +2691,34 @@ class _WiresPackageInit:
         destination_is_new: bool,
         rationale: str,
         destination_runtime_import_sources: tuple[str, ...] = (),
+        source_runtime_import_sources: tuple[str, ...] = (),
         needs_registration_wiring: bool = True,
         self_owned_complete_registration_move: bool = False,
+        wire_source_for_left_behind_subclasses: bool = False,
     ) -> tuple[ModuleImportMutation, ...]:
         import_graph = context.module_import_graph
         dest_module_name = import_graph.module_name_for_file_path(
             destination_table.file_path
+        )
+        source_module_name = import_graph.module_name_for_file_path(
+            source_table.file_path
         )
         added_dest_edges = (
             ((dest_module_name, destination_runtime_import_sources),)
             if dest_module_name is not None and destination_runtime_import_sources
             else ()
         )
-        pkg_edits: tuple[ModuleImportMutation, ...] = ()
+        added_source_edges = (
+            ((source_module_name, source_runtime_import_sources),)
+            if source_module_name is not None and source_runtime_import_sources
+            else ()
+        )
+        added_edges = (*added_dest_edges, *added_source_edges)
+        pkg_edits_list: list[ModuleImportMutation] = []
         skip_eager_pkg_init = (
-            not needs_registration_wiring and self_owned_complete_registration_move
+            not needs_registration_wiring
+            and not wire_source_for_left_behind_subclasses
+            and self_owned_complete_registration_move
         )
         if not skip_eager_pkg_init:
             pkg_init_path = _destination_package_init_path(destination_table.file_path)
@@ -2695,7 +2743,7 @@ class _WiresPackageInit:
                 cycle = import_graph.runtime_cycle_for_added_edge(
                     pkg_module_name,
                     dest_module_name,
-                    added_runtime_import_sources=added_dest_edges,
+                    added_runtime_import_sources=added_edges,
                 )
                 if cycle is not None:
                     raise NeedsInput(
@@ -2704,7 +2752,7 @@ class _WiresPackageInit:
                         f"`{pkg_module_name}` runs `{pkg_init_path}` first)",
                         NeededInput.SOURCE_CHANGE,
                     )
-                pkg_edits = (
+                pkg_edits_list.append(
                     ModuleImportMutation.from_source(
                         file_path=pkg_init_path,
                         import_source=_registration_import_source(
@@ -2717,8 +2765,20 @@ class _WiresPackageInit:
                             f"Register destination submodule {dest_module_name!r} "
                             f"in package init {pkg_init_path!r}."
                         ),
-                    ),
+                    )
                 )
+            if wire_source_for_left_behind_subclasses and source_module_name is not None:
+                cls._append_source_pkg_init_wiring(
+                    pkg_edits_list,
+                    import_graph=import_graph,
+                    pkg_init_path=pkg_init_path,
+                    pkg_init_table=pkg_init_table,
+                    pkg_module_name=pkg_module_name,
+                    source_module_name=source_module_name,
+                    added_edges=added_edges,
+                    rationale=rationale,
+                )
+        pkg_edits = tuple(pkg_edits_list)
         downstream = super().wiring_edits(
             context,
             source_table=source_table,
@@ -2730,8 +2790,10 @@ class _WiresPackageInit:
             destination_is_new=destination_is_new,
             rationale=rationale,
             destination_runtime_import_sources=destination_runtime_import_sources,
+            source_runtime_import_sources=source_runtime_import_sources,
             needs_registration_wiring=needs_registration_wiring,
             self_owned_complete_registration_move=self_owned_complete_registration_move,
+            wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
         )
         fallback_source_edits: tuple[ModuleImportMutation, ...] = ()
         needs_source_fallback = (
@@ -2752,14 +2814,11 @@ class _WiresPackageInit:
                     f"{source_table.file_path!r} while {destination_table.file_path!r} "
                     "imports source-local declarations: source and destination would import each other"
                 )
-            source_module_name = import_graph.module_name_for_file_path(
-                source_table.file_path
-            )
             if source_module_name is not None:
                 src_cycle = import_graph.runtime_cycle_for_added_edge(
                     source_module_name,
                     dest_module_name,
-                    added_runtime_import_sources=added_dest_edges,
+                    added_runtime_import_sources=added_edges,
                 )
                 if src_cycle is not None:
                     raise NeedsInput(
@@ -2784,6 +2843,54 @@ class _WiresPackageInit:
                 ),
             )
         return (*pkg_edits, *downstream, *fallback_source_edits)
+
+    @classmethod
+    def _append_source_pkg_init_wiring(
+        cls,
+        pkg_edits_list: list[ModuleImportMutation],
+        *,
+        import_graph: SourceModuleImportGraph,
+        pkg_init_path: str,
+        pkg_init_table: ModuleSymbolTable,
+        pkg_module_name: str,
+        source_module_name: str,
+        added_edges: tuple[tuple[str, tuple[str, ...]], ...],
+        rationale: str,
+    ) -> None:
+        if source_module_name.rpartition(".")[0] != pkg_module_name:
+            return
+        if _table_runtime_imports_module(
+            pkg_init_table, source_module_name, import_graph
+        ):
+            return
+        src_pkg_cycle = import_graph.runtime_cycle_for_added_edge(
+            pkg_module_name,
+            source_module_name,
+            added_runtime_import_sources=added_edges,
+        )
+        if src_pkg_cycle is not None:
+            raise NeedsInput(
+                f"wiring `{source_module_name}` (for retained registered subclasses) "
+                f"into `{pkg_init_path}` creates a top-level import cycle: "
+                f"{' -> '.join(src_pkg_cycle)} (importing any submodule of "
+                f"`{pkg_module_name}` runs `{pkg_init_path}` first)",
+                NeededInput.SOURCE_CHANGE,
+            )
+        pkg_edits_list.append(
+            ModuleImportMutation.from_source(
+                file_path=pkg_init_path,
+                import_source=_registration_import_source(
+                    source_module_name,
+                    target_explicit_names=pkg_init_table.explicit_names,
+                ),
+                scope=ModuleImportScope.RUNTIME,
+                rationale=rationale
+                or (
+                    f"Keep retained registered subclasses in {source_module_name!r} "
+                    f"wired via package init {pkg_init_path!r}."
+                ),
+            )
+        )
 
 
 class _WiresSourceImport:
@@ -2816,8 +2923,10 @@ class _WiresSourceImport:
         destination_is_new: bool,
         rationale: str,
         destination_runtime_import_sources: tuple[str, ...] = (),
+        source_runtime_import_sources: tuple[str, ...] = (),
         needs_registration_wiring: bool = True,
         self_owned_complete_registration_move: bool = False,
+        wire_source_for_left_behind_subclasses: bool = False,
     ) -> tuple[ModuleImportMutation, ...]:
         import_graph = context.module_import_graph
         dest_module_name = import_graph.module_name_for_file_path(
@@ -2884,8 +2993,10 @@ class _WiresSourceImport:
                 destination_is_new=destination_is_new,
                 rationale=rationale,
                 destination_runtime_import_sources=destination_runtime_import_sources,
+                source_runtime_import_sources=source_runtime_import_sources,
                 needs_registration_wiring=needs_registration_wiring,
                 self_owned_complete_registration_move=self_owned_complete_registration_move,
+                wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
             ),
         )
 
@@ -2934,8 +3045,10 @@ class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
         destination_is_new: bool,
         rationale: str,
         destination_runtime_import_sources: tuple[str, ...] = (),
+        source_runtime_import_sources: tuple[str, ...] = (),
         needs_registration_wiring: bool = True,
         self_owned_complete_registration_move: bool = False,
+        wire_source_for_left_behind_subclasses: bool = False,
     ) -> tuple[ModuleImportMutation, ...]:
         del (
             source_already_imports_destination,
@@ -2944,8 +3057,10 @@ class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
             destination_imports_source,
             rationale,
             destination_runtime_import_sources,
+            source_runtime_import_sources,
             needs_registration_wiring,
             self_owned_complete_registration_move,
+            wire_source_for_left_behind_subclasses,
         )
         if destination_is_new:
             raise ValueError(
@@ -3057,6 +3172,8 @@ def _left_behind_registered_source_subclasses(
     source_module: ParsedModule,
     destination_table: ModuleSymbolTable,
     moved_class_defs_by_symbol: Mapping[str, ast.ClassDef],
+    *,
+    registration_wiring: type[DestinationRegistrationWiring] = NoDestinationRegistrationWiring,
 ) -> tuple[str, ...]:
     """Unmoved subclasses in `source_table` of a moved registering class whose
     registration would stop running when callers import the moved root from `dest`."""
@@ -3068,6 +3185,13 @@ def _left_behind_registered_source_subclasses(
         destination_table,
         source_module.module_name,
         context.module_import_graph,
+    ):
+        return ()
+    if dest_module_name and registration_wiring.wires_left_behind_source_subclasses(
+        source_table=source_table,
+        destination_table=destination_table,
+        source_module_name=source_module.module_name,
+        dest_module_name=dest_module_name,
     ):
         return ()
     dest_pkg = dest_module_name.rpartition(".")[0] if dest_module_name else ""
@@ -3101,11 +3225,22 @@ def _left_behind_registered_source_subclasses(
     return tuple(left_behind)
 
 
+def _moved_class_statements(
+    selection: SourceTopLevelSymbolMoveSelection,
+) -> tuple[ast.ClassDef, ...]:
+    return tuple(
+        stmt
+        for declaration in selection.declarations
+        for stmt in declaration.statements
+        if isinstance(stmt, ast.ClassDef)
+    )
+
+
 def _stranded_import_side_effect_declarations(
     context: CodemodSelectorContext,
     source_table: ModuleSymbolTable,
     destination_table: ModuleSymbolTable,
-    selection: SourceTopLevelDeclarationSelection,
+    selection: SourceTopLevelSymbolMoveSelection,
     *,
     moved_names: frozenset[str],
     kept_reexports: frozenset[str],
@@ -3118,12 +3253,7 @@ def _stranded_import_side_effect_declarations(
     if not (source_table.declared_names - moved_names):
         return ()
     source_module = context.parsed_module_for_source_path(source_table.file_path)
-    moved_class_stmts: list[ast.ClassDef] = [
-        stmt
-        for declaration in selection.declarations
-        for stmt in declaration.statements
-        if isinstance(stmt, ast.ClassDef)
-    ]
+    moved_class_stmts = _moved_class_statements(selection)
     moved_class_defs_by_symbol = {
         f"{source_module.module_name}.{stmt.name}": stmt
         for stmt in moved_class_stmts
@@ -3134,6 +3264,7 @@ def _stranded_import_side_effect_declarations(
         source_module,
         destination_table,
         moved_class_defs_by_symbol,
+        registration_wiring=registration_wiring,
     )
     if _source_runtime_imports_destination(
         context,
@@ -3312,6 +3443,69 @@ def _source_export_prune_blocker(
     return ""
 
 
+def _lazy_export_table_edits(
+    context: CodemodSelectorContext,
+    *,
+    source_module_name: str,
+    destination_module_name: str,
+    moved_symbol_names: tuple[str, ...],
+    rationale: str,
+) -> tuple[NominalSourceEdit, ...]:
+    """Rewrite static `lazy_exports(..., {module: (names...)})` tables for relocated symbols."""
+
+    if not moved_symbol_names or source_module_name == destination_module_name:
+        return ()
+    moved_set = frozenset(moved_symbol_names)
+    edits: list[NominalSourceEdit] = []
+    for source_file in context.source_index.files:
+        file_path = source_file.file_path
+        source = context.sources_by_file_path.get(file_path)
+        if (
+            source is None
+            or "lazy_exports" not in source
+            or source_module_name not in source
+        ):
+            continue
+        module_node = context.module_nodes_by_file_path.get(file_path)
+        if module_node is None:
+            continue
+        rewrites = lazy_export_table_rewrites(
+            module_node,
+            source_module_name=source_module_name,
+            destination_module_name=destination_module_name,
+            moved_names=moved_set,
+        )
+        if not rewrites:
+            continue
+        geometry = SourceTextGeometry(source)
+        replacements = tuple(
+            SourceTextSpanReplacement.from_offsets(
+                start_offset=start_offset,
+                end_offset=end_offset,
+                replacement_source=replacement_source,
+            )
+            for rewrite in rewrites
+            for start_offset, end_offset, replacement_source in rewrite.span_replacements(
+                source,
+                destination_module_name=destination_module_name,
+                node_offsets=geometry.required_node_offsets,
+            )
+        )
+        if replacements:
+            edits.append(
+                geometry.nominal_edit(
+                    file_path=file_path,
+                    replacements=replacements,
+                    rationale=rationale
+                    or (
+                        f"Update `lazy_exports` table in `{file_path}` for symbols "
+                        f"relocated from `{source_module_name}` to `{destination_module_name}`."
+                    ),
+                )
+            )
+    return tuple(edits)
+
+
 @dataclass(frozen=True, kw_only=True)
 class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier):
     """Dependency-checked move plan for a set of top-level symbols."""
@@ -3448,6 +3642,20 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 )
             )
         )
+        source_module = context.parsed_module_for_source_path(request.source_path)
+        moved_class_defs_by_symbol = {
+            f"{source_module.module_name}.{stmt.name}": stmt
+            for stmt in _moved_class_statements(request.selection)
+        }
+        wire_source_for_left_behind_subclasses = bool(
+            _left_behind_registered_source_subclasses(
+                context,
+                source_table,
+                source_module,
+                destination_table,
+                moved_class_defs_by_symbol,
+            )
+        )
         needs_registration_wiring = bool(
             _stranded_import_side_effect_declarations(
                 context,
@@ -3478,8 +3686,10 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             destination_is_new=operation.creates_destination_module,
             rationale=request.rationale,
             destination_runtime_import_sources=dest_runtime_import_sources,
+            source_runtime_import_sources=source_binding_import_sources,
             needs_registration_wiring=needs_registration_wiring,
             self_owned_complete_registration_move=self_owned_complete,
+            wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
         )
         added_source_bound_names = cls._added_source_bound_names(
             source_path=request.source_path,
@@ -3552,6 +3762,17 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                         *(move.source_path for move in operation.batch),
                     )
                 ),
+            ),
+            *(
+                ()
+                if source_module_name is None or destination_module_name is None
+                else operation.lazy_export_table_edits(
+                    context,
+                    source_module_name=source_module_name,
+                    destination_module_name=destination_module_name,
+                    moved_symbol_names=moved_symbol_names,
+                    rationale=request.rationale,
+                )
             ),
         )
         return cls(
@@ -4933,6 +5154,20 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
         del context, source_path, moved_symbol_names, reader_bindings, rationale
         return (), frozenset()
 
+    def lazy_export_table_edits(
+        self,
+        context: CodemodSelectorContext,
+        *,
+        source_module_name: str,
+        destination_module_name: str,
+        moved_symbol_names: tuple[str, ...],
+        rationale: str,
+    ) -> tuple[NominalSourceEdit, ...]:
+        """Optional `lazy_exports(...)` dict rewrites when relocating symbols."""
+
+        del context, source_module_name, destination_module_name, moved_symbol_names, rationale
+        return ()
+
     @abstractmethod
     def source_binding_import_sources(
         self,
@@ -5758,6 +5993,23 @@ class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
             or f"Prune relocated exports {blocked_names!r} from `{source_path}` `__all__`.",
         )
         return (edit,), pruned_set
+
+    def lazy_export_table_edits(
+        self,
+        context: CodemodSelectorContext,
+        *,
+        source_module_name: str,
+        destination_module_name: str,
+        moved_symbol_names: tuple[str, ...],
+        rationale: str,
+    ) -> tuple[NominalSourceEdit, ...]:
+        return _lazy_export_table_edits(
+            context,
+            source_module_name=source_module_name,
+            destination_module_name=destination_module_name,
+            moved_symbol_names=moved_symbol_names,
+            rationale=rationale,
+        )
 
     def source_binding_import_sources(
         self,

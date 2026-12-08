@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ast
+import json
 from abc import (
     ABC,
     abstractmethod,
 )
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
@@ -441,21 +443,25 @@ class _ExportAssignmentPrefixReader(_ShallowNodeVisitor):
         return reader.prefix
 
 
-def _format_string_sequence(
+def format_export_string_sequence(
     names: tuple[str, ...],
     *,
     is_tuple: bool,
     multiline: bool,
+    indent: str = "",
+    double_quotes: bool = False,
 ) -> str:
     open_ch, close_ch = ("(", ")") if is_tuple else ("[", "]")
     if not names:
         return f"{open_ch}{close_ch}"
+    render_name = json.dumps if double_quotes else repr
     if multiline:
-        body = "\n".join(f"    {name!r}," for name in names)
-        return f"{open_ch}\n{body}\n{close_ch}"
+        item_indent = f"{indent}    "
+        body = "\n".join(f"{item_indent}{render_name(name)}," for name in names)
+        return f"{open_ch}\n{body}\n{indent}{close_ch}"
     if is_tuple and len(names) == 1:
-        return f"({names[0]!r},)"
-    return f"{open_ch}{', '.join(repr(name) for name in names)}{close_ch}"
+        return f"({render_name(names[0])},)"
+    return f"{open_ch}{', '.join(render_name(name) for name in names)}{close_ch}"
 
 
 class _PrunedPublicNamesArgFilter(_ShallowNodeVisitor):
@@ -507,7 +513,7 @@ class _PrunedExportValueRenderer(_ShallowNodeVisitor):
                 return
             if ref.name not in self._removed_names:
                 kept.append(ref.name)
-        self.rendered_value = _format_string_sequence(
+        self.rendered_value = format_export_string_sequence(
             tuple(kept),
             is_tuple=is_tuple,
             multiline=self._multiline,
@@ -554,7 +560,7 @@ class _PrunedExportValueRenderer(_ShallowNodeVisitor):
         if has_extra_kw and kept_extra_names:
             rendered_items.append(
                 "extra_names="
-                + _format_string_sequence(
+                + format_export_string_sequence(
                     tuple(kept_extra_names),
                     is_tuple=extra_is_tuple,
                     multiline=False,
@@ -706,3 +712,295 @@ def module_public_export_contract(
         CompactExplicitPublicExportContract.from_declaration(declaration)
         or CompactUnresolvedPublicExportContract()
     )
+
+
+@dataclass(frozen=True)
+class LazyExportTableEntry:
+    """One decoded `module: (names...)` entry inside a `lazy_exports(...)` dict."""
+
+    value_node: ast.expr
+    names: tuple[str, ...]
+    is_tuple: bool
+
+
+def _lazy_export_entry_removal_offsets(
+    source: str,
+    key_start: int,
+    val_end: int,
+) -> tuple[int, int]:
+    """Return `(start, end)` offsets that cleanly delete an emptied `lazy_exports` dict entry."""
+
+    line_start = source.rfind("\n", 0, key_start) + 1
+    if not source[line_start:key_start].strip():
+        nl = source.find("\n", val_end)
+        tail = source[val_end:] if nl == -1 else source[val_end:nl]
+        stripped_tail = tail.lstrip()
+        after_comma = stripped_tail[1:] if stripped_tail.startswith(",") else stripped_tail
+        if not after_comma.strip() or after_comma.lstrip().startswith("#"):
+            return line_start, (len(source) if nl == -1 else nl + 1)
+    idx = val_end
+    while idx < len(source) and source[idx] in " \t":
+        idx += 1
+    if idx < len(source) and source[idx] == ",":
+        idx += 1
+        while idx < len(source) and source[idx] in " \t":
+            idx += 1
+        return key_start, idx
+    back = key_start - 1
+    while back >= 0 and source[back] in " \t":
+        back -= 1
+    if back >= 0 and source[back] == ",":
+        return back, val_end
+    return key_start, val_end
+
+
+def _line_indent_at(source: str, offset: int) -> tuple[str, bool]:
+    line_start = source.rfind("\n", 0, offset) + 1
+    prefix = source[line_start:offset]
+    if not prefix.strip():
+        return prefix, True
+    full_line_end = source.find("\n", line_start)
+    line_text = source[line_start:] if full_line_end == -1 else source[line_start:full_line_end]
+    indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
+    return indent, False
+
+
+@dataclass(frozen=True)
+class LazyExportTableRewrite(ABC):
+    """One `lazy_exports(..., {module: (names...)})` dict entry group affected by a symbol move."""
+
+    source_key: ast.expr
+    source_entry: LazyExportTableEntry
+    remaining_source_names: tuple[str, ...]
+    relocated_names: tuple[str, ...]
+
+    @abstractmethod
+    def span_replacements(
+        self,
+        source: str,
+        *,
+        destination_module_name: str,
+        node_offsets: Callable[[ast.AST], tuple[int, int]],
+    ) -> tuple[tuple[int, int, str], ...]:
+        """Compute non-overlapping `(start, end, replacement)` tuples for this `lazy_exports` dict."""
+
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class LazyExportTableInsertDestinationRewrite(LazyExportTableRewrite):
+    """Insert a new destination module entry beside the updated source entry."""
+
+    def span_replacements(
+        self,
+        source: str,
+        *,
+        destination_module_name: str,
+        node_offsets: Callable[[ast.AST], tuple[int, int]],
+    ) -> tuple[tuple[int, int, str], ...]:
+        key_start, _ = node_offsets(self.source_key)
+        val_start, val_end = node_offsets(self.source_entry.value_node)
+        src_multiline = "\n" in source[val_start:val_end]
+        double_quotes = key_start < len(source) and source[key_start] == '"'
+        render_key = json.dumps if double_quotes else repr
+        line_indent, key_on_own_line = _line_indent_at(source, key_start)
+        dest_key_src = render_key(destination_module_name)
+        dest_val_src = format_export_string_sequence(
+            self.relocated_names,
+            is_tuple=self.source_entry.is_tuple,
+            multiline=src_multiline,
+            indent=line_indent,
+            double_quotes=double_quotes,
+        )
+        if not self.remaining_source_names:
+            return ((key_start, val_end, f"{dest_key_src}: {dest_val_src}"),)
+        new_src_val = format_export_string_sequence(
+            self.remaining_source_names,
+            is_tuple=self.source_entry.is_tuple,
+            multiline=src_multiline,
+            indent=line_indent,
+            double_quotes=double_quotes,
+        )
+        separator = f",\n{line_indent}" if key_on_own_line else ", "
+        return (
+            (val_start, val_end, f"{new_src_val}{separator}{dest_key_src}: {dest_val_src}"),
+        )
+
+
+@dataclass(frozen=True)
+class LazyExportTableMergeDestinationRewrite(LazyExportTableRewrite):
+    """Merge relocated symbols into an existing destination module entry."""
+
+    destination_entry: LazyExportTableEntry
+
+    def span_replacements(
+        self,
+        source: str,
+        *,
+        destination_module_name: str,
+        node_offsets: Callable[[ast.AST], tuple[int, int]],
+    ) -> tuple[tuple[int, int, str], ...]:
+        del destination_module_name
+        key_start, _ = node_offsets(self.source_key)
+        val_start, val_end = node_offsets(self.source_entry.value_node)
+        src_multiline = "\n" in source[val_start:val_end]
+        double_quotes = key_start < len(source) and source[key_start] == '"'
+        line_indent, _ = _line_indent_at(source, key_start)
+        if self.remaining_source_names:
+            source_replacement = (
+                val_start,
+                val_end,
+                format_export_string_sequence(
+                    self.remaining_source_names,
+                    is_tuple=self.source_entry.is_tuple,
+                    multiline=src_multiline,
+                    indent=line_indent,
+                    double_quotes=double_quotes,
+                ),
+            )
+        else:
+            rm_start, rm_end = _lazy_export_entry_removal_offsets(
+                source, key_start, val_end
+            )
+            source_replacement = (rm_start, rm_end, "")
+        dest_val_start, dest_val_end = node_offsets(self.destination_entry.value_node)
+        dest_slice = source[dest_val_start:dest_val_end]
+        dest_multiline = "\n" in dest_slice
+        dest_indent, _ = _line_indent_at(source, dest_val_start)
+        dest_double_quotes = (
+            '"' in dest_slice if ('"' in dest_slice or "'" in dest_slice) else double_quotes
+        )
+        merged_names = tuple(
+            dict.fromkeys((*self.destination_entry.names, *self.relocated_names))
+        )
+        dest_replacement = (
+            dest_val_start,
+            dest_val_end,
+            format_export_string_sequence(
+                merged_names,
+                is_tuple=self.destination_entry.is_tuple,
+                multiline=dest_multiline,
+                indent=dest_indent,
+                double_quotes=dest_double_quotes,
+            ),
+        )
+        return (source_replacement, dest_replacement)
+
+
+class _LazyExportsCalleeProbe(_ShallowNodeVisitor):
+    """Recognize `lazy_exports(...)` or `<mod>.lazy_exports(...)` callees."""
+
+    def __init__(self) -> None:
+        self.matched = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.matched = node.id == "lazy_exports"
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.matched = node.attr == "lazy_exports"
+
+    @classmethod
+    def matches(cls, node: ast.expr) -> bool:
+        probe = cls()
+        probe.visit(node)
+        return probe.matched
+
+
+class _DictLiteralCollector(_ShallowNodeVisitor):
+    """Collect direct `ast.Dict` argument expressions without `isinstance` dispatch."""
+
+    def __init__(self) -> None:
+        self.dicts: list[ast.Dict] = []
+
+    def visit_Dict(self, node: ast.Dict) -> None:
+        self.dicts.append(node)
+
+
+class _LazyExportsDictCollector(ast.NodeVisitor):
+    """Collect dict literals passed to `lazy_exports(...)` calls in a module."""
+
+    def __init__(self) -> None:
+        self._collector = _DictLiteralCollector()
+
+    @property
+    def dicts(self) -> list[ast.Dict]:
+        return self._collector.dicts
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if _LazyExportsCalleeProbe.matches(node.func):
+            for arg in node.args:
+                self._collector.visit(arg)
+            for kw in node.keywords:
+                self._collector.visit(kw.value)
+        self.generic_visit(node)
+
+
+def _decode_static_string_sequence(
+    expr: ast.expr,
+) -> LazyExportTableEntry | None:
+    decoder = _StringSequenceDecoder()
+    decoder.visit(expr)
+    if not decoder.valid:
+        return None
+    return LazyExportTableEntry(
+        value_node=expr,
+        names=tuple(ref.name for ref in decoder.references),
+        is_tuple=decoder.is_tuple,
+    )
+
+
+def lazy_export_table_rewrites(
+    module: ast.Module,
+    *,
+    source_module_name: str,
+    destination_module_name: str,
+    moved_names: frozenset[str],
+) -> tuple[LazyExportTableRewrite, ...]:
+    """Find `lazy_exports(...)` dict mappings referencing moved symbols from `source_module_name`."""
+
+    if not moved_names or source_module_name == destination_module_name:
+        return ()
+    collector = _LazyExportsDictCollector()
+    collector.visit(module)
+    rewrites: list[LazyExportTableRewrite] = []
+    for mapping in collector.dicts:
+        entries_by_module: dict[str, tuple[ast.expr, LazyExportTableEntry]] = {}
+        for key_node, val_node in zip(mapping.keys, mapping.values, strict=True):
+            if key_node is None:
+                continue
+            key_ref = _StringConstantDecoder.decode(key_node)
+            if key_ref is None:
+                continue
+            entry = _decode_static_string_sequence(val_node)
+            if entry is None:
+                continue
+            entries_by_module[key_ref.name] = (key_node, entry)
+        source_pair = entries_by_module.get(source_module_name)
+        if source_pair is None:
+            continue
+        src_key, src_entry = source_pair
+        relocated = tuple(name for name in src_entry.names if name in moved_names)
+        if not relocated:
+            continue
+        remaining = tuple(name for name in src_entry.names if name not in moved_names)
+        dest_pair = entries_by_module.get(destination_module_name)
+        if dest_pair is not None:
+            rewrites.append(
+                LazyExportTableMergeDestinationRewrite(
+                    source_key=src_key,
+                    source_entry=src_entry,
+                    remaining_source_names=remaining,
+                    relocated_names=relocated,
+                    destination_entry=dest_pair[1],
+                )
+            )
+        else:
+            rewrites.append(
+                LazyExportTableInsertDestinationRewrite(
+                    source_key=src_key,
+                    source_entry=src_entry,
+                    remaining_source_names=remaining,
+                    relocated_names=relocated,
+                )
+            )
+    return tuple(rewrites)
