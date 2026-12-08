@@ -574,6 +574,15 @@ class PresentationTokenRole(StrEnum):
 
         return self is PresentationTokenRole.COLLECTION_ITEM
 
+    @property
+    def is_call_value(self) -> bool:
+        """Whether this token appears as a positional or keyword argument value inside a call."""
+
+        return self in (
+            PresentationTokenRole.CALL_ARGUMENT,
+            PresentationTokenRole.CALL_KEYWORD_VALUE,
+        )
+
 
 class DescentStatus(StrEnum):
     """Whether a presentation descends to its semantic authority."""
@@ -1712,7 +1721,11 @@ class _DeferredClassReferencePartsVisitor(ast.NodeVisitor):
 
 
 class _CollectionDeferredClassReferencePartsVisitor(_DeferredClassReferencePartsVisitor):
-    """Also collect class qualifiers of `Class.attr` items inside collection literals."""
+    """Also collect class qualifiers of `Class.attr` items inside collection literals,
+    without scooping unrelated class arguments buried inside item constructor calls."""
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self._add(_class_reference_parts(node.func))
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         self._add(_class_reference_parts(node))
@@ -2341,6 +2354,18 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
                 frozenset(fact.name for fact in candidate.matched_facts)
             )
         )
+        if self._is_call_value_only_collection(
+            candidate, has_class_ref, matched_proj_tokens
+        ):
+            return False
+        if self._is_low_coverage_cross_file_collection(
+            candidate,
+            cross_file=cross_file,
+            has_qualified=has_qualified,
+            has_uniform_attr_roster=has_uniform_attr_roster,
+            has_affinity=has_affinity,
+        ):
+            return False
         has_nominal_evidence = has_uniform_attr_roster or has_affinity or has_qualified
         if (
             context.fact_specificity.matched_facts_are_reused_roles(
@@ -2354,6 +2379,43 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
             and candidate.match.fact_count <= 2
             and not has_affinity
         )
+
+    @staticmethod
+    def _is_call_value_only_collection(
+        candidate: SemanticMirrorEdgeCandidate,
+        has_class_ref: bool,
+        matched_proj_tokens: tuple[PresentationToken, ...],
+    ) -> bool:
+        if candidate.projection.kind is not PresentationProjectionKind.COLLECTION_LITERAL:
+            return False
+        if has_class_ref or not matched_proj_tokens:
+            return False
+        return all(token.role.is_call_value for token in matched_proj_tokens)
+
+    @staticmethod
+    def _is_low_coverage_cross_file_collection(
+        candidate: SemanticMirrorEdgeCandidate,
+        *,
+        cross_file: bool,
+        has_qualified: bool,
+        has_uniform_attr_roster: bool,
+        has_affinity: bool,
+    ) -> bool:
+        if candidate.projection.kind is not PresentationProjectionKind.COLLECTION_LITERAL:
+            return False
+        if not cross_file or candidate.match.coverage_ratio >= 0.5:
+            return False
+        if has_qualified or has_uniform_attr_roster:
+            return False
+        if not has_affinity:
+            return True
+        label_has_affinity = SemanticAuthorityAffinityPolicy(
+            authority_name=candidate.authority.name,
+            projection_label=candidate.projection.label,
+            projection_owner_symbol="",
+            projection_location_symbol="",
+        ).has_authority_affinity()
+        return candidate.match.coverage_ratio < 0.35 and not label_has_affinity
 
     def classify_admissible(
         self,
@@ -2407,6 +2469,30 @@ class DataclassSchemaMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
     authority_kind = SemanticAuthorityKind.DATACLASS_SCHEMA
     dataclass_authority_selected = True
 
+    @staticmethod
+    def _is_unreferenced_two_key_cross_file_mapping(
+        context: SemanticAuthorityProjectionResolutionContext,
+        candidate: SemanticMirrorEdgeCandidate,
+    ) -> bool:
+        if candidate.match.fact_count > 2:
+            return False
+        if (
+            candidate.projection.location.file_path
+            == candidate.authority.location.file_path
+        ):
+            return False
+        if candidate.authority.authority_id in candidate.projection.class_symbols:
+            return False
+        if context.projection_semantics.names_authority(
+            candidate.projection,
+            candidate.authority,
+        ):
+            return False
+        return not context.projection_semantics.has_qualified_authority_reference(
+            candidate.projection,
+            candidate.authority,
+        )
+
     def edge_is_admissible(
         self,
         context: SemanticAuthorityProjectionResolutionContext,
@@ -2419,9 +2505,14 @@ class DataclassSchemaMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
                 not in candidate.projection.class_symbols
             ):
                 return False
-            return set(candidate.projection.normalized_tokens) <= {
-                fact.name for fact in candidate.facts
-            }
+            if not (
+                set(candidate.projection.normalized_tokens)
+                <= {fact.name for fact in candidate.facts}
+            ):
+                return False
+            if self._is_unreferenced_two_key_cross_file_mapping(context, candidate):
+                return False
+            return True
         names_authority = context.projection_semantics.names_authority(
             candidate.projection,
             candidate.authority,

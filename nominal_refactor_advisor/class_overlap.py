@@ -88,7 +88,28 @@ from nominal_refactor_advisor.owner_candidates import (
     OwnerCandidate,
     PickedOwner,
 )
-from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, SourceLocation
+from nominal_refactor_advisor.models import (
+    FindingMetrics,
+    ImpactDelta,
+    RefactorFinding,
+    SourceLocation,
+)
+
+
+@dataclass(frozen=True)
+class ClassReceiverBound:
+    """Sound upper bound on which scanned classes a private helper's receiver can hold."""
+
+    dataclass_only: bool = False
+    explicit_classes: frozenset[str] = frozenset()
+    families: frozenset[str] = frozenset()
+
+    def union(self, other: ClassReceiverBound) -> ClassReceiverBound:
+        return ClassReceiverBound(
+            dataclass_only=self.dataclass_only or other.dataclass_only,
+            explicit_classes=self.explicit_classes | other.explicit_classes,
+            families=self.families | other.families,
+        )
 
 
 class ClassOverlapShape(StrEnum):
@@ -1158,6 +1179,24 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
             ",".join(sorted(self.shared_declaration_names)),
         )
 
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
+        """Stable diff key across shrinking shared blocks and move shifts."""
+
+        pair = (
+            tuple(sorted(self.restating_symbols))
+            if self.shape is ClassOverlapShape.MISSING_MIXIN and len(self.restating_symbols) >= 2
+            else tuple(sorted((self.owner_symbol, *self.restating_symbols)))
+        )
+        return (finding.detector_id, ",".join(pair))
+
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        if not isinstance(base, ClassOverlapMetrics):
+            return False
+        return not (
+            frozenset(self.shared_declaration_names)
+            <= frozenset(base.shared_declaration_names)
+        )
+
     @property
     def plan_field_names(self) -> tuple[str, ...]:
         return self.shared_declaration_names
@@ -1194,7 +1233,10 @@ class ClassOverlapVerdicts(DeclaredC3):
     @cached_property
     def _attribute_read_scopes(
         self,
-    ) -> dict[tuple[str, int, int], tuple[str | None, str | None, bool]]:
+    ) -> dict[
+        tuple[str, int, int],
+        tuple[str | None, str | None, bool, ClassReceiverBound | None],
+    ]:
         return {}
 
     def mro_universe_for_family(self, family: str) -> frozenset[str] | None:
@@ -2937,27 +2979,54 @@ class ClassOverlapVerdicts(DeclaredC3):
 
         return move._positional_construction_receipts(classes, self)
 
+    def _family_peers(
+        self,
+        first: CompactIndexedClass,
+        second: CompactIndexedClass,
+        excluded: frozenset[str] = frozenset(),
+    ) -> set[str]:
+        """Direct siblings and cousins sharing a scanned ancestor with both classes,
+        excluding the pair themselves and their own ancestors/descendants."""
+
+        first_ancestors = set(self.class_index.ancestor_symbols(first.symbol))
+        second_ancestors = set(self.class_index.ancestor_symbols(second.symbol))
+        shared_ancestors = (
+            (set(first.resolved_base_symbols) & set(second.resolved_base_symbols))
+            | (first_ancestors & second_ancestors)
+        )
+        if not shared_ancestors:
+            return set()
+        drop = (
+            excluded
+            | {first.symbol, second.symbol}
+            | first_ancestors
+            | second_ancestors
+            | set(self.class_index.descendant_symbols(first.symbol))
+            | set(self.class_index.descendant_symbols(second.symbol))
+        )
+        peers: set[str] = set()
+        for anc in shared_ancestors:
+            peers.update(self.class_index.descendant_symbols(anc))
+        return peers - drop
+
     def family_axis_names(
         self,
         first: CompactIndexedClass,
         second: CompactIndexedClass,
         overlap: ClassBodyOverlap,
     ) -> Mapping[str, str]:
-        """Shared names a third sibling of both declares differently, with that sibling.
+        """Shared names a third sibling or cousin in the same scanned family declares
+        differently, with that peer.
 
-        Checks both direct siblings of ``(first, second)`` and siblings of the
-        declaring owners of each shared member (so an inherited family-axis
-        value matches the hoist pair that owns it)."""
+        Checks both peers under shared scanned ancestors of ``(first, second)``
+        (so inserting an intermediate base between a family root and a pair of
+        siblings preserves family-axis detection) and peers of the declaring
+        owners of each shared member."""
 
         axis: dict[str, str] = {}
-        direct_siblings = {
-            child
-            for base in set(first.resolved_base_symbols)
-            & set(second.resolved_base_symbols)
-            for child in self.class_index.children_by_symbol.get(base, ())
-        } - {first.symbol, second.symbol}
+        family_peers = self._family_peers(first, second)
         first_declarations = self.bodies.declarations_of(first.symbol)
-        for sibling in sorted(direct_siblings):
+        for sibling in sorted(family_peers):
             if sibling not in self.bodies.classes_by_symbol:
                 continue
             for name, declaration in self.bodies.declarations_of(sibling).items():
@@ -2978,12 +3047,11 @@ class ClassOverlapVerdicts(DeclaredC3):
                 second.symbol,
             ):
                 continue
-            owner_siblings = {
-                child
-                for base in set(first_owner.resolved_base_symbols)
-                & set(second_owner.resolved_base_symbols)
-                for child in self.class_index.children_by_symbol.get(base, ())
-            } - {first_owner.symbol, second_owner.symbol, first.symbol, second.symbol}
+            owner_siblings = self._family_peers(
+                first_owner,
+                second_owner,
+                excluded=frozenset((first.symbol, second.symbol)),
+            )
             owner_decl = self.bodies.declarations_of(first_owner.symbol).get(shared.name)
             if owner_decl is None:
                 continue

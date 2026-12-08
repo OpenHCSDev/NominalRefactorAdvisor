@@ -2750,8 +2750,8 @@ class CreationReads:
             and self.proof.resolved(owner, func, self.proof.module_end(owner)) == qualified_name
         )
 
-    def bases_membership_unchanged(self, attribute: ast.Attribute) -> bool:
-        """Whether `Root in cls.__bases__` or `Root not in cls.__bases__` tests an
+    def bases_membership_unchanged(self, target: ast.expr) -> bool:
+        """Whether `Root in cls.__bases__` / `Root in bases` (or `not in`) tests an
         existing resolved class whose direct membership in `composer.__bases__` is
         unaffected by the move."""
 
@@ -2761,12 +2761,12 @@ class CreationReads:
         owner = self.code.owner
         if owner is None:
             return False
-        match self.parents.get(attribute):
+        match self.parents.get(target):
             case ast.Compare(
                 left=tested,
                 ops=[ast.In() | ast.NotIn()],
                 comparators=[comparator],
-            ) if comparator is attribute:
+            ) if comparator is target:
                 root = self.proof.resolved(owner, tested, self.proof.module_end(owner))
                 return root is not None and root not in changed
         return False
@@ -3864,10 +3864,205 @@ class BaseDropReads(OrderPreservingReads):
     def unproved(self) -> str:
         return f"NRA needs a proof that dropping {self.proof.owner_name} leaves it unchanged"
 
+    def require_bases(self, node: ast.Name, parent: ast.AST | None) -> None:
+        if self.bases_membership_unchanged(node):
+            return
+        match parent:
+            case ast.Subscript(
+                value=value,
+                slice=ast.Constant(value=index),
+                ctx=ast.Load(),
+            ) if value is node and index.__class__ is int and self._dropped_preserves_base_index(index):
+                return
+        super().require_bases(node, parent)
+
+    def _dropped_preserves_base_index(self, index: int) -> bool:
+        """Whether `bases[index]` resolves to the identical base class before and after the drop."""
+
+        dropped = frozenset(self.proof.dropped)
+        before = tuple(".".join(ref.resolved_parts) for ref in self.proof.composer.base_references)
+        after = tuple(sym for sym in before if sym not in dropped)
+        try:
+            return before[index] == after[index]
+        except IndexError:
+            return False
+
+    def _dropped_base_has_own_binding(self, attr: str) -> bool | None:
+        """Whether any dropped base declares `attr` in its own namespace (`None` if unresolved)."""
+
+        verdicts = self.proof.snapshot.class_overlap_verdicts
+        for symbol in self.proof.dropped:
+            if (native := native_root_type(symbol)) is not None:
+                if attr in vars(native):
+                    return True
+                continue
+            if verdicts.ancestor(symbol) is None:
+                return None
+            if any(name == attr for name, _ in self.proof.own_bindings(symbol, composed=False)):
+                return True
+        return False
+
+    def _dropped_base_has_mro_binding(self, attr: str) -> bool | None:
+        """Whether any dropped base resolves `attr` anywhere along its MRO (`None` if unresolved)."""
+
+        verdicts = self.proof.snapshot.class_overlap_verdicts
+        for symbol in self.proof.dropped:
+            if (native := native_root_type(symbol)) is not None:
+                if hasattr(native, attr):
+                    return True
+                continue
+            try:
+                order = verdicts.linearized(symbol)
+            except NeedsInput:
+                return None
+            for anc_sym in order:
+                if (anc_native := native_root_type(anc_sym)) is not None:
+                    if attr in vars(anc_native):
+                        return True
+                    continue
+                if verdicts.ancestor(anc_sym) is None:
+                    return None
+                if any(name == attr for name, _ in self.proof.own_bindings(anc_sym, composed=False)):
+                    return True
+        return False
+
+    def _is_absent_dropped_base_read(self, node: ast.Name, parent: ast.AST | None) -> bool:
+        """Whether reading `node` (one element of `bases`) is provably skipped/falsy for every dropped base."""
+
+        match parent:
+            case ast.Attribute(value=value, attr="__dict__", ctx=ast.Load()) if value is node:
+                get_attr = self.parents.get(parent)
+                get_call = self.parents.get(get_attr) if isinstance(get_attr, ast.Attribute) and get_attr.attr == "get" else None
+                if not (
+                    isinstance(get_call, ast.Call)
+                    and get_call.func is get_attr
+                    and 1 <= len(get_call.args) <= 2
+                    and not get_call.keywords
+                ):
+                    return False
+                key_name = self._resolved_constant_str(get_call.args[0])
+                if key_name is None or self._dropped_base_has_own_binding(key_name) is not False:
+                    return False
+                if len(get_call.args) == 2:
+                    if not isinstance(get_call.args[1], ast.Constant):
+                        return False
+                    default_value = get_call.args[1].value
+                else:
+                    default_value = None
+                expr: ast.AST = get_call
+                expr_parent = self.parents.get(expr)
+                match expr_parent:
+                    case ast.Compare(
+                        left=lhs,
+                        ops=[ast.Is() | ast.Eq()],
+                        comparators=[ast.Constant(value=expected)],
+                    ) if lhs is get_call and expected != default_value:
+                        expr = expr_parent
+                    case _ if bool(default_value):
+                        return False
+                comp = self.parents.get(expr)
+                if not (
+                    isinstance(comp, ast.GeneratorExp)
+                    and comp.elt is expr
+                    and len(comp.generators) == 1
+                    and isinstance(comp.generators[0].target, ast.Name)
+                    and comp.generators[0].target.id == node.id
+                    and isinstance(comp.generators[0].iter, ast.Name)
+                    and self.roles.get(comp.generators[0].iter.id) is BASES
+                ):
+                    return False
+                any_call = self.parents.get(comp)
+                return (
+                    isinstance(any_call, ast.Call)
+                    and isinstance(any_call.func, ast.Name)
+                    and self.is_builtin(any_call.func, "builtins.any")
+                    and any_call.args == [comp]
+                    and not any_call.keywords
+                )
+            case ast.Call(
+                func=ast.Name() as fn,
+                args=[value, key_expr, ast.Constant(value=None)],
+                keywords=[],
+            ) if value is node and self.is_builtin(fn, "builtins.getattr"):
+                attr_name = self._resolved_constant_str(key_expr)
+                if attr_name is None or self._dropped_base_has_mro_binding(attr_name) is not False:
+                    return False
+                cursor: ast.AST | None = parent
+                while cursor is not None and not self._is_sequence_comprehension(cursor):
+                    cursor = self.parents.get(cursor)
+                match cursor:
+                    case (
+                        ast.GeneratorExp(generators=[gen])
+                        | ast.ListComp(generators=[gen])
+                        | ast.SetComp(generators=[gen])
+                    ) if (
+                        isinstance(gen.target, ast.Name)
+                        and gen.target.id == node.id
+                        and isinstance(gen.iter, ast.Name)
+                        and self.roles.get(gen.iter.id) is BASES
+                    ):
+                        return any(
+                            self._guard_excludes_none_getattr(guard, node.id, attr_name)
+                            for guard in gen.ifs
+                        )
+                return False
+        return False
+
+    @staticmethod
+    def _is_sequence_comprehension(node: ast.AST) -> bool:
+        match node:
+            case ast.GeneratorExp() | ast.ListComp() | ast.SetComp():
+                return True
+        return False
+
+    def _guard_excludes_none_getattr(
+        self,
+        guard: ast.expr,
+        base_var: str,
+        attr_name: str,
+    ) -> bool:
+        """Whether `guard` is false whenever `getattr(base_var, attr_name, None)` is `None`."""
+
+        conjuncts = (
+            guard.values
+            if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And)
+            else [guard]
+        )
+        for conjunct in conjuncts:
+            match conjunct:
+                case ast.Compare(
+                    left=ast.Call(
+                        func=ast.Name() as fn,
+                        args=[ast.Name(id=tested), key_expr, ast.Constant(value=None)],
+                        keywords=[],
+                    ),
+                    ops=[ast.IsNot()],
+                    comparators=[ast.Constant(value=None)],
+                ) if (
+                    tested == base_var
+                    and self.is_builtin(fn, "builtins.getattr")
+                    and self._resolved_constant_str(key_expr) == attr_name
+                ):
+                    return True
+                case ast.Call(
+                    func=ast.Name() as fn,
+                    args=[ast.Name(id=tested), key_expr, ast.Constant(value=None)],
+                    keywords=[],
+                ) if (
+                    tested == base_var
+                    and self.is_builtin(fn, "builtins.getattr")
+                    and self._resolved_constant_str(key_expr) == attr_name
+                ):
+                    return True
+        return False
+
     def require_base(self, node: ast.Name, parent: ast.AST | None) -> None:
         """A base's metaclass dispatched on, and the answers flattened: a dropped
-        native base reaches the handler for `type`, and an empty answer adds nothing."""
+        native base reaches the handler for `type`, and an empty answer adds nothing;
+        or an own-namespace / MRO-attribute read that no dropped base binds."""
 
+        if self._is_absent_dropped_base_read(node, parent):
+            return
         dispatch = parent
         if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id == "type":
             handler = self.parents.get(parent)
