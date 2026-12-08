@@ -96,6 +96,7 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.observation_families import (
     FieldObservationFamily,
     TypeTestModuleFamily,
+    resolve_declared_union_type_aliases,
 )
 from nominal_refactor_advisor.observation_shapes import (
     DeclaredClassScope,
@@ -343,6 +344,7 @@ def _declared_class_scope(
     return DeclaredClassScope(
         tuple(projection.module_name for projection in class_projections),
         family_class_symbols(projections_by_family),
+        resolve_declared_union_type_aliases(class_projections),
     )
 
 

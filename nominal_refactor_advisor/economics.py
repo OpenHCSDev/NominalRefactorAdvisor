@@ -19,7 +19,12 @@ from nominal_refactor_advisor.analysis import analyze_modules
 from nominal_refactor_advisor.ast_tools import parse_python_modules
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.detectors._base import DetectorConfig
-from nominal_refactor_advisor.models import ImpactDelta, RefactorFinding, RefactorPlan
+from nominal_refactor_advisor.models import (
+    CompressionCertificate,
+    ImpactDelta,
+    RefactorFinding,
+    RefactorPlan,
+)
 from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
@@ -133,13 +138,10 @@ class RefactorEvidenceEconomics(DataclassJsonReport):
     ) -> RefactorEvidenceEconomics:
         finding_tuple = tuple(findings)
         plan_tuple = tuple(plans)
-        certificates = tuple(
-            (
-                finding.compression_certificate
-                for finding in finding_tuple
-                if finding.compression_certificate is not None
-            )
-        )
+        collected_certificates: list[CompressionCertificate] = []
+        for finding in finding_tuple:
+            finding.record_compression_certificate(collected_certificates)
+        certificates = tuple(collected_certificates)
         plan_outcome = _sum_impacts((plan.outcome for plan in plan_tuple))
         finding_outcome = _sum_impacts(
             (finding.metrics.impact_delta for finding in finding_tuple)

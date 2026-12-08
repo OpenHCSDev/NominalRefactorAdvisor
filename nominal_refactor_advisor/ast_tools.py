@@ -28,7 +28,17 @@ from enum import Enum, StrEnum
 from functools import cached_property
 from pathlib import Path, PurePath
 from types import EllipsisType
-from typing import BinaryIO, Callable, ClassVar, Generic, Self, TypeAlias, TypeVar, cast
+from typing import (
+    BinaryIO,
+    Callable,
+    ClassVar,
+    Generic,
+    Protocol,
+    Self,
+    TypeAlias,
+    TypeVar,
+    cast,
+)
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -1683,6 +1693,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
 
     signature: ClassVar[tuple[BuiltinCallName, int]]
     is_globals: ClassVar[bool] = False
+    is_type_call: ClassVar[bool] = False
     node: ast.Call
 
     @classmethod
@@ -1850,6 +1861,8 @@ class Locals(NamespaceCall):
 class TypeCall(BuiltinCall):
     """A call of ``type``: a query of one object or the creation of a class."""
 
+    is_type_call = True
+
 
 @dataclass(frozen=True)
 class TypeQuery(TypeCall):
@@ -1875,6 +1888,12 @@ class VariableAnnotationVisitorABC(ABC):
     @abstractmethod
     def visit_stringized_variable_annotation(self, node: ast.AnnAssign) -> None:
         raise NotImplementedError
+
+
+class EagerAnnotationReferenceProver(Protocol):
+    """Owner that proves direct annotation references when annotations execute eagerly."""
+
+    def require_resolved_eager_annotation_references(self) -> None: ...
 
 
 class ModuleAnnotationEvaluationMode(Case):
@@ -1916,8 +1935,9 @@ class ModuleAnnotationEvaluationMode(Case):
     @classmethod
     def require_complete_eager_annotations(
         cls,
-        require_resolved_references: Callable[[], None],
+        prover: EagerAnnotationReferenceProver,
     ) -> None:
+        del prover
         return
 
 
@@ -1930,9 +1950,9 @@ class Eager(ModuleAnnotationEvaluationMode):
     @classmethod
     def require_complete_eager_annotations(
         cls,
-        require_resolved_references: Callable[[], None],
+        prover: EagerAnnotationReferenceProver,
     ) -> None:
-        return require_resolved_references()
+        return prover.require_resolved_eager_annotation_references()
 
 
 class Lazy(ModuleAnnotationEvaluationMode):
@@ -2210,32 +2230,63 @@ LiteralConstantValue: TypeAlias = str | int | float | complex | bool | bytes | N
 
 
 @dataclass(frozen=True)
-class CollectedFamilyCachePayload(Generic[ShapeItemT]):
-    """Persisted items collected for one module/family pair."""
+class _CollectedFamilyCacheMetadata:
+    """Shared identity and portability header of a collected-family cache entry."""
 
     identity: CollectedFamilyCacheIdentity
-    items: tuple[ShapeItemT, ...]
     ast_free: bool
     checkout_root: str | None = None
     """The checkout these items still spell after relocation; None when portable."""
 
+
+@dataclass(frozen=True)
+class CollectedFamilyCachePayload(_CollectedFamilyCacheMetadata, Generic[ShapeItemT]):
+    """Persisted items collected for one module/family pair."""
+
+    items: tuple[ShapeItemT, ...] = ()
+
     def serialized_payload_bytes(self, owner, prefix):
         """Serialize this collected-family cache payload with its signature prefix."""
-        if owner.relocation is None:
-            return prefix + pickle.dumps(self, protocol=pickle.HIGHEST_PROTOCOL)
-        data, portable = owner.relocation.portable_dumps(self)
-        if portable:
-            return prefix + data
-        return prefix + pickle.dumps(replace(self, checkout_root=owner.relocation.root_texts[0]), protocol=pickle.HIGHEST_PROTOCOL)
+        return owner.serialize_payload(self, prefix)
+
+    @property
+    def is_portable(self) -> bool:
+        """Return whether this payload carries no checkout-bound path strings."""
+
+        return self.checkout_root is None
+
+    def accepts_relocation(self, relocation: CheckoutRelocation) -> bool:
+        """Return whether this payload is portable or bound to the active checkout."""
+
+        return self.checkout_root is None or self.checkout_root in relocation.root_texts
 
 
 @dataclass(frozen=True)
-class _SplitCollectedFamilyCacheHeader:
+class _SplitCollectedFamilyCacheHeader(_CollectedFamilyCacheMetadata):
     """Header written ahead of pre-serialized items in a single-pass cache entry."""
 
-    identity: CollectedFamilyCacheIdentity
-    ast_free: bool
-    checkout_root: str | None = None
+    def load_payload(self, handle: BinaryIO) -> CollectedFamilyCachePayload[object]:
+        return CollectedFamilyCachePayload(
+            identity=self.identity,
+            items=cast(tuple[object, ...], pickle.load(handle)),
+            ast_free=self.ast_free,
+            checkout_root=self.checkout_root,
+        )
+
+    def load_relocated_payload(
+        self, handle: BinaryIO, relocation: CheckoutRelocation
+    ) -> CollectedFamilyCachePayload[object]:
+        items = (
+            pickle.load(handle)
+            if self.checkout_root is not None
+            else relocation.load(handle)
+        )
+        return CollectedFamilyCachePayload(
+            identity=self.identity,
+            items=cast(tuple[object, ...], items),
+            ast_free=self.ast_free,
+            checkout_root=self.checkout_root,
+        )
 
 
 @dataclass(frozen=True)
@@ -2246,15 +2297,7 @@ class _PreSerializedFamilyCachePayload(CollectedFamilyCachePayload[ShapeItemT]):
     portable: bool = True
 
     def serialized_payload_bytes(self, owner, prefix):
-        checkout_root = None if self.portable or owner.relocation is None else owner.relocation.root_texts[0]
-        header = _SplitCollectedFamilyCacheHeader(identity=self.identity, ast_free=self.ast_free, checkout_root=checkout_root)
-        if owner.relocation is not None and self.portable:
-            header_bytes, header_portable = owner.relocation.portable_dumps(header)
-            if header_portable:
-                return prefix + header_bytes + self.pickled_items
-            header = _SplitCollectedFamilyCacheHeader(identity=self.identity, ast_free=self.ast_free, checkout_root=owner.relocation.root_texts[0])
-            return prefix + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL) + pickle.dumps(self.items, protocol=pickle.HIGHEST_PROTOCOL)
-        return prefix + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL) + self.pickled_items
+        return owner.serialize_preserialized_payload(self, prefix)
 
 
 def _registry_member_key(registered_type: type[_TRegistered]) -> tuple[str, int, str]:
@@ -2362,7 +2405,6 @@ class AutoRegisteredModuleShapeSpec(
     SharedRegistryRootBase,
     ModuleShapeSpec[ShapeItemT],
     Generic[ShapeItemT],
-    ABC,
     metaclass=AutoRegisterMeta,
 ):
     """Module shape spec family whose concrete subclasses self-register."""
@@ -2397,6 +2439,12 @@ class FocusedSiteModuleFamilyMixin:
     """Local-only site-module family: active only when target modules have sites."""
 
     focused_report_local_only: ClassVar[bool] = True
+
+    @classmethod
+    def resolved_cache_payload_max_bytes(cls, default: int) -> int:
+        """Return this family's per-entry cache byte ceiling, or `default` when unspecified."""
+
+        return default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes
 
     @classmethod
     def has_focused_report_targets(cls, items: Sequence[object]) -> bool:
@@ -2434,6 +2482,12 @@ class CollectedFamily(
     ] = None
     report_demand_context_predicate: ClassVar[Callable[[object], bool] | None] = None
     focused_report_local_only: ClassVar[bool] = False
+
+    @classmethod
+    def resolved_cache_payload_max_bytes(cls, default: int) -> int:
+        """Return this family's per-entry cache byte ceiling, or `default` when unspecified."""
+
+        return default if cls.cache_payload_max_bytes is None else cls.cache_payload_max_bytes
 
     @classmethod
     def has_focused_report_targets(cls, items: Sequence[object]) -> bool:
@@ -3120,6 +3174,56 @@ class CollectedFamilyCacheContext:
             raise ValueError(f"content signature {signature!r} is not 32 characters")
         return payload.serialized_payload_bytes(self, prefix)
 
+    def serialize_payload(
+        self,
+        payload: CollectedFamilyCachePayload[ShapeItemT],
+        prefix: bytes,
+    ) -> bytes:
+        if self.relocation is None:
+            return prefix + pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
+        data, portable = self.relocation.portable_dumps(payload)
+        if portable:
+            return prefix + data
+        return prefix + pickle.dumps(
+            replace(payload, checkout_root=self.relocation.root_texts[0]),
+            protocol=pickle.HIGHEST_PROTOCOL,
+        )
+
+    def serialize_preserialized_payload(
+        self,
+        payload: _PreSerializedFamilyCachePayload[ShapeItemT],
+        prefix: bytes,
+    ) -> bytes:
+        checkout_root = (
+            None
+            if payload.portable or self.relocation is None
+            else self.relocation.root_texts[0]
+        )
+        header = _SplitCollectedFamilyCacheHeader(
+            identity=payload.identity,
+            ast_free=payload.ast_free,
+            checkout_root=checkout_root,
+        )
+        if self.relocation is not None and payload.portable:
+            header_bytes, header_portable = self.relocation.portable_dumps(header)
+            if header_portable:
+                return prefix + header_bytes + payload.pickled_items
+            header = _SplitCollectedFamilyCacheHeader(
+                identity=payload.identity,
+                ast_free=payload.ast_free,
+                checkout_root=self.relocation.root_texts[0],
+            )
+            return (
+                prefix
+                + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL)
+                + pickle.dumps(payload.items, protocol=pickle.HIGHEST_PROTOCOL)
+            )
+        return (
+            prefix
+            + pickle.dumps(header, protocol=pickle.HIGHEST_PROTOCOL)
+            + payload.pickled_items
+        )
+
     def read_signature(self, path: Path) -> str | None:
         with path.open("rb") as handle:
             prefix = handle.read(self.SIGNATURE_BYTES)
@@ -3140,16 +3244,10 @@ class CollectedFamilyCacheContext:
                 else self.relocation.load(handle)
             )
             if isinstance(loaded, _SplitCollectedFamilyCacheHeader):
-                items = (
-                    pickle.load(handle)
-                    if self.relocation is None or loaded.checkout_root is not None
-                    else self.relocation.load(handle)
-                )
-                return CollectedFamilyCachePayload(
-                    identity=loaded.identity,
-                    items=cast(tuple[object, ...], items),
-                    ast_free=loaded.ast_free,
-                    checkout_root=loaded.checkout_root,
+                return (
+                    loaded.load_payload(handle)
+                    if self.relocation is None
+                    else loaded.load_relocated_payload(handle, self.relocation)
                 )
             return loaded
 
@@ -3234,15 +3332,12 @@ class CollectedFamilyCacheContext:
             return None
         if not isinstance(payload, CollectedFamilyCachePayload):
             return None
-        try:
-            identity_matches = payload.identity == identity
-        except (AttributeError, TypeError):
-            identity_matches = False
-        if not identity_matches:
+        if payload.identity != identity:
             return None
-        if payload.checkout_root is not None and (
-            self.relocation is None
-            or payload.checkout_root not in self.relocation.root_texts
+        if not (
+            payload.is_portable
+            if self.relocation is None
+            else payload.accepts_relocation(self.relocation)
         ):
             return None
         if not all(isinstance(item, family.item_type) for item in payload.items):
@@ -3284,10 +3379,8 @@ class CollectedFamilyCacheContext:
         )
         try:
             payload_bytes = self.payload_bytes(payload, stable.signature)
-            payload_max_bytes = (
-                family.cache_payload_max_bytes
-                if family.cache_payload_max_bytes is not None
-                else identity.schema.max_payload_bytes
+            payload_max_bytes = family.resolved_cache_payload_max_bytes(
+                identity.schema.max_payload_bytes
             )
             if len(payload_bytes) > payload_max_bytes:
                 return None
@@ -3386,7 +3479,7 @@ def collect_family_items(
 
 
 class RegisteredSpecCollectedFamily(
-    CollectedFamily[ShapeItemT], Generic[ShapeItemT], ABC
+    CollectedFamily[ShapeItemT], Generic[ShapeItemT]
 ):
     """Collected family driven by an auto-registered spec root."""
 
@@ -3400,7 +3493,7 @@ class RegisteredSpecCollectedFamily(
         )
 
 
-class SingleSpecCollectedFamily(CollectedFamily[ShapeItemT], Generic[ShapeItemT], ABC):
+class SingleSpecCollectedFamily(CollectedFamily[ShapeItemT], Generic[ShapeItemT]):
     """Collected family driven by one explicit spec instance."""
 
     _registry_skip = True
@@ -3421,7 +3514,6 @@ class ScopedShapeSpec(
     RegistryProtocolMixin,
     ModuleShapeSpec[ShapeItemT],
     Generic[ShapeItemT],
-    ABC,
     metaclass=AutoRegisterMeta,
 ):
     @property
@@ -3444,7 +3536,7 @@ class ScopedShapeSpec(
         raise NotImplementedError
 
 
-class ObservationShapeSpec(ScopedShapeSpec[ShapeItemT], Generic[ShapeItemT], ABC):
+class ObservationShapeSpec(ScopedShapeSpec[ShapeItemT], Generic[ShapeItemT]):
     def build_shape(
         self, parsed_module: ParsedModule, observation: ScopedAstObservation
     ) -> ShapeEmission[ShapeItemT] | None:
@@ -3460,7 +3552,7 @@ class ObservationShapeSpec(ScopedShapeSpec[ShapeItemT], Generic[ShapeItemT], ABC
 
 
 class ContextForwardingShapeSpec(
-    ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT], ABC
+    ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT]
 ):
     node_type: ClassVar[type[ast.AST]]
 
@@ -3490,7 +3582,7 @@ class ContextForwardingShapeSpec(
 
 
 class ContextHelperShapeSpec(
-    ContextForwardingShapeSpec[ShapeItemT], Generic[ShapeItemT], ABC
+    ContextForwardingShapeSpec[ShapeItemT], Generic[ShapeItemT]
 ):
     shape_helper: ClassVar[
         Callable[
@@ -3517,7 +3609,7 @@ class ContextHelperShapeSpec(
 
 
 class FunctionObservationSpec(
-    ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT], ABC
+    ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT]
 ):
     @property
     def node_types(self) -> tuple[type[ast.AST], ...]:
@@ -3541,7 +3633,7 @@ class FunctionObservationSpec(
         raise NotImplementedError
 
 
-class AssignObservationSpec(ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT], ABC):
+class AssignObservationSpec(ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT]):
     @property
     def node_types(self) -> tuple[type[ast.AST], ...]:
         return (ast.Assign,)
@@ -3564,7 +3656,7 @@ class AssignObservationSpec(ObservationShapeSpec[ShapeItemT], Generic[ShapeItemT
         raise NotImplementedError
 
 
-class SentinelTypeObservationSpecRoot(AutoRegisteredModuleShapeSpec, ABC):
+class SentinelTypeObservationSpecRoot(AutoRegisteredModuleShapeSpec):
     _registry_root = True
 
 
@@ -4267,6 +4359,7 @@ def _class_body_field_observation(
     if isinstance(stmt, ast.AnnAssign):
         if _CLASSVAR_REFERENCE_FAMILY.matches(stmt.annotation):
             return None
+        assigned = binding.as_assigned()
         return FieldObservation(
             file_path=parsed_module.file_path,
             class_name=class_name,
@@ -4280,8 +4373,8 @@ def _class_body_field_observation(
             ),
             is_dataclass_family=is_dataclass_family,
             value_fingerprint=(
-                root_agnostic_expression_fingerprint(binding.value)
-                if binding.value is not None
+                root_agnostic_expression_fingerprint(assigned.value)
+                if assigned is not None
                 else None
             ),
             annotation_text=ast.unparse(stmt.annotation),
@@ -4674,7 +4767,7 @@ def _is_type_call_constructor(node: ast.AST) -> bool:
     return bool(
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Call)
-        and isinstance(BuiltinCall.decoded(node.func), TypeCall)
+        and BuiltinCall.decoded(node.func).is_type_call
     )
 
 
@@ -4732,6 +4825,9 @@ def _literal_dispatch_value(node: ast.AST) -> LiteralConstantValue:
     return None
 
 
+_BUILDER_METHOD_PREFIXES: tuple[str, ...] = ("for_", "from_", "with_")
+
+
 def _builder_call_shape(
     parsed_module: ParsedModule,
     node: ast.AST,
@@ -4744,7 +4840,7 @@ def _builder_call_shape(
     def owned_builder_authority_call(call: ast.Call) -> bool:
         if not isinstance(call.func, ast.Attribute):
             return False
-        if not call.func.attr.startswith(("for_", "from_", "with_")):
+        if not call.func.attr.startswith(_BUILDER_METHOD_PREFIXES):
             return False
         owner_name = ExpressionReference.decoded(call.func.value).terminal_name
         if owner_name is None:
@@ -4752,7 +4848,7 @@ def _builder_call_shape(
         return owner_name in module_class_names
 
     def positional_builder_roles_allowed(callee_name: str) -> bool:
-        return callee_name.startswith(("for_", "from_", "with_"))
+        return callee_name.startswith(_BUILDER_METHOD_PREFIXES)
 
     def positional_field_pairs(
         call: ast.Call,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import itertools
 from abc import ABC, ABCMeta, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -185,13 +186,28 @@ class DeclarationMroType(ABCMeta, Generic[MroDeclarationT]):
     ) -> tuple[MroDeclarationT, ...]:
         """The declarations along this MRO up to the first entry `stops` marks."""
 
-        found: list[MroDeclarationT] = []
-        for owner in self.__mro__:
-            if stops(owner):
-                break
-            if isinstance(owner, DeclarationMroType):
-                found.append(owner.declaration)
-        return tuple(found)
+        return tuple(
+            owner.declaration
+            for owner in itertools.takewhile(lambda entry: not stops(entry), self.__mro__)
+            if isinstance(owner, DeclarationMroType)
+        )
+
+    def supports_generic_subscript(self, generic_entry: type) -> bool:
+        """Whether this declared MRO inherits `typing.Generic` without dynamic subscript hooks."""
+
+        return generic_entry in self.__mro__ and not any(
+            "__class_getitem__" in decl.member_binding_names
+            or "__mro_entries__" in decl.member_binding_names
+            for decl in self.declarations
+        )
+
+
+def _supports_generic_subscript(sub_base: object, generic_entry: type) -> bool:
+    """Decode one runtime or projected base entry for static generic subscriptability."""
+
+    return isinstance(sub_base, DeclarationMroType) and sub_base.supports_generic_subscript(
+        generic_entry
+    )
 
 
 @dataclass(frozen=True)
@@ -209,6 +225,17 @@ class ClassMroResolution(ABC):
     ) -> tuple[CompactIndexedClass, ...]:
         """The declarations of ``symbol``'s MRO known before any opaque base."""
 
+    def append_mro_type_or_failure(self, bases: list[type]) -> ClassMroResolution | None:
+        """Append the resolved MRO type to `bases`, or return this unresolved outcome."""
+
+        del bases
+        return self
+
+    def require_mro_type(self) -> DeclarationMroType[CompactIndexedClass]:
+        """Return the closed MRO type or raise when this hierarchy is open."""
+
+        raise ValueError("Class value lookup requires a closed MRO")
+
 
 @dataclass(frozen=True)
 class ResolvedClassMro(ClassMroResolution):
@@ -222,6 +249,13 @@ class ResolvedClassMro(ClassMroResolution):
         self, authority: ClassMroAuthority, symbol: str
     ) -> tuple[CompactIndexedClass, ...]:
         return self.declaration_type.declarations
+
+    def append_mro_type_or_failure(self, bases: list[type]) -> ClassMroResolution | None:
+        bases.append(self.declaration_type)
+        return None
+
+    def require_mro_type(self) -> DeclarationMroType[CompactIndexedClass]:
+        return self.declaration_type
 
 
 @dataclass(frozen=True)
@@ -488,9 +522,9 @@ class ClassMroAuthority:
                 continue
             base_symbol = next(source_bases)
             resolution = self._resolve(base_symbol, pending)
-            if resolution.mro_type is None:
-                return resolution
-            bases.append(resolution.mro_type)
+            failure = resolution.append_mro_type_or_failure(bases)
+            if failure is not None:
+                return failure
         for qualified_name in declaration.implicit_base_names:
             implicit = self.bases.foreign_base(qualified_name)
             if implicit is None:
@@ -506,15 +540,8 @@ class ClassMroAuthority:
                     sub_base = bases[pos]
                     if sub_base is generic_entry:
                         continue
-                    if (
-                        generic_entry is None
-                        or not isinstance(sub_base, DeclarationMroType)
-                        or generic_entry not in sub_base.__mro__
-                        or any(
-                            "__class_getitem__" in decl.member_binding_names
-                            or "__mro_entries__" in decl.member_binding_names
-                            for decl in sub_base.declarations
-                        )
+                    if generic_entry is None or not _supports_generic_subscript(
+                        sub_base, generic_entry
                     ):
                         return DynamicClassDeclaration(symbol)
         try:

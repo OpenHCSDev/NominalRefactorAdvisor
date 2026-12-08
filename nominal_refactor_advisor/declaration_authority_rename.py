@@ -439,9 +439,7 @@ class DeclarationAuthorityModuleReferenceProof:
         )
 
     def require_complete_eager_annotations(self) -> None:
-        return self.annotation_mode.require_complete_eager_annotations(
-            self.require_resolved_eager_annotation_references,
-        )
+        return self.annotation_mode.require_complete_eager_annotations(self)
 
     def require_resolved_eager_annotation_references(self) -> None:
         for surface in self.lexical_dependencies.direct_annotation_name_surfaces:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from collections import Counter, defaultdict
@@ -19,6 +20,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.class_index import (
+    CompactModuleClassProjection,
     InstalledClassDeclarations,
     ModuleImportBindings,
     ModuleNominalBindingAuthority,
@@ -1363,52 +1365,179 @@ def _matched_subject(ancestors: Sequence[ast.AST]) -> str:
 
 
 
-def _union_members(
-    annotation: ast.expr | None, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]
-) -> tuple[str, ...] | None:
-    """The resolved classes a union annotation admits besides `None`: `A | B`,
-    `Union[A, B]`, `Optional[A]` or a quoted form of them. None unless the
-    annotation offers at least two alternatives and each resolves, so an optional
-    own type or an unresolved member keeps the test a finding (fail closed)."""
+def _unwrap_union_alternatives(
+    annotation: ast.expr,
+    is_union_form: Callable[[ast.expr], bool],
+    expand_alias: Callable[[str], ast.expr | None],
+) -> tuple[ast.expr, ...]:
+    """Flatten `A | B`, `Union[A, B]`, `Optional[A]`, quoted forms, and alias expansions."""
 
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
         try:
             annotation = ast.parse(annotation.value, mode="eval").body
         except SyntaxError:
-            return None
-    if annotation is None:
-        return None
-    scope = resolver.scope_at(ancestors)
+            return ()
 
     def alternatives(node: ast.expr) -> tuple[ast.expr, ...]:
         match node:
             case ast.BinOp(left=left, op=ast.BitOr(), right=right):
                 return (*alternatives(left), *alternatives(right))
-            case ast.Subscript(value=form, slice=argument) if (
-                resolver.qualified_name(form, scope) in ForeignSubject.UNION_FORMS
-            ):
+            case ast.Subscript(value=form, slice=argument) if is_union_form(form):
                 members = argument.elts if isinstance(argument, ast.Tuple) else (argument,)
                 return tuple(alternative for member in members for alternative in alternatives(member))
             case ast.Constant(value=None):
                 return ()
-            case ast.Name(id=name) if (
-                name in resolver.aliases and not scope.hides(name) and name not in expanding
-            ):
-                expanding.add(name)
-                return alternatives(resolver.aliases[name])
+            case ast.Name(id=name):
+                expanded = expand_alias(name)
+                if expanded is not None:
+                    return alternatives(expanded)
         return (node,)
 
+    return alternatives(annotation)
+
+
+def _strip_subscript_base(member: ast.expr) -> ast.expr:
+    return member.value if isinstance(member, ast.Subscript) else member
+
+
+def _annotation_member_names(
+    annotation: ast.expr, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]
+) -> tuple[str, ...] | None:
+    """Resolved non-None class or alias names in `annotation`, or None when any member is unresolved."""
+
+    scope = resolver.scope_at(ancestors)
     expanding: set[str] = set()
-    members = alternatives(annotation)
-    if len(members) < 2:
+
+    def expand_local(name: str) -> ast.expr | None:
+        if name in resolver.aliases and not scope.hides(name) and name not in expanding:
+            expanding.add(name)
+            return resolver.aliases[name]
         return None
-    names = tuple(
-        resolver.qualified_name(member.value if isinstance(member, ast.Subscript) else member, scope)
-        for member in members
+
+    members = _unwrap_union_alternatives(
+        annotation,
+        lambda form: resolver.qualified_name(form, scope) in ForeignSubject.UNION_FORMS,
+        expand_local,
     )
+    if not members:
+        return None
+    names = tuple(resolver.qualified_name(_strip_subscript_base(member), scope) for member in members)
     if None in names:
         return None
     return tuple(sorted(set(name for name in names if name is not None)))
+
+
+def _imported_alias_name(names: tuple[str, ...]) -> str | None:
+    """A single resolved non-builtin qualified name from `_annotation_member_names`."""
+
+    if len(names) != 1:
+        return None
+    candidate = names[0]
+    if "." not in candidate or candidate.startswith("builtins."):
+        return None
+    return candidate
+
+
+_BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(dir(builtins))
+
+
+def resolve_declared_union_type_aliases(
+    projections: Sequence[CompactModuleClassProjection],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Resolve scanned module-level union `TypeAlias` declarations across modules."""
+
+    alias_sources: dict[str, tuple[str, str]] = {}
+    imports_by_module: dict[str, dict[str, str]] = {}
+    local_symbols_by_module: dict[str, frozenset[str]] = {}
+    for projection in projections:
+        module_name = projection.module_name
+        imports_by_module[module_name] = {
+            **dict(projection.type_checking_import_aliases),
+            **dict(projection.import_aliases),
+        }
+        if not projection.type_aliases:
+            continue
+        local_names = {cls.simple_name for cls in projection.classes}
+        local_names.update(name for name, _expr in projection.type_aliases)
+        local_symbols_by_module[module_name] = frozenset(local_names)
+        for name, expr_source in projection.type_aliases:
+            alias_sources[f"{module_name}.{name}"] = (module_name, expr_source)
+    if not alias_sources:
+        return ()
+
+    def resolve_reexport(qualified: str) -> str:
+        current = qualified
+        for _ in range(8):
+            if current in alias_sources:
+                return current
+            owner, _dot, name = current.rpartition(".")
+            if not owner:
+                return current
+            following = imports_by_module.get(owner, {}).get(name, current)
+            if following == current:
+                return current
+            current = following
+        return current
+
+    def resolve_expr_in_module(module_name: str, expr: ast.expr) -> str | None:
+        parts = ExpressionReference.decoded(_strip_subscript_base(expr)).attribute_chain
+        if not parts:
+            return None
+        head, *tail = parts
+        imported = imports_by_module.get(module_name, {}).get(head)
+        if imported is not None:
+            return ".".join((imported, *tail))
+        if head in local_symbols_by_module.get(module_name, ()):
+            return ".".join((module_name, *parts))
+        if not tail and head in _BUILTIN_TYPE_NAMES:
+            return f"builtins.{head}"
+        return None
+
+    resolved_cache: dict[str, tuple[str, ...] | None] = {}
+
+    def expand_symbol(symbol: str, seen: frozenset[str]) -> tuple[str, ...] | None:
+        if symbol in resolved_cache:
+            return resolved_cache[symbol]
+        if symbol in seen or symbol not in alias_sources:
+            return None
+        module_name, expr_source = alias_sources[symbol]
+        try:
+            parsed_expr = ast.parse(expr_source, mode="eval").body
+        except SyntaxError:
+            resolved_cache[symbol] = None
+            return None
+        raw_nodes = _unwrap_union_alternatives(
+            parsed_expr,
+            lambda form: resolve_expr_in_module(module_name, form) in ForeignSubject.UNION_FORMS,
+            lambda _name: None,
+        )
+        if not raw_nodes:
+            resolved_cache[symbol] = None
+            return None
+        expanded: list[str] = []
+        next_seen = seen | {symbol}
+        for node in raw_nodes:
+            qualified = resolve_expr_in_module(module_name, node)
+            if qualified is None:
+                resolved_cache[symbol] = None
+                return None
+            target = resolve_reexport(qualified)
+            nested = expand_symbol(target, next_seen) if target in alias_sources else None
+            if nested is not None:
+                expanded.extend(nested)
+            else:
+                expanded.append(target)
+        unique = tuple(sorted(set(expanded)))
+        result = unique if len(unique) >= 2 else None
+        resolved_cache[symbol] = result
+        return result
+
+    resolved_items: list[tuple[str, tuple[str, ...]]] = []
+    for symbol in sorted(alias_sources):
+        members = expand_symbol(symbol, frozenset())
+        if members is not None:
+            resolved_items.append((symbol, members))
+    return tuple(resolved_items)
 
 
 _GET_ARGS_FUNCTIONS = frozenset(("typing.get_args", "typing_extensions.get_args"))
@@ -1691,12 +1820,17 @@ def _subject_reading(
         ):
             return ForeignSubject()
     outside = ancestors[: next((i for i, a in enumerate(ancestors) if a is function), len(ancestors))]
-    members = _union_members(annotation, resolver, outside)
-    if members is not None:
-        return ForeignUnionSubject(members)
+    names = (
+        None
+        if annotation is None
+        else _annotation_member_names(annotation, resolver, outside)
+    )
+    if names is not None and len(names) >= 2:
+        return ForeignUnionSubject(names)
+    alias_name = None if names is None else _imported_alias_name(names)
     return _own_class_boundary_coercer_reading(
         function, subject, outside, ancestors[-1], resolver
-    )
+    ).or_imported_alias(alias_name)
 
 
 def _element_reading(
@@ -1744,8 +1878,15 @@ def _element_reading(
             resolver,
             outside,
         )
-    members = _union_members(element, resolver, outside)
-    return SubjectReading() if members is None else ForeignUnionSubject(members)
+    names = (
+        None
+        if element is None
+        else _annotation_member_names(element, resolver, outside)
+    )
+    if names is not None and len(names) >= 2:
+        return ForeignUnionSubject(names)
+    alias_name = None if names is None else _imported_alias_name(names)
+    return SubjectReading().or_imported_alias(alias_name)
 
 
 def _iterated_element(

@@ -3541,11 +3541,10 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         if direct is not None:
             return direct
         resolution = self.mro_authority.resolve(class_symbol)
-        if resolution.mro_type is None:
-            raise ValueError("Class value lookup requires a closed MRO")
+        mro_type = resolution.require_mro_type()
         inherited = any(
             member_name in ancestor.direct_value_writes_by_name
-            for ancestor in resolution.mro_type.declarations[1:]
+            for ancestor in mro_type.declarations[1:]
         )
         if inherited:
             raise ValueError("Class value is inherited rather than directly declared")
