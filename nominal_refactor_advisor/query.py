@@ -3288,6 +3288,11 @@ class SliceQueryVerb(QueryVerb):
             default=1,
             help="Only show SCCs with at least this many total lines (default: 1)",
         )
+        parser.add_argument(
+            "--full-sccs",
+            action="store_true",
+            help="List every symbol in each SCC instead of truncating after 6",
+        )
 
     @classmethod
     def execute(
@@ -3375,9 +3380,10 @@ class SliceQueryVerb(QueryVerb):
                 }
             )
             ext_refs = sum(ext_caller_counts.get(n, 0) for n in scc)
-            head_names = ", ".join(scc[:6])
-            if len(scc) > 6:
-                head_names += f" (+{len(scc) - 6} more)"
+            if args.full_sccs or len(scc) <= 6:
+                head_names = ", ".join(scc)
+            else:
+                head_names = f"{', '.join(scc[:6])} (+{len(scc) - 6} more)"
             deps_tag = (
                 f"deps=[{','.join(f'#{d}' for d in dep_sccs)}]"
                 if dep_sccs
