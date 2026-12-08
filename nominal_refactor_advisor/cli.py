@@ -1705,11 +1705,9 @@ def load_codemod_target_selector(path: Path) -> CodemodTargetSelector:
     return CodemodTargetSelector.from_json_value(JsonDocumentSource(path).load())
 
 
-def write_cli_json_artifact(path: Path | None, payload: JsonObject) -> None:
-    """Write a machine-readable CLI artifact when the caller requested one."""
+def write_cli_json_artifact(path: Path, payload: JsonObject) -> None:
+    """Write a machine-readable CLI artifact to `path`."""
 
-    if path is None:
-        return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -1765,6 +1763,8 @@ class CodemodContinuationPlanArtifact:
         return self.path is not None
 
     def write(self, report: CodemodProjectedFindingReport) -> None:
+        if self.path is None:
+            return
         write_cli_json_artifact(
             self.path,
             json_report_object(report.continuation_report.continuation_sequence),
@@ -2951,7 +2951,8 @@ class CodemodValidatePlanCliCommand(
 
     def run(self) -> int:
         payload = load_codemod_plan_validation_payload(self.plan_path)
-        write_cli_json_artifact(self.args.codemod_plan_out, payload)
+        if self.args.codemod_plan_out is not None:
+            write_cli_json_artifact(self.args.codemod_plan_out, payload)
         print(
             json.dumps(
                 payload,
@@ -2996,7 +2997,8 @@ class CodemodComposePlansCliCommand(
         except (OSError, json.JSONDecodeError, ValueError) as error:
             self.parser.error(str(error))
         payload = json_report_object(document)
-        write_cli_json_artifact(self.args.codemod_plan_out, payload)
+        if self.args.codemod_plan_out is not None:
+            write_cli_json_artifact(self.args.codemod_plan_out, payload)
         print(json.dumps(payload, indent=2))
         return 0
 
@@ -3025,7 +3027,8 @@ class CodemodComposeSequenceCliCommand(
         except (OSError, json.JSONDecodeError, ValueError) as error:
             self.parser.error(str(error))
         payload = json_report_object(sequence)
-        write_cli_json_artifact(self.args.codemod_plan_out, payload)
+        if self.args.codemod_plan_out is not None:
+            write_cli_json_artifact(self.args.codemod_plan_out, payload)
         print(json.dumps(payload, indent=2))
         return 0
 
@@ -3332,6 +3335,8 @@ class CodemodCliExecution(
             else None
         )
         if not sequence_simulation.is_clean:
+            if architecture_guard_report is None:
+                raise RuntimeError("dirty codemod simulation requires architecture guards")
             self.emit_guard_failure(
                 snapshot,
                 simulation,
@@ -3382,10 +3387,8 @@ class CodemodCliExecution(
         self,
         snapshot: CodemodSourceSnapshot,
         simulation: CodemodSimulationReport,
-        architecture_guard_report: ArchitectureGuardReport | None,
+        architecture_guard_report: ArchitectureGuardReport,
     ) -> None:
-        if architecture_guard_report is None:
-            raise RuntimeError("dirty codemod simulation requires architecture guards")
         if self.execution_request.json_report_requested(self.args.json):
             print(
                 json.dumps(
@@ -3423,13 +3426,20 @@ class CodemodCliExecution(
             payload["plan_sequence_simulation"] = (
                 plan_sequence_simulation.execution_payload()
             )
-            projected_findings = self.execution_request.projected_finding_report(
-                self.workflow_scan,
-                simulation,
-                source_sequence=plan_sequence_simulation.sequence,
-            )
-            if projected_findings is not None:
-                payload["projected_findings"] = json_report_object(projected_findings)
+            if self.execution_request.finding_projection is not None:
+                if self.workflow_scan is None:
+                    raise RuntimeError(
+                        "projected findings require a completed workflow scan"
+                    )
+                projected_findings = self.execution_request.projected_finding_report(
+                    self.workflow_scan,
+                    simulation,
+                    source_sequence=plan_sequence_simulation.sequence,
+                )
+                if projected_findings is not None:
+                    payload["projected_findings"] = json_report_object(
+                        projected_findings
+                    )
             print(
                 json.dumps(
                     payload,
@@ -3587,7 +3597,7 @@ class CodemodPlanExecutionRequest:
 
     def projected_finding_report(
         self,
-        workflow_scan: CodemodWorkflowScan | None,
+        workflow_scan: CodemodWorkflowScan,
         simulation: CodemodSimulationReport,
         *,
         source_sequence: CodemodPlanSequence | None = None,
@@ -3595,8 +3605,6 @@ class CodemodPlanExecutionRequest:
     ) -> CodemodProjectedFindingReport | None:
         if self.finding_projection is None:
             return None
-        if workflow_scan is None:
-            raise RuntimeError("projected findings require a completed workflow scan")
         return self.finding_projection.project(
             workflow_scan,
             simulation,
@@ -4273,7 +4281,7 @@ class CodemodRefactorGoalCliCommand(
             ),
         ).run()
         replay_plan_payload = json_report_object(report.replay_sequence)
-        if report.stop_reason.completed:
+        if report.stop_reason.completed and self.args.codemod_plan_out is not None:
             write_cli_json_artifact(self.args.codemod_plan_out, replay_plan_payload)
         if self.args.json:
             print(json.dumps(json_report_object(report), indent=2))

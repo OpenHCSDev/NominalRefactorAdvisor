@@ -4119,7 +4119,7 @@ class NativeAnnotationOrder(ABC):
         node: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> None:
         roots = FunctionArgumentSource.annotation_roots(
-            self.parameter_sources(node.args), node.returns
+            self.parameter_sources(node.args), node
         )
         self.visit_roots(visitor, roots)
 

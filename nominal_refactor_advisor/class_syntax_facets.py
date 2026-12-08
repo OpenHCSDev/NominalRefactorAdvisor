@@ -590,7 +590,7 @@ class _ReceiverFieldBranchTally(_BranchReferenceTally):
     def reference(
         self, parts: tuple[str, ...], receiver: str | None
     ) -> tuple[str, str] | None:
-        if receiver is None or len(parts) != 3 or parts[0] != receiver:
+        if len(parts) != 3 or parts[0] != receiver:
             return None
         return parts[1], parts[2]
 

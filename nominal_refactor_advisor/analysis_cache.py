@@ -304,8 +304,13 @@ class CachedFindingPayloadShape:
     """Validate persisted finding payloads before cache reuse."""
 
     @staticmethod
+    def _is_source_location(value: object) -> bool:
+        return isinstance(value, SourceLocation)
+
+    @classmethod
     def findings_from_sequence(
-        value: list[RefactorFinding] | tuple[RefactorFinding, ...],
+        cls,
+        value: Sequence[object],
     ) -> tuple[RefactorFinding, ...] | None:
         findings: list[RefactorFinding] = []
         for item in value:
@@ -313,9 +318,7 @@ class CachedFindingPayloadShape:
                 return None
             if not isinstance(item.evidence, tuple):
                 return None
-            if any(
-                not isinstance(evidence, SourceLocation) for evidence in item.evidence
-            ):
+            if not all(cls._is_source_location(evidence) for evidence in item.evidence):
                 return None
             findings.append(item)
         return tuple(findings)
@@ -1617,13 +1620,17 @@ class AnalysisCacheStorage:
     ) -> AnalysisFindingCacheEntryPayload | None:
         try:
             with cache_path.open("rb") as handle:
-                payload = pickle.load(handle)
-                if isinstance(payload, AnalysisFindingCacheChunkStreamHeader):
+                raw_payload: object = pickle.load(handle)
+                if isinstance(raw_payload, AnalysisFindingCacheChunkStreamHeader):
                     payload = self._load_chunked_finding_payload(
                         handle,
-                        payload,
+                        raw_payload,
                         identity,
                     )
+                elif isinstance(raw_payload, AnalysisFindingCacheEntryPayload):
+                    payload = raw_payload
+                else:
+                    return None
         except (
             FileNotFoundError,
             OSError,
@@ -1635,9 +1642,7 @@ class AnalysisCacheStorage:
             ImportError,
         ):
             return None
-        if not isinstance(payload, AnalysisFindingCacheEntryPayload):
-            return None
-        if payload.identity != identity:
+        if payload is None or payload.identity != identity:
             return None
         if not payload.has_valid_findings:
             return None

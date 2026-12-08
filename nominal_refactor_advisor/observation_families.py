@@ -110,19 +110,19 @@ from nominal_refactor_advisor.ast_tools import (
 FamilyItemT = TypeVar("FamilyItemT")
 
 
-class ObservationFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT], ABC):
+class ObservationFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
     """Registry root for observation families derived from observation specs."""
 
     _registry_root = True
 
 
-class ShapeFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT], ABC):
+class ShapeFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
     """Registry root for structural shape families derived from shape specs."""
 
     _registry_root = True
 
 
-class TypedLiteralObservationFamily(ObservationFamily[LiteralDispatchObservation], ABC):
+class TypedLiteralObservationFamily(ObservationFamily[LiteralDispatchObservation]):
     """Observation family root specialized by a literal-kind discriminator."""
 
     _registry_skip = True
@@ -146,7 +146,7 @@ _BUILDER_CALL_SHAPE_SPEC = BuilderCallShapeSpec()
 
 
 class ScopeFilteredFunctionObservationSpec(
-    FunctionObservationSpec[FamilyItemT], Generic[FamilyItemT], ABC
+    FunctionObservationSpec[FamilyItemT], Generic[FamilyItemT]
 ):
     @abstractmethod
     def build_scoped_function(
@@ -161,7 +161,6 @@ class ScopeFilteredFunctionObservationSpec(
 class ModuleOnlyFunctionObservationSpec(
     ScopeFilteredFunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
-    ABC,
 ):
     def build_from_function(
         self,
@@ -175,7 +174,6 @@ class ModuleOnlyFunctionObservationSpec(
 class ClassOnlyFunctionObservationSpec(
     ScopeFilteredFunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
-    ABC,
 ):
     def build_from_function(
         self,
@@ -187,7 +185,7 @@ class ClassOnlyFunctionObservationSpec(
 
 
 class ScopeFilteredAssignObservationSpec(
-    AssignObservationSpec[FamilyItemT], Generic[FamilyItemT], ABC
+    AssignObservationSpec[FamilyItemT], Generic[FamilyItemT]
 ):
     @abstractmethod
     def build_scoped_assign(
@@ -202,7 +200,6 @@ class ScopeFilteredAssignObservationSpec(
 class ModuleOnlyAssignObservationSpec(
     ScopeFilteredAssignObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
-    ABC,
 ):
     def build_from_assign(
         self,
@@ -257,7 +254,6 @@ class HelperBackedFunctionObservationSpec(
     ShapeHelperBackedSpec[FamilyItemT],
     FunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
-    ABC,
 ):
     def build_from_function(
         self,
@@ -277,7 +273,6 @@ class HelperBackedScopedFunctionObservationSpec(
     ShapeHelperBackedSpec[FamilyItemT],
     ScopeFilteredFunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
-    ABC,
 ):
     def build_scoped_function(
         self,
@@ -296,7 +291,6 @@ class ClassNamedFunctionHelperObservationSpec(
     ShapeHelperBackedSpec[FamilyItemT],
     ClassOnlyFunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
-    ABC,
 ):
     def build_scoped_function(
         self,
@@ -316,7 +310,6 @@ class HelperBackedScopedAssignObservationSpec(
     ShapeHelperBackedSpec[FamilyItemT],
     ScopeFilteredAssignObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
-    ABC,
 ):
     def build_scoped_assign(
         self,
@@ -329,7 +322,7 @@ class HelperBackedScopedAssignObservationSpec(
 
 
 class SentinelTypeObservationSpec(
-    AutoRegisteredModuleShapeSpec[SentinelTypeObservation], ABC
+    AutoRegisteredModuleShapeSpec[SentinelTypeObservation]
 ):
     _registry_root = True
 
@@ -345,7 +338,6 @@ class SentinelTypeAssignmentObservationSpec(
 class DynamicMethodInjectionObservationSpec(
     AutoRegisteredModuleShapeSpec[DynamicMethodInjectionObservation],
     FunctionObservationSpec[DynamicMethodInjectionObservation],
-    ABC,
 ):
     _registry_root = True
 
@@ -364,7 +356,7 @@ class SentinelTypeUsageObservationSpec(SentinelTypeObservationSpec):
 
 
 class TypedLiteralObservationSpec(
-    AutoRegisteredModuleShapeSpec[LiteralDispatchObservation], ABC
+    AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]
 ):
     literal_kind: ClassVar[LiteralKind]
 
@@ -388,7 +380,7 @@ class TypedLiteralObservationSpec(
         )
 
 
-class LiteralDispatchObservationSpec(TypedLiteralObservationSpec, ABC):
+class LiteralDispatchObservationSpec(TypedLiteralObservationSpec):
     _registry_root = True
     _registry_skip = True
     literal_kind: ClassVar[LiteralKind]
@@ -401,7 +393,7 @@ class LiteralDispatchObservationSpec(TypedLiteralObservationSpec, ABC):
         )
 
 
-class InlineLiteralDispatchObservationSpec(TypedLiteralObservationSpec, ABC):
+class InlineLiteralDispatchObservationSpec(TypedLiteralObservationSpec):
     _registry_root = True
     _registry_skip = True
     literal_kind: ClassVar[LiteralKind]
@@ -579,11 +571,11 @@ class InlineStringLiteralDispatchObservationSpec(InlineLiteralDispatchObservatio
     literal_kind = LiteralKind.STRING
 
 
-class RegistrationShapeSpec(AutoRegisteredModuleShapeSpec[RegistrationShape], ABC):
+class RegistrationShapeSpec(AutoRegisteredModuleShapeSpec[RegistrationShape]):
     _registry_root = True
 
 
-class KnownClassFamilyShapeSpec(RegistrationShapeSpec, ABC):
+class KnownClassFamilyShapeSpec(RegistrationShapeSpec):
     def collect(self, parsed_module: ParsedModule) -> list[RegistrationShape]:
         return self.collect_with_known_class_family(
             parsed_module, _known_class_family(parsed_module)
@@ -837,11 +829,11 @@ class FactoryDecoratorRegistrationShapeSpec(RegistrationShapeSpec):
         )
 
 
-class FieldObservationSpec(AutoRegisteredModuleShapeSpec[FieldObservation], ABC):
+class FieldObservationSpec(AutoRegisteredModuleShapeSpec[FieldObservation]):
     _registry_root = True
 
 
-class ClassObservationSpec(FieldObservationSpec, ABC):
+class ClassObservationSpec(FieldObservationSpec):
     def collect(self, parsed_module: ParsedModule) -> list[FieldObservation]:
         observations: list[FieldObservation] = []
         for class_observation in CLASS_OBSERVATION_PROJECTION.project(parsed_module):
