@@ -245,6 +245,23 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
         del import_graph, bound_name, binding_count
         return False
 
+    def binds_root_package(self, bound_name: str) -> bool:
+        """Whether this binding directly imports `bound_name` as its own root module."""
+
+        del bound_name
+        return False
+
+    def is_subpackage_of(self, bound_name: str) -> bool:
+        """Whether this binding directly imports a submodule under `bound_name.`."""
+
+        del bound_name
+        return False
+
+    def is_dotted_package_binding(self, bound_name: str) -> bool:
+        """Whether this binding is an unaliased `import pkg` or `import pkg.sub` for `bound_name`."""
+
+        return self.binds_root_package(bound_name) or self.is_subpackage_of(bound_name)
+
     def read_homes(
         self,
         moved_modules: Mapping[str, str],
@@ -264,6 +281,12 @@ class DirectModuleImportBindingIdentity(ModuleImportBindingIdentity):
     @property
     def imported_name(self) -> None:
         return None
+
+    def binds_root_package(self, bound_name: str) -> bool:
+        return self.module_name == bound_name
+
+    def is_subpackage_of(self, bound_name: str) -> bool:
+        return self.module_name.startswith(f"{bound_name}.")
 
     def attribute_reference_for_symbol(
         self, target_module_name: str, symbol_name: str

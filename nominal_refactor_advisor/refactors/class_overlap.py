@@ -178,6 +178,17 @@ from nominal_refactor_advisor.semantic_descent import (
 )
 
 
+TYPING_SELF_QUALIFIED_NAMES: frozenset[str] = frozenset(
+    {"typing.Self", "typing_extensions.Self"}
+)
+
+
+def is_typing_self_qualified_name(qualified_name: str) -> bool:
+    """Whether `qualified_name` resolves to `typing.Self` or `typing_extensions.Self`."""
+
+    return qualified_name in TYPING_SELF_QUALIFIED_NAMES
+
+
 class _DataclassFieldDefaultProbe(ShallowAstNodeProbe):
     """Whether an `AnnAssign` value supplies a dataclass default (`= val`, `field(default=...)`,
     `field(default_factory=...)`, or `field(**kwargs)` — NOT `field(repr=False)`)."""

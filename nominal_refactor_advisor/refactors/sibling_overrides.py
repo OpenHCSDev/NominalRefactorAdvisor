@@ -20,6 +20,11 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names, optional_values
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
     ParsedModuleSetFact,
@@ -93,6 +98,7 @@ from nominal_refactor_advisor.refactors.class_overlap import (
     KeptDocumentation,
     OverlapClass,
     RestatedDeclarations,
+    is_typing_self_qualified_name,
     movable_members,
     obsolete_import_edits,
     require_static_c3,
@@ -105,9 +111,13 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.refactors.restated_overrides import (
+    HeaderAnnotationSlot,
+    HeaderSlotAligner,
     MemberDeletionCreationProof,
     NamespaceReaders,
+    RETURN_ANNOTATION_SLOT,
     RestatedOverrideDeletion,
+    ReturnAnnotationSlot,
     method_header_annotations,
     next_binder,
 )
@@ -836,75 +846,6 @@ def _self_return_form(spelling: str, class_name: str) -> str | None:
     return None
 
 
-def _slot_annotation_node(statement: ast.stmt, slot: str) -> ast.expr | None:
-    """Locate the annotation AST node on `statement` for a `method_header_annotations` slot."""
-
-    if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return None
-    if slot == "return":
-        return statement.returns
-    args = statement.args
-    if slot.startswith("posonly:"):
-        index = int(slot.partition(":")[2])
-        return args.posonlyargs[index].annotation if index < len(args.posonlyargs) else None
-    if slot.startswith("arg:"):
-        index = int(slot.partition(":")[2])
-        return args.args[index].annotation if index < len(args.args) else None
-    if slot == "vararg":
-        return None if args.vararg is None else args.vararg.annotation
-    if slot.startswith("kwonly:"):
-        name = slot.partition(":")[2]
-        for arg in args.kwonlyargs:
-            if arg.arg == name:
-                return arg.annotation
-        return None
-    if slot == "kwarg":
-        return None if args.kwarg is None else args.kwarg.annotation
-    return None
-
-
-def _set_slot_annotation(
-    statement: ast.FunctionDef | ast.AsyncFunctionDef,
-    slot: str,
-    replacement: ast.expr | None,
-) -> None:
-    """Update one annotation slot on a copied function AST node."""
-
-    if slot == "return":
-        statement.returns = replacement
-        return
-    args = statement.args
-    if slot.startswith("posonly:"):
-        index = int(slot.partition(":")[2])
-        args.posonlyargs = list(args.posonlyargs)
-        arg = copy.copy(args.posonlyargs[index])
-        arg.annotation = replacement
-        args.posonlyargs[index] = arg
-    elif slot.startswith("arg:"):
-        index = int(slot.partition(":")[2])
-        args.args = list(args.args)
-        arg = copy.copy(args.args[index])
-        arg.annotation = replacement
-        args.args[index] = arg
-    elif slot == "vararg" and args.vararg is not None:
-        arg = copy.copy(args.vararg)
-        arg.annotation = replacement
-        args.vararg = arg
-    elif slot.startswith("kwonly:"):
-        name = slot.partition(":")[2]
-        args.kwonlyargs = list(args.kwonlyargs)
-        for index, arg in enumerate(args.kwonlyargs):
-            if arg.arg == name:
-                copied = copy.copy(arg)
-                copied.annotation = replacement
-                args.kwonlyargs[index] = copied
-                break
-    elif slot == "kwarg" and args.kwarg is not None:
-        arg = copy.copy(args.kwarg)
-        arg.annotation = replacement
-        args.kwarg = arg
-
-
 def _canonical_annotation_symbol(
     snapshot: CodemodSourceSnapshot,
     qualified_name: str,
@@ -919,8 +860,8 @@ def _canonical_annotation_symbol(
 def _aligned_supertype_annotation(
     snapshot: CodemodSourceSnapshot,
     children: tuple[OverlapClass, ...],
-    annotations_by_index: list[dict[str, str]],
-    slot: str,
+    annotations_by_index: list[dict[HeaderAnnotationSlot, str]],
+    slot: HeaderAnnotationSlot,
 ) -> str | None:
     """Return a sibling's annotation that is a supertype of every other sibling's
     annotation on `slot` (either `object`, or a scanned/installed class ancestor of all
@@ -972,11 +913,99 @@ def _aligned_supertype_annotation(
     return None
 
 
+class _SiblingHeaderSlotAligner(HeaderSlotAligner):
+    """Collect header annotation overrides across sibling overrides without subtype flags."""
+
+    def __init__(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        children: tuple[OverlapClass, ...],
+        annotations_by_index: list[dict[HeaderAnnotationSlot, str]],
+        destination: OverlapClass,
+        member_name: str,
+        by_slot: dict[HeaderAnnotationSlot, list[str]],
+    ) -> None:
+        self._snapshot = snapshot
+        self._children = children
+        self._annotations_by_index = annotations_by_index
+        self._destination = destination
+        self._member_name = member_name
+        self._by_slot = by_slot
+        self.overrides: list[tuple[HeaderAnnotationSlot, str]] = []
+        self.imports_typing_self = False
+
+    def _refuse_mismatch(self, slot: HeaderAnnotationSlot) -> None:
+        spellings = self._by_slot[slot]
+        raise NeedsInput(
+            f"siblings annotate `{self._member_name}` differently on {slot} "
+            f"(`{spellings[0]}` vs `{spellings[1]}`): align the signature before lifting",
+            NeededInput.SOURCE_CHANGE,
+        )
+
+    def align_return(self, slot: ReturnAnnotationSlot) -> None:
+        spellings = self._by_slot[slot]
+        forms = {
+            _self_return_form(slot_map[slot], child.node.name)
+            for child, slot_map in zip(self._children, self._annotations_by_index)
+            if slot in slot_map
+        }
+        if len(forms) == 1 and (aligned := next(iter(forms))) is not None:
+            names_own_class = any(
+                _self_return_form(slot_map[slot], "") is None
+                for slot_map in self._annotations_by_index
+                if slot in slot_map
+            )
+            if len(spellings) <= 1 and not names_own_class:
+                return
+            dest_module = self._snapshot.parsed_module_for_source_path(
+                self._destination.file_path
+            )
+            actual = self._snapshot.module_binding_proof.reference_or_builtin_witness_at(
+                dest_module,
+                ast.Name(id="Self", ctx=ast.Load()),
+                line=self._destination.node.lineno,
+            )
+            if actual is None:
+                self.imports_typing_self = True
+            elif not is_typing_self_qualified_name(actual.qualified_name):
+                raise NeedsInput(
+                    f"`Self` is bound to `{actual.qualified_name}` in {self._destination.file_path}, "
+                    "not `typing.Self`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            self.overrides.append((slot, aligned))
+            return
+        if len(spellings) <= 1:
+            return
+        aligned_ret = _aligned_supertype_annotation(
+            self._snapshot, self._children, self._annotations_by_index, slot
+        )
+        if aligned_ret is not None:
+            self.overrides.append((slot, aligned_ret))
+            return
+        self._refuse_mismatch(slot)
+
+    def align_named_param(self, slot: HeaderAnnotationSlot) -> None:
+        if len(self._by_slot[slot]) <= 1:
+            return
+        aligned_param = _aligned_supertype_annotation(
+            self._snapshot, self._children, self._annotations_by_index, slot
+        )
+        if aligned_param is not None:
+            self.overrides.append((slot, aligned_param))
+            return
+        self._refuse_mismatch(slot)
+
+    def require_uniform(self, slot: HeaderAnnotationSlot) -> None:
+        if len(self._by_slot[slot]) > 1:
+            self._refuse_mismatch(slot)
+
+
 @dataclass(frozen=True)
 class HeaderAnnotationPlan:
     """Header annotation rewrites needed when siblings annotate a lifted method differently."""
 
-    overrides: tuple[tuple[str, str], ...] = ()
+    overrides: tuple[tuple[HeaderAnnotationSlot, str], ...] = ()
     imports_typing_self: bool = False
 
     @classmethod
@@ -984,12 +1013,12 @@ class HeaderAnnotationPlan:
         cls,
         snapshot: CodemodSourceSnapshot,
         children: tuple[OverlapClass, ...],
-        annotations_by_index: list[dict[str, str]],
+        annotations_by_index: list[dict[HeaderAnnotationSlot, str]],
         destination: OverlapClass,
         member_name: str,
     ) -> HeaderAnnotationPlan:
-        slots_order: list[str] = []
-        by_slot: dict[str, list[str]] = {}
+        slots_order: list[HeaderAnnotationSlot] = []
+        by_slot: dict[HeaderAnnotationSlot, list[str]] = {}
         for slot_map in annotations_by_index:
             for slot, spelling in slot_map.items():
                 if slot not in by_slot:
@@ -998,63 +1027,12 @@ class HeaderAnnotationPlan:
                 if spelling not in by_slot[slot]:
                     by_slot[slot].append(spelling)
 
-        overrides: list[tuple[str, str]] = []
-        imports_typing_self = False
+        aligner = _SiblingHeaderSlotAligner(
+            snapshot, children, annotations_by_index, destination, member_name, by_slot
+        )
         for slot in slots_order:
-            spellings = by_slot[slot]
-            if slot == "return":
-                forms = {
-                    _self_return_form(slot_map["return"], child.node.name)
-                    for child, slot_map in zip(children, annotations_by_index)
-                    if "return" in slot_map
-                }
-                if len(forms) == 1 and (aligned := next(iter(forms))) is not None:
-                    names_own_class = any(
-                        _self_return_form(slot_map["return"], "") is None
-                        for slot_map in annotations_by_index
-                        if "return" in slot_map
-                    )
-                    if len(spellings) <= 1 and not names_own_class:
-                        continue
-                    dest_module = snapshot.parsed_module_for_source_path(destination.file_path)
-                    actual = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-                        dest_module,
-                        ast.Name(id="Self", ctx=ast.Load()),
-                        line=destination.node.lineno,
-                    )
-                    if actual is None:
-                        imports_typing_self = True
-                    elif actual.qualified_name not in ("typing.Self", "typing_extensions.Self"):
-                        raise NeedsInput(
-                            f"`Self` is bound to `{actual.qualified_name}` in {destination.file_path}, "
-                            "not `typing.Self`",
-                            NeededInput.SOURCE_CHANGE,
-                        )
-                    overrides.append(("return", aligned))
-                    continue
-                if len(spellings) <= 1:
-                    continue
-                aligned_ret = _aligned_supertype_annotation(
-                    snapshot, children, annotations_by_index, "return"
-                )
-                if aligned_ret is not None:
-                    overrides.append(("return", aligned_ret))
-                    continue
-            elif len(spellings) <= 1:
-                continue
-            elif slot.startswith(("arg:", "posonly:", "kwonly:")):
-                aligned_param = _aligned_supertype_annotation(
-                    snapshot, children, annotations_by_index, slot
-                )
-                if aligned_param is not None:
-                    overrides.append((slot, aligned_param))
-                    continue
-            raise NeedsInput(
-                f"siblings annotate `{member_name}` differently on {slot} "
-                f"(`{spellings[0]}` vs `{spellings[1]}`): align the signature before lifting",
-                NeededInput.SOURCE_CHANGE,
-            )
-        return cls(tuple(overrides), imports_typing_self)
+            slot.align_sibling_slot(aligner)
+        return cls(tuple(aligner.overrides), aligner.imports_typing_self)
 
     def rewritten_statements(
         self,
@@ -1070,10 +1048,10 @@ class HeaderAnnotationPlan:
         copied = copy.copy(statement)
         copied.args = copy.copy(statement.args)
         for slot, replacement in self.overrides:
-            if strip_typing_self and slot == "return" and replacement in ("Self", "Self | None"):
-                _set_slot_annotation(copied, slot, None)
+            if strip_typing_self and slot.strips_typing_self_for(replacement):
+                slot.set_annotation_on(copied, None)
             else:
-                _set_slot_annotation(copied, slot, ast.parse(replacement, mode="eval").body)
+                slot.set_annotation_on(copied, ast.parse(replacement, mode="eval").body)
         return (copied,)
 
     def require_renderable(self, statements: tuple[ast.stmt, ...]) -> None:
@@ -1088,7 +1066,7 @@ class HeaderAnnotationPlan:
             )
         stmt = statements[0]
         for slot, _replacement in self.overrides:
-            ann_node = _slot_annotation_node(stmt, slot)
+            ann_node = slot.annotation_on(stmt)
             if ann_node is None:
                 raise NeedsInput(
                     f"lifted sibling omits annotation on `{slot}` needed for signature alignment",
@@ -1111,10 +1089,11 @@ class HeaderAnnotationPlan:
             return first.member_sources(snapshot, indentation, documentation)
         source = snapshot.sources_by_file_path[first.restating.file_path]
         stmt = first.statements[0]
+        assert isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
         geometry = SourceTextGeometry(source)
         spans: list[tuple[int, int, str]] = []
         for slot, replacement in self.overrides:
-            ann_node = _slot_annotation_node(stmt, slot)
+            ann_node = slot.annotation_on(stmt)
             assert ann_node is not None
             start, end = geometry.required_node_offsets(ann_node)
             spans.append((start, end, replacement))
@@ -1123,7 +1102,6 @@ class HeaderAnnotationPlan:
             patched = patched[:start] + replacement + patched[end:]
         keeps = documentation.kept(min(declared_names(stmt))) is not None
         written = StatementSource(source=patched, node=stmt).member_source(indentation)
-        assert isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
         return ((written if keeps else first.undocumented(patched, stmt, written), True),)
 
     def extra_imports(
@@ -1277,7 +1255,7 @@ class ReplaceHomeStub(HomePlacement):
         ):
             return False
         stub_ret = ast.unparse(self.stub.returns)
-        override_ret = dict(annotation_plan.overrides).get("return")
+        override_ret = dict(annotation_plan.overrides).get(RETURN_ANNOTATION_SLOT)
         if override_ret is not None:
             if _self_return_form(stub_ret, home.node.name) == override_ret:
                 return False
@@ -1336,11 +1314,11 @@ class ReplaceHomeStub(HomePlacement):
             non_return = tuple(
                 (slot, rep)
                 for slot, rep in annotation_plan.overrides
-                if slot != "return"
+                if slot != RETURN_ANNOTATION_SLOT
             )
             if stmt.returns is not None:
                 effective_plan = HeaderAnnotationPlan(
-                    overrides=(*non_return, ("return", stub_ret_src)),
+                    overrides=(*non_return, (RETURN_ANNOTATION_SLOT, stub_ret_src)),
                     imports_typing_self=False,
                 )
                 member_sources = effective_plan.member_sources(
@@ -2040,6 +2018,100 @@ def _unimplemented_abstract_methods(
     return frozenset(abstract - implemented)
 
 
+class _ConstantNoneOrBoolProbe(ShallowAstNodeProbe):
+    """Classify an expression as literal `None`, a literal `bool`, or other."""
+
+    def __init__(self) -> None:
+        self.is_none = False
+        self._bool_value: bool | None = None
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        val = node.value
+        if val is None:
+            self.is_none = True
+        elif isinstance(val, bool):
+            self._bool_value = val
+
+    @classmethod
+    def bool_value_of(cls, expr: ast.expr) -> bool | None:
+        probe = cls()
+        probe.visit(expr)
+        return probe._bool_value
+
+
+def _is_none_literal(expr: ast.AST) -> bool:
+    probe = _ConstantNoneOrBoolProbe()
+    probe.visit(expr)
+    return probe.is_none
+
+
+def _call_arg_expr(
+    call_node: ast.Call,
+    keywords: CallKeywords,
+    *,
+    name: str,
+    position: int,
+) -> ast.expr | None:
+    for entry in keywords.named:
+        if entry.name == name:
+            return entry.value
+    if len(call_node.args) > position:
+        return call_node.args[position]
+    return None
+
+
+def _parse_registry_descriptor_call(
+    snapshot: CodemodSourceSnapshot,
+    ancestor: OverlapClass,
+    call: ast.expr,
+    *,
+    expected_callee: str,
+    key_pos: int,
+    skip_pos: int,
+    default_skip: bool,
+    extractor_pos: int = -1,
+) -> tuple[bool, str | None, bool] | None:
+    """Parse `RegistryConfig(...)` or `RegistryFamily(...)` into `(skip_if_no_key, key_attribute, has_extractor)`."""
+
+    ancestor_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
+    resolved = resolve_module_call_expr(snapshot, ancestor_mod, call)
+    if resolved is None:
+        return None
+    call_node, parsed_mod = resolved
+    if ExpressionReference.decoded(call_node.func).terminal_name != expected_callee:
+        return None
+    keywords = CallKeywords.of(call_node.keywords)
+    if keywords.splats:
+        return None
+    key_expr = _call_arg_expr(
+        call_node, keywords, name="key_attribute", position=key_pos
+    )
+    key_attr = (
+        resolve_constant_str_expr(snapshot, parsed_mod, key_expr)
+        if key_expr is not None
+        else None
+    )
+    skip_expr = _call_arg_expr(
+        call_node, keywords, name="skip_if_no_key", position=skip_pos
+    )
+    if skip_expr is None:
+        skip_flag = default_skip
+    else:
+        parsed_bool = _ConstantNoneOrBoolProbe.bool_value_of(skip_expr)
+        if parsed_bool is None:
+            return None
+        skip_flag = parsed_bool
+    has_extractor = False
+    if extractor_pos >= 0:
+        extractor_expr = _call_arg_expr(
+            call_node, keywords, name="key_extractor", position=extractor_pos
+        )
+        has_extractor = extractor_expr is not None and not _is_none_literal(
+            extractor_expr
+        )
+    return (skip_flag, key_attr, has_extractor)
+
+
 def _parse_registry_config_call(
     snapshot: CodemodSourceSnapshot,
     ancestor: OverlapClass,
@@ -2048,47 +2120,16 @@ def _parse_registry_config_call(
     """Parse `RegistryConfig(...)` (inline or single-assigned module global) into
     `(skip_if_no_key, key_attribute, has_extractor)`."""
 
-    ancestor_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
-    resolved = resolve_module_call_expr(snapshot, ancestor_mod, call)
-    if resolved is None:
-        return None
-    call_node, parsed_mod = resolved
-    callee_name = (
-        call_node.func.id
-        if isinstance(call_node.func, ast.Name)
-        else call_node.func.attr
-        if isinstance(call_node.func, ast.Attribute)
-        else None
+    return _parse_registry_descriptor_call(
+        snapshot,
+        ancestor,
+        call,
+        expected_callee="RegistryConfig",
+        key_pos=1,
+        skip_pos=3,
+        default_skip=False,
+        extractor_pos=2,
     )
-    if callee_name != "RegistryConfig":
-        return None
-    kw_map = {kw.arg: kw.value for kw in call_node.keywords if kw.arg is not None}
-    if any(kw.arg is None for kw in call_node.keywords):
-        return None
-    key_expr = kw_map.get("key_attribute")
-    if key_expr is None and len(call_node.args) >= 2:
-        key_expr = call_node.args[1]
-    key_attr = (
-        resolve_constant_str_expr(snapshot, parsed_mod, key_expr)
-        if key_expr is not None
-        else None
-    )
-    skip_expr = kw_map.get("skip_if_no_key")
-    if skip_expr is None and len(call_node.args) >= 4:
-        skip_expr = call_node.args[3]
-    if skip_expr is None:
-        skip_flag = False
-    elif isinstance(skip_expr, ast.Constant) and isinstance(skip_expr.value, bool):
-        skip_flag = skip_expr.value
-    else:
-        return None
-    extractor_expr = kw_map.get("key_extractor")
-    if extractor_expr is None and len(call_node.args) >= 3:
-        extractor_expr = call_node.args[2]
-    has_extractor = extractor_expr is not None and not (
-        isinstance(extractor_expr, ast.Constant) and extractor_expr.value is None
-    )
-    return (skip_flag, key_attr, has_extractor)
 
 
 def _parse_registry_family_call(
@@ -2099,41 +2140,16 @@ def _parse_registry_family_call(
     """Parse `RegistryFamily(...)` (inline or single-assigned module global) into
     `(skip_if_no_key, key_attribute)`."""
 
-    ancestor_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
-    resolved = resolve_module_call_expr(snapshot, ancestor_mod, call)
-    if resolved is None:
-        return None
-    call_node, parsed_mod = resolved
-    callee_name = (
-        call_node.func.id
-        if isinstance(call_node.func, ast.Name)
-        else call_node.func.attr
-        if isinstance(call_node.func, ast.Attribute)
-        else None
+    parsed = _parse_registry_descriptor_call(
+        snapshot,
+        ancestor,
+        call,
+        expected_callee="RegistryFamily",
+        key_pos=0,
+        skip_pos=1,
+        default_skip=True,
     )
-    if callee_name != "RegistryFamily":
-        return None
-    kw_map = {kw.arg: kw.value for kw in call_node.keywords if kw.arg is not None}
-    if any(kw.arg is None for kw in call_node.keywords):
-        return None
-    key_expr = kw_map.get("key_attribute")
-    if key_expr is None and call_node.args:
-        key_expr = call_node.args[0]
-    key_attr = (
-        resolve_constant_str_expr(snapshot, parsed_mod, key_expr)
-        if key_expr is not None
-        else None
-    )
-    skip_expr = kw_map.get("skip_if_no_key")
-    if skip_expr is None and len(call_node.args) >= 2:
-        skip_expr = call_node.args[1]
-    if skip_expr is None:
-        skip_flag = True  # RegistryFamily.skip_if_no_key defaults to True
-    elif isinstance(skip_expr, ast.Constant) and isinstance(skip_expr.value, bool):
-        skip_flag = skip_expr.value
-    else:
-        return None
-    return (skip_flag, key_attr)
+    return None if parsed is None else (parsed[0], parsed[1])
 
 
 def _autoregister_skips_unkeyed_intermediate(
@@ -2168,9 +2184,7 @@ def _autoregister_skips_unkeyed_intermediate(
         )
         assignments = _direct_class_assignments(ancestor.node)
         extractor_value = assignments.get("__key_extractor__")
-        if extractor_value is not None and not (
-            isinstance(extractor_value, ast.Constant) and extractor_value.value is None
-        ):
+        if extractor_value is not None and not _is_none_literal(extractor_value):
             return False
 
         # 1. `registry_config=RegistryConfig(...)` keyword or `__registry_config__ = RegistryConfig(...)`
@@ -2216,7 +2230,9 @@ def _autoregister_skips_unkeyed_intermediate(
                 return False
             registry_key = resolved_key
 
-    if skip_if_no_key is not True or registry_key is None or registry_key in moved_members:
+    if skip_if_no_key is not True or registry_key is None:
+        return False
+    if registry_key in moved_members:
         return False
     for symbol in order:
         if index.class_for(symbol) is None:

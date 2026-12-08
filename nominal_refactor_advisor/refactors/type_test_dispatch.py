@@ -128,7 +128,10 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     closed_parameter_call_argument_spans,
 )
-from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits
+from nominal_refactor_advisor.refactors.class_overlap import (
+    is_typing_self_qualified_name,
+    obsolete_import_edits,
+)
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
@@ -6275,7 +6278,7 @@ class ResolvedMethodAnnotations:
                     if name in builtins.__dict__:
                         continue
                     return None
-                if expected.qualified_name in ("typing.Self", "typing_extensions.Self"):
+                if is_typing_self_qualified_name(expected.qualified_name):
                     return None
                 if not destinations and insertion_line is not None:
                     eager_unresolved = (

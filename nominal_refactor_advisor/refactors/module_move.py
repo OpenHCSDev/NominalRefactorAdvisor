@@ -4562,11 +4562,11 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             if logger_decl is None:
                 continue
             if name in destination_table.top_level_names:
-                if (
-                    ModuleLoggerDeclaration.from_module_table(
-                        destination_table, name, import_graph
-                    )
-                    is not None
+                dest_logger_decl = ModuleLoggerDeclaration.from_module_table(
+                    destination_table, name, import_graph
+                )
+                if dest_logger_decl is not None and dest_logger_decl.satisfies(
+                    logger_decl
                 ):
                     satisfied_logger_names.add(name)
                 else:
