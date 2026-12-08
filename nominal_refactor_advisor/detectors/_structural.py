@@ -178,8 +178,6 @@ class _CompactMethodFamilyDetectorBase(
         cls,
         context: object | None,
     ) -> CompactMethodFamilyContext:
-        if isinstance(context, CompactMethodFamilyContext):
-            return context
         repository = CompactClassRepositoryContext.require(context)
         return repository.cached(
             CompactMethodFamilyContext,
@@ -641,17 +639,18 @@ def _catalog_installing_mixin_family_candidates(
             catalog_attribute = _catalog_installing_mixin_candidate(statement)
             if catalog_attribute is not None:
                 items.append((class_node.name, catalog_attribute, statement.lineno))
-    if len(items) < 2:
-        return ()
-    ordered = sorted_tuple(items, key=lambda item: (item[2], item[0]))
-    return (
-        CatalogInstallingMixinFamilyCandidate(
-            file_path=module.file_path,
-            class_names=tuple((item[0] for item in ordered)),
-            catalog_attribute_names=tuple((item[1] for item in ordered)),
-            line_numbers=tuple((item[2] for item in ordered)),
-        ),
-    )
+    candidates: list[CatalogInstallingMixinFamilyCandidate] = []
+    if len(items) >= 2:
+        ordered = sorted_tuple(items, key=lambda item: (item[2], item[0]))
+        candidates.append(
+            CatalogInstallingMixinFamilyCandidate(
+                file_path=module.file_path,
+                class_names=tuple((item[0] for item in ordered)),
+                catalog_attribute_names=tuple((item[1] for item in ordered)),
+                line_numbers=tuple((item[2] for item in ordered)),
+            )
+        )
+    return tuple(candidates)
 
 
 declare_candidate_rule_detector(

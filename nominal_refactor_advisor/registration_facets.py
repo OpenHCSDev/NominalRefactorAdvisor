@@ -33,6 +33,17 @@ class CompactManualSubclassRegistrationSite:
     selector_attr_name: str | None
     requires_concrete_subclass: bool
 
+    def selects_descendant(
+        self,
+        direct_non_none_assignment_names: frozenset[str],
+        is_abstract: bool,
+    ) -> bool:
+        if self.selector_attr_name is not None:
+            return self.selector_attr_name in direct_non_none_assignment_names
+        if self.requires_concrete_subclass:
+            return not is_abstract
+        return True
+
 
 @dataclass(frozen=True)
 class CompactManualSubclassRosterRoot:

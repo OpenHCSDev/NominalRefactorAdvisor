@@ -1854,8 +1854,6 @@ def _compact_concrete_family_context(
 def _compact_concrete_family_context_from_repository(
     context: object | None,
 ) -> _CompactConcreteFamilyContext:
-    if isinstance(context, _CompactConcreteFamilyContext):
-        return context
     repository = CompactClassRepositoryContext.require(context)
     return repository.cached(
         _compact_concrete_family_context,
@@ -2016,11 +2014,6 @@ class LatentImplementationRosterDetector(
             if match.projection_policy_hint is not None
             else ""
         )
-        evidence_items: list[SourceLocation] = [
-            cast(SourceLocation, roster_candidate.evidence)
-        ]
-        if roster_candidate.base_location is not None:
-            evidence_items.append(roster_candidate.base_location)
         return self.build_finding(
             (
                 f"`{roster.roster_name}` is a `{roster.roster_kind}` roster "
@@ -2029,7 +2022,7 @@ class LatentImplementationRosterDetector(
                 f"implementations {roster_candidate.concrete_class_names}; derive it from registry key `{key_attr}`"
                 f"{projection_suffix}."
             ),
-            tuple(evidence_items),
+            roster_candidate.evidence_locations,
             metrics=RegistrationMetrics.from_class_names(
                 registration_site_count=len(roster_candidate.concrete_class_names),
                 registry_name=roster.roster_name,
@@ -2084,21 +2077,14 @@ def _compact_manual_concrete_subclass_roster_candidates(
             )
             if not consumers:
                 continue
-            if compact_site.selector_attr_name is not None:
-                registered_descendants = tuple(
-                    descendant
-                    for descendant in descendants
-                    if compact_site.selector_attr_name
-                    in descendant.direct_non_none_assignment_names
+            registered_descendants = tuple(
+                descendant
+                for descendant in descendants
+                if compact_site.selects_descendant(
+                    descendant.direct_non_none_assignment_names,
+                    descendant.is_abstract,
                 )
-            elif compact_site.requires_concrete_subclass:
-                registered_descendants = tuple(
-                    descendant
-                    for descendant in descendants
-                    if not descendant.is_abstract
-                )
-            else:
-                registered_descendants = descendants
+            )
             if len(registered_descendants) < config.min_registration_sites:
                 continue
             candidates.append(
@@ -2930,11 +2916,9 @@ def _source_spelled_elif(lines: list[str], line: int) -> bool:
 
 
 def _following_original_statements(
-    parent: ast.AST | None, root: ast.If
+    parent: ast.AST, root: ast.If
 ) -> tuple[ast.stmt, ...]:
     """Retain block siblings after a ladder; do not infer they are its fallback."""
-    if parent is None:
-        return ()
     for _field, value in ast.iter_fields(parent):
         if isinstance(value, list) and any(statement is root for statement in value):
             position = next(i for i, statement in enumerate(value) if statement is root)
@@ -3016,7 +3000,11 @@ class StringLiteralDispatchOwnershipLeadDetector(
             assert axis_expression is not None
             symbol = index.lexical_symbol(node_index)
             chain_else = tuple(current.orelse)
-            trailing = _following_original_statements(parent, root)
+            trailing = (
+                ()
+                if parent is None
+                else _following_original_statements(parent, root)
+            )
             evidence = tuple(
                 SourceLocation(module.file_path, item.lineno, symbol)
                 for item in (*chain, *chain_else, *trailing)

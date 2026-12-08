@@ -192,6 +192,7 @@ class MethodDeclarations:
 
     bases_by_class: dict[str, frozenset[str]]
     declared_otherwise: frozenset[str]
+    declared_otherwise_by_class: dict[str, frozenset[str]]
     classes_by_alias: dict[tuple[str, str], frozenset[str]]
     NEUTRAL_BASES: ClassVar[frozenset[str]] = frozenset(
         {object.__name__, ABC.__name__, Generic.__name__}
@@ -223,10 +224,28 @@ class MethodDeclarations:
             for ancestor in self.ancestors(name)
         )
 
-    def is_repeated(self, attribute: str, method: str) -> bool:
-        """Whether two or more classes spell this same alias."""
+    def contract_ancestors(self, owner: str, method: str) -> frozenset[str]:
+        """Scanned ancestors of `owner` that declare `method` as a contract or non-alias body."""
 
-        return len(self.classes_by_alias[(attribute, method)]) > 1
+        return frozenset(
+            ancestor
+            for ancestor in self.ancestors(owner)
+            if method in self.declared_otherwise_by_class.get(ancestor, frozenset())
+        )
+
+    def is_repeated(self, attribute: str, method: str, owner: str) -> bool:
+        """Whether two or more compatible classes spell this same alias."""
+
+        owner_contracts = self.contract_ancestors(owner, method)
+        if owner_contracts:
+            return any(
+                other != owner and bool(owner_contracts & self.ancestors(other))
+                for other in self.classes_by_alias[(attribute, method)]
+            )
+        return any(
+            other != owner and not self.contract_ancestors(other, method)
+            for other in self.classes_by_alias[(attribute, method)]
+        )
 
     def is_only_answer(self, attribute: str, method: str) -> bool:
         """Whether no class declares the method any other way: none computes it,
@@ -251,17 +270,25 @@ class AttributeAliasMethodDetector(
     ) -> MethodDeclarations:
         bases: dict[str, set[str]] = defaultdict(set)
         declared_otherwise: set[str] = set()
+        declared_otherwise_by_class: dict[str, set[str]] = defaultdict(set)
         classes_by_alias: dict[tuple[str, str], set[str]] = defaultdict(set)
         for module in modules:
             for declared in module.facts:
                 bases[declared.name].update(declared.bases)
                 declared_otherwise.update(declared.declared_otherwise)
+                declared_otherwise_by_class[declared.name].update(
+                    declared.declared_otherwise
+                )
             for site in module.sites:
                 attribute, owner = site.detail
                 classes_by_alias[(attribute, site.group)].add(owner)
         return MethodDeclarations(
             {name: frozenset(names) for name, names in bases.items()},
             frozenset(declared_otherwise),
+            {
+                name: frozenset(names)
+                for name, names in declared_otherwise_by_class.items()
+            },
             {alias: frozenset(names) for alias, names in classes_by_alias.items()},
         )
 
@@ -281,7 +308,7 @@ class AttributeAliasMethodDetector(
 
     def restates(self, site: RestatingSite, context: MethodDeclarations) -> bool:
         attribute, owner = site.detail
-        return context.is_repeated(attribute, site.group) or (
+        return context.is_repeated(attribute, site.group, owner) or (
             context.lineage_is_scanned(owner) and context.is_only_answer(attribute, site.group)
         )
 

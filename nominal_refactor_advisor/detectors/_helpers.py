@@ -348,23 +348,6 @@ class HelperSupportProjectionAuthority:
                 prefix = prefix[:-1]
         return prefix or None
 
-    def wrapper_delegate_symbol(
-        self,
-        node: ast.AST,
-        *,
-        class_name: str | None,
-    ) -> str | None:
-        if isinstance(node, ast.Name):
-            return node.id
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and (node.value.id in {"self", "cls"})
-            and (class_name is not None)
-        ):
-            return f"{class_name}.{node.attr}"
-        return None
-
 
 HELPER_SUPPORT_PROJECTION_AUTHORITY = HelperSupportProjectionAuthority()
 
@@ -1938,10 +1921,8 @@ def _class_object_type_argument_name(node: ast.AST) -> str | None:
 
 
 def _concrete_class_object_union_member_names(
-    annotation: ast.AST | None,
+    annotation: ast.AST,
 ) -> tuple[str, ...]:
-    if annotation is None:
-        return ()
     union_members = _annotation_union_members(annotation)
     member_names = tuple(
         (
@@ -2090,7 +2071,7 @@ def _concrete_type_union_contract_candidates_for_function(
         *function.args.args,
         *function.args.kwonlyargs,
     )
-    for argument in arguments:
+    for argument in ParameterAnnotations.of(arguments).annotated:
         if argument.arg in _IMPLICIT_METHOD_PARAMETER_NAMES:
             continue
         member_type_names = _concrete_class_object_union_member_names(
@@ -3361,25 +3342,6 @@ class TransportProjectionAuthority:
             chain.append(current)
         return tuple(chain)
 
-    def call_chain_delegate_symbol(
-        self,
-        chain: tuple[ast.Call, ...],
-        *,
-        class_name: str | None,
-    ) -> str:
-        inner = chain[-1]
-        symbol = HELPER_SUPPORT_PROJECTION_AUTHORITY.wrapper_delegate_symbol(
-            inner.func, class_name=class_name
-        )
-        if symbol is None:
-            symbol = ast.unparse(inner.func)
-        for call in reversed(chain[:-1]):
-            method_name = ExpressionReference.decoded(call.func).terminal_name
-            if method_name is None:
-                method_name = ast.unparse(call.func)
-            symbol = f"{symbol}.{method_name}"
-        return symbol
-
     def transported_values(
         self,
         function: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -4217,18 +4179,19 @@ class TupleIndexSemanticOpacityCandidateCollector:
                 if len(indexes) >= 2 or root in {"pair", "pairs", "call_pair"}
             }
         )
-        if not carrier_call_names or not index_paths:
-            return ()
-        return (
-            TupleIndexSemanticOpacityCandidate(
-                file_path=module.file_path,
-                line=function.lineno,
-                function_name=qualname,
-                index_expressions=index_paths,
-                nested_index_count=len(index_paths),
-                carrier_call_names=carrier_call_names,
-            ),
-        )
+        candidates: list[TupleIndexSemanticOpacityCandidate] = []
+        if carrier_call_names and index_paths:
+            candidates.append(
+                TupleIndexSemanticOpacityCandidate(
+                    file_path=module.file_path,
+                    line=function.lineno,
+                    function_name=qualname,
+                    index_expressions=index_paths,
+                    nested_index_count=len(index_paths),
+                    carrier_call_names=carrier_call_names,
+                )
+            )
+        return tuple(candidates)
 
     @staticmethod
     def numeric_subscript_path(
