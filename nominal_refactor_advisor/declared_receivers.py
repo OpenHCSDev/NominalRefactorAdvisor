@@ -399,8 +399,24 @@ class DeclaredClassObject(DeclaredScannedClasses):
         return self.family_joined(other, typing)
 
 
+class _DeclaredContainerType(DeclaredType):
+    """A declared container type whose class symbols come from its container."""
+
+    container: ContainerClass
+
+    def class_symbols(self) -> tuple[str, ...]:
+        return self.container.class_symbols()
+
+
+class _SelfSlicingDeclaredType(DeclaredType):
+    """A declared type that slicing preserves unchanged."""
+
+    def sliced(self, typing: DeclaredReceiverTyping) -> DeclaredType:
+        return self
+
+
 @dataclass(frozen=True)
-class DeclaredCollection(DeclaredType):
+class DeclaredCollection(_DeclaredContainerType, _SelfSlicingDeclaredType):
     """An iterable whose every element is declared as one type."""
 
     item: DeclaredType
@@ -414,12 +430,6 @@ class DeclaredCollection(DeclaredType):
 
     def subscripted(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return self.item
-
-    def sliced(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
-
-    def class_symbols(self) -> tuple[str, ...]:
-        return self.container.class_symbols()
 
     def spelled(self) -> str:
         return f"a collection of {self.item.spelled()}"
@@ -474,7 +484,7 @@ class DeclaredTuple(DeclaredType):
 
 
 @dataclass(frozen=True)
-class DeclaredMapping(DeclaredType):
+class DeclaredMapping(_DeclaredContainerType):
     """A mapping with declared key and value types."""
 
     key: DeclaredType
@@ -492,9 +502,6 @@ class DeclaredMapping(DeclaredType):
             if name in view.names:
                 return view.of(self)
         return super().called(typing, name)
-
-    def class_symbols(self) -> tuple[str, ...]:
-        return self.container.class_symbols()
 
     def spelled(self) -> str:
         return f"a mapping of {self.key.spelled()} to {self.value.spelled()}"
@@ -584,15 +591,12 @@ class DeclaredNone(DeclaredType):
     ) -> DeclaredType:
         return other
 
-    def join_none(self, other: DeclaredNone) -> DeclaredType:
-        return self
-
     def join_foreign(self, other: DeclaredForeignInstance) -> DeclaredType:
         return other
 
 
 @dataclass(frozen=True)
-class UndeclaredType(DeclaredType):
+class UndeclaredType(_SelfSlicingDeclaredType):
     """Nothing the scan declares fixes the type; the reason names which step failed."""
 
     reason: str
@@ -613,9 +617,6 @@ class UndeclaredType(DeclaredType):
         return self
 
     def subscripted(self, typing: DeclaredReceiverTyping) -> DeclaredType:
-        return self
-
-    def sliced(self, typing: DeclaredReceiverTyping) -> DeclaredType:
         return self
 
     def spelled(self) -> str:
@@ -642,9 +643,6 @@ class UndeclaredType(DeclaredType):
     def join_class_object(
         self, other: DeclaredClassObject, typing: DeclaredReceiverTyping
     ) -> DeclaredType:
-        return self
-
-    def join_none(self, other: DeclaredNone) -> DeclaredType:
         return self
 
     def join_undeclared(self, other: UndeclaredType) -> DeclaredType:
@@ -2822,15 +2820,6 @@ def _bound_names(function: FunctionNode) -> frozenset[str]:
             case ast.MatchMapping(rest=str() as name):
                 names.add(name)
     return frozenset(names)
-
-
-def _declared_global_or_nonlocal(function: FunctionNode) -> frozenset[str]:
-    return frozenset(
-        name
-        for node in _own_nodes(function)
-        if isinstance(node, ast.Global | ast.Nonlocal)
-        for name in node.names
-    )
 
 
 def _target_names(targets: Sequence[ast.expr]) -> frozenset[str]:

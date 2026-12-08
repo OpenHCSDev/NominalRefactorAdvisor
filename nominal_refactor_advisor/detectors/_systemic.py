@@ -148,6 +148,7 @@ from nominal_refactor_advisor.detectors._base import (
     RegistryProjectionSurfaceCandidate,
     RegistryProjectionSurfaceEvidence,
     RegistryProjectionSurfaceKind,
+    RequireAnyTargetProjectionMixin,
     RepeatedConcreteTypeCaseAnalysisCandidate,
     RepeatedKeyedFamilyCandidate,
     RepeatedResultAssemblyPipelineCandidate,
@@ -3590,13 +3591,13 @@ declare_candidate_rule_detector(
 
 
 class CompactDataclassNamespaceCliMirrorCandidateBase(
+    RequireAnyTargetProjectionMixin,
     CompactProjectionCandidateDetector[
         _DataclassNamespaceCliModuleProjection,
         DataclassNamespaceCliMirrorCandidate,
     ],
 ):
     module_projection_family = _DataclassNamespaceCliModuleProjectionFamily
-    compact_report_context_requires_target_projection = True
 
     def _candidates_from_compact_projections(
         self,
@@ -3605,10 +3606,6 @@ class CompactDataclassNamespaceCliMirrorCandidateBase(
     ) -> Sequence[DataclassNamespaceCliMirrorCandidate]:
         del config
         return _dataclass_namespace_cli_mirror_candidates_from_projections(projections)
-
-    @classmethod
-    def has_required_target_projections(cls, families, target_projections_by_family):
-        return any((target_projections_by_family.get(family, ()) for family in families))
 
 
 declare_candidate_rule_detector(
