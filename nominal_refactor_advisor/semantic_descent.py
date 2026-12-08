@@ -5566,17 +5566,9 @@ class CompactSemanticDescentRepository:
                     base.fact_token_index.by_token
                 )
         for projection in dirty_projs:
-            for authority_id, matches in resolver._matches_by_authority(
-                projection
-            ).items():
-                classifications.append(
-                    resolver._resolution_for(
-                        projection,
-                        resolver.authority_catalog.authority(authority_id),
-                        resolver.fact_authority_index.facts_for_authority(authority_id),
-                        matches,
-                    )
-                )
+            classifications.extend(
+                resolver.resolutions_for_projection(projection)
+            )
 
         live_changed_aids = frozenset(aid for aid in changed_aids if aid in cur_auth_by_id)
         if live_changed_aids:
@@ -5600,58 +5592,16 @@ class CompactSemanticDescentRepository:
                         pid = proj.projection_id
                         if pid not in dirty_proj_ids and pid not in removed_proj_ids:
                             candidate_clean_by_id[pid] = proj
+            changed_token_cache: dict[PresentationToken, tuple[SemanticFact, ...]] = {}
             for projection in candidate_clean_by_id.values():
-                matches_by_authority: FactMatchesByAuthority = {}
-                constructed_dc_ids: frozenset[str] | None = None
-                for token in projection.tokens:
-                    raw_refs = changed_token_map.get(token.value)
-                    if not raw_refs:
-                        continue
-                    refs = (
-                        resolver._qualified_candidate_refs_for_token(token, raw_refs)
-                        if token.kind.is_qualified_attribute
-                        else raw_refs
-                    )
-                    for ref in refs:
-                        if token.role is PresentationTokenRole.CALL_KEYWORD_NAME:
-                            if constructed_dc_ids is None:
-                                constructed_dc_ids = (
-                                    resolver.dataclass_descent.constructed_dataclass_authority_ids(
-                                        projection
-                                    )
-                                )
-                            if ref.authority_id not in constructed_dc_ids:
-                                continue
-                        if not resolver.policy_catalog.policy_for_authority_id(
-                            ref.authority_id
-                        ).token_names_fact(token, ref):
-                            continue
-                        matches_by_authority.setdefault(
-                            ref.authority_id, {}
-                        ).setdefault(ref.fact_id, set()).add(token.value)
-                if projection.class_symbols:
-                    for match in ProjectionClassSymbolFactMatcher(
+                classifications.extend(
+                    resolver.resolutions_for_changed_authorities(
                         projection,
-                        resolver.class_index,
-                        resolver.authority_catalog,
-                        resolver.fact_authority_index,
-                    ).matches():
-                        if match.authority_id in live_changed_aids:
-                            matches_by_authority.setdefault(
-                                match.authority_id, {}
-                            ).setdefault(match.fact_id, set()).add(match.token_value)
-                for authority_id, matches in matches_by_authority.items():
-                    if resolver._matches_can_form_mirror(authority_id, matches):
-                        classifications.append(
-                            resolver._resolution_for(
-                                projection,
-                                resolver.authority_catalog.authority(authority_id),
-                                resolver.fact_authority_index.facts_for_authority(
-                                    authority_id
-                                ),
-                                matches,
-                            )
-                        )
+                        changed_token_map,
+                        changed_token_cache,
+                        live_changed_aids,
+                    )
+                )
 
         relation_resolution = SemanticAuthorityProjectionResolution.combine(
             classifications
@@ -7872,34 +7822,84 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
     def resolve(self) -> SemanticAuthorityProjectionResolution:
         classifications: list[SemanticAuthorityProjectionResolution] = []
         for projection in self.projections:
-            for authority_id, matches in self._matches_by_authority(
-                projection,
-            ).items():
-                classifications.append(
-                    self._resolution_for(
-                        projection,
-                        self.authority_catalog.authority(authority_id),
-                        self.fact_authority_index.facts_for_authority(authority_id),
-                        matches,
-                    )
-                )
+            classifications.extend(self.resolutions_for_projection(projection))
         return SemanticAuthorityProjectionResolution.combine(classifications)
 
-    def _matches_by_authority(
+    def resolutions_for_projection(
         self,
         projection: PresentationProjection,
+    ) -> list[SemanticAuthorityProjectionResolution]:
+        return self._resolutions_for_matches(
+            projection,
+            self._matches_by_authority(projection),
+        )
+
+    def resolutions_for_changed_authorities(
+        self,
+        projection: PresentationProjection,
+        changed_token_map: Mapping[str, tuple[SemanticFact, ...]],
+        changed_token_cache: dict[PresentationToken, tuple[SemanticFact, ...]],
+        live_changed_aids: frozenset[str],
+    ) -> list[SemanticAuthorityProjectionResolution]:
+        matches_by_authority = self._collect_token_matches(
+            projection,
+            changed_token_map,
+            changed_token_cache,
+        )
+        if projection.class_symbols:
+            for match in ProjectionClassSymbolFactMatcher(
+                projection,
+                self.class_index,
+                self.authority_catalog,
+                self.fact_authority_index,
+            ).matches():
+                if match.authority_id in live_changed_aids:
+                    matches_by_authority.setdefault(match.authority_id, {}).setdefault(
+                        match.fact_id,
+                        set(),
+                    ).add(match.token_value)
+        return self._resolutions_for_matches(
+            projection,
+            self._filter_mirror_matches(projection, matches_by_authority),
+        )
+
+    def _resolutions_for_matches(
+        self,
+        projection: PresentationProjection,
+        matches_by_authority: FactMatchesByAuthority,
+    ) -> list[SemanticAuthorityProjectionResolution]:
+        return [
+            self._resolution_for(
+                projection,
+                self.authority_catalog.authority(authority_id),
+                self.fact_authority_index.facts_for_authority(authority_id),
+                matches,
+            )
+            for authority_id, matches in matches_by_authority.items()
+        ]
+
+    def _collect_token_matches(
+        self,
+        projection: PresentationProjection,
+        token_map: Mapping[str, tuple[SemanticFact, ...]],
+        token_cache: dict[PresentationToken, tuple[SemanticFact, ...]],
     ) -> FactMatchesByAuthority:
         matches_by_authority: FactMatchesByAuthority = {}
-        constructed_dataclass_authority_ids = (
-            self.dataclass_descent.constructed_dataclass_authority_ids(projection)
-        )
+        constructed_dataclass_authority_ids: frozenset[str] | None = None
         for token in projection.tokens:
-            for ref in self._candidate_refs_for_token(token):
-                if (
-                    token.role is PresentationTokenRole.CALL_KEYWORD_NAME
-                    and ref.authority_id not in constructed_dataclass_authority_ids
-                ):
-                    continue
+            refs = self._candidate_refs_for_token_in(token, token_map, token_cache)
+            if not refs:
+                continue
+            for ref in refs:
+                if token.role is PresentationTokenRole.CALL_KEYWORD_NAME:
+                    if constructed_dataclass_authority_ids is None:
+                        constructed_dataclass_authority_ids = (
+                            self.dataclass_descent.constructed_dataclass_authority_ids(
+                                projection
+                            )
+                        )
+                    if ref.authority_id not in constructed_dataclass_authority_ids:
+                        continue
                 if not self.policy_catalog.policy_for_authority_id(
                     ref.authority_id
                 ).token_names_fact(token, ref):
@@ -7908,6 +7908,32 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
                     ref.fact_id,
                     set(),
                 ).add(token.value)
+        return matches_by_authority
+
+    def _filter_mirror_matches(
+        self,
+        projection: PresentationProjection,
+        matches_by_authority: FactMatchesByAuthority,
+    ) -> FactMatchesByAuthority:
+        return {
+            authority_id: matches_by_fact_id
+            for authority_id, matches_by_fact_id in matches_by_authority.items()
+            if self._matches_can_form_mirror(
+                projection,
+                authority_id,
+                matches_by_fact_id,
+            )
+        }
+
+    def _matches_by_authority(
+        self,
+        projection: PresentationProjection,
+    ) -> FactMatchesByAuthority:
+        matches_by_authority = self._collect_token_matches(
+            projection,
+            self.fact_token_index.by_token,
+            self.candidate_refs_by_token,
+        )
         for match in ProjectionClassSymbolFactMatcher(
             projection,
             self.class_index,
@@ -7918,15 +7944,7 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
                 match.fact_id,
                 set(),
             ).add(match.token_value)
-        return {
-            authority_id: matches_by_fact_id
-            for authority_id, matches_by_fact_id in matches_by_authority.items()
-            if self._matches_can_form_mirror(
-                projection,
-                authority_id,
-                matches_by_fact_id,
-            )
-        }
+        return self._filter_mirror_matches(projection, matches_by_authority)
 
     def _matches_can_form_mirror(
         self,
@@ -7984,17 +8002,28 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
     def fact_references_by_id(self) -> dict[str, SemanticFactReference]:
         return {}
 
+    def _candidate_refs_for_token_in(
+        self,
+        token: PresentationToken,
+        token_map: Mapping[str, tuple[SemanticFact, ...]],
+        cache: dict[PresentationToken, tuple[SemanticFact, ...]],
+    ) -> tuple[SemanticFact, ...]:
+        refs = token_map.get(token.value, ())
+        if not refs or not token.kind.is_qualified_attribute:
+            return refs
+        if token not in cache:
+            cache[token] = self._qualified_candidate_refs_for_token(token, refs)
+        return cache[token]
+
     def _candidate_refs_for_token(
         self,
         token: PresentationToken,
     ) -> tuple[SemanticFact, ...]:
-        refs = self.fact_token_index.by_token.get(token.value, ())
-        if not refs or not token.kind.is_qualified_attribute:
-            return refs
-        cache = self.candidate_refs_by_token
-        if token not in cache:
-            cache[token] = self._qualified_candidate_refs_for_token(token, refs)
-        return cache[token]
+        return self._candidate_refs_for_token_in(
+            token,
+            self.fact_token_index.by_token,
+            self.candidate_refs_by_token,
+        )
 
     def _qualified_candidate_refs_for_token(
         self,
