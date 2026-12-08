@@ -7,14 +7,19 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Callable, ClassVar, Generic, TypeVar
 
+from nominal_refactor_advisor.ast_field_decoders import (
+    declared_annotations,
+    optional_values,
+)
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.class_index import (
+    InstalledClassDeclarations,
     ModuleImportBindings,
     ModuleNominalBindingAuthority,
     NominalReferences,
@@ -23,6 +28,7 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ImportBoundNameProjection,
@@ -1415,6 +1421,248 @@ def _union_members(
     return tuple(sorted(set(name for name in names if name is not None)))
 
 
+_GET_ARGS_FUNCTIONS = frozenset(("typing.get_args", "typing_extensions.get_args"))
+
+
+def _is_object_annotation(annotation: ast.expr) -> bool:
+    return ast.unparse(annotation).strip("'\"") == object.__name__
+
+
+class _ForeignObjectAstProbe(ShallowAstNodeProbe):
+    """Single-node AST extractor for `get_args(...)` iterables, comprehension/for
+    targets, and top-level `-> object` function declarations."""
+
+    def __init__(self, target_name: str = "") -> None:
+        self._target_name = target_name
+        self.call: ast.Call | None = None
+        self.iter_expr: ast.expr | None = None
+        self.found_function = False
+        self.returns_object = False
+
+    def extract_call(self, expr: ast.expr) -> ast.Call | None:
+        self.call = None
+        self.visit(expr)
+        return self.call
+
+    def extract_bound_iter(
+        self, holder: ast.AST, child: ast.AST
+    ) -> ast.expr | None:
+        self._child = child
+        self.iter_expr = None
+        self.visit(holder)
+        return self.iter_expr
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.call = node
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self.visit(node.value)
+
+    def visit_For(self, node: ast.For) -> None:
+        if (
+            ExpressionReference.decoded(node.target).identifier == self._target_name
+            and any(statement is self._child for statement in node.body)
+        ):
+            self.iter_expr = node.iter
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        if (
+            ExpressionReference.decoded(node.target).identifier == self._target_name
+            and any(statement is self._child for statement in node.body)
+        ):
+            self.iter_expr = node.iter
+
+    def _visit_comprehension(
+        self, generators: Sequence[ast.comprehension]
+    ) -> None:
+        for generator in generators:
+            if (
+                ExpressionReference.decoded(generator.target).identifier
+                == self._target_name
+            ):
+                self.iter_expr = generator.iter
+                return
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comprehension(node.generators)
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comprehension(node.generators)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comprehension(node.generators)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comprehension(node.generators)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if node.name == self._target_name:
+            self.found_function = True
+            self.returns_object = any(
+                _is_object_annotation(ann) for ann in declared_annotations(node)
+            )
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        if node.name == self._target_name:
+            self.found_function = True
+            self.returns_object = any(
+                _is_object_annotation(ann) for ann in declared_annotations(node)
+            )
+
+
+class _LocalObjectBindingsVisitor(ast.NodeVisitor):
+    """Inspect all bindings of `target_name` inside one function body without descending
+    into nested functions or classes."""
+
+    def __init__(self, target_name: str) -> None:
+        self._target_name = target_name
+        self.ann_assign_object_count = 0
+        self.call_assign_values: list[ast.Call] = []
+        self.other_binding_count = 0
+
+    def _record_target_name(self, target: ast.AST) -> bool:
+        return ExpressionReference.decoded(target).identifier == self._target_name
+
+    def _visit_nested_scope(self, node: ast.AST) -> None:
+        del node
+
+    visit_FunctionDef = _visit_nested_scope
+    visit_AsyncFunctionDef = _visit_nested_scope
+    visit_ClassDef = _visit_nested_scope
+    visit_Lambda = _visit_nested_scope
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) == 1 and self._record_target_name(node.targets[0]):
+            call = _ForeignObjectAstProbe().extract_call(node.value)
+            if call is not None and call is node.value:
+                self.call_assign_values.append(call)
+            else:
+                self.other_binding_count += 1
+        else:
+            for target in node.targets:
+                self.visit(target)
+        self.visit(node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if self._record_target_name(node.target):
+            if _is_object_annotation(node.annotation):
+                self.ann_assign_object_count += 1
+            else:
+                self.other_binding_count += 1
+        else:
+            self.visit(node.target)
+        for assigned_value in optional_values(node):
+            self.visit(assigned_value)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        if self._record_target_name(node.target):
+            self.other_binding_count += 1
+        else:
+            self.visit(node.target)
+        self.visit(node.value)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == self._target_name and not isinstance(node.ctx, ast.Load):
+            self.other_binding_count += 1
+
+
+def _module_function_returns_object(
+    statements: Sequence[ast.stmt], func_name: str
+) -> bool | None:
+    probe = _ForeignObjectAstProbe(func_name)
+    for stmt in statements:
+        probe.visit(stmt)
+        if probe.found_function:
+            return probe.returns_object
+    return None
+
+
+@lru_cache(maxsize=256)
+def _installed_function_returns_object(qualified_name: str) -> bool:
+    current = qualified_name
+    for _ in range(8):
+        module_name, sep, func_name = current.rpartition(".")
+        if not sep or not module_name:
+            return False
+        aliases = InstalledClassDeclarations.import_aliases_map(module_name)
+        followed = aliases.get(func_name)
+        if followed is not None and followed != current:
+            current = followed
+            continue
+        parsed = InstalledModule.parsed(module_name)
+        if parsed is None:
+            return False
+        answer = _module_function_returns_object(parsed.module.body, func_name)
+        return bool(answer)
+    return False
+
+
+def _callee_returns_object(
+    call: ast.Call,
+    resolver: TypeArgumentResolver,
+    ancestors: Sequence[ast.AST],
+) -> bool:
+    qualified = resolver.qualified_name(call.func, resolver.scope_at(ancestors))
+    if not qualified:
+        return False
+    module_name, sep, func_name = qualified.rpartition(".")
+    if sep and module_name == resolver.parsed_module.module_name:
+        local_answer = _module_function_returns_object(
+            resolver.parsed_module.module.body, func_name
+        )
+        if local_answer is not None:
+            return local_answer
+    return _installed_function_returns_object(qualified)
+
+
+def _rebound_or_local_object_reading(
+    subject: ast.Name,
+    ancestors: Sequence[ast.AST],
+    resolver: TypeArgumentResolver,
+) -> SubjectReading | None:
+    """`ForeignSubject` when `subject` is locally annotated `: object` (bound once)
+    or is an `: object` parameter reassigned only by `-> object` calls."""
+
+    functions = tuple(FunctionDefinition.within(ancestors))
+    if not functions:
+        return None
+    enclosing = functions[-1]
+    visitor = _LocalObjectBindingsVisitor(subject.id)
+    for stmt in enclosing.body:
+        visitor.visit(stmt)
+    if visitor.other_binding_count > 0:
+        return None
+    if (
+        visitor.ann_assign_object_count == 1
+        and not visitor.call_assign_values
+        and subject.id not in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(enclosing)
+    ):
+        return ForeignSubject()
+    param_annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
+        enclosing, subject.id
+    )
+    if param_annotation is None or not _is_object_annotation(param_annotation):
+        return None
+    if visitor.call_assign_values and all(
+        _callee_returns_object(call, resolver, ancestors)
+        for call in visitor.call_assign_values
+    ):
+        return ForeignSubject()
+    return None
+
+
+def _is_get_args_iterable(
+    iterable: ast.expr,
+    resolver: TypeArgumentResolver,
+    ancestors: Sequence[ast.AST],
+) -> bool:
+    call = _ForeignObjectAstProbe().extract_call(iterable)
+    if call is None:
+        return False
+    qualified = resolver.qualified_name(call.func, resolver.scope_at(ancestors))
+    return qualified in _GET_ARGS_FUNCTIONS
+
+
 def _subject_reading(
     subject: ast.expr, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver
 ) -> SubjectReading:
@@ -1438,13 +1686,13 @@ def _subject_reading(
         return SubjectReading()
     function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(subject, ancestors)
     if function is None:
+        local_reading = _rebound_or_local_object_reading(subject, ancestors, resolver)
+        if local_reading is not None:
+            return local_reading
         return _element_reading(subject, ancestors, resolver)
     annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, subject.id)
-    match annotation:
-        case ast.Name(id=declared) | ast.Constant(value=declared) if (
-            declared == object.__name__
-        ):
-            return ForeignSubject()
+    if annotation is not None and _is_object_annotation(annotation):
+        return ForeignSubject()
     match function:
         case ast.FunctionDef(name=name, args=arguments) if (
             name in ForeignSubject.COMPARISON_METHODS
@@ -1464,11 +1712,18 @@ def _subject_reading(
 def _element_reading(
     subject: ast.Name, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver
 ) -> SubjectReading:
-    """`ForeignUnionSubject` when the tested name is a `for` target bound only there,
-    iterating a parameter whose elements are annotated as a union with a foreign
-    member: `*items: A | str`, or `items: Iterable[A | str]` and the other iterable
-    forms (`ForeignSubject.ITERABLE_FORMS`). Each element is foreign until the test
-    decodes it, as the parameter itself would be."""
+    """`ForeignSubject` when iterating `typing.get_args(...)` (including sliced
+    `Annotated` metadata like `get_args(tp)[1:]`), or `ForeignUnionSubject` when
+    the tested name is a `for` target bound only there, iterating a parameter
+    whose elements are annotated as a union with a foreign member."""
+
+    probe = _ForeignObjectAstProbe(subject.id)
+    for position in range(len(ancestors) - 2, -1, -1):
+        iterable = probe.extract_bound_iter(ancestors[position], ancestors[position + 1])
+        if iterable is not None and _is_get_args_iterable(
+            iterable, resolver, ancestors[: position + 1]
+        ):
+            return ForeignSubject()
 
     loop_at = next(
         (
