@@ -74,16 +74,52 @@ def _diff_normalized_findings(
     *,
     changed_files: frozenset[str] = frozenset(),
 ) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...], int]:
-    base_by_key: dict[tuple[str, ...], deque[RefactorFinding]] = defaultdict(deque)
-    for finding in base_findings:
-        base_by_key[_finding_delta_key(finding)].append(finding)
+    base_by_key: dict[tuple[str, ...], deque[tuple[int, RefactorFinding]]] = defaultdict(
+        deque
+    )
+    for index, finding in enumerate(base_findings):
+        base_by_key[_finding_delta_key(finding)].append((index, finding))
 
     new_findings: list[RefactorFinding] = []
+    unmatched_head: list[RefactorFinding] = []
+    consumed_base_indices: set[int] = set()
     unchanged_count = 0
     for finding in head_findings:
         bucket = base_by_key.get(_finding_delta_key(finding))
         if bucket:
-            base_finding = bucket.popleft()
+            base_index, base_finding = bucket.popleft()
+            consumed_base_indices.add(base_index)
+            if finding.metrics.regressed_against(base_finding.metrics):
+                new_findings.append(
+                    finding.metrics.focus_diff_regression(
+                        finding,
+                        base_finding,
+                        changed_files,
+                    )
+                )
+            else:
+                unchanged_count += 1
+        else:
+            unmatched_head.append(finding)
+
+    remaining_base_by_reloc: dict[
+        tuple[str, ...], deque[tuple[int, RefactorFinding]]
+    ] = defaultdict(deque)
+    for index, base_finding in enumerate(base_findings):
+        if index in consumed_base_indices:
+            continue
+        reloc_key = base_finding.metrics.relocated_diff_delta_key(base_finding)
+        if reloc_key is not None:
+            remaining_base_by_reloc[reloc_key].append((index, base_finding))
+
+    for finding in unmatched_head:
+        reloc_key = finding.metrics.relocated_diff_delta_key(finding)
+        reloc_bucket = (
+            remaining_base_by_reloc.get(reloc_key) if reloc_key is not None else None
+        )
+        if reloc_bucket:
+            base_index, base_finding = reloc_bucket.popleft()
+            consumed_base_indices.add(base_index)
             if finding.metrics.regressed_against(base_finding.metrics):
                 new_findings.append(
                     finding.metrics.focus_diff_regression(
@@ -103,7 +139,9 @@ def _diff_normalized_findings(
             )
 
     gone_findings = tuple(
-        finding for bucket in base_by_key.values() for finding in bucket
+        finding
+        for index, finding in enumerate(base_findings)
+        if index not in consumed_base_indices
     )
     return tuple(new_findings), gone_findings, unchanged_count
 

@@ -1187,10 +1187,10 @@ class ClassNameOwners:
                 or target in caller_reachable
             ):
                 return False
+            if caller in self.reachable_internal(target):
+                continue
             target_external = self.transitive_external(target)
             if is_module_spelling:
-                if caller in self.reachable_internal(target):
-                    continue
                 if not target_external.issubset(caller_external):
                     continue
                 return False

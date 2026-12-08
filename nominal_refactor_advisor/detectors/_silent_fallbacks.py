@@ -20,9 +20,13 @@ registries pass static checks silently:
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import ast
 from collections import defaultdict
 from dataclasses import dataclass
+from typing import ClassVar
+
+from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactIndexedClass
@@ -202,13 +206,150 @@ def _positive_existence_call_node(node: ast.AST) -> ast.Call | None:
             return None
 
 
-def _is_derived_child_path_probe(call: ast.Call) -> bool:
-    """Whether an existence check probes a derived `/` child marker/receipt path."""
+class _DerivedChildPathExprVisitor(ast.NodeVisitor):
+    """Classify derived child-path expressions via `ast.NodeVisitor` dispatch."""
 
-    match call:
-        case ast.Call(func=ast.Attribute(value=ast.BinOp(op=ast.Div()))):
-            return True
-    return False
+    def generic_visit(self, node: ast.AST) -> bool:
+        del node
+        return False
+
+    def visit_Div(self, node: ast.Div) -> bool:
+        del node
+        return True
+
+    def visit_BinOp(self, node: ast.BinOp) -> bool:
+        return bool(self.visit(node.op))
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> bool:
+        return bool(self.visit(node.value))
+
+    def visit_Call(self, node: ast.Call) -> bool:
+        if not node.args:
+            return False
+        return _JoinCallableVisitor(len(node.args)).matches(node.func)
+
+
+class _PathJoinMethod(ABC, metaclass=AutoRegisterMeta):
+    """One attribute-call form that builds a child path under a candidate root."""
+
+    __registry__: ClassVar[dict[object, type[_PathJoinMethod]]] = {}
+    __registry_key__ = "attr"
+    __skip_if_no_key__ = True
+    attr: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
+        raise NotImplementedError
+
+
+class _JoinpathMethod(_PathJoinMethod):
+    attr = "joinpath"
+
+    @classmethod
+    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
+        del node
+        return arg_count >= 1
+
+
+class _OsPathJoinMethod(_PathJoinMethod):
+    attr = "join"
+
+    @classmethod
+    def matches(cls, node: ast.Attribute, arg_count: int) -> bool:
+        return arg_count >= 2 and _PATH_ATTR_VISITOR.matches(node.value)
+
+
+class _JoinCallableVisitor(ast.NodeVisitor):
+    """Match `.joinpath(child, ...)` and `*.path.join(root, child, ...)` callables."""
+
+    def __init__(self, arg_count: int) -> None:
+        self._arg_count = arg_count
+
+    def matches(self, func: ast.AST) -> bool:
+        return bool(self.visit(func))
+
+    def generic_visit(self, node: ast.AST) -> bool:
+        del node
+        return False
+
+    def visit_Attribute(self, node: ast.Attribute) -> bool:
+        handler = _PathJoinMethod.__registry__.get(node.attr)
+        return handler is not None and handler.matches(node, self._arg_count)
+
+
+class _PathAttrVisitor(ast.NodeVisitor):
+    def matches(self, node: ast.AST) -> bool:
+        return bool(self.visit(node))
+
+    def generic_visit(self, node: ast.AST) -> bool:
+        del node
+        return False
+
+    def visit_Attribute(self, node: ast.Attribute) -> bool:
+        return node.attr == "path"
+
+
+class _NameIdVisitor(ast.NodeVisitor):
+    def generic_visit(self, node: ast.AST) -> str | None:
+        del node
+        return None
+
+    def visit_Name(self, node: ast.Name) -> str:
+        return node.id
+
+
+class _DerivedIterableVisitor(ast.NodeVisitor):
+    def generic_visit(self, node: ast.AST) -> bool:
+        del node
+        return False
+
+    def visit_Tuple(self, node: ast.Tuple | ast.List) -> bool:
+        return bool(node.elts) and all(
+            _DERIVED_CHILD_PATH_EXPR.visit(elt) for elt in node.elts
+        )
+
+    visit_List = visit_Tuple
+
+
+class _AttrReceiverVisitor(ast.NodeVisitor):
+    def generic_visit(self, node: ast.AST) -> ast.AST | None:
+        del node
+        return None
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
+        return node.value
+
+
+_DERIVED_CHILD_PATH_EXPR = _DerivedChildPathExprVisitor()
+_PATH_ATTR_VISITOR = _PathAttrVisitor()
+_NAME_ID_VISITOR = _NameIdVisitor()
+_DERIVED_ITERABLE_VISITOR = _DerivedIterableVisitor()
+_ATTR_RECEIVER_VISITOR = _AttrReceiverVisitor()
+
+
+def _is_derived_child_path_probe(
+    call: ast.Call, derived_path_names: frozenset[str] = frozenset()
+) -> bool:
+    """Whether an existence check probes a derived `/` child marker/receipt path
+    (inline or bound via a comprehension generator such as `for candidate in (Path(root) / path,)`)."""
+
+    receiver = _ATTR_RECEIVER_VISITOR.visit(call.func)
+    if receiver is None:
+        return False
+    if _DERIVED_CHILD_PATH_EXPR.visit(receiver):
+        return True
+    bound = _NAME_ID_VISITOR.visit(receiver)
+    return bound is not None and bound in derived_path_names
+
+
+def _comprehension_derived_path_binding(generator: ast.comprehension) -> tuple[str | None, bool]:
+    """Return `(target_name, is_derived_path)` for a simple comprehension generator binding."""
+
+    name = _NAME_ID_VISITOR.visit(generator.target)
+    if name is None:
+        return None, False
+    return name, bool(_DERIVED_ITERABLE_VISITOR.visit(generator.iter))
 
 
 def _is_explicit_optional_path_read(
@@ -506,15 +647,23 @@ class SilentMissingPathFallbackDetector(
                 *index.indexed_nodes_of_type(ast.GeneratorExp),
             )
         ):
+            derived_path_names: set[str] = set()
             for generator in node.generators:
+                bound_name, is_derived = _comprehension_derived_path_binding(generator)
+                if bound_name is not None:
+                    if is_derived:
+                        derived_path_names.add(bound_name)
+                    else:
+                        derived_path_names.discard(bound_name)
                 if _is_filesystem_discovery_iterable(generator.iter):
                     continue
+                frozen_derived = frozenset(derived_path_names)
                 existence_call = next(
                     (
                         hit
                         for condition in generator.ifs
                         if (hit := _positive_existence_call_node(condition)) is not None
-                        and not _is_derived_child_path_probe(hit)
+                        and not _is_derived_child_path_probe(hit, frozen_derived)
                     ),
                     None,
                 )
