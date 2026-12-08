@@ -6606,9 +6606,18 @@ def _class_append_edits(
                 leading_boundary=SourceInsertionBoundary.ONE_BLANK_LINE,
                 layer=SourceInsertionLayer.CLASS_MEMBER,
                 declared_member_names=member_names,
+                enclosing_header_lines=(node.lineno,),
                 rationale=rationale,
             ),
         )
+    while last_end_line < len(logical_lines):
+        next_line = logical_lines[last_end_line]
+        stripped = next_line.lstrip(" \t")
+        if not stripped.startswith("#") or not next_line.endswith("\n"):
+            break
+        if len(next_line) - len(stripped) <= node.col_offset:
+            break
+        last_end_line += 1
     return (
         SourceInsertion(
             file_path=file_path,
@@ -6617,6 +6626,7 @@ def _class_append_edits(
             leading_boundary=SourceInsertionBoundary.ONE_BLANK_LINE,
             layer=SourceInsertionLayer.CLASS_MEMBER,
             declared_member_names=member_names,
+            enclosing_header_lines=(node.lineno,),
             rationale=rationale,
         ),
     )

@@ -544,6 +544,7 @@ class PlainOverlapClass(OverlapClass):
                 inserted_lines=(
                     f"{indentation}@dataclass(frozen={fold.frozen}, kw_only=True)\n",
                 ),
+                enclosing_header_lines=(self.node.lineno,),
                 rationale=rationale,
             ),
             *fold.dataclass_import_edits(rationale),
