@@ -17,6 +17,7 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
     DetectorConfig,
+    ModuleSnapshotAnalysisCacheIdentity,
     analysis_cache_dir_for,
     analyze_detector_types,
     analyze_modules_with_cache,
@@ -1048,6 +1049,7 @@ def run_diff_base_analysis(
                     analysis_workers=analysis_workers,
                     source_policy=source_policy,
                     report_scope=base_scope,
+                    cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
                 )
                 base_findings = tuple(
                     _normalize_finding_paths(finding, repo_root)

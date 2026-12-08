@@ -88,7 +88,8 @@ class PythonModulePathIdentity(SourceFileIdentity):
 
     @staticmethod
     def analysis_root_for_scan_root(root: Path) -> Path:
-        return root.parent if root.is_file() else root
+        is_file_root = root.is_file() or (not root.exists() and root.suffix == ".py")
+        return root.parent if is_file_root else root
 
     @staticmethod
     def import_root(path: Path, analysis_root: Path) -> Path:
