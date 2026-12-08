@@ -44,9 +44,9 @@ from nominal_refactor_advisor.class_index import (
     ModuleNominalBindingSnapshot,
 )
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_families import (
-    ShallowAstNodeProbe,
     ShapeFamily,
     TypeArgumentResolver,
 )

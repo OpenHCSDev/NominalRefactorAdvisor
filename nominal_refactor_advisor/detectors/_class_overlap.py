@@ -162,7 +162,15 @@ class ClassOverlapDetectorABC(
                     " Owner to pick, confidence uncalibrated (see metrics.owner_candidates): "
                     + "; ".join(
                         f"{owner.confidence:.2f} {owner.describe()}"
-                        + ("" if owner.permitted else " (refused)")
+                        + (
+                            ""
+                            if owner.permitted
+                            else " (refused: "
+                            + ", ".join(
+                                dict.fromkeys(receipt.kind.value for receipt in owner.refusals)
+                            )
+                            + ")"
+                        )
                         for owner in candidate.owner_candidates
                     )
                     + "."

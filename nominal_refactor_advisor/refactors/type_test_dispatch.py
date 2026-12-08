@@ -86,7 +86,7 @@ from nominal_refactor_advisor.fresh_names import (
     require_fresh_declaration_name,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.observation_families import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.relocation_observations import (
     CallParamChurchRole,
     ChurchDispatchRole,

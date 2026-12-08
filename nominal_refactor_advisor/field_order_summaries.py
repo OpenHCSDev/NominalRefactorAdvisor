@@ -16,10 +16,17 @@ joins them across the scan.
 from __future__ import annotations
 
 import ast
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import Field, astuple, dataclass, fields
+from typing import ClassVar
 
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from metaclass_registry import AutoRegisterMeta, RegistryConfig
+
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex
 
 FIELDS_READER: str = f"{fields.__module__}.{fields.__name__}"
@@ -30,7 +37,228 @@ READERS: frozenset[str] = frozenset(
 FIELD_METADATA_ATTRIBUTES: frozenset[str] = frozenset(Field.__slots__)
 SEQUENCE_APPEND_METHODS: frozenset[str] = frozenset(("append", "extend", "insert"))
 UNORDERED_COLLECTION_FACTORIES: frozenset[str] = frozenset((set.__name__, frozenset.__name__))
+UNORDERED_TABLE_BUILTINS: frozenset[str] = UNORDERED_COLLECTION_FACTORIES | frozenset((len.__name__,))
 TABLE = "__dataclass_fields__"
+
+
+class _LoadCtxProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_load = False
+
+    def visit_Load(self, node: ast.Load) -> None:
+        del node
+        self.is_load = True
+
+
+class _MembershipOpProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_membership = False
+
+    def visit_In(self, node: ast.In) -> None:
+        del node
+        self.is_membership = True
+
+    def visit_NotIn(self, node: ast.NotIn) -> None:
+        del node
+        self.is_membership = True
+
+
+class _UnorderedBuiltinNameProbe(ShallowAstNodeProbe):
+    def __init__(self, allowed: frozenset[str]) -> None:
+        self.allowed = allowed
+        self.matched = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.matched = node.id in self.allowed
+
+
+class _UnorderedFactoryCallProbe(ShallowAstNodeProbe):
+    def __init__(self, expected_arg: ast.AST, allowed: frozenset[str]) -> None:
+        self.expected_arg = expected_arg
+        self.allowed = allowed
+        self.matched = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if len(node.args) == 1 and not node.keywords and node.args[0] is self.expected_arg:
+            name_probe = _UnorderedBuiltinNameProbe(self.allowed)
+            name_probe.visit(node.func)
+            self.matched = name_probe.matched
+
+
+class _UnorderedCompParentProbe(ShallowAstNodeProbe):
+    def __init__(self, parents: Mapping[ast.AST, ast.AST]) -> None:
+        self.parents = parents
+        self.is_unordered = False
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self.is_unordered = len(node.generators) == 1
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        if len(node.generators) != 1:
+            return
+        parent = self.parents.get(node)
+        if parent is None:
+            return
+        call_probe = _UnorderedFactoryCallProbe(node, UNORDERED_COLLECTION_FACTORIES)
+        call_probe.visit(parent)
+        self.is_unordered = call_probe.matched
+
+
+class _UnorderedKeysUsageProbe(ShallowAstNodeProbe):
+    """Whether an expression yielding field names is consumed without reading order."""
+
+    def __init__(self, target: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> None:
+        self.target = target
+        self.parents = parents
+        self.order_independent = False
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        if (
+            len(node.ops) == 1
+            and len(node.comparators) == 1
+            and node.comparators[0] is self.target
+        ):
+            op_probe = _MembershipOpProbe()
+            op_probe.visit(node.ops[0])
+            self.order_independent = op_probe.is_membership
+
+    def visit_Call(self, node: ast.Call) -> None:
+        call_probe = _UnorderedFactoryCallProbe(self.target, UNORDERED_TABLE_BUILTINS)
+        call_probe.visit(node)
+        self.order_independent = call_probe.matched
+
+    def visit_comprehension(self, node: ast.comprehension) -> None:
+        if node.iter is not self.target:
+            return
+        comp_parent = self.parents.get(node)
+        if comp_parent is None:
+            return
+        comp_probe = _UnorderedCompParentProbe(self.parents)
+        comp_probe.visit(comp_parent)
+        self.order_independent = comp_probe.is_unordered
+
+
+class _TableMethodRule(ABC, metaclass=AutoRegisterMeta):
+    """Order-independence rule for one `dict` method called on `__dataclass_fields__`."""
+
+    __registry_config__ = RegistryConfig(
+        registry_dict={},
+        key_attribute="method_name",
+        key_extractor=lambda name, _cls: name.removesuffix("TableMethodRule").lower(),
+        skip_if_no_key=True,
+        registry_name="dataclass fields table method rule",
+    )
+    method_name: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def allows_call(
+        cls,
+        node: ast.Call,
+        parents: Mapping[ast.AST, ast.AST],
+    ) -> bool: ...
+
+
+class GetTableMethodRule(_TableMethodRule):
+    """`__dataclass_fields__.get(...)` looks up a field by name, independent of order."""
+
+    @classmethod
+    def allows_call(
+        cls,
+        node: ast.Call,
+        parents: Mapping[ast.AST, ast.AST],
+    ) -> bool:
+        del node, parents
+        return True
+
+
+class ValuesTableMethodRule(_TableMethodRule):
+    """`__dataclass_fields__.values()` is order-independent when consumed as a set or name map."""
+
+    @classmethod
+    def allows_call(
+        cls,
+        node: ast.Call,
+        parents: Mapping[ast.AST, ast.AST],
+    ) -> bool:
+        return (
+            not node.args
+            and not node.keywords
+            and _is_order_independent_fields_call(node, parents)
+        )
+
+
+class KeysTableMethodRule(_TableMethodRule):
+    """`__dataclass_fields__.keys()` is order-independent when consumed as a set, count, or membership."""
+
+    @classmethod
+    def allows_call(
+        cls,
+        node: ast.Call,
+        parents: Mapping[ast.AST, ast.AST],
+    ) -> bool:
+        if node.args or node.keywords:
+            return False
+        parent = parents.get(node)
+        if parent is None:
+            return False
+        usage_probe = _UnorderedKeysUsageProbe(node, parents)
+        usage_probe.visit(parent)
+        return usage_probe.order_independent
+
+
+class _TableMethodCallProbe(ShallowAstNodeProbe):
+    """Classify `.values()`, `.keys()`, or `.get(...)` on `x.__dataclass_fields__`."""
+
+    def __init__(
+        self,
+        func_attr: ast.Attribute,
+        parents: Mapping[ast.AST, ast.AST],
+    ) -> None:
+        self.func_attr = func_attr
+        self.parents = parents
+        self.order_independent = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if node.func is not self.func_attr:
+            return
+        rule = _TableMethodRule.__registry__.get(self.func_attr.attr)
+        if rule is not None:
+            self.order_independent = rule.allows_call(node, self.parents)
+
+
+class _TableParentProbe(_UnorderedKeysUsageProbe):
+    """Classify direct usage of `x.__dataclass_fields__` without assuming order dependence."""
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        if node.value is self.target:
+            ctx_probe = _LoadCtxProbe()
+            ctx_probe.visit(node.ctx)
+            self.order_independent = ctx_probe.is_load
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.value is not self.target:
+            return
+        grandparent = self.parents.get(node)
+        if grandparent is None:
+            return
+        call_probe = _TableMethodCallProbe(node, self.parents)
+        call_probe.visit(grandparent)
+        self.order_independent = call_probe.order_independent
+
+
+def _is_order_independent_table_read(
+    attr: ast.Attribute,
+    parents: Mapping[ast.AST, ast.AST],
+) -> bool:
+    """Whether `x.__dataclass_fields__` is read only by field name, membership, length, or set."""
+
+    parent = parents.get(attr)
+    if parent is None:
+        return False
+    probe = _TableParentProbe(attr, parents)
+    probe.visit(parent)
+    return probe.order_independent
 
 
 def _only_reads_field_metadata(
@@ -332,6 +560,14 @@ class FunctionOrderSummary:
                 and isinstance(node.value, ast.Name)
                 and node.value.id in parameters
             ):
+                if parents is None:
+                    parents = {
+                        child: parent
+                        for parent in ast.walk(function)
+                        for child in ast.iter_child_nodes(parent)
+                    }
+                if _is_order_independent_table_read(node, parents):
+                    continue
                 reads.append((node.value.id, f"{node.value.id}.{TABLE}"))
                 continue
             if not isinstance(node, ast.Call):
