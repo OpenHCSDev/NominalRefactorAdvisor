@@ -2688,7 +2688,6 @@ class _CompactKeyedRegistryCandidateDetectorBase(
         CompactKeyedRegistryCandidateT,
     ],
     Generic[CompactKeyedRegistryCandidateT],
-    ABC,
 ):
     module_projection_family = CompactModuleClassProjectionFamily
     compact_shared_context_builder = staticmethod(

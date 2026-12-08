@@ -273,7 +273,6 @@ class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT], ABC):
 class SingleFamilyRestatedFactDetector(
     CompactModuleProjectionDetectorMixin[RestatingSiteModule],
     RestatedFactDetector[None, RestatingSite],
-    ABC,
 ):
     """A restated-fact detector whose sites come from one family alone."""
 
@@ -293,7 +292,6 @@ class SingleFamilyRestatedFactDetector(
 class JoinedRestatedFactDetector(
     CompactMultiModuleProjectionDetectorMixin,
     RestatedFactDetector[ContextT, SiteT],
-    ABC,
 ):
     """A restated-fact detector that joins its sites with a second family.
 

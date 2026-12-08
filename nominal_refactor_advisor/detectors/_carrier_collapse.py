@@ -77,7 +77,6 @@ def _focused_product_flow_repository(
 class CarrierCollapseCandidateDetector(
     CarrierCollapseFindingRecipeSynthesizer,
     CompactMultiProjectionCandidateDetector[ClosedCarrierCollapseComponent],
-    ABC,
 ):
     """Share product-flow authority and finding assembly across collapse forms."""
 

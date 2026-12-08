@@ -343,7 +343,7 @@ def _relocation_index(projections_by_family: CompactProjectionGroups) -> Relocat
 
 
 class RelocationDetector(
-    JoinedRestatedFactDetector[RelocationIndex, RestatingSite], ABC
+    JoinedRestatedFactDetector[RelocationIndex, RestatingSite]
 ):
     """A relocation joined with the scan's class families and branch consumers."""
 
@@ -386,7 +386,7 @@ class RelocationDetector(
         return findings
 
 
-class FamilyMemberRelocationDetector(RelocationDetector, ABC):
+class FamilyMemberRelocationDetector(RelocationDetector):
     """One finding per (member family, member): the sites are its declarations.
 
     `detail[0]` of each site is the declaring class's symbol.

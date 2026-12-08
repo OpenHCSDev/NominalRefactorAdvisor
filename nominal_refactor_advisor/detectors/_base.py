@@ -903,7 +903,7 @@ class SourceLocalIssueDetectorMixin(ABC):
         raise NotImplementedError
 
 
-class SourceSignalGatedIssueDetectorMixin(SourceLocalIssueDetectorMixin, ABC):
+class SourceSignalGatedIssueDetectorMixin(SourceLocalIssueDetectorMixin):
     """Skip an AST detector when a cheap source observation proves absence."""
 
     @classmethod
@@ -1432,7 +1432,6 @@ class CompactMultiModuleProjectionDetectorMixin(
 
 class CompactClassIndexMultiProjectionDetector(
     CompactMultiModuleProjectionDetectorMixin,
-    ABC,
 ):
     """Multi-family detector whose join is anchored by one compact class graph."""
 
@@ -1645,7 +1644,7 @@ class SourceLocationEvidenceProperty:
 
 
 @dataclass(frozen=True)
-class SourceLocationZipEvidenceProperty(SourceLocationZipDescriptorShape, ABC):
+class SourceLocationZipEvidenceProperty(SourceLocationZipDescriptorShape):
     def __get__(
         self,
         instance: object | None,
@@ -1833,7 +1832,6 @@ class CandidateFindingDetector(
     RenderedFindingMixin[CandidateItemT],
     PerModuleIssueDetector,
     Generic[CandidateItemT],
-    ABC,
 ):
     """Detector base for candidate-to-finding pipelines."""
 
@@ -2096,7 +2094,6 @@ class ModuleCollectorCandidateDetector(
     DerivedCandidateCollectorMixin[CandidateItemT],
     CandidateFindingDetector[CandidateItemT],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Candidate detector whose collector is a typed class-level strategy."""
 
@@ -2116,7 +2113,6 @@ class ConfiguredModuleCollectorCandidateDetector(
     DerivedCandidateCollectorMixin[CandidateItemT],
     CandidateFindingDetector[CandidateItemT],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Candidate detector whose collector depends on detector configuration."""
 
@@ -2136,7 +2132,6 @@ class SourceModuleCollectorCandidateDetector(
     SourceLocalIssueDetectorMixin,
     ModuleCollectorCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Module candidate detector with an exact shared-source fast path."""
 
@@ -2159,7 +2154,6 @@ class CrossModuleCandidateDetector(
     RenderedFindingMixin[CandidateItemT],
     IssueDetector,
     Generic[CandidateItemT],
-    ABC,
 ):
     """Detector base for repository-wide candidate-to-finding pipelines."""
 
@@ -2239,7 +2233,6 @@ class CrossModuleCollectorCandidateDetector(
     DerivedCandidateCollectorMixin[CandidateItemT],
     CrossModuleCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Cross-module candidate detector backed by a typed class-level strategy."""
 
@@ -2259,7 +2252,6 @@ class ConfiguredCrossModuleCollectorCandidateDetector(
     DerivedCandidateCollectorMixin[CandidateItemT],
     CrossModuleCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Cross-module candidate detector whose collector needs configuration."""
 
@@ -2284,7 +2276,6 @@ class CompactProjectionCandidateDetector(
     CompactModuleProjectionDetectorMixin[CompactProjectionItemT],
     CrossModuleCandidateDetector[CandidateItemT],
     Generic[CompactProjectionItemT, CandidateItemT],
-    ABC,
 ):
     """Candidate detector derived exclusively from one compact fact family."""
 
@@ -2321,7 +2312,6 @@ class CompactMultiProjectionCandidateDetector(
     CompactMultiModuleProjectionDetectorMixin,
     CrossModuleCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Candidate detector joining multiple compact fact families once."""
 
@@ -2365,7 +2355,6 @@ class CompactMultiProjectionCandidateDetector(
 class CompactContextCandidateDetector(
     CompactProjectionCandidateDetector[CompactProjectionItemT, CandidateItemT],
     Generic[CompactProjectionItemT, CompactCandidateContextT, CandidateItemT],
-    ABC,
 ):
     """Candidate detector with one typed context across direct and cached paths."""
 
@@ -2427,7 +2416,6 @@ class CompactClassRepositoryCandidateDetector(
         CandidateItemT,
     ],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Candidate detector sharing the canonical compact class repository."""
 
@@ -2472,7 +2460,6 @@ class FlattenedModuleCollectorCandidateDetector(
     DerivedCandidateCollectorMixin[CandidateItemT],
     CrossModuleCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Cross-module detector backed by one-module candidate collection."""
 
@@ -2499,7 +2486,6 @@ class ConfiguredFlattenedModuleCollectorCandidateDetector(
     DerivedCandidateCollectorMixin[CandidateItemT],
     CrossModuleCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
-    ABC,
 ):
     """Cross-module detector backed by configured one-module collection."""
 
@@ -2955,7 +2941,7 @@ class CompactGroupedShapeIssueDetector(
 
 
 class FiberCollectedShapeIssueDetector(
-    GroupedShapeIssueDetector[ShapeT, GroupKeyT], ABC
+    GroupedShapeIssueDetector[ShapeT, GroupKeyT]
 ):
     observation_kind: ObservationKind
     execution_level: StructuralExecutionLevel = StructuralExecutionLevel.FUNCTION_BODY
@@ -3029,7 +3015,6 @@ class ContextualGlobalShapeSignature:
 
 class ContextualGlobalFiberCollectedShapeIssueDetector(
     FiberCollectedShapeIssueDetector[ShapeT, GroupKeyT],
-    ABC,
     Generic[ShapeT, GroupKeyT],
 ):
     """Global fiber detector whose findings cache by collected shape semantics."""
@@ -6298,7 +6283,7 @@ class LineWitnessCandidate(SourceLineReference, ABC, metaclass=AutoRegisterMeta)
     evidence = _LINE_WITNESS_NAME_EVIDENCE
 
 
-class ModuleCollectedLineWitnessCandidate(LineWitnessCandidate, ABC):
+class ModuleCollectedLineWitnessCandidate(LineWitnessCandidate):
     """A line witness whose declaration owns its current-source collection."""
 
     @classmethod
