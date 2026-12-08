@@ -12,6 +12,7 @@ from nominal_refactor_advisor.detectors._hidden_imports import (
     CompactHiddenImportCandidateDetector,
 )
 from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan
+from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
 from nominal_refactor_advisor.models import (
     HiddenImportCycleMetrics,
     RefactorFinding,
@@ -32,6 +33,7 @@ class HiddenImportCycleCandidate:
     file_path: str
     readers: tuple[str, ...]
     reader_locations: tuple[SourceLocation, ...] = ()
+    cut_edges: tuple[CycleCutEdge, ...] = ()
 
 
 class HiddenImportCycleDetector(
@@ -71,16 +73,24 @@ class HiddenImportCycleDetector(
                     for reader in readers
                     if reader in context.paths_by_module
                 ),
+                context.hub_cut_edges.get(hub, ()),
             )
             for hub, readers in sorted(context.hub_readers.items())
             if hub in context.paths_by_module
         )
 
     def _finding_for_candidate(self, candidate: HiddenImportCycleCandidate) -> RefactorFinding:
+        cut_prescription = (
+            " Cheapest cut edge(s): "
+            + "; ".join(edge.format_prescription() for edge in candidate.cut_edges)
+            + "."
+            if candidate.cut_edges
+            else ""
+        )
         return self.build_finding(
             f"`{candidate.hub}` loads {len(candidate.readers)} module(s) that import it only by hiding the import: "
             + ", ".join(f"`{reader}`" for reader in candidate.readers)
-            + ".",
+            + f".{cut_prescription}",
             (
                 SourceLocation(candidate.file_path, 1, candidate.hub),
                 *candidate.reader_locations,

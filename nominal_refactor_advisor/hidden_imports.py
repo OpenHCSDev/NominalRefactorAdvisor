@@ -38,6 +38,13 @@ from nominal_refactor_advisor.codemod_imports import (
 )
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.declared_root import DeclaredRoot, ForbiddenImportEdge
+from nominal_refactor_advisor.import_cycle_cuts import (
+    CycleCutEdge,
+    TopLevelImportEdge,
+    collect_module_type_aliases,
+    collect_top_level_import_edges,
+    rank_backpath_cut_edges,
+)
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import ShapeFamily
@@ -948,6 +955,8 @@ class HiddenImportModuleFacts:
     other_bindings: tuple[str, ...]
     hidden: tuple[CompactHiddenImport, ...]
     top_level_imported_modules: tuple[str, ...] = ()
+    type_aliases: tuple[str, ...] = ()
+    top_level_import_edges: tuple[TopLevelImportEdge, ...] = ()
 
     def runtime_bindings(self) -> RuntimeBindings:
         return RuntimeBindings(
@@ -1001,6 +1010,14 @@ class HiddenImportModuleFamily(ShapeFamily[HiddenImportModuleFacts]):
                 other_bindings=tuple(sorted(scope.other)),
                 hidden=tuple(compact_hidden),
                 top_level_imported_modules=top_level_imported_modules(parsed_module),
+                type_aliases=collect_module_type_aliases(parsed_module.module),
+                top_level_import_edges=collect_top_level_import_edges(
+                    parsed_module.module,
+                    lambda imported_module, level: parsed_module.module_path_identity.resolve_import_from_module(
+                        imported_module=imported_module,
+                        level=level,
+                    ),
+                ),
             )
         ]
 
@@ -1049,6 +1066,7 @@ class CompactHiddenImportPlan:
     hub_readers: Mapping[str, tuple[str, ...]]
     paths_by_module: Mapping[str, str]
     hub_reader_lines: Mapping[tuple[str, str], int] = field(default_factory=dict)
+    hub_cut_edges: Mapping[str, tuple[CycleCutEdge, ...]] = field(default_factory=dict)
 
     @classmethod
     def require(cls, context: object | None) -> CompactHiddenImportPlan:
@@ -1131,7 +1149,11 @@ class CompactHiddenImportPlan:
                 old_scope = base.exports_by_module[mod]
                 exports_by_module[mod] = new_scope
                 if not any_structural_change:
-                    if p.hidden != old_p.hidden:
+                    if (
+                        p.hidden != old_p.hidden
+                        or p.type_aliases != old_p.type_aliases
+                        or p.top_level_import_edges != old_p.top_level_import_edges
+                    ):
                         any_structural_change = True
                     elif p.hidden and new_scope != old_scope:
                         any_structural_change = True
@@ -1299,6 +1321,7 @@ class CompactHiddenImportPlan:
         module_summaries: list[CompactHiddenImportModuleSummary] = []
         hub_readers: dict[str, set[str]] = defaultdict(set)
         hub_reader_lines: dict[tuple[str, str], int] = {}
+        hub_reaching: dict[str, set[str]] = defaultdict(set)
         referenced_exports: dict[str, set[str]] = defaultdict(set)
 
         for projection in sorted(projections, key=lambda item: item.file_path):
@@ -1363,6 +1386,10 @@ class CompactHiddenImportPlan:
                     hub_name = hub or reaching
                     hub_readers[hub_name].add(mod)
                     hub_reader_lines.setdefault((hub_name, mod), hidden.lineno)
+                    hub_reaching[hub_name].add(reaching)
+                    for entry in known_import_targets((hub_name,), known) - {mod}:
+                        if reachable_mask(mod_to_idx[entry]) & mod_bit:
+                            hub_reaching[hub_name].add(entry)
                     continue
                 if top_unscanned_mask:
                     loaded_mask = 0
@@ -1426,6 +1453,37 @@ class CompactHiddenImportPlan:
                     )
                 )
 
+        hub_cut_edges: dict[str, tuple[CycleCutEdge, ...]] = {}
+        if hub_readers:
+            adj_by_mod: dict[str, frozenset[str]] = {}
+            for idx, mod_name in enumerate(sorted_mods):
+                rem = adj_mask[idx]
+                targets_for_mod: list[str] = []
+                while rem:
+                    lsb = rem & -rem
+                    targets_for_mod.append(sorted_mods[lsb.bit_length() - 1])
+                    rem ^= lsb
+                adj_by_mod[mod_name] = frozenset(targets_for_mod)
+            edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
+            type_aliases_by_mod: dict[str, frozenset[str]] = {}
+            for projection in projections:
+                mod_name = projection.module_name
+                if projection.type_aliases:
+                    type_aliases_by_mod[mod_name] = frozenset(projection.type_aliases)
+                for edge in projection.top_level_import_edges:
+                    if edge.target in known and edge.target != mod_name:
+                        edge_imports_mut[(mod_name, edge.target)].append(edge)
+            edge_imports = {pair: tuple(items) for pair, items in edge_imports_mut.items()}
+            for hub, readers in hub_readers.items():
+                hub_cut_edges[hub] = rank_backpath_cut_edges(
+                    source_modules=hub_reaching.get(hub, {hub}),
+                    target_modules=readers,
+                    adj=adj_by_mod,
+                    edge_imports=edge_imports,
+                    type_aliases_by_module=type_aliases_by_mod,
+                    limit=3,
+                )
+
         built = cls(
             module_summaries=tuple(module_summaries),
             hub_readers={
@@ -1433,6 +1491,7 @@ class CompactHiddenImportPlan:
             },
             paths_by_module=paths_by_module,
             hub_reader_lines=hub_reader_lines,
+            hub_cut_edges=hub_cut_edges,
         )
         if record_initial:
             slot = _base_hidden_import_plan_slot()

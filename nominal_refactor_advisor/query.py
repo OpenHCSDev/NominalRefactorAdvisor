@@ -36,6 +36,12 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
+from nominal_refactor_advisor.import_cycle_cuts import (
+    CycleCutEdge,
+    TopLevelImportEdge,
+    collect_module_type_aliases,
+    rank_scc_cut_edges,
+)
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
@@ -44,7 +50,7 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
 )
 
-_QUERY_CACHE_SCHEMA_VERSION = 6
+_QUERY_CACHE_SCHEMA_VERSION = 7
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -133,6 +139,7 @@ class QueryModuleRecord:
     all_external_roots: tuple[str, ...]
     classes: tuple[QueryClassRecord, ...]
     symbols: tuple[QuerySymbolRecord, ...]
+    type_aliases: tuple[str, ...] = ()
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:
@@ -1332,6 +1339,7 @@ def _summarize_module(
         all_external_roots=all_external,
         classes=tuple(classes),
         symbols=tuple(symbols),
+        type_aliases=collect_module_type_aliases(tree),
     )
     return (
         record,
@@ -2759,10 +2767,47 @@ class DepsQueryVerb(QueryVerb):
             f"  transitive upstream: {len(transitive_up)} modules",
             f"  direct external roots ({len(mod.external_roots)}): {', '.join(mod.external_roots) if mod.external_roots else '(none)'}",
         ]
+        cut_edges: tuple[CycleCutEdge, ...] = ()
         if cycle_scc:
             lines.append(
                 f"  CYCLE SCC ({len(cycle_scc)} modules): {', '.join(cycle_scc)}"
             )
+            scc_set = frozenset(cycle_scc)
+            scc_adj = {m: frozenset(upstream.get(m, ())) for m in cycle_scc}
+            scc_edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
+            scc_aliases: dict[str, frozenset[str]] = {}
+            by_name = index.modules_by_name
+            for m_name in cycle_scc:
+                rec = by_name.get(m_name)
+                if rec is None:
+                    continue
+                if rec.type_aliases:
+                    scc_aliases[m_name] = frozenset(rec.type_aliases)
+                for target, imported_names, lineno, is_top_level in rec.import_edges:
+                    if not args.include_local and not is_top_level:
+                        continue
+                    if target in scc_set and target != m_name:
+                        scc_edge_imports_mut[(m_name, target)].append(
+                            TopLevelImportEdge(
+                                target=target,
+                                lineno=lineno,
+                                members=imported_names,
+                                is_import_from=bool(imported_names),
+                            )
+                        )
+            cut_edges = rank_scc_cut_edges(
+                scc_modules=cycle_scc,
+                adj=scc_adj,
+                edge_imports={
+                    pair: tuple(items) for pair, items in scc_edge_imports_mut.items()
+                },
+                type_aliases_by_module=scc_aliases,
+                limit=5,
+            )
+            if cut_edges:
+                lines.append(f"  cheapest cut edges ({len(cut_edges)}):")
+                for edge in cut_edges:
+                    lines.append(f"    {edge.format_prescription()}")
         else:
             lines.append("  cycle scc: acyclic")
 
@@ -2779,6 +2824,7 @@ class DepsQueryVerb(QueryVerb):
             "transitive_upstream": transitive_up,
             "direct_external_roots": list(mod.external_roots),
             "cycle_scc": list(cycle_scc),
+            "cheapest_cut_edges": [edge.to_json_dict() for edge in cut_edges],
         }
         return QueryResult(text="\n".join(lines), json_payload=payload)
 

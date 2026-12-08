@@ -33,6 +33,12 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.import_cycle_cuts import (
+    TopLevelImportEdge,
+    collect_module_type_aliases,
+    collect_top_level_import_edges,
+    rank_cycle_ring_cut_edges,
+)
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
@@ -826,13 +832,50 @@ def _newly_introduced_top_level_cycle_findings(
         return ()
     head_graph = SourceModuleImportGraph.of_modules(head_modules)
     base_graph = SourceModuleImportGraph.of_modules(base_modules)
-    findings: list[RefactorFinding] = []
-    for importer, file_path, lineno, cycle in head_graph.newly_introduced_cycles_against(
+    new_cycles = head_graph.newly_introduced_cycles_against(
         base_graph,
         changed_modules=changed_modules,
-    ):
+    )
+    if not new_cycles:
+        return ()
+    cycle_module_names = frozenset(
+        name for _, _, _, cycle in new_cycles for name in cycle
+    )
+    edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
+    type_aliases_by_mod: dict[str, frozenset[str]] = {}
+    for parsed in head_modules:
+        if parsed.module_name not in cycle_module_names:
+            continue
+        aliases = collect_module_type_aliases(parsed.module)
+        if aliases:
+            type_aliases_by_mod[parsed.module_name] = frozenset(aliases)
+        for edge in collect_top_level_import_edges(
+            parsed.module,
+            lambda imported_module, level, identity=parsed.module_path_identity: identity.resolve_import_from_module(
+                imported_module=imported_module,
+                level=level,
+            ),
+        ):
+            if edge.target in cycle_module_names and edge.target != parsed.module_name:
+                edge_imports_mut[(parsed.module_name, edge.target)].append(edge)
+    edge_imports = {pair: tuple(items) for pair, items in edge_imports_mut.items()}
+    findings: list[RefactorFinding] = []
+    for importer, file_path, lineno, cycle in new_cycles:
         rel_path = _relative_posix(file_path, repo_root)
         cycle_text = " -> ".join(cycle)
+        cut_edges = rank_cycle_ring_cut_edges(
+            cycle=cycle,
+            edge_imports=edge_imports,
+            type_aliases_by_module=type_aliases_by_mod,
+            limit=3,
+        )
+        cut_note = (
+            " Cheapest cut edge(s): "
+            + "; ".join(edge.format_prescription() for edge in cut_edges)
+            + "."
+            if cut_edges
+            else ""
+        )
         findings.append(
             RefactorFinding(
                 pattern_id=PatternId.HIDDEN_IMPORT_CYCLE,
@@ -857,7 +900,7 @@ def _newly_introduced_top_level_cycle_findings(
                 summary=(
                     f"`{importer}` adds a top-level import closing a runtime import cycle: "
                     f"`{cycle_text}`. Cut the cycle by moving shared declarations below "
-                    "both modules instead of hoisting a cycle-closing import."
+                    f"both modules instead of hoisting a cycle-closing import.{cut_note}"
                 ),
                 evidence=(SourceLocation(rel_path, lineno, importer),),
             )
