@@ -39,7 +39,7 @@ from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.import_cycle_cuts import (
     CycleCutEdge,
     TopLevelImportEdge,
-    collect_module_type_aliases,
+    collect_module_lightweight_declarations,
     rank_scc_cut_edges,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -50,7 +50,7 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
 )
 
-_QUERY_CACHE_SCHEMA_VERSION = 7
+_QUERY_CACHE_SCHEMA_VERSION = 8
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -140,6 +140,7 @@ class QueryModuleRecord:
     classes: tuple[QueryClassRecord, ...]
     symbols: tuple[QuerySymbolRecord, ...]
     type_aliases: tuple[str, ...] = ()
+    marker_classes: tuple[str, ...] = ()
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:
@@ -1327,6 +1328,7 @@ def _summarize_module(
     )
     collector.visit(tree)
 
+    lightweight = collect_module_lightweight_declarations(tree)
     record = QueryModuleRecord(
         import_name=module_name,
         source_path=source_path,
@@ -1339,7 +1341,8 @@ def _summarize_module(
         all_external_roots=all_external,
         classes=tuple(classes),
         symbols=tuple(symbols),
-        type_aliases=collect_module_type_aliases(tree),
+        type_aliases=lightweight.type_aliases,
+        marker_classes=lightweight.marker_classes,
     )
     return (
         record,
@@ -2776,6 +2779,7 @@ class DepsQueryVerb(QueryVerb):
             scc_adj = {m: frozenset(upstream.get(m, ())) for m in cycle_scc}
             scc_edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
             scc_aliases: dict[str, frozenset[str]] = {}
+            scc_markers: dict[str, frozenset[str]] = {}
             by_name = index.modules_by_name
             for m_name in cycle_scc:
                 rec = by_name.get(m_name)
@@ -2783,6 +2787,8 @@ class DepsQueryVerb(QueryVerb):
                     continue
                 if rec.type_aliases:
                     scc_aliases[m_name] = frozenset(rec.type_aliases)
+                if rec.marker_classes:
+                    scc_markers[m_name] = frozenset(rec.marker_classes)
                 for target, imported_names, lineno, is_top_level in rec.import_edges:
                     if not args.include_local and not is_top_level:
                         continue
@@ -2802,6 +2808,7 @@ class DepsQueryVerb(QueryVerb):
                     pair: tuple(items) for pair, items in scc_edge_imports_mut.items()
                 },
                 type_aliases_by_module=scc_aliases,
+                marker_classes_by_module=scc_markers,
                 limit=5,
             )
             if cut_edges:
