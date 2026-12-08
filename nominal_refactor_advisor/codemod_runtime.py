@@ -3528,7 +3528,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         error: PhysicalSourceEditConflictError | PlannedRewriteConflictError,
     ) -> RejectedRecipeProposalEvaluation:
         operation = (
-            self.executable_recipe.operations[0].operation_key
+            self.executable_recipe.operations[0].operation_key()
             if self.executable_recipe.operations
             else self.executable_recipe.recipe_id
         )
@@ -3584,7 +3584,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         error: CodemodLexicalScopeError | SyntaxError,
     ) -> RejectedRecipeProposalEvaluation:
         operation = (
-            self.executable_recipe.operations[0].operation_key
+            self.executable_recipe.operations[0].operation_key()
             if self.executable_recipe.operations
             else self.executable_recipe.recipe_id
         )

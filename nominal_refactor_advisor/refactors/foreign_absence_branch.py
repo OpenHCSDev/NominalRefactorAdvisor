@@ -65,6 +65,11 @@ from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeChecke
 from nominal_refactor_advisor.refactors.optional_ast_field import (
     OptionalAstFieldDecoderFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.local_dataflow import (
+    FunctionNode,
+    escaping_local_stores,
+    names_stored_in,
+)
 from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AnalysisDispatchSiteAdapter,
@@ -75,7 +80,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     DispatchKind,
     DispatchSite,
     FunctionEnclosure,
-    FunctionNode,
     InstanceDispatchKind,
     ModuleEnclosure,
     NestedFunctionEnclosure,
@@ -101,8 +105,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _is_dispatchable_match_subject,
     _is_not_none_guard_dumps,
     _is_pure_subject,
-    _names_referenced_outside,
-    _names_stored_in,
     _normalized_body_dumps,
     _outer_receiver_aliases,
     _reads_before_assign_in_block,
@@ -205,7 +207,7 @@ def _subject_allowed_for_branch(
             for child in ast.walk(subject)
             if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)
         )
-        if subject_names & _names_stored_in(method_body):
+        if subject_names & names_stored_in(method_body):
             return False
         for stmt in method_body:
             for child in ast.walk(stmt):
@@ -1689,7 +1691,7 @@ def _extract_absence_if_site(
             sibling = container[candidate_idx]
             if _has_any_return((sibling,)) or _has_loop_escape((sibling,)):
                 break
-            if subject_name is not None and subject_name in _names_stored_in((sibling,)):
+            if subject_name is not None and subject_name in names_stored_in((sibling,)):
                 break
             if _all_subject_probes_in((sibling,), subject_dump):
                 end_idx = candidate_idx
@@ -2946,7 +2948,7 @@ class NewOwnerAbsenceMethod(OwnerAbsenceMethodTarget):
             (
                 proof.dispatch_kind.receiver,
                 *(arg.param_name for arg in proof.captured_args),
-                *_names_stored_in(proof.method_body),
+                *names_stored_in(proof.method_body),
             )
         )
         method_annotations = self._resolved_annotations(proof, snapshot, rationale)
@@ -3083,7 +3085,7 @@ def _upgrade_to_assigning_site(
             match body[-1] if body else None:
                 case ast.Assign(targets=[ast.Name(id=lhs)], value=rhs) if (
                     lhs == target_name
-                    and target_name not in _names_stored_in(body[:-1])
+                    and target_name not in names_stored_in(body[:-1])
                 ):
                     rewritten_if = ast.If(
                         test=rewritten_if_stmt.test,
@@ -3196,9 +3198,9 @@ class ForeignAbsenceBranchProof:
                 )
 
         if site.checks_local_store_escapes:
-            stored = _names_stored_in(site.method_body)
-            used_outside = _names_referenced_outside(function, site.replaced_ast_nodes())
-            escaping = sorted(stored & used_outside)
+            escaping = escaping_local_stores(
+                function, site.replaced_ast_nodes(), (site.method_body,)
+            )
             if escaping:
                 upgraded = _upgrade_to_assigning_site(function, site, escaping)
                 if upgraded is not None:
@@ -3236,7 +3238,7 @@ class ForeignAbsenceBranchProof:
             (
                 dispatch_kind.receiver,
                 *(arg.param_name for arg in captured_args),
-                *_names_stored_in(rewritten_body),
+                *names_stored_in(rewritten_body),
             )
         )
         try:

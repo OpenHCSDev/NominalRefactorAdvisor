@@ -87,6 +87,10 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
 )
+from nominal_refactor_advisor.local_dataflow import (
+    FunctionNode,
+    escaping_local_stores,
+)
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
 from nominal_refactor_advisor.refactors.threaded_absence import (
     _module_exports_name,
@@ -95,7 +99,6 @@ from nominal_refactor_advisor.refactors.threaded_absence import (
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     CapturedArgument,
     FunctionEnclosure,
-    FunctionNode,
     InstanceDispatchKind,
     OuterReceiverAlias,
     ResolvedMethodAnnotations,
@@ -105,8 +108,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _cross_module_imports_for_body,
     _forward_unimportable_consumer_globals,
     _has_future_annotations,
-    _names_referenced_outside,
-    _names_stored_in,
     _outer_receiver_aliases,
     _render_method,
     _rewrite_subject_to_receiver,
@@ -1695,15 +1696,11 @@ def _prove_consumer(
     if not in_place and site.checks_local_store_escapes:
         replaced_nodes = site.replaced_ast_nodes()
         if replaced_nodes:
-            stored = _names_stored_in(
-                tuple(
-                    stmt
-                    for body in (*(arm.body for arm in site.arms), site.default_body)
-                    for stmt in body
-                )
+            escaping = escaping_local_stores(
+                function,
+                replaced_nodes,
+                (*(arm.body for arm in site.arms), site.default_body),
             )
-            used_outside = _names_referenced_outside(function, replaced_nodes)
-            escaping = sorted(stored & used_outside)
             if escaping:
                 upgraded = _upgrade_dispatch_site_to_assigning(
                     function, site, escaping

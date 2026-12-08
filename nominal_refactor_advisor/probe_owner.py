@@ -125,6 +125,12 @@ class ProbeOwner(ABC):
 
         return ()
 
+    def instance_class_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
+        """Scanned class symbols when declarations prove this receiver is an instance."""
+
+        del typing
+        return ()
+
 
 @dataclass(frozen=True)
 class ResolvedProbeOwner(ProbeOwner):
@@ -357,6 +363,9 @@ class DeclaredPathProbeOwner(ProbeOwner):
 
     def resolved_in(self, context: ProbeOwnerContext) -> ProbeOwner:
         return self.resolved(context.typing).resolved_in(context)
+
+    def instance_class_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
+        return self.path.declared(typing).instance_symbols()
 
     def outside_family_symbols(
         self, typing: DeclaredReceiverTyping, family: frozenset[str]

@@ -49,11 +49,10 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
+from nominal_refactor_advisor.local_dataflow import FunctionNode, names_stored_in
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    FunctionNode,
     _class_append_edits,
     _cross_module_imports_for_body,
-    _names_stored_in,
     _render_indented_statements,
 )
 
@@ -586,7 +585,7 @@ class SemanticOverlapMethodProof:
             for arg in ast.walk(sibling_methods[0].args)
             if isinstance(arg, ast.arg)
         )
-        local_exclusions = param_names | _names_stored_in(template_body)
+        local_exclusions = param_names | names_stored_in(template_body)
         import_edits: list[NominalSourceEdit] = []
         rationale = (
             f"Hoist shared `{method_name}` onto `{base.qualname}` with ClassVar "

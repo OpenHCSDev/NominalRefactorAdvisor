@@ -97,11 +97,10 @@ from nominal_refactor_advisor.refactors.sibling_override_steps import (
     _statement_source_block,
     _ABSTRACT_DECORATORS,
 )
+from nominal_refactor_advisor.local_dataflow import FunctionNode, names_stored_in
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    FunctionNode,
     _always_terminates,
     _class_append_edits,
-    _names_stored_in,
 )
 from nominal_refactor_advisor.codemod import NominalConstructorCall
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
@@ -2787,7 +2786,7 @@ class SiblingReceiptTemplateDerivation(
     ) -> _SiblingReceiptSlotPlan | None:
         all_stored: set[str] = set()
         for sibling in participating:
-            all_stored.update(_names_stored_in(sibling.method.body))
+            all_stored.update(names_stored_in(sibling.method.body))
         first_sibling = participating[0]
         all_calls_with_owner = [
             (sibling, call)

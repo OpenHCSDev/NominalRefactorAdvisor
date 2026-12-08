@@ -96,6 +96,7 @@ class SiblingOverrideDetector(
                 declaring_qualname=declaring,
                 declaring_symbol=candidate.declaring.symbol,
                 sibling_count=len(candidate.answering),
+                parent_qualname=candidate.rebase_parent.qualname,
             ),
         )
 

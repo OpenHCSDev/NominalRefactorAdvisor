@@ -44,6 +44,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
 from nominal_refactor_advisor.refactor_concepts import RestatedOverrideConcept
 from nominal_refactor_advisor.refactors.class_creation import (
+    INTROSPECTION,
     AnnotationNames,
     ClassCreationProof,
     CreationCode,
@@ -51,6 +52,7 @@ from nominal_refactor_advisor.refactors.class_creation import (
     MroWalk,
     OrderPreservingReads,
     Role,
+    constant_loop_key_avoids,
     namespace_feeds_get_type_hints_localns,
     resolve_class_constant_str,
     resolve_constant_str_expr,
@@ -804,6 +806,10 @@ class NamespaceReaders(ClassAttributeReaders):
                 resolved_attr = resolve_class_constant_str(self.snapshot, module, key)
                 return resolved_attr is not None and resolved_attr not in deleted
             case ast.Name(id=name):
+                if constant_loop_key_avoids(
+                    module.syntax_index.parent_index, key, deleted
+                ):
+                    return True
                 resolved_local = self._single_local_constant_str(module, read, name)
                 if resolved_local is not None and resolved_local not in deleted:
                     return True
@@ -2520,6 +2526,7 @@ class MemberDeletionCreationProof(ClassCreationProof):
 
     bases_modified: bool = False
     changed_direct_bases: frozenset[str] = frozenset()
+    bases_only_replaced_in_place: bool = False
 
     def reads(self, code: CreationCode, roles: dict[str, Role]) -> CreationReads:
         return MemberDeletionReads(self, code, roles)
@@ -2535,9 +2542,67 @@ class MemberDeletionCreationProof(ClassCreationProof):
 class MemberDeletionReads(OrderPreservingReads):
     """One creation function's reads, judged against the deleted members."""
 
+    proof: MemberDeletionCreationProof
+
     @property
     def unproved(self) -> str:
         return f"NRA needs a proof that deleting {self.proof.owner_name} leaves it unchanged"
+
+    def _replaced_base_declares_key(self, key: str) -> bool:
+        verdicts = self.proof.snapshot.class_overlap_verdicts
+        for symbol in self.proof.changed_direct_bases:
+            if symbol not in verdicts.bodies.declarations_by_symbol:
+                return True
+            if key in verdicts.bodies.declarations_of(symbol):
+                return True
+        return False
+
+    def require_base(self, node: ast.Name, parent: ast.AST | None) -> None:
+        if self.proof.bases_unchanged() or self.proof.bases_only_replaced_in_place:
+            match parent:
+                case ast.Call(
+                    func=ast.Name(id="getattr" | "hasattr"),
+                    args=[value, key_expr, *_],
+                ) if value is node:
+                    attr = self._resolved_constant_str(key_expr)
+                    if (
+                        attr is not None
+                        and attr not in INTROSPECTION
+                        and attr not in self.proof.moved
+                    ):
+                        return
+                case ast.Attribute(value=value, attr="__dict__", ctx=ast.Load()) if (
+                    value is node
+                ):
+                    dict_parent = self.parents.get(parent)
+                    key_expr: ast.expr | None = None
+                    match dict_parent:
+                        case ast.Subscript(value=d, slice=k) if d is parent:
+                            key_expr = k
+                        case ast.Compare(
+                            left=k, ops=[ast.In() | ast.NotIn()], comparators=[d]
+                        ) if d is parent:
+                            key_expr = k
+                        case ast.Attribute(value=d, attr="get") if d is parent:
+                            call = self.parents.get(dict_parent)
+                            if (
+                                isinstance(call, ast.Call)
+                                and call.func is dict_parent
+                                and call.args
+                            ):
+                                key_expr = call.args[0]
+                    if key_expr is not None:
+                        key = self._resolved_constant_str(key_expr)
+                        if (
+                            key is not None
+                            and key not in self.proof.moved
+                            and (
+                                self.proof.bases_unchanged()
+                                or not self._replaced_base_declares_key(key)
+                            )
+                        ):
+                            return
+        super().require_base(node, parent)
 
 
 def method_header_annotations(statement: ast.stmt) -> dict[str, str]:

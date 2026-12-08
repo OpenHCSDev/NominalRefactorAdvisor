@@ -91,13 +91,14 @@ class RestatingSiteFamily(
     _registry_skip = True
 
     @classmethod
+    def build_module(
+        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
+    ) -> RestatingSiteModuleT:
+        return cls.item_type(module_name=parsed_module.module_name, sites=sites)
+
+    @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[RestatingSiteModuleT]:
-        return [
-            cls.item_type(
-                module_name=parsed_module.module_name,
-                sites=tuple(cls.sites(parsed_module)),
-            )
-        ]
+        return [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]
 
     @classmethod
     @abstractmethod
@@ -931,14 +932,14 @@ class NamedAttributeSiteFamily(RestatingSiteFamily[NamedAttributeSiteModule]):
     item_type = NamedAttributeSiteModule
 
     @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[NamedAttributeSiteModule]:
-        return [
-            NamedAttributeSiteModule(
-                module_name=parsed_module.module_name,
-                sites=tuple(cls.sites(parsed_module)),
-                stores=AttributeStores.of(parsed_module),
-            )
-        ]
+    def build_module(
+        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
+    ) -> NamedAttributeSiteModule:
+        return NamedAttributeSiteModule(
+            module_name=parsed_module.module_name,
+            sites=sites,
+            stores=AttributeStores.of(parsed_module),
+        )
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[NamedAttributeSite]:
@@ -2484,3 +2485,194 @@ class DeadModuleSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
             group=parsed_module.module_name,
             detail=(),
         )
+
+
+@dataclass(frozen=True)
+class ReceiverMethodCallSite(RestatingSite):
+    """Public method calls made on one non-`self` receiver expression inside one function."""
+
+    owner: ProbeOwner
+    enclosing_class_symbol: str
+    called_methods: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True)
+class ClassSelfCallProfile:
+    """Public `self.<method>()` calls inside each public method of one scanned class."""
+
+    class_symbol: str
+    method_self_calls: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+@dataclass(frozen=True)
+class ReceiverMethodCallModule(RestatingSiteModule):
+    """One module's receiver method-call sites and class `self.<method>` profiles."""
+
+    sites: tuple[ReceiverMethodCallSite, ...]
+    class_self_calls: tuple[ClassSelfCallProfile, ...]
+
+
+class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]):
+    """Collects per-function public method calls on non-`self` receiver expressions
+    alongside each class's `self.<method>()` delegation graph."""
+
+    item_type = ReceiverMethodCallModule
+
+    @classmethod
+    def build_module(
+        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
+    ) -> ReceiverMethodCallModule:
+        return ReceiverMethodCallModule(
+            module_name=parsed_module.module_name,
+            sites=sites,
+            class_self_calls=tuple(cls._class_self_calls(parsed_module)),
+        )
+
+    @staticmethod
+    def _is_simple_receiver(expr: ast.expr) -> bool:
+        current: ast.expr = expr
+        while isinstance(current, ast.Attribute):
+            current = current.value
+        return isinstance(current, ast.Name)
+
+    @staticmethod
+    def _root_name(expr: ast.expr) -> str:
+        current: ast.expr = expr
+        while isinstance(current, ast.Attribute):
+            current = current.value
+        match current:
+            case ast.Name(id=name):
+                return name
+        return ""
+
+    @staticmethod
+    def _enclosing_class_symbol(
+        parsed_module: ParsedModule, function_index: int
+    ) -> str:
+        index = parsed_module.syntax_index
+        nodes = index.depth_first_nodes
+        parent_indices = index.parent_indices
+        names: list[str] = []
+        current = parent_indices[function_index]
+        while current >= 0:
+            node = nodes[current]
+            if isinstance(node, ast.ClassDef):
+                names.append(node.name)
+            current = parent_indices[current]
+        if not names:
+            return ""
+        return f"{parsed_module.module_name}.{'.'.join(reversed(names))}"
+
+    @staticmethod
+    def _first_param_name(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+        params = (*fn.args.posonlyargs, *fn.args.args)
+        return params[0].arg if params else ""
+
+    @classmethod
+    def _class_self_calls(
+        cls, parsed_module: ParsedModule
+    ) -> Iterator[ClassSelfCallProfile]:
+        for qualname, class_node in iter_class_definitions(parsed_module.module.body):
+            method_calls: list[tuple[str, tuple[str, ...]]] = []
+            for stmt in class_node.body:
+                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if stmt.name.startswith("_"):
+                    continue
+                first_param = cls._first_param_name(stmt)
+                if not first_param:
+                    continue
+                called: set[str] = set()
+                stack: list[ast.AST] = list(stmt.body)
+                while stack:
+                    node = stack.pop()
+                    if isinstance(
+                        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                    ):
+                        continue
+                    match node:
+                        case ast.Call(
+                            func=ast.Attribute(
+                                value=ast.Name(id=recv),
+                                attr=method_name,
+                            )
+                        ) if recv == first_param and not method_name.startswith("_"):
+                            called.add(method_name)
+                    stack.extend(ast.iter_child_nodes(node))
+                if called:
+                    method_calls.append((stmt.name, tuple(sorted(called))))
+            if method_calls:
+                yield ClassSelfCallProfile(
+                    class_symbol=f"{parsed_module.module_name}.{qualname}",
+                    method_self_calls=tuple(method_calls),
+                )
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[ReceiverMethodCallSite]:
+        index = parsed_module.syntax_index
+        nodes = index.depth_first_nodes
+        imported = imported_module_names(parsed_module)
+        resolver = ProbeOwnerResolver.of(parsed_module)
+        grouped: dict[
+            tuple[int, str],
+            tuple[ast.expr, str, str, dict[str, int]],
+        ] = {}
+        for node_index, call in index.indexed_nodes_of_type(ast.Call):
+            match call.func:
+                case ast.Attribute(value=receiver, attr=method_name) if (
+                    not method_name.startswith("_")
+                    and cls._is_simple_receiver(receiver)
+                ):
+                    pass
+                case _:
+                    continue
+            function_index = index.scopes[
+                index.scope_ids[node_index]
+            ].executable_function_index
+            if function_index < 0:
+                continue
+            fn_node = nodes[function_index]
+            if not isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            root = cls._root_name(receiver)
+            if root in imported:
+                continue
+            enclosing_class = cls._enclosing_class_symbol(parsed_module, function_index)
+            if (
+                enclosing_class
+                and isinstance(receiver, ast.Name)
+                and receiver.id == cls._first_param_name(fn_node)
+            ):
+                continue
+            spelled = ast.unparse(receiver)
+            key = (function_index, spelled)
+            entry = grouped.get(key)
+            if entry is None:
+                grouped[key] = (
+                    receiver,
+                    index.lexical_symbol(node_index),
+                    enclosing_class,
+                    {method_name: call.lineno},
+                )
+            else:
+                methods = entry[3]
+                prev_line = methods.get(method_name)
+                if prev_line is None or call.lineno < prev_line:
+                    methods[method_name] = call.lineno
+
+        for (_fn_idx, spelled), (receiver, symbol, enclosing_class, methods) in sorted(
+            grouped.items(), key=lambda item: (item[0][0], item[0][1])
+        ):
+            ordered_methods = tuple(
+                sorted(methods.items(), key=lambda pair: (pair[1], pair[0]))
+            )
+            yield ReceiverMethodCallSite(
+                file_path=parsed_module.file_path,
+                lineno=ordered_methods[0][1],
+                symbol=symbol,
+                group=spelled,
+                detail=tuple(name for name, _line in ordered_methods),
+                owner=resolver.owner(receiver),
+                enclosing_class_symbol=enclosing_class,
+                called_methods=ordered_methods,
+            )

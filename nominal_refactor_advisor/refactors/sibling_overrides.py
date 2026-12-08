@@ -130,6 +130,9 @@ class SiblingOverrideCandidate:
     """The class that already exists to hold the answer: the nearest class beneath
     `declaring` that every answering class inherits and no class answering otherwise
     does, or `declaring` itself when it has no answer and nothing answers otherwise."""
+    rebase_parent: CompactIndexedClass
+    """The shared direct base beneath or at `declaring` that a newly extracted
+    intermediate base would inherit from (falls back to `declaring`)."""
 
     @property
     def unanswered(self) -> bool:
@@ -215,6 +218,7 @@ class SiblingOverrideCandidate:
                 MroWalk(order, order, child.symbol, names),
                 bases_modified=True,
                 changed_direct_bases=rebase.changed_direct_bases_for(child_index),
+                bases_only_replaced_in_place=rebase.replaces_parent_for(child_index),
             )
             for statement in restatement.statements:
                 RestatedOverrideDeletion.require_once_per_class(proof, child, statement)
@@ -374,6 +378,34 @@ def _no_intervening_binder_to_home(
     return True
 
 
+def _shared_direct_parent(
+    verdicts: ClassOverlapVerdicts,
+    declaring: str,
+    answering_symbols: tuple[str, ...],
+) -> str | None:
+    """Deepest scanned direct base shared by every answering class at or beneath `declaring`."""
+
+    if not answering_symbols:
+        return None
+    index = verdicts.class_index
+    shared_direct = [
+        symbol
+        for symbol in verdicts.bases(answering_symbols[0])
+        if symbol in index.classes_by_symbol
+        and (
+            symbol == declaring
+            or declaring in index.ancestor_symbols(symbol)
+        )
+        and all(symbol in verdicts.bases(child) for child in answering_symbols)
+    ]
+    if not shared_direct:
+        return None
+    return max(
+        shared_direct,
+        key=lambda sym: (len(index.ancestor_symbols(sym)), sym),
+    )
+
+
 def _home_for(
     verdicts: ClassOverlapVerdicts,
     declaring: str,
@@ -506,25 +538,36 @@ def _candidates_for_declaring(
                 and not answer[0].declaration.kind.is_method
             ):
                 continue
+            answering_tuple = tuple(
+                sorted(
+                    (
+                        (
+                            index.classes_by_symbol[override.symbol],
+                            override.declaration.declaration.line,
+                        )
+                        for override in answer
+                    ),
+                    key=lambda found: (found[0].file_path, found[1]),
+                )
+            )
+            parent_sym = _shared_direct_parent(
+                verdicts,
+                declaring,
+                tuple(indexed.symbol for indexed, _ in answering_tuple),
+            )
             emitted.append(
                 (
                     (name, answering),
                     SiblingOverrideCandidate(
                         home=None if home is None else index.classes_by_symbol[home],
+                        rebase_parent=(
+                            declaring_class
+                            if parent_sym is None
+                            else index.classes_by_symbol[parent_sym]
+                        ),
                         declaring=declaring_class,
                         name=name,
-                        answering=tuple(
-                            sorted(
-                                (
-                                    (
-                                        index.classes_by_symbol[override.symbol],
-                                        override.declaration.declaration.line,
-                                    )
-                                    for override in answer
-                                ),
-                                key=lambda found: (found[0].file_path, found[1]),
-                            )
-                        ),
+                        answering=answering_tuple,
                         answering_otherwise=len(overrides) - len(answer),
                         unordered=tuple(
                             sorted(
@@ -2496,6 +2539,9 @@ class SiblingBaseRebase:
     def changed_direct_bases_for(self, child_index: int) -> frozenset[str]:
         return self.children_rebases[child_index].changed_direct_bases()
 
+    def replaces_parent_for(self, child_index: int) -> bool:
+        return self.children_rebases[child_index].replaces_parent
+
 
 class NewBasePlacement(ABC):
     """Where the newly extracted intermediate base is declared."""
@@ -2830,22 +2876,10 @@ class SiblingOverrideBaseExtraction(SiblingOverrideMove):
         declaring: OverlapClass,
         children: tuple[OverlapClass, ...],
     ) -> SiblingBaseRebase:
-        index = verdicts.class_index
-        shared_direct = [
-            symbol
-            for symbol in verdicts.bases(children[0].symbol)
-            if symbol in index.classes_by_symbol
-            and (
-                symbol == declaring.symbol
-                or declaring.symbol in index.ancestor_symbols(symbol)
-            )
-            and all(symbol in verdicts.bases(child.symbol) for child in children)
-        ]
-        if shared_direct:
-            parent_symbol = max(
-                shared_direct,
-                key=lambda sym: (len(index.ancestor_symbols(sym)), sym),
-            )
+        parent_symbol = _shared_direct_parent(
+            verdicts, declaring.symbol, tuple(child.symbol for child in children)
+        )
+        if parent_symbol is not None:
             parent = OverlapClass.for_symbol(snapshot, parent_symbol)
             direct_exprs = [
                 cls._direct_base_expr_for(snapshot, verdicts, child, parent)

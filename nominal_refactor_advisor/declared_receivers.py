@@ -2369,6 +2369,8 @@ class ReceiverPathBuilder:
     ) -> ReceiverPath:
         """A call of a module-level or builtin name."""
 
+        if len(parts) != 1:
+            return ReceiverPath(CalledReferenceRoot(self.module_name, parts))
         (name,) = parts
         if name not in self.module_names and name in COLLECTING_BUILTINS:
             if len(arguments) != 1:
