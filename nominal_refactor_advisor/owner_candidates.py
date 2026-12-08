@@ -1697,27 +1697,31 @@ class BlockOwnerQuestion:
                 yield HoistingMixinOwner(
                     module_name=module_name,
                     anchor=anchor.symbol,
-                    receipts=(
-                        *receipts,
-                        *hoist_cycle_receipts,
-                        *self._declared_part(declared).refusals_of_new_mixin(module_name),
-                        Receipt(
-                            OwnerReceiptKind.HOISTS_INHERITED,
-                            f"`{base.qualname}` declares the inherited "
-                            + ", ".join(f"`{name}`" for name in hoisted)
-                            + f": they move into a new class `{base.qualname}` and "
-                            f"`{restater.qualname}` compose",
-                            (_location(base),),
-                        ),
-                        *self._frozenness_receipts(
-                            (base.symbol, restater.symbol),
-                            self._hoist_restaters((base.symbol, restater.symbol), hoisted),
-                            hoisted,
-                        ),
-                        *self._field_order_receipts(
-                            base, hoisted, keyword_only_route=True,
-                            composers=hoist_composers,
-                        ),
+                    receipts=tuple(
+                        dict.fromkeys(
+                            (
+                                *receipts,
+                                *hoist_cycle_receipts,
+                                *self._declared_part(declared).refusals_of_new_mixin(module_name),
+                                Receipt(
+                                    OwnerReceiptKind.HOISTS_INHERITED,
+                                    f"`{base.qualname}` declares the inherited "
+                                    + ", ".join(f"`{name}`" for name in hoisted)
+                                    + f": they move into a new class `{base.qualname}` and "
+                                    f"`{restater.qualname}` compose",
+                                    (_location(base),),
+                                ),
+                                *self._frozenness_receipts(
+                                    (base.symbol, restater.symbol),
+                                    self._hoist_restaters((base.symbol, restater.symbol), hoisted),
+                                    hoisted,
+                                ),
+                                *self._field_order_receipts(
+                                    base, hoisted, keyword_only_route=True,
+                                    composers=hoist_composers,
+                                ),
+                            )
+                        )
                     ),
                     cost=replace(
                         cost,
@@ -1879,11 +1883,15 @@ class BlockOwnerQuestion:
                 receipts.append(
                     Receipt(OwnerReceiptKind.FIELD_ORDER_READ, read, (_location(owner),))
                 )
-            # A keyword-only owner makes its fields keyword-only in every composer,
-            # reordered or not, so a positional construction of any of them breaks.
+            # A keyword-only owner makes its fields keyword-only in every composer
+            # that has positional own fields; a composer whose own dataclass fields
+            # are already all keyword-only keeps any inherited positional parameters
+            # unchanged on itself and its descendants.
             constructed = {
                 member: locations
                 for symbol in composers
+                if (composer := self.class_for(symbol)) is not None
+                and composer.dataclass_declaration.has_positional_init_field()
                 for member in (symbol, *self.descendants_of(symbol))
                 if (locations := self.positional_constructions_of(member))
             }

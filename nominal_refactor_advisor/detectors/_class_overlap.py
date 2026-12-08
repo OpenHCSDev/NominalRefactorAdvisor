@@ -165,7 +165,11 @@ class ClassOverlapDetectorABC(
                         + (
                             ""
                             if owner.permitted
-                            else " (refused: "
+                            else (
+                                " (keyword-cure: "
+                                if owner.keyword_cure
+                                else " (refused: "
+                            )
                             + ", ".join(
                                 dict.fromkeys(receipt.kind.value for receipt in owner.refusals)
                             )
