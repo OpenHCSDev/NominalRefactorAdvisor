@@ -2026,6 +2026,28 @@ _INERT_MOVE_DECORATOR_SHORT_NAMES = frozenset(
     name.rpartition(".")[2] for name in _INERT_MOVE_DECORATORS
 )
 _REGISTERING_METACLASS_OR_BASE_NAMES = frozenset(("AutoRegisterMeta", "DeclaredFamily"))
+_SELF_OWNED_METACLASS_NAMES = frozenset(("AutoRegisterMeta",))
+_EXTERNAL_REGISTRY_CLASS_ATTRS = frozenset(
+    (
+        "__registry__",
+        "__registry_config__",
+        "__registry_family__",
+        "__secondary_registries__",
+    )
+)
+_INERT_REGISTRATION_BASE_NAMES = frozenset(
+    (
+        "object",
+        "ABC",
+        "Generic",
+        "Protocol",
+        "Enum",
+        "IntEnum",
+        "StrEnum",
+        "IntFlag",
+        "Flag",
+    )
+)
 
 
 def _decorator_is_inert_for_move(
@@ -2046,31 +2068,41 @@ def _decorator_is_inert_for_move(
     return False
 
 
-def _class_has_import_time_registration(
-    context: CodemodSelectorContext,
-    source_module: ParsedModule,
-    class_node: ast.ClassDef,
-) -> bool:
+def _metaclass_short_name(class_node: ast.ClassDef) -> str | None:
     for kw in class_node.keywords:
         if kw.arg == "metaclass":
-            meta_name = (
-                kw.value.id
-                if isinstance(kw.value, ast.Name)
-                else kw.value.attr
-                if isinstance(kw.value, ast.Attribute)
-                else None
-            )
-            if meta_name in _REGISTERING_METACLASS_OR_BASE_NAMES:
-                return True
-    symbol = f"{source_module.module_name}.{class_node.name}"
+            return ast.unparse(kw.value).rpartition(".")[2]
+    return None
+
+
+def _class_declares_external_registry_target(class_node: ast.ClassDef) -> bool:
+    meta_name = _metaclass_short_name(class_node)
+    if meta_name is not None and meta_name not in _SELF_OWNED_METACLASS_NAMES:
+        return True
+    bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(class_node.body)
+    return bool(bound & _EXTERNAL_REGISTRY_CLASS_ATTRS)
+
+
+def _linearized_or_direct_bases(
+    context: CodemodSelectorContext,
+    symbol: str,
+) -> tuple[tuple[str, ...], bool]:
     class_index = context.class_overlap_verdicts.class_index
     indexed = class_index.class_for(symbol)
     if indexed is None:
-        return False
+        return (), False
     try:
-        order = context.class_overlap_verdicts.linearized(symbol)
-    except ValueError:
-        order = (symbol, *indexed.resolved_base_symbols)
+        return context.class_overlap_verdicts.linearized(symbol), True
+    except (ValueError, NeedsInput):
+        return (symbol, *indexed.resolved_base_symbols), False
+
+
+def _symbol_declares_registration(
+    context: CodemodSelectorContext,
+    symbol: str,
+) -> bool:
+    class_index = context.class_overlap_verdicts.class_index
+    order, _ = _linearized_or_direct_bases(context, symbol)
     for anc_symbol in order:
         if anc_symbol.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES:
             return True
@@ -2083,6 +2115,94 @@ def _class_has_import_time_registration(
         ) or any(
             base.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES
             for base in anc.declared_base_names
+        ):
+            return True
+    return False
+
+
+def _has_unknown_external_base(
+    context: CodemodSelectorContext,
+    symbol: str,
+    order: tuple[str, ...],
+) -> bool:
+    indexed = context.class_overlap_verdicts.class_index.class_for(symbol)
+    if indexed is None:
+        return True
+    resolved_short_names = {entry.rpartition(".")[2] for entry in order}
+    allowed_names = (
+        resolved_short_names
+        | _INERT_REGISTRATION_BASE_NAMES
+        | _REGISTERING_METACLASS_OR_BASE_NAMES
+    )
+    return any(
+        base.rpartition(".")[2] not in allowed_names
+        for base in indexed.declared_base_names
+    )
+
+
+def _metaclass_declares_registration(
+    context: CodemodSelectorContext,
+    source_module: ParsedModule,
+    class_node: ast.ClassDef,
+) -> bool:
+    for kw in class_node.keywords:
+        if kw.arg != "metaclass":
+            continue
+        if ast.unparse(kw.value).rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES:
+            return True
+        witness = context.module_binding_proof.reference_or_builtin_witness_at(
+            source_module, kw.value, line=kw.value.lineno
+        )
+        if witness is not None and _symbol_declares_registration(
+            context, witness.qualified_name
+        ):
+            return True
+    return False
+
+
+def _class_has_import_time_registration(
+    context: CodemodSelectorContext,
+    source_module: ParsedModule,
+    class_node: ast.ClassDef,
+    *,
+    moved_class_defs_by_symbol: Mapping[str, ast.ClassDef] | None = None,
+) -> bool:
+    symbol = f"{source_module.module_name}.{class_node.name}"
+    has_registration = (
+        _metaclass_declares_registration(context, source_module, class_node)
+        or _symbol_declares_registration(context, symbol)
+    )
+    if not has_registration:
+        return False
+    if moved_class_defs_by_symbol is None:
+        return True
+    order, linearized_ok = _linearized_or_direct_bases(context, symbol)
+    if not order:
+        return True
+    class_index = context.class_overlap_verdicts.class_index
+    for anc_symbol in order:
+        moved_anc = moved_class_defs_by_symbol.get(anc_symbol)
+        if moved_anc is not None:
+            if _class_declares_external_registry_target(moved_anc):
+                return True
+            if not linearized_ok and _has_unknown_external_base(
+                context, anc_symbol, order
+            ):
+                return True
+            continue
+        short_name = anc_symbol.rpartition(".")[2]
+        if (
+            short_name in _REGISTERING_METACLASS_OR_BASE_NAMES
+            or short_name in _INERT_REGISTRATION_BASE_NAMES
+        ):
+            continue
+        anc = class_index.class_for(anc_symbol)
+        if anc is None:
+            return True
+        if _symbol_declares_registration(context, anc_symbol):
+            return True
+        if not linearized_ok and _has_unknown_external_base(
+            context, anc_symbol, order
         ):
             return True
     return False
@@ -2563,6 +2683,7 @@ def _stranded_import_side_effect_declarations(
         return ()
     source_module = context.parsed_module_for_source_path(source_table.file_path)
     stranded: list[str] = []
+    moved_class_stmts: list[ast.ClassDef] = []
     for declaration in selection.declarations:
         for stmt in declaration.statements:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -2574,10 +2695,20 @@ def _stranded_import_side_effect_declarations(
                 if non_inert:
                     stranded.append(f"{stmt.name} (@{ast.unparse(non_inert[0])})")
                     continue
-            if isinstance(stmt, ast.ClassDef) and _class_has_import_time_registration(
-                context, source_module, stmt
-            ):
-                stranded.append(f"{stmt.name} (import-time class registration)")
+            if isinstance(stmt, ast.ClassDef):
+                moved_class_stmts.append(stmt)
+    moved_class_defs_by_symbol = {
+        f"{source_module.module_name}.{stmt.name}": stmt
+        for stmt in moved_class_stmts
+    }
+    for stmt in moved_class_stmts:
+        if _class_has_import_time_registration(
+            context,
+            source_module,
+            stmt,
+            moved_class_defs_by_symbol=moved_class_defs_by_symbol,
+        ):
+            stranded.append(f"{stmt.name} (import-time class registration)")
     return tuple(stranded)
 
 
