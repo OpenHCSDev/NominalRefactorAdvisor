@@ -9514,8 +9514,12 @@ class TautologicalTypeTestProof:
             ),
             rationale=rationale,
         )
+        line_start = geometry.source.rfind("\n", 0, self.replace_start) + 1
+        line_indent = geometry.source[line_start : self.replace_start]
+        if not line_indent.isspace():
+            line_indent = ""
         retained = (
-            frozenset(names_loaded_in_source(self.replacement_text))
+            frozenset(names_loaded_in_source(line_indent + self.replacement_text))
             if self.replacement_text
             else frozenset()
         )

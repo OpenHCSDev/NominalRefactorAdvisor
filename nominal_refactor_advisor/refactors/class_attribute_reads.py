@@ -10,6 +10,10 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
 
+from nominal_refactor_advisor.ast_projection import (
+    LoadContextProbe,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
@@ -26,9 +30,23 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_identity import source_path_is_package_init
 
 BASES_ATTRIBUTES = frozenset(("__bases__", "__orig_bases__"))
+_KEY_EXTRACTOR_ATTRIBUTE = "__key_extractor__"
+_AUTO_REGISTER_METACLASS_SYMBOLS = frozenset(
+    (
+        "metaclass_registry.AutoRegisterMeta",
+        "metaclass_registry.auto_register.AutoRegisterMeta",
+    )
+)
+_MODULE_RETURNING_CALL_SYMBOLS = frozenset(
+    (
+        "sys.modules.get",
+        "importlib.import_module",
+    )
+)
 _NON_TYPE_STDLIB_AND_BUILTIN_INSTANCES = frozenset(
     (
         "argparse.Namespace",
+        "types.ModuleType",
         "types.SimpleNamespace",
         "pathlib.Path",
         "pathlib.PurePath",
@@ -65,6 +83,202 @@ _ITERABLE_ANNOTATION_HEADS = frozenset(
         "FrozenSet",
     )
 )
+
+
+class _NameIdReader(ShallowAstNodeProbe):
+    """Read the identifier of a bare `ast.Name` node, or `None`."""
+
+    def __init__(self) -> None:
+        self.name_id: str | None = None
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.name_id = node.id
+
+    @classmethod
+    def read(cls, node: ast.AST) -> str | None:
+        reader = cls()
+        reader.visit(node)
+        return reader.name_id
+
+
+class _ClassChainStep(ShallowAstNodeProbe):
+    """Classify one step up the AST parent chain while resolving an enclosing class qualname."""
+
+    def __init__(self) -> None:
+        self.class_name: str | None = None
+        self.reached_module = False
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.class_name = node.name
+
+    def visit_Module(self, node: ast.Module) -> None:
+        del node
+        self.reached_module = True
+
+    @classmethod
+    def owner_symbol(
+        cls,
+        module: ParsedModule,
+        parents: Mapping[ast.AST, ast.AST],
+        statement: ast.AST,
+    ) -> str | None:
+        owner = parents.get(statement)
+        if owner is None:
+            return None
+        step = cls()
+        step.visit(owner)
+        if step.class_name is None:
+            return None
+        parts: list[str] = [step.class_name]
+        cursor = parents.get(owner)
+        while cursor is not None:
+            next_step = cls()
+            next_step.visit(cursor)
+            if next_step.class_name is not None:
+                parts.append(next_step.class_name)
+                cursor = parents.get(cursor)
+                continue
+            if next_step.reached_module:
+                return f"{module.module_name}.{'.'.join(reversed(parts))}"
+            return None
+        return None
+
+
+class _KeyExtractorReadVisitor(ast.NodeVisitor):
+    """Detect whether a module reads `__key_extractor__` as an attribute or string key."""
+
+    def __init__(self) -> None:
+        self.found = False
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == _KEY_EXTRACTOR_ATTRIBUTE and LoadContextProbe.is_load_context(
+            node.ctx
+        ):
+            self.found = True
+            return
+        self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node.value == _KEY_EXTRACTOR_ATTRIBUTE:
+            self.found = True
+
+
+@dataclass(frozen=True)
+class _KeyExtractorAttributeReads(ParsedModuleSetFact):
+    """Whether any scanned module reads `__key_extractor__` directly or by key."""
+
+    has_reads: bool
+
+    @classmethod
+    def derive(cls, modules: ParsedModuleSet) -> _KeyExtractorAttributeReads:
+        for module in modules:
+            if _KEY_EXTRACTOR_ATTRIBUTE not in module.source:
+                continue
+            visitor = _KeyExtractorReadVisitor()
+            visitor.visit(module.module)
+            if visitor.found:
+                return cls(has_reads=True)
+        return cls(has_reads=False)
+
+
+class _ModuleExprChecker(ShallowAstNodeProbe):
+    """Check whether an expression directly yields a `ModuleType` (or `ModuleType | None`)."""
+
+    def __init__(self, readers: ClassAttributeReaders, module: ParsedModule) -> None:
+        self._readers = readers
+        self._module = module
+        self.is_module = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        witness = self._readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+            self._module, node.func, line=node.lineno
+        )
+        if witness is not None and witness.qualified_name in _MODULE_RETURNING_CALL_SYMBOLS:
+            self.is_module = True
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        witness = self._readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+            self._module, node.value, line=node.lineno
+        )
+        if witness is not None and witness.qualified_name == "sys.modules":
+            self.is_module = True
+
+    @classmethod
+    def check(
+        cls, readers: ClassAttributeReaders, module: ParsedModule, expr: ast.expr
+    ) -> bool:
+        checker = cls(readers, module)
+        checker.visit(expr)
+        return checker.is_module
+
+
+class _StoreRhsExtractor(ShallowAstNodeProbe):
+    """Extract the assigned RHS expression when a parent statement binds exactly `target`."""
+
+    def __init__(self, target: ast.AST) -> None:
+        self._target = target
+        self.rhs: ast.expr | None = None
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) == 1 and node.targets[0] is self._target:
+            self.rhs = node.value
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.target is self._target:
+            self.rhs = node.value
+
+    @classmethod
+    def read(cls, parent: ast.AST, target: ast.AST) -> ast.expr | None:
+        extractor = cls(target)
+        extractor.visit(parent)
+        return extractor.rhs
+
+
+class _StaticmethodWrapperReader(ShallowAstNodeProbe):
+    """Detect `staticmethod(target)` with a single positional argument."""
+
+    def __init__(self, target: ast.AST) -> None:
+        self._target = target
+        self.callee: ast.expr | None = None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if not node.keywords and len(node.args) == 1 and node.args[0] is self._target:
+            self.callee = node.func
+
+    @classmethod
+    def read(cls, parent: ast.AST, target: ast.AST) -> ast.expr | None:
+        reader = cls(target)
+        reader.visit(parent)
+        return reader.callee
+
+
+class _KeyExtractorBindingChecker(ShallowAstNodeProbe):
+    """Detect `__key_extractor__ = <value>` (plain or annotated) inside a class body."""
+
+    def __init__(self, value: ast.AST) -> None:
+        self._value = value
+        self.matched = False
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if (
+            node.value is self._value
+            and len(node.targets) == 1
+            and _NameIdReader.read(node.targets[0]) == _KEY_EXTRACTOR_ATTRIBUTE
+        ):
+            self.matched = True
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if (
+            node.value is self._value
+            and _NameIdReader.read(node.target) == _KEY_EXTRACTOR_ATTRIBUTE
+        ):
+            self.matched = True
+
+    @classmethod
+    def matches(cls, statement: ast.AST, value: ast.AST) -> bool:
+        checker = cls(value)
+        checker.visit(statement)
+        return checker.matched
 
 
 @dataclass(frozen=True)
@@ -531,6 +745,8 @@ class ClassAttributeReaders:
         parents = module.syntax_index.parent_index
         if self._is_comprehension_shadowed(parents, receiver, scope, receiver.id):
             return False
+        if self._is_module_bound_local(module, scope, parents, receiver.id):
+            return True
         unannotated_rebind = any(
             isinstance(other, ast.Name)
             and other.id == receiver.id
@@ -787,10 +1003,12 @@ class ClassAttributeReaders:
             arg.arg for arg in (*scope.args.posonlyargs, *scope.args.args)
         ]
         param_name: str | None = None
+        is_direct_param = False
         if receiver.id in param_names and not self._is_comprehension_shadowed(
             parents, receiver, scope, receiver.id
         ):
             param_name = receiver.id
+            is_direct_param = True
         else:
             walked = self._loop_iterable_for(module, read, receiver.id, scope)
             if isinstance(walked, ast.Name) and walked.id in param_names:
@@ -805,6 +1023,7 @@ class ClassAttributeReaders:
             return None
         param_index = param_names.index(param_name)
         call_sites: list[tuple[ast.Call, _BoundScope]] = []
+        extra_bounds: list[ClassReceiverBound] = []
         for node in ast.walk(module.module):
             if not (
                 isinstance(node, ast.Name)
@@ -813,16 +1032,26 @@ class ClassAttributeReaders:
             ):
                 continue
             parent = parents.get(node)
-            if not (isinstance(parent, ast.Call) and parent.func is node):
-                return None
-            enclosing = self._enclosing_function(module, parent)
-            call_scope: _BoundScope = (
-                _FunctionBoundScope(enclosing)
-                if enclosing is not None
-                else _ModuleBoundScope()
-            )
-            call_sites.append((parent, call_scope))
+            if isinstance(parent, ast.Call) and parent.func is node:
+                enclosing = self._enclosing_function(module, parent)
+                call_scope: _BoundScope = (
+                    _FunctionBoundScope(enclosing)
+                    if enclosing is not None
+                    else _ModuleBoundScope()
+                )
+                call_sites.append((parent, call_scope))
+            else:
+                extractor_family = self._key_extractor_owner_family(
+                    module, parents, node, param_index, is_direct_param
+                )
+                if extractor_family is None:
+                    return None
+                extra_bounds.append(
+                    ClassReceiverBound(families=frozenset((extractor_family,)))
+                )
         combined = ClassReceiverBound()
+        for bound in extra_bounds:
+            combined = combined.union(bound)
         for call, caller_scope in call_sites:
             arg_expr = self._call_argument_for(call, param_name, param_index)
             if arg_expr is None:
@@ -834,6 +1063,119 @@ class ClassAttributeReaders:
                 return None
             combined = combined.union(arg_bound)
         return combined
+
+    def _is_module_bound_local(
+        self,
+        module: ParsedModule,
+        scope: ast.FunctionDef | ast.AsyncFunctionDef,
+        parents: Mapping[ast.AST, ast.AST],
+        name: str,
+    ) -> bool:
+        """Whether every binding to non-parameter local `name` in `scope` comes from a
+        `ModuleType`-returning expression (`sys.modules.get`, `sys.modules[...]`,
+        or `importlib.import_module`), even when `name` is rebound within `scope`."""
+
+        arguments = scope.args
+        if any(
+            argument.arg == name
+            for argument in (
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+                *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
+            )
+        ) or any(
+            self._declares_nonlocal_or_global(node, name)
+            for node in ast.walk(scope)
+        ):
+            return False
+        stores = [
+            node
+            for node in ast.walk(scope)
+            if self._is_write_or_delete_name(node, name)
+            and self._in_own_function_scope(scope, parents, node)
+        ]
+        if not stores:
+            return False
+        for store in stores:
+            parent = parents.get(store)
+            if parent is None:
+                return False
+            rhs = _StoreRhsExtractor.read(parent, store)
+            if rhs is None or not _ModuleExprChecker.check(self, module, rhs):
+                return False
+        return True
+
+    def _is_auto_register_class(self, symbol: str) -> bool:
+        """Whether `symbol` is a non-metaclass class managed by `metaclass_registry.AutoRegisterMeta`."""
+
+        verdicts = self.snapshot.class_overlap_verdicts
+        try:
+            order = verdicts.linearized(symbol)
+        except NeedsInput:
+            return False
+        if "builtins.type" in order:
+            return False
+        for anc_sym in order:
+            anc = verdicts.ancestor(anc_sym)
+            if anc is None:
+                continue
+            for meta_ref in anc.registry_facts.metaclass_references:
+                meta_sym = ".".join(meta_ref.resolved_parts)
+                if meta_sym in _AUTO_REGISTER_METACLASS_SYMBOLS:
+                    return True
+                if verdicts.ancestor(meta_sym) is not None:
+                    try:
+                        meta_order = verdicts.linearized(meta_sym)
+                    except NeedsInput:
+                        continue
+                    if any(
+                        entry in _AUTO_REGISTER_METACLASS_SYMBOLS
+                        for entry in meta_order
+                    ):
+                        return True
+        return False
+
+    def _key_extractor_owner_family(
+        self,
+        module: ParsedModule,
+        parents: Mapping[ast.AST, ast.AST],
+        load_node: ast.Name,
+        param_index: int,
+        is_direct_param: bool,
+    ) -> str | None:
+        """The scanned `AutoRegisterMeta` class `C` when `load_node` binds
+        `C.__key_extractor__ = staticmethod(fn)` (or `fn`), `__key_extractor__`
+        is never read directly in the repository, and the helper reads its `cls`
+        parameter (index 1, called exclusively by `AutoRegisterMeta` on `C` and
+        subclasses of `C`)."""
+
+        if not is_direct_param or param_index != 1:
+            return None
+        if self.snapshot.module_set.fact(_KeyExtractorAttributeReads).has_reads:
+            return None
+        assigned_value: ast.AST = load_node
+        parent = parents.get(load_node)
+        if parent is None:
+            return None
+        callee = _StaticmethodWrapperReader.read(parent, load_node)
+        if callee is not None:
+            if self.named(module, callee) != "builtins.staticmethod":
+                return None
+            assigned_value = parent
+            parent = parents.get(parent)
+            if parent is None:
+                return None
+        if not _KeyExtractorBindingChecker.matches(parent, assigned_value):
+            return None
+        owner_symbol = _ClassChainStep.owner_symbol(module, parents, parent)
+        if owner_symbol is None:
+            return None
+        if self.snapshot.class_overlap_verdicts.class_index.class_for(owner_symbol) is None:
+            return None
+        if not self._is_auto_register_class(owner_symbol):
+            return None
+        return owner_symbol
 
     @staticmethod
     def _is_write_or_delete_name(node: ast.AST, name: str) -> bool:

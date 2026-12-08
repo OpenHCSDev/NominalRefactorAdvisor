@@ -26,6 +26,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     ImportAlias,
     ImportBoundNameProjection,
 )
+from nominal_refactor_advisor.lexical_scopes import ModuleNamespaceScope
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 
@@ -166,15 +167,27 @@ class ModuleReferenceScope:
                     bound.setdefault(name, statement.lineno)
         return bound
 
+    @cached_property
+    def module_bound_names(self) -> frozenset[str]:
+        """Every name bound anywhere in module scope, including conditional and TYPE_CHECKING blocks."""
+
+        return ModuleNamespaceScope(self.module).declarations.local_names
+
+    def is_bound_in_module(self, root: str) -> bool:
+        """Whether `root` is bound anywhere in module scope or in Python builtins."""
+
+        return root in self.module_bound_names or hasattr(builtins, root)
+
     def resolves_eagerly(self, root: str, line: int, annotation: bool) -> bool:
         """Whether the name resolves unquoted at this position on any interpreter.
 
-        A future-import annotation is never evaluated eagerly; any other position
-        can name what the module has bound before it runs, or a builtin.
+        A future-import annotation is never evaluated eagerly, but still requires
+        the root name to be bound somewhere in the module or builtins; any other
+        position can name what the module has bound before it runs, or a builtin.
         """
 
         if annotation and self.lazy_annotations:
-            return True
+            return self.is_bound_in_module(root)
         bound = self.bound_after.get(root)
         if bound is not None:
             return bound < line
@@ -187,7 +200,11 @@ class ModuleReferenceScope:
 
         if self.resolves_eagerly(root, line, annotation):
             return True
-        return annotation and ReferenceRewrite.LAZY_INTERPRETER.rewritable(interpreter)
+        return (
+            annotation
+            and self.is_bound_in_module(root)
+            and ReferenceRewrite.LAZY_INTERPRETER.rewritable(interpreter)
+        )
 
     def quoted_type_names(self) -> Iterator[QuotedTypeName]:
         for expression, annotation in self.type_expressions():
@@ -233,7 +250,9 @@ class ModuleReferenceScope:
             for _name, root in quoted.names
         ):
             return ReferenceRewrite.ANY_INTERPRETER
-        if quoted.annotation:
+        if quoted.annotation and all(
+            self.is_bound_in_module(root) for _name, root in quoted.names
+        ):
             return ReferenceRewrite.LAZY_INTERPRETER
         return ReferenceRewrite.NONE
 

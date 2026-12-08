@@ -25,6 +25,7 @@ from metaclass_registry import AutoRegisterMeta, RegistryConfig
 
 from nominal_refactor_advisor.ast_projection import (
     CallKeywords,
+    LoadContextProbe,
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex
@@ -39,15 +40,6 @@ SEQUENCE_APPEND_METHODS: frozenset[str] = frozenset(("append", "extend", "insert
 UNORDERED_COLLECTION_FACTORIES: frozenset[str] = frozenset((set.__name__, frozenset.__name__))
 UNORDERED_TABLE_BUILTINS: frozenset[str] = UNORDERED_COLLECTION_FACTORIES | frozenset((len.__name__,))
 TABLE = "__dataclass_fields__"
-
-
-class _LoadCtxProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_load = False
-
-    def visit_Load(self, node: ast.Load) -> None:
-        del node
-        self.is_load = True
 
 
 class _MembershipOpProbe(ShallowAstNodeProbe):
@@ -232,9 +224,7 @@ class _TableParentProbe(_UnorderedKeysUsageProbe):
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if node.value is self.target:
-            ctx_probe = _LoadCtxProbe()
-            ctx_probe.visit(node.ctx)
-            self.order_independent = ctx_probe.is_load
+            self.order_independent = LoadContextProbe.is_load_context(node.ctx)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.value is not self.target:

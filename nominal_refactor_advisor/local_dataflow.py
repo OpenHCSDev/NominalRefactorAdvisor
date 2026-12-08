@@ -88,17 +88,47 @@ def names_loaded_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
     return frozenset(loaded)
 
 
+_CLAUSE_HEADER_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("elif ", "if True:\n    pass\n"),
+    ("elif(", "if True:\n    pass\n"),
+    ("else:", "if True:\n    pass\n"),
+    ("else ", "if True:\n    pass\n"),
+    ("except:", "try:\n    pass\n"),
+    ("except ", "try:\n    pass\n"),
+    ("except*", "try:\n    pass\n"),
+    ("finally:", "try:\n    pass\n"),
+    ("finally ", "try:\n    pass\n"),
+)
+
+
+def _parse_source_fragment(source: str) -> ast.AST | None:
+    """Parse a standalone statement, expression, or indented/continuation clause fragment."""
+
+    dedented = textwrap.dedent(source)
+    for candidate in (dedented,):
+        try:
+            return ast.parse(candidate)
+        except SyntaxError:
+            pass
+    stripped = dedented.lstrip()
+    for prefix, header in _CLAUSE_HEADER_PREFIXES:
+        if stripped.startswith(prefix):
+            try:
+                return ast.parse(header + dedented)
+            except SyntaxError:
+                pass
+    try:
+        return ast.parse(dedented, mode="eval")
+    except SyntaxError:
+        return None
+
+
 def names_loaded_in_source(source: str) -> frozenset[str]:
     """All `ast.Name` identifiers loaded by Python statement or expression `source`."""
 
-    dedented = textwrap.dedent(source)
-    try:
-        parsed: ast.AST = ast.parse(dedented)
-    except SyntaxError:
-        try:
-            parsed = ast.parse(dedented, mode="eval")
-        except SyntaxError:
-            return frozenset()
+    parsed = _parse_source_fragment(source)
+    if parsed is None:
+        return frozenset()
     return names_loaded_in((parsed,))
 
 
