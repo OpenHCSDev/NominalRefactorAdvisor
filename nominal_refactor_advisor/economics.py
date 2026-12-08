@@ -337,8 +337,7 @@ class EconomicsProofReport(DataclassJsonReport):
             *self.package_scan.regression_reasons,
             *self.repository_scan.regression_reasons,
         ]
-        if self.change_budget.unavailable_reason is not None:
-            reasons.append("change_budget_unavailable")
+        self.change_budget.record_regression_reasons(reasons)
         return tuple(reasons)
 
 @dataclass(frozen=True)
@@ -351,6 +350,9 @@ class LineChangeBudget(DataclassJsonReport):
     @json_report_property()
     def net_added(self) -> int:
         return self.added - self.deleted
+
+    def formatted(self, name: str) -> str:
+        return f"{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})"
 
 
 @dataclass(frozen=True)
@@ -365,6 +367,30 @@ class RepositoryChangeBudget(DataclassJsonReport):
     other: LineChangeBudget = field(default_factory=LineChangeBudget)
     compare_ref: str = "HEAD"
     unavailable_reason: str | None = None
+
+    def record_regression_reasons(self, reasons: list[str]) -> None:
+        if self.unavailable_reason is not None:
+            reasons.append("change_budget_unavailable")
+
+    def markdown_line(self) -> str:
+        if self.unavailable_reason is not None:
+            return (
+                "   - Working-tree change budget unavailable: "
+                f"{self.unavailable_reason}"
+            )
+        return (
+            "   - Working-tree change budget: "
+            + "; ".join(
+                (
+                    self.advisor_backend.formatted("advisor backend"),
+                    self.detectors.formatted("detectors"),
+                    self.tests.formatted("tests"),
+                    self.docs.formatted("docs"),
+                    self.generated.formatted("generated"),
+                    self.other.formatted("other"),
+                )
+            )
+        )
 
     @classmethod
     def unavailable(

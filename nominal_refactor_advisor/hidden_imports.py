@@ -146,6 +146,17 @@ class ImportedBinding:
     module: str
     member: str | None
 
+    def module_member_pair(self) -> tuple[str, str] | None:
+        return None if self.member is None else (self.module, self.member)
+
+    def record_known_export(
+        self,
+        known: frozenset[str],
+        referenced_exports: dict[str, set[str]],
+    ) -> None:
+        if self.member is not None and self.module in known:
+            referenced_exports[self.module].add(self.member)
+
     @staticmethod
     def of(module: ParsedModule, statement: ImportStatement) -> tuple[ImportedBinding, ...]:
         if isinstance(statement, ast.Import):
@@ -796,8 +807,12 @@ class ScannedExports:
         return self.scopes[module_name].binds(member)
 
     def require_bound(self, bindings: tuple[ImportedBinding, ...]) -> None:
-        missing = [binding for binding in bindings
-                   if binding.member is not None and not self.has(binding.module, binding.member)]
+        missing = [
+            binding
+            for binding in bindings
+            if (pair := binding.module_member_pair()) is not None
+            and not self.has(*pair)
+        ]
         if missing:
             raise NeedsInput(
                 "; ".join(f"`{binding.module}` does not bind `{binding.member}`" for binding in missing)
@@ -1367,11 +1382,10 @@ class CompactHiddenImportPlan:
             for hidden, targets in active:
                 if record_initial:
                     for binding in hidden.bindings:
-                        if binding.member is not None and binding.module in known:
-                            referenced_exports[binding.module].add(binding.member)
+                        binding.record_known_export(known, referenced_exports)
                 if any(
-                    binding.member is not None
-                    and not exports_has(binding.module, binding.member)
+                    (pair := binding.module_member_pair()) is not None
+                    and not exports_has(*pair)
                     for binding in hidden.bindings
                 ):
                     unpromotable_count += 1

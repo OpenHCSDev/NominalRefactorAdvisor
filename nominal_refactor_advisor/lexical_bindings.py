@@ -643,6 +643,11 @@ class ImportedNameOrigin:
     def qualified_name(self) -> str | None:
         return self.declaration.qualified_name(self.alias, self.module_identity)
 
+    def record_qualified_binding(self, out: list[tuple[str, str]]) -> None:
+        qualified = self.qualified_name
+        if qualified is not None:
+            out.append((self.bound_name, qualified))
+
     @property
     def requested_module_name(self) -> str | None:
         return self.declaration.requested_module_name(self.alias, self.module_identity)
@@ -676,6 +681,14 @@ class ImportBoundNameProjection:
         self, module_identity: PythonModulePathIdentity
     ) -> tuple[ImportedNameOrigin, ...]:
         return self.declaration.origins(module_identity)
+
+    def qualified_origins(
+        self, module_identity: PythonModulePathIdentity
+    ) -> tuple[tuple[str, str], ...]:
+        resolved: list[tuple[str, str]] = []
+        for origin in self.origins(module_identity):
+            origin.record_qualified_binding(resolved)
+        return tuple(resolved)
 
     def name_sources(self) -> tuple[tuple[str, str], ...]:
         return self.declaration.name_sources()

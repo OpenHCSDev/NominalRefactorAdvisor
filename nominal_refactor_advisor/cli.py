@@ -158,7 +158,6 @@ from nominal_refactor_advisor.detectors._base import (
 )
 from nominal_refactor_advisor.economics import (
     EconomicsProofReport,
-    LineChangeBudget,
     RefactorEvidenceEconomics,
     RepositoryChangeBudget,
     ScanEconomicsProof,
@@ -1963,10 +1962,6 @@ def format_execution_plan_markdown(
     return "\n".join(lines)
 
 
-def _format_change_budget_item(name: str, budget: LineChangeBudget) -> str:
-    return f"{name} +{budget.added}/-{budget.deleted} (net {budget.net_added:+d})"
-
-
 def format_timing_markdown(timing: ScanTiming) -> str:
     return "\n".join(
         (
@@ -2008,31 +2003,7 @@ def format_economics_markdown(
             f"{', '.join(economics.unproved_detector_ids)}"
         )
     if change_budget is not None:
-        if change_budget.unavailable_reason is not None:
-            lines.append(
-                "   - Working-tree change budget unavailable: "
-                f"{change_budget.unavailable_reason}"
-            )
-        else:
-            lines.append(
-                "   - Working-tree change budget: "
-                + "; ".join(
-                    (
-                        _format_change_budget_item(
-                            "advisor backend", change_budget.advisor_backend
-                        ),
-                        _format_change_budget_item(
-                            "detectors", change_budget.detectors
-                        ),
-                        _format_change_budget_item("tests", change_budget.tests),
-                        _format_change_budget_item("docs", change_budget.docs),
-                        _format_change_budget_item(
-                            "generated", change_budget.generated
-                        ),
-                        _format_change_budget_item("other", change_budget.other),
-                    )
-                )
-            )
+        lines.append(change_budget.markdown_line())
     return "\n".join(lines)
 
 
@@ -2193,15 +2164,9 @@ class MarkdownReportRenderer(ABC):
             lines.append(f"   - Relation: {finding.relation_context}")
             lines.append(f"   - Confidence: {finding.confidence}")
             lines.append(f"   - Certification: {finding.certification}")
-            if finding.compression_certificate is not None:
-                certificate = finding.compression_certificate
-                lines.append(
-                    "   - Semantic description length: "
-                    f"{certificate.before_description_length} -> "
-                    f"{certificate.description_cost.description_length}; "
-                    "certified savings "
-                    f"{certificate.certified_description_length_savings}"
-                )
+            description_line = finding.semantic_description_length_line()
+            if description_line is not None:
+                lines.append(description_line)
             for item in finding.evidence:
                 lines.append(
                     f"   - Evidence: {item.file_path}:{item.line} `{item.symbol}`"
@@ -2347,31 +2312,7 @@ class MarkdownReportRenderer(ABC):
             )
         lines.extend(self.scan_proof(report.package_scan))
         lines.extend(self.scan_proof(report.repository_scan))
-        if report.change_budget.unavailable_reason is not None:
-            lines.append(
-                "   - Working-tree change budget unavailable: "
-                f"{report.change_budget.unavailable_reason}"
-            )
-        else:
-            lines.append(
-                "   - Working-tree change budget: "
-                + "; ".join(
-                    (
-                        _format_change_budget_item(
-                            "advisor backend", report.change_budget.advisor_backend
-                        ),
-                        _format_change_budget_item(
-                            "detectors", report.change_budget.detectors
-                        ),
-                        _format_change_budget_item("tests", report.change_budget.tests),
-                        _format_change_budget_item("docs", report.change_budget.docs),
-                        _format_change_budget_item(
-                            "generated", report.change_budget.generated
-                        ),
-                        _format_change_budget_item("other", report.change_budget.other),
-                    )
-                )
-            )
+        lines.append(report.change_budget.markdown_line())
         return "\n".join(lines)
 
 
