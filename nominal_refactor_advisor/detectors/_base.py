@@ -1144,7 +1144,6 @@ class CompactModuleProjectionDetectorMixin(Generic[CompactProjectionItemT]):
     compact_report_context_promotion_predicate: ClassVar[
         CompactReportContextPromotionPredicate | None
     ] = None
-    compact_report_context_requires_target_projection: ClassVar[bool] = False
     compact_analysis_priority: ClassVar[int] = 0
     pure_compact_projection_function: ClassVar[bool] = True
 
@@ -1318,6 +1317,18 @@ class CompactModuleProjectionDetectorMixin(Generic[CompactProjectionItemT]):
     @classmethod
     def implementation_projection_families(cls):
         return cls.compact_projection_families()
+
+
+class RequireAnyTargetProjectionMixin:
+    """Promote report context only when the target holds at least one family projection."""
+
+    @classmethod
+    def has_required_target_projections(
+        cls,
+        families: tuple[type[CollectedFamily], ...],
+        target_projections_by_family: CompactProjectionGroups,
+    ) -> bool:
+        return any(target_projections_by_family.get(family, ()) for family in families)
 
 
 class CompactMultiModuleProjectionDetectorMixin(
@@ -1738,10 +1749,6 @@ _LINE_QUALNAME_EVIDENCE = SourceLocationEvidenceProperty(
 _LINE_FAMILY_NAME_EVIDENCE = SourceLocationEvidenceProperty(
     symbol_attribute_name="family_name"
 )
-
-
-def _contextual_global_digest(value: str) -> str:
-    return hashlib.blake2s(value.encode("utf-8"), digest_size=16).hexdigest()
 
 
 def _contextual_global_rows_digest(
@@ -2443,20 +2450,29 @@ class CompactContextCandidateDetector(
         raise NotImplementedError
 
 
-class CompactClassRepositoryCandidateDetector(
+class CompactClassProjectionContextCandidateDetector(
     CompactContextCandidateDetector[
         CompactModuleClassProjection,
-        CompactClassRepositoryContext,
+        CompactCandidateContextT,
         CandidateItemT,
     ],
-    Generic[CandidateItemT],
+    Generic[CompactCandidateContextT, CandidateItemT],
 ):
-    """Candidate detector sharing the canonical compact class repository."""
+    """Candidate detector built over `CompactModuleClassProjectionFamily`."""
 
     module_projection_family = CompactModuleClassProjectionFamily
     compact_shared_context_builder = staticmethod(
         CompactClassRepositoryContext.from_projections
     )
+
+
+class CompactClassRepositoryCandidateDetector(
+    CompactClassProjectionContextCandidateDetector[
+        CompactClassRepositoryContext,
+        CandidateItemT,
+    ],
+):
+    """Candidate detector sharing the canonical compact class repository."""
 
     @classmethod
     def _compact_context_from_projections(
@@ -3665,15 +3681,6 @@ class DispatchAlgebraAuthority:
 DISPATCH_ALGEBRA_AUTHORITY = DispatchAlgebraAuthority()
 
 
-def _enum_family_name(case_names: tuple[str, ...]) -> str | None:
-    family_names = {
-        case_name.split(".", 1)[0] for case_name in case_names if "." in case_name
-    }
-    if len(family_names) != 1:
-        return None
-    return next(iter(family_names))
-
-
 @dataclass(frozen=True)
 class _LineCaseSpec(ABC):
     line: int
@@ -3723,18 +3730,8 @@ def _is_upper_snake_identifier(name: str) -> bool:
 _AstValueT = TypeVar("_AstValueT", bound=ast.AST)
 
 
-def _module_level_named_values(
-    module: ParsedModule,
-) -> dict[str, tuple[int, ast.AST]]:
-    return SUPPORT_PROJECTION_AUTHORITY.module_level_named_values(module)
-
-
 def _module_level_named_calls(module: ParsedModule) -> dict[str, tuple[int, ast.Call]]:
     return SUPPORT_PROJECTION_AUTHORITY.module_level_named_instances(module, ast.Call)
-
-
-def _module_level_named_dicts(module: ParsedModule) -> dict[str, tuple[int, ast.Dict]]:
-    return SUPPORT_PROJECTION_AUTHORITY.module_level_named_instances(module, ast.Dict)
 
 
 def _call_uses_iteration_variable(node: ast.AST, iteration_variable_name: str) -> bool:
@@ -5202,23 +5199,6 @@ def _manual_structural_record_mechanics_group_candidates(
     )
 
 
-def _simple_param_alias_from_attr(
-    statement: ast.stmt,
-    *,
-    param_name: str,
-) -> tuple[str, str] | None:
-    if (
-        not isinstance(statement, ast.Assign)
-        or len(statement.targets) != 1
-        or (not isinstance(statement.targets[0], ast.Name))
-        or (not isinstance(statement.value, ast.Attribute))
-        or (not isinstance(statement.value.value, ast.Name))
-        or (statement.value.value.id != param_name)
-    ):
-        return None
-    return (statement.targets[0].id, statement.value.attr)
-
-
 def _top_level_attribute_aliases(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> dict[str, str]:
@@ -5928,14 +5908,6 @@ def _witness_carrier_family_candidates(
     return tuple(findings)
 
 
-def _manual_fiber_tag_patch(candidate: ManualFiberTagCandidate) -> str:
-    return (
-        f"# Remove the manual fiber tag `{candidate.tag_name}` from `{candidate.class_name}`\n"
-        f"# Split `{candidate.class_name}` into one ABC root plus one subclass per fiber case.\n"
-        f"# Keep only case-relevant fields in each subclass constructor."
-    )
-
-
 _CLASS_NAME_TOKEN_PATTERN = r"[A-Z]+(?=[A-Z][a-z0-9]|$)|[A-Z]?[a-z0-9]+"
 
 
@@ -5986,19 +5958,6 @@ def _shared_registry_key_suffix(class_names: Sequence[str]) -> str | None:
     if len(lower_token_lists[0]) <= shared_count:
         return None
     return "".join(raw_token_lists[0][-shared_count:])
-
-
-def _structural_confusability_patch(candidate: StructuralConfusabilityCandidate) -> str:
-    return (
-        f"# The consumer `{candidate.function_name}` only observes `{candidate.parameter_name}` through methods {candidate.observed_method_names}.\n"
-        f"# Introduce an ABC witness for that view and type the consumer against it instead of duck-typed coincidence."
-    )
-
-
-def _as_builder_shape(shape: object) -> BuilderCallShape:
-    if not isinstance(shape, BuilderCallShape):
-        raise TypeError(f"Expected BuilderCallShape, got {type(shape)!r}")
-    return shape
 
 
 def _carrier_identity(carrier: object) -> tuple[str, int, str]:
@@ -7120,13 +7079,13 @@ class ManualRecordRegistrationShape:
 
 
 @dataclass(frozen=True)
-class ManualKeyedRecordTableClassCandidate(ClassLineWitnessCandidate):
+class ManualKeyedRecordTableClassCandidate(
+    ClassLineWitnessCandidate,
+    ManualRecordRegistrationShape,
+):
     register_method_name: str
     lookup_method_name: str
     lookup_style: RegistryLookupStyle
-    key_field_name: str
-    key_expr: str
-    constructor_field_names: tuple[str, ...]
 
 
 @dataclass(frozen=True)

@@ -3207,64 +3207,6 @@ class CompactMethodFamilyContext:
         )
 
 
-def _builder_patch(builders: Sequence[BuilderCallShape]) -> str:
-    target_file = builders[0].file_path
-    callee_name = builders[0].callee_name
-    return f"*** Begin Patch\n*** Update File: {target_file}\n@@\n+@classmethod\n+def from_source(cls, source):\n+    return {callee_name}(...)\n*** End Patch"
-
-
-def _autoregister_patch(
-    registry_name: str,
-    class_names: set[str],
-    registrations: Sequence[RegistrationShape],
-) -> str:
-    target_file = registrations[0].file_path
-    base_name = (
-        HELPER_SUPPORT_PROJECTION_AUTHORITY.shared_family_name(sorted(class_names))
-        or "RegisteredBase"
-    )
-    ordered_class_names = sorted_tuple(class_names)
-    key_values = tuple(
-        (
-            key_value
-            for class_name in ordered_class_names
-            if (
-                key_value := _string_constant_expression(
-                    next(
-                        (
-                            registration.key_expression
-                            for registration in registrations
-                            if registration.registered_class == class_name
-                        )
-                    )
-                )
-            )
-            is not None
-        )
-    )
-    use_extractor = len(key_values) == len(ordered_class_names) and (
-        DISPATCH_ALGEBRA_AUTHORITY.derivable_registry_key_suffix(
-            ordered_class_names, key_values
-        )
-        is not None
-    )
-    config_block = (
-        DISPATCH_ALGEBRA_AUTHORITY.derived_registry_key_block(ordered_class_names)
-        if use_extractor
-        else DISPATCH_ALGEBRA_AUTHORITY.declared_registry_key_block("registry_key")
-    )
-    return f"*** Begin Patch\n*** Update File: {target_file}\n@@\n" + (
-        "+from metaclass_registry import AutoRegisterMeta\n"
-        + ("+import re\n" if use_extractor else "")
-        + "+\n"
-        + f"+class {base_name}(ABC, metaclass=AutoRegisterMeta):\n"
-        + "".join(f"+{line}\n" for line in config_block.splitlines())
-        + "+\n"
-        + f"+# Replace `{registry_name}` with `{base_name}.__registry__`.\n"
-        + "*** End Patch"
-    )
-
-
 
 
 @dataclass(frozen=True)
@@ -4011,18 +3953,6 @@ class HelperSyntaxProjectionAuthority:
 
 
 HELPER_SYNTAX_PROJECTION_AUTHORITY = HelperSyntaxProjectionAuthority()
-
-
-def _field_only_frozen_dataclass_candidates(
-    module: ParsedModule,
-) -> tuple[FieldOnlyFrozenDataclassCandidate, ...]:
-    return tuple(
-        candidate
-        for node in module.syntax_index.breadth_first_nodes
-        if isinstance(node, ast.ClassDef)
-        for candidate in (FieldOnlyFrozenDataclassCandidate.from_class(module, node),)
-        if candidate is not None
-    )
 
 
 

@@ -4383,10 +4383,6 @@ def _iter_class_decorator_family_calls(
     return sorted_tuple(observations, key=lambda item: item[0].lineno)
 
 
-def _node_display_name(node: ast.AST) -> str:
-    return ExpressionReference.decoded(node).terminal_name or node.__class__.__name__
-
-
 def collect_scoped_observations(
     parsed_module: ParsedModule, node_types: tuple[type[ast.AST], ...]
 ) -> tuple[ScopedAstObservation, ...]:
@@ -4439,10 +4435,40 @@ class CollectedItemProjection:
 COLLECTED_ITEM_PROJECTION = CollectedItemProjection()
 
 
-def _execution_level_for_scope(function_name: str | None) -> StructuralExecutionLevel:
-    if function_name is None:
-        return StructuralExecutionLevel.MODULE_BODY
-    return StructuralExecutionLevel.FUNCTION_BODY
+class _LiteralDispatchScope(ABC):
+    """Scope where a literal dispatch appears: module body or enclosing function."""
+
+    execution_level: ClassVar[StructuralExecutionLevel]
+    scope_owner: str | None = None
+
+    @abstractmethod
+    def symbol_name(self, suffix: str) -> str:
+        raise NotImplementedError
+
+    @classmethod
+    def for_enclosing_name(cls, name: str | None) -> _LiteralDispatchScope:
+        if name is None:
+            return _MODULE_LITERAL_DISPATCH_SCOPE
+        return _FunctionLiteralDispatchScope(name)
+
+
+class _ModuleLiteralDispatchScope(_LiteralDispatchScope):
+    execution_level = StructuralExecutionLevel.MODULE_BODY
+
+    def symbol_name(self, suffix: str) -> str:
+        return f"<module>{suffix}"
+
+
+@dataclass(frozen=True)
+class _FunctionLiteralDispatchScope(_LiteralDispatchScope):
+    execution_level = StructuralExecutionLevel.FUNCTION_BODY
+    scope_owner: str
+
+    def symbol_name(self, suffix: str) -> str:
+        return f"{self.scope_owner}{suffix}"
+
+
+_MODULE_LITERAL_DISPATCH_SCOPE = _ModuleLiteralDispatchScope()
 
 
 class ClassObservationProjection:
@@ -4656,7 +4682,7 @@ def _literal_dispatch_observation_from_if(
     parsed_module: ParsedModule,
     node: ast.If,
     literal_kind: LiteralKind,
-    function_name: str | None,
+    scope: _LiteralDispatchScope,
 ) -> LiteralDispatchObservation | None:
     literal_cases: list[str] = []
     branch_lines: list[int] = []
@@ -4688,14 +4714,14 @@ def _literal_dispatch_observation_from_if(
     return LiteralDispatchObservation(
         file_path=parsed_module.file_path,
         line=node.lineno,
-        symbol=(function_name or "<module>") + ":literal-dispatch",
+        symbol=scope.symbol_name(":literal-dispatch"),
         axis_fingerprint=axis_fingerprint,
         dispatch_axis_expression=dispatch_axis_expression,
         literal_cases=tuple(literal_cases),
         literal_kind=literal_kind,
-        execution_level=_execution_level_for_scope(function_name),
+        execution_level=scope.execution_level,
         branch_lines=tuple(branch_lines),
-        scope_owner=function_name,
+        scope_owner=scope.scope_owner,
     )
 
 
@@ -4714,7 +4740,7 @@ def _literal_dispatch_observation_from_match(
     parsed_module: ParsedModule,
     node: ast.Match,
     literal_kind: LiteralKind,
-    function_name: str | None,
+    scope: _LiteralDispatchScope,
 ) -> LiteralDispatchObservation | None:
     literal_cases = tuple(
         (
@@ -4735,20 +4761,20 @@ def _literal_dispatch_observation_from_match(
     return LiteralDispatchObservation(
         file_path=parsed_module.file_path,
         line=node.lineno,
-        symbol=(function_name or "<module>") + ":literal-dispatch",
+        symbol=scope.symbol_name(":literal-dispatch"),
         axis_fingerprint=ast.dump(node.subject, include_attributes=False),
         dispatch_axis_expression=dispatch_axis_expression,
         literal_cases=literal_cases,
         literal_kind=literal_kind,
-        execution_level=_execution_level_for_scope(function_name),
+        execution_level=scope.execution_level,
         branch_lines=tuple((match_case.pattern.lineno for match_case in node.cases)),
-        scope_owner=function_name,
+        scope_owner=scope.scope_owner,
     )
 
 
 def _inline_literal_dispatch_groups(
     parsed_module: ParsedModule,
-    owner_name: str | None,
+    scope: _LiteralDispatchScope,
     block: list[ast.stmt],
     literal_kind: LiteralKind,
 ) -> tuple[LiteralDispatchObservation, ...]:
@@ -4777,14 +4803,14 @@ def _inline_literal_dispatch_groups(
             LiteralDispatchObservation(
                 file_path=parsed_module.file_path,
                 line=min((line for line, _, _ in items)),
-                symbol=(owner_name or "<module>") + ":inline-literal-dispatch",
+                symbol=scope.symbol_name(":inline-literal-dispatch"),
                 axis_fingerprint=axis_fingerprint,
                 dispatch_axis_expression=items[0][1],
                 literal_cases=literal_cases,
                 literal_kind=literal_kind,
-                execution_level=_execution_level_for_scope(owner_name),
+                execution_level=scope.execution_level,
                 branch_lines=sorted_tuple((line for line, _, _ in items)),
-                scope_owner=owner_name,
+                scope_owner=scope.scope_owner,
             )
         )
     return sorted_tuple(observations, key=lambda item: item.line)
@@ -4808,7 +4834,9 @@ def _literal_dispatch_observations(
             parsed_module,
             node,
             literal_kind,
-            syntax_index.enclosing_function_name(node_index),
+            _LiteralDispatchScope.for_enclosing_name(
+                syntax_index.enclosing_function_name(node_index)
+            ),
         )
         if observation is not None:
             observations.append(observation)
@@ -4817,7 +4845,9 @@ def _literal_dispatch_observations(
             parsed_module,
             node,
             literal_kind,
-            syntax_index.enclosing_function_name(node_index),
+            _LiteralDispatchScope.for_enclosing_name(
+                syntax_index.enclosing_function_name(node_index)
+            ),
         )
         if observation is not None:
             observations.append(observation)
@@ -4837,17 +4867,17 @@ def _inline_literal_dispatch_observations(
     syntax_index = parsed_module.syntax_index
     observations: list[LiteralDispatchObservation] = []
     statement_blocks = (
-        (None, parsed_module.module.body),
+        (_MODULE_LITERAL_DISPATCH_SCOPE, parsed_module.module.body),
         *(
-            (owner_name, function.body)
+            (_FunctionLiteralDispatchScope(owner_name), function.body)
             for owner_name, function in syntax_index.named_functions
         ),
     )
-    for owner_name, block in statement_blocks:
+    for scope, block in statement_blocks:
         observations.extend(
             _inline_literal_dispatch_groups(
                 parsed_module,
-                owner_name,
+                scope,
                 block,
                 literal_kind,
             )
@@ -4949,12 +4979,6 @@ def _dynamic_method_injection_observations(
             continue
         BuiltinCall.decoded(node).record_type_setattr_injection(observations, parsed_module, node, function)
     return sorted_tuple(observations, key=lambda item: item.line)
-
-
-def _literal_dispatch_value(node: ast.AST) -> LiteralConstantValue:
-    if isinstance(node, ast.Constant) and isinstance(node.value, (str, int, bool)):
-        return node.value
-    return None
 
 
 _BUILDER_METHOD_PREFIXES: tuple[str, ...] = ("for_", "from_", "with_")

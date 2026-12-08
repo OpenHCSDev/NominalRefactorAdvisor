@@ -863,7 +863,29 @@ MemberAnswerT = TypeVar("MemberAnswerT")
 
 
 @dataclass(frozen=True)
-class CompactCallableMemberDeclaration(ABC):
+class CompactCallableDeclaration:
+    """One declared `def` with its name and line."""
+
+    name: str
+    line: int
+
+
+@dataclass(frozen=True)
+class CompactAnnotatedReturnDeclaration(CompactCallableDeclaration):
+    """One `def` declaring a return annotation."""
+
+    return_annotation_expression: str
+
+
+@dataclass(frozen=True)
+class CompactAnnotatedFunctionReturn(CompactAnnotatedReturnDeclaration):
+    """A callable `def` and the return type it declares."""
+
+    is_async: bool = False
+
+
+@dataclass(frozen=True)
+class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
     """One `def` a class body binds: a method or a property, with what it declares it returns.
 
     A property's return annotation is the type of reading the member; a
@@ -871,8 +893,6 @@ class CompactCallableMemberDeclaration(ABC):
     declares neither.
     """
 
-    name: str
-    line: int
     parameter_annotations: tuple[tuple[int, str, str], ...] = field(
         default=(), kw_only=True
     )
@@ -887,21 +907,22 @@ class CompactCallableMemberDeclaration(ABC):
 
 
 @dataclass(frozen=True)
-class CompactAnnotatedProperty(CompactCallableMemberDeclaration):
+class CompactAnnotatedProperty(
+    CompactAnnotatedReturnDeclaration,
+    CompactCallableMemberDeclaration,
+):
     """`@property` or `@cached_property` with a return annotation: reading it has that type."""
-
-    return_annotation_expression: str
 
     def answer(self, owner: CompactIndexedClass, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
         return answers.annotated_property(owner, self)
 
 
 @dataclass(frozen=True)
-class CompactAnnotatedMethod(CompactCallableMemberDeclaration):
+class CompactAnnotatedMethod(
+    CompactAnnotatedFunctionReturn,
+    CompactCallableMemberDeclaration,
+):
     """A method with a return annotation: calling it has that type."""
-
-    return_annotation_expression: str
-    is_async: bool = False
 
     def answer(self, owner: CompactIndexedClass, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
         return answers.annotated_method(owner, self)
@@ -1004,16 +1025,6 @@ class OpenClassMember(ClassMemberLookup):
 
     def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
         return answers.open()
-
-
-@dataclass(frozen=True)
-class CompactAnnotatedFunctionReturn:
-    """A module-level `def` and the return type it declares."""
-
-    name: str
-    line: int
-    return_annotation_expression: str
-    is_async: bool = False
 
 
 class CompactDataclassFieldRole(StrEnum):
@@ -6732,26 +6743,6 @@ def _registry_method_names(
         tuple(lookup_names),
         tuple(reverse_lookup_names),
     )
-
-
-def _autoregister_registry_projection_names(
-    node: ast.ClassDef,
-) -> tuple[str, ...]:
-    return _registry_method_names(node)[0]
-
-
-def _method_references_cls_registry(
-    method: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> bool:
-    return RegistryLookupShape.references_registry(method)
-
-
-def _keyed_registry_lookup_method_names(node: ast.ClassDef) -> tuple[str, ...]:
-    return _registry_method_names(node)[1]
-
-
-def _keyed_registry_reverse_lookup_method_names(node: ast.ClassDef) -> tuple[str, ...]:
-    return _registry_method_names(node)[2]
 
 
 def _trim_method_docstring(

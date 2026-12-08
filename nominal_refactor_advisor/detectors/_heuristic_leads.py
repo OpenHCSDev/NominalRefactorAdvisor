@@ -58,6 +58,7 @@ from nominal_refactor_advisor.detectors._base import (
     CANDIDATE_COLLECTION_AUTHORITY,
     CompactGroupedShapeIssueDetector,
     CompactMultiModuleProjectionDetectorMixin,
+    RequireAnyTargetProjectionMixin,
     CompactProjectionGroups,
     DetectorConfig,
     IssueDetector,
@@ -302,13 +303,13 @@ class RepeatedLiteralRosterLeadDetector(
 
 
 class RepeatedModuleExpressionLeadDetector(
+    RequireAnyTargetProjectionMixin,
     RepeatedModuleExpressionFindingRecipeSynthesizer,
     CompactGroupedShapeIssueDetector[ModuleExpressionShape, str],
 ):
     """Find one module-attribute expression written out across modules."""
 
     module_projection_family = ModuleExpressionShapeFamily
-    compact_report_context_requires_target_projection = True
     finding_spec = finding_spec_template(
         PatternId.SOURCE_BACKED_MODULE_EXPRESSION_LEAD,
         "Repeated module expression duplicates one owned value across sites",
@@ -354,10 +355,6 @@ class RepeatedModuleExpressionLeadDetector(
                 module_count=len(modules),
             ),
         )
-
-    @classmethod
-    def has_required_target_projections(cls, families, target_projections_by_family):
-        return any((target_projections_by_family.get(family, ()) for family in families))
 
 
 class ForeignTypeSwitchDetector(
