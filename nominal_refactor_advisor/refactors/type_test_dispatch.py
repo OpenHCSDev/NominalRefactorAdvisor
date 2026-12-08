@@ -930,6 +930,18 @@ class ElifDispatchSite(DispatchSite):
     def reassigned_targets(self) -> frozenset[str]:
         return self.inner.reassigned_targets
 
+    @classmethod
+    def wrapping(cls, inner: DispatchSite) -> ElifDispatchSite:
+        return cls(
+            subject=inner.subject,
+            kind=inner.kind,
+            arms=inner.arms,
+            default_body=inner.default_body,
+            is_whole_function=False,
+            test_nodes=inner.test_nodes,
+            inner=inner,
+        )
+
     def with_assigning_targets(
         self,
         target_names: tuple[str, ...],
@@ -946,15 +958,7 @@ class ElifDispatchSite(DispatchSite):
         )
         if promoted is None:
             return None
-        return ElifDispatchSite(
-            subject=promoted.subject,
-            kind=promoted.kind,
-            arms=promoted.arms,
-            default_body=promoted.default_body,
-            is_whole_function=False,
-            test_nodes=promoted.test_nodes,
-            inner=promoted,
-        )
+        return type(self).wrapping(promoted)
 
 
 @dataclass(frozen=True)
@@ -4557,15 +4561,7 @@ def _find_dispatch_site_pass(
             if extracted is not None and extracted.has_single_evaluation_subject():
                 if id(stmt) in elif_if_ids:
                     if extracted.replaced_ast_nodes() == (stmt,):
-                        return ElifDispatchSite(
-                            subject=extracted.subject,
-                            kind=extracted.kind,
-                            arms=extracted.arms,
-                            default_body=extracted.default_body,
-                            is_whole_function=False,
-                            test_nodes=extracted.test_nodes,
-                            inner=extracted,
-                        )
+                        return ElifDispatchSite.wrapping(extracted)
                     continue
                 return extracted
         if isinstance(stmt, ast.Match) and (

@@ -1648,15 +1648,7 @@ def find_answer_dispatch_site(
                 if id(stmt) in elif_if_ids:
                     if extracted.dispatch.replaced_ast_nodes() == (stmt,):
                         return AnswerBranchSite(
-                            ElifDispatchSite(
-                                subject=extracted.dispatch.subject,
-                                kind=extracted.dispatch.kind,
-                                arms=extracted.dispatch.arms,
-                                default_body=extracted.dispatch.default_body,
-                                is_whole_function=False,
-                                test_nodes=extracted.dispatch.test_nodes,
-                                inner=extracted.dispatch,
-                            ),
+                            ElifDispatchSite.wrapping(extracted.dispatch),
                             extracted.arm_values,
                         )
                     continue
