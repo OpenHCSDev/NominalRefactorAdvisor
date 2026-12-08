@@ -6,6 +6,7 @@ import ast
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_symbols import (
@@ -693,6 +694,21 @@ class PackageWalkRoot(FamilyWalkRoot):
         if not module.startswith(prefix):
             return False
         return self.recursive or "." not in module.removeprefix(prefix)
+
+    def walks_file_path(self, file_path: str) -> bool:
+        """Whether `file_path` sits inside a directory matching `self.package`."""
+
+        pkg_parts = tuple(self.package.split("."))
+        parent_parts = Path(file_path).parent.parts
+        if len(parent_parts) < len(pkg_parts):
+            return False
+        if not self.recursive:
+            return parent_parts[-len(pkg_parts) :] == pkg_parts
+        limit = len(parent_parts) - len(pkg_parts) + 1
+        return any(
+            parent_parts[idx : idx + len(pkg_parts)] == pkg_parts
+            for idx in range(limit)
+        )
 
     def leaving_reason(self, source: str, destination: str) -> str | None:
         if not self.walks(source) or self.walks(destination):
