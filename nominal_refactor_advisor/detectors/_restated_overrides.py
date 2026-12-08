@@ -2,25 +2,37 @@
 
 from __future__ import annotations
 
+import ast
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
+from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactModuleClassProjection,
+    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
+    CallAttributeProbe,
     CompactClassRepositoryContext,
+    CompactMultiProjectionCandidateDetector,
+    CompactProjectionGroups,
     DetectorConfig,
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.restated_overrides import (
     RestatedOverrideFindingRecipeSynthesizer,
     inherited_restatements,
+)
+from nominal_refactor_advisor.restated_fact_observations import (
+    RestatingSiteFamily,
+    RestatingSiteModule,
 )
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -50,11 +62,155 @@ class RestatedOverrideCandidate:
         return (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),)
 
 
+@dataclass(frozen=True)
+class OwnDictKeyReadSite(RestatingSite):
+    """One constant attribute key read directly from a class/object own `__dict__` or `vars(...)`."""
+
+
+@dataclass(frozen=True)
+class OwnDictKeyReadModule(RestatingSiteModule):
+    """All own-`__dict__` constant key reads collected from one module."""
+
+    sites: tuple[OwnDictKeyReadSite, ...]
+
+
+class _ConstantStringKeyProbe(ast.NodeVisitor):
+    """Extract a constant identifier string key from an AST expression without type-switching."""
+
+    def __init__(self) -> None:
+        self.key = ""
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        rendered = ast.unparse(node)
+        if rendered.startswith(("'", '"')):
+            text = str(node.value)
+            if text.isidentifier():
+                self.key = text
+
+
+class _IsOwnNamespaceExprProbe(ast.NodeVisitor):
+    """True when an expression is `<x>.__dict__` or `vars(<x>)`."""
+
+    def __init__(self) -> None:
+        self.is_own_namespace = False
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.is_own_namespace = node.attr == "__dict__"
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.is_own_namespace = ExpressionReference.decoded(node.func).identifier == "vars"
+
+
+class _MembershipOpProbe(ast.NodeVisitor):
+    """True for `in` / `not in` comparison operators."""
+
+    def __init__(self) -> None:
+        self.is_membership = False
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_In(self, node: ast.In) -> None:
+        self.is_membership = True
+
+    def visit_NotIn(self, node: ast.NotIn) -> None:
+        self.is_membership = True
+
+
+class _OwnDictKeyReadCollector(ast.NodeVisitor):
+    """Collect constant string keys read directly from `.__dict__` or `vars(...)`."""
+
+    def __init__(self, parsed_module: ParsedModule) -> None:
+        self._module = parsed_module
+        self.keys: dict[str, int] = {}
+
+    def _record_key_expr(self, expr: ast.expr, lineno: int) -> None:
+        probe = _ConstantStringKeyProbe()
+        probe.visit(expr)
+        if probe.key and probe.key not in self.keys:
+            self.keys[probe.key] = lineno
+
+    @staticmethod
+    def _is_own_namespace(expr: ast.expr) -> bool:
+        probe = _IsOwnNamespaceExprProbe()
+        probe.visit(expr)
+        return probe.is_own_namespace
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if node.args:
+            attr_probe = CallAttributeProbe()
+            attr_probe.visit(node.func)
+            if (
+                attr_probe.attr in {"get", "pop"}
+                and attr_probe.receiver
+                and self._is_own_namespace(attr_probe.receiver)
+            ):
+                self._record_key_expr(node.args[0], node.lineno)
+        self.generic_visit(node)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        if self._is_own_namespace(node.value):
+            self._record_key_expr(node.slice, node.lineno)
+        self.generic_visit(node)
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        if len(node.ops) == 1 and len(node.comparators) == 1:
+            op_probe = _MembershipOpProbe()
+            op_probe.visit(node.ops[0])
+            if op_probe.is_membership and self._is_own_namespace(node.comparators[0]):
+                self._record_key_expr(node.left, node.lineno)
+        self.generic_visit(node)
+
+
+class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
+    """Per-module compact projection of constant keys probed directly on `.__dict__` / `vars(...)`."""
+
+    item_type = OwnDictKeyReadModule
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
+        if "__dict__" not in parsed_module.source and "vars(" not in parsed_module.source:
+            return
+        collector = _OwnDictKeyReadCollector(parsed_module)
+        collector.visit(parsed_module.module)
+        for key_name, lineno in sorted(collector.keys.items()):
+            yield OwnDictKeyReadSite(
+                file_path=parsed_module.file_path,
+                lineno=lineno,
+                symbol=parsed_module.module_name,
+                group=key_name,
+                detail=(key_name,),
+            )
+
+
+def _compact_class_repo_context_from_groups(
+    projections_by_family: CompactProjectionGroups,
+) -> CompactClassRepositoryContext:
+    return CompactClassRepositoryContext.from_projections(
+        CompactModuleClassProjectionFamily.modules_in(projections_by_family),
+        DetectorConfig(),
+    )
+
+
 class RestatedOverrideDetector(
-    CompactClassRepositoryCandidateDetector[RestatedOverrideCandidate],
+    CompactMultiProjectionCandidateDetector[RestatedOverrideCandidate],
     RestatedOverrideFindingRecipeSynthesizer,
 ):
     """A class restating a member it would inherit unchanged."""
+
+    module_projection_families = (
+        CompactModuleClassProjectionFamily,
+        OwnDictKeyReadProjectionFamily,
+    )
+    compact_shared_group_context_builder = staticmethod(
+        _compact_class_repo_context_from_groups
+    )
 
     finding_spec = finding_spec_template(
         PatternId.RESTATED_OVERRIDE,
@@ -65,6 +221,33 @@ class RestatedOverrideDetector(
         (CapabilityTag.MRO_ORDERING,),
         (ObservationTag.CLASS_FAMILY,),
     )
+
+    def _candidates_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> tuple[RestatedOverrideCandidate, ...]:
+        repo_context = CompactClassRepositoryContext.require(context)
+        own_dict_modules = OwnDictKeyReadProjectionFamily.modules_in(
+            projections_by_family
+        )
+        own_dict_keys = frozenset(
+            site.group for mod in own_dict_modules for site in mod.sites
+        )
+        raw_candidates = self._candidates_from_compact_context(repo_context, config)
+        if not own_dict_keys:
+            return raw_candidates
+        filtered: list[RestatedOverrideCandidate] = []
+        for candidate in raw_candidates:
+            kept = tuple(
+                (name, inherited)
+                for name, inherited in candidate.restated
+                if name not in own_dict_keys
+            )
+            if kept:
+                filtered.append(replace(candidate, restated=kept))
+        return tuple(filtered)
 
     def _candidates_from_compact_context(
         self,
@@ -200,4 +383,10 @@ class RestatedOverrideDetector(
         )
 
 
-__all__ = ("RestatedOverrideCandidate", "RestatedOverrideDetector")
+__all__ = (
+    "OwnDictKeyReadModule",
+    "OwnDictKeyReadProjectionFamily",
+    "OwnDictKeyReadSite",
+    "RestatedOverrideCandidate",
+    "RestatedOverrideDetector",
+)

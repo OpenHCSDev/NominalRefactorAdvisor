@@ -22,6 +22,7 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
+    CallAttributeProbe,
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
@@ -85,21 +86,6 @@ class _IsStringLiteralProbe(ast.NodeVisitor):
         self.is_str_literal = ast.unparse(node).startswith(("'", '"'))
 
 
-class _CallAttrNameProbe(ast.NodeVisitor):
-    """Extract `(receiver, attr)` when a call target is an attribute access."""
-
-    def __init__(self) -> None:
-        self.receiver: ast.expr | None = None
-        self.attr = ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.receiver = node.value
-        self.attr = node.attr
-
-
 class _BinOpAssemblyProbe(ast.NodeVisitor):
     """Classify `%`-formatting or string `+` concatenation with dynamic parts."""
 
@@ -161,7 +147,7 @@ class _StringAssemblyProbe(ast.NodeVisitor):
         self.kind = op_probe.kind
 
     def visit_Call(self, node: ast.Call) -> None:
-        attr_probe = _CallAttrNameProbe()
+        attr_probe = CallAttributeProbe()
         attr_probe.visit(node.func)
         receiver = attr_probe.receiver
         if not receiver:
@@ -226,7 +212,7 @@ class _FunctionBodyScanner(NonNestedScopeVisitor):
             self._track_binding(node.target, node.value)
 
     def visit_Call(self, node: ast.Call) -> None:
-        attr_probe = _CallAttrNameProbe()
+        attr_probe = CallAttributeProbe()
         attr_probe.visit(node.func)
         if attr_probe.attr in _PARSE_METHOD_NAMES and attr_probe.receiver:
             parts = ExpressionReference.decoded(attr_probe.receiver).attribute_chain

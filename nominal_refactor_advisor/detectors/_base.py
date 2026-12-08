@@ -8055,4 +8055,19 @@ class NonNestedScopeVisitor(ast.NodeVisitor):
         return
 
 
+class CallAttributeProbe(ast.NodeVisitor):
+    """Extract `(receiver, attr)` from an `ast.Attribute` call target without AST type tests."""
+
+    def __init__(self) -> None:
+        self.receiver: ast.expr | None = None
+        self.attr = ""
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.receiver = node.value
+        self.attr = node.attr
+
+
 __all__ = tuple(name for name in globals() if not name.startswith("__"))

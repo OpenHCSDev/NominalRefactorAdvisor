@@ -1762,7 +1762,7 @@ class CompactEvaluatedAssignment(CompactMutation[AssignmentTargetT]):
     value_use = AliasProperty["CompactValueUse"]("result.value_use")
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        super(CompactEvaluatedAssignment, self).__post_init__()
         self.kind.binding_operation.require_plain_store()
         if self.result.value_use is None:
             raise ValueError("Evaluated assignment requires an actual RHS value use")
