@@ -2107,3 +2107,644 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                                     none_class,
                                 ),
                             )
+
+
+class _NoneCompareProbe(ShallowAstNodeProbe):
+    """Whether an AST expression is an `x is None` / `x is not None` comparison."""
+
+    def __init__(self) -> None:
+        self.matches = False
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        if len(node.ops) != 1 or len(node.comparators) != 1:
+            return
+        op_probe = _IdentityCompareOpProbe()
+        op_probe.visit(node.ops[0])
+        if not op_probe.is_identity:
+            return
+        self.matches = _is_none_constant(node.comparators[0]) or _is_none_constant(
+            node.left
+        )
+
+
+def _is_none_comparison(expr: ast.expr) -> bool:
+    probe = _NoneCompareProbe()
+    probe.visit(expr)
+    return probe.matches
+
+
+class _PassStmtProbe(ShallowAstNodeProbe):
+    """Whether a statement is `pass`."""
+
+    def __init__(self) -> None:
+        self.is_pass = False
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        del node
+        self.is_pass = True
+
+
+def _effective_iter_statements(stmts: list[ast.stmt]) -> list[ast.stmt]:
+    """Statements after any docstring, dropping bare `pass`."""
+
+    effective: list[ast.stmt] = []
+    for stmt in statements_after_docstring(stmts):
+        pass_probe = _PassStmtProbe()
+        pass_probe.visit(stmt)
+        if not pass_probe.is_pass:
+            effective.append(stmt)
+    return effective
+
+
+class _StarredExprProbe(ShallowAstNodeProbe):
+    """Whether an AST expression is a starred unpack `*x`."""
+
+    def __init__(self) -> None:
+        self.is_starred = False
+
+    def visit_Starred(self, node: ast.Starred) -> None:
+        del node
+        self.is_starred = True
+
+
+class _ZeroOneSequenceProbe(ShallowAstNodeProbe):
+    """Arity `{0}` or `{1}` for a tuple/list literal with 0 or 1 non-starred item."""
+
+    def __init__(self) -> None:
+        self.arities: frozenset[int] = frozenset()
+
+    def _record_elts(self, elts: list[ast.expr]) -> None:
+        if not elts:
+            self.arities = frozenset({0})
+        elif len(elts) == 1:
+            starred = _StarredExprProbe()
+            starred.visit(elts[0])
+            if not starred.is_starred:
+                self.arities = frozenset({1})
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self._record_elts(node.elts)
+
+    def visit_List(self, node: ast.List) -> None:
+        self._record_elts(node.elts)
+
+
+def _sequence_literal_arities(expr: ast.expr) -> frozenset[int]:
+    probe = _ZeroOneSequenceProbe()
+    probe.visit(expr)
+    return probe.arities
+
+
+class _IterExprArityProbe(ShallowAstNodeProbe):
+    """Arities `{0}`, `{1}`, or `{0, 1}` for an iterator expression returned from `__iter__`."""
+
+    def __init__(self) -> None:
+        self.arities: frozenset[int] = frozenset()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if node.keywords:
+            return
+        if (
+            ExpressionReference.decoded(node.func).identifier == "iter"
+            and len(node.args) == 1
+        ):
+            self.arities = _sequence_literal_arities(node.args[0])
+            return
+        if not node.args:
+            dunder_probe = _IterDunderReceiverProbe()
+            dunder_probe.visit(node.func)
+            self.arities = dunder_probe.arities
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        if not _is_none_comparison(node.test):
+            return
+        left = _expr_iter_arities(node.body)
+        right = _expr_iter_arities(node.orelse)
+        if left and right:
+            self.arities = left | right
+
+
+class _IterDunderReceiverProbe(ShallowAstNodeProbe):
+    """Checks `(<0/1 seq>).__iter__` attribute access."""
+
+    def __init__(self) -> None:
+        self.arities: frozenset[int] = frozenset()
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == "__iter__":
+            self.arities = _sequence_literal_arities(node.value)
+
+
+def _expr_iter_arities(expr: ast.expr) -> frozenset[int]:
+    probe = _IterExprArityProbe()
+    probe.visit(expr)
+    return probe.arities
+
+
+class _YieldExprArityProbe(ShallowAstNodeProbe):
+    """Arities for `yield x` (`{1}`) or `yield from ()/(x,)` (`{0}`/`{1}`)."""
+
+    def __init__(self) -> None:
+        self.arities: frozenset[int] = frozenset()
+
+    def visit_Yield(self, node: ast.Yield) -> None:
+        del node
+        self.arities = frozenset({1})
+
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
+        self.arities = _sequence_literal_arities(node.value)
+
+
+class _FalseConstantProbe(ShallowAstNodeProbe):
+    """Whether an AST expression is literally `False`."""
+
+    def __init__(self) -> None:
+        self.is_false = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_false = node.value is False
+
+
+class _IterStmtArityProbe(ShallowAstNodeProbe):
+    """Arities `{0}`, `{1}`, or `{0, 1}` for a single statement inside `__iter__`."""
+
+    def __init__(self) -> None:
+        self.arities: frozenset[int] = frozenset()
+
+    def visit_Return(self, node: ast.Return) -> None:
+        values = optional_values(node)
+        if not values:
+            self.arities = frozenset({0})
+            return
+        self.arities = _expr_iter_arities(values[0])
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        yield_probe = _YieldExprArityProbe()
+        yield_probe.visit(node.value)
+        self.arities = yield_probe.arities
+
+    def visit_If(self, node: ast.If) -> None:
+        false_probe = _FalseConstantProbe()
+        false_probe.visit(node.test)
+        if false_probe.is_false and not node.orelse and _block_iter_arities(node.body) == frozenset({1}):
+            self.arities = frozenset({0})
+            return
+        if not _is_none_comparison(node.test):
+            return
+        then_arities = _block_iter_arities(node.body)
+        else_arities = _block_iter_arities(node.orelse) if node.orelse else frozenset({0})
+        if then_arities and else_arities:
+            self.arities = then_arities | else_arities
+
+
+def _block_iter_arities(stmts: list[ast.stmt]) -> frozenset[int]:
+    """Arities `{0}`, `{1}`, or `{0, 1}` for a `__iter__` body or branch."""
+
+    effective = _effective_iter_statements(stmts)
+    if not effective:
+        return frozenset({0})
+    if len(effective) != 1:
+        return frozenset()
+    probe = _IterStmtArityProbe()
+    probe.visit(effective[0])
+    return probe.arities
+
+
+def _iter_yield_arities(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, ...]:
+    """Sorted subset of `(0, 1)` yielded by a pure zero-or-one `__iter__`, else `()`."""
+
+    effective = _effective_iter_statements(node.body)
+    if not effective:
+        return ()
+    return tuple(sorted(_block_iter_arities(effective)))
+
+
+class _NoneFactoryBodyProbe(ShallowAstNodeProbe):
+    """Detects `is None` branching between two constructor returns inside a factory."""
+
+    def __init__(self) -> None:
+        self.is_ternary_factory = False
+        self.has_none_if = False
+        self.return_calls = 0
+
+    def visit_Return(self, node: ast.Return) -> None:
+        for returned in optional_values(node):
+            expr_probe = _NoneFactoryReturnExprProbe()
+            expr_probe.visit(returned)
+            if expr_probe.is_ternary_factory:
+                self.is_ternary_factory = True
+                return
+            if expr_probe.is_call:
+                self.return_calls += 1
+
+    def visit_If(self, node: ast.If) -> None:
+        if _is_none_comparison(node.test):
+            self.has_none_if = True
+
+
+class _NoneFactoryReturnExprProbe(ShallowAstNodeProbe):
+    """Classifies a factory's return expression as a call or `A() if x is None else B()`."""
+
+    def __init__(self) -> None:
+        self.is_call = False
+        self.is_ternary_factory = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        del node
+        self.is_call = True
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        if not _is_none_comparison(node.test):
+            return
+        left = _NoneFactoryReturnExprProbe()
+        left.visit(node.body)
+        right = _NoneFactoryReturnExprProbe()
+        right.visit(node.orelse)
+        self.is_ternary_factory = left.is_call and right.is_call
+
+
+def _is_none_dispatch_factory(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether a factory method branches on `is None` to return two constructed values."""
+
+    probe = _NoneFactoryBodyProbe()
+    for child in function_nodes(node):
+        probe.visit(child)
+        if probe.is_ternary_factory:
+            return True
+    return probe.has_none_if and probe.return_calls >= 2
+
+
+class _AnnotationTextFallbackProbe(ShallowAstNodeProbe):
+    """Reads a stringified forward-reference annotation (`"OptionalPresence[T]"`)."""
+
+    def __init__(self) -> None:
+        self.name = ""
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        value = node.value
+        if value is not None and type(value).__name__ == "str":
+            self.name = str(value).split("[", 1)[0].strip()
+
+
+def _resolved_annotation_base_symbol(
+    annotation: ast.expr,
+    import_aliases: Mapping[str, str],
+    local_classes: frozenset[str],
+    module_name: str,
+) -> str:
+    """Resolve a return annotation's outer class name (stripping `[T]`), or `""`."""
+
+    chain = ExpressionReference.decoded(annotation).attribute_chain
+    name = ".".join(chain) if chain else ""
+    if not name:
+        fallback = _AnnotationTextFallbackProbe()
+        fallback.visit(annotation)
+        name = fallback.name
+    if not name:
+        return ""
+    if name in import_aliases:
+        return import_aliases[name]
+    head, dot, tail = name.partition(".")
+    if dot and head in import_aliases:
+        return f"{import_aliases[head]}.{tail}"
+    if name in local_classes:
+        return f"{module_name}.{name}"
+    return ""
+
+
+class _ModuleTopLevelNameCollector(ShallowAstNodeProbe):
+    """Collects top-level class and function names in a module body."""
+
+    def __init__(self) -> None:
+        self.class_names: set[str] = set()
+        self.all_symbols: set[str] = set()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.class_names.add(node.name)
+        self.all_symbols.add(node.name)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.all_symbols.add(node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.all_symbols.add(node.name)
+
+
+@dataclass(frozen=True)
+class ZeroOneIterableClassInfo:
+    """Compact per-class summary for detecting 0/1-iteration absence wrappers."""
+
+    symbol: str
+    iter_arities: tuple[int, ...]
+    has_domain_methods: bool
+    none_factories: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ZeroOneIterableModule:
+    """Per-module 0/1-iterable classes and functions returning scanned class types."""
+
+    module_name: str
+    classes: tuple[ZeroOneIterableClassInfo, ...]
+    return_types: tuple[tuple[str, str], ...]
+
+
+class ZeroOneIterableClassFamily(ShapeFamily[ZeroOneIterableModule]):
+    """Classes whose `__iter__` yields zero or one item, plus `is None` factories."""
+
+    item_type = ZeroOneIterableModule
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[ZeroOneIterableModule]:
+        import_aliases = module_import_aliases(parsed_module)
+        top_names = _ModuleTopLevelNameCollector()
+        for stmt in parsed_module.module.body:
+            top_names.visit(stmt)
+        local_classes = frozenset(top_names.class_names)
+        classes: list[ZeroOneIterableClassInfo] = []
+        for qualname, node, bindings in bound_classes(parsed_module):
+            iter_arities: tuple[int, ...] = ()
+            has_domain_methods = False
+            none_factories: list[str] = []
+            for statement in FunctionDefinition.within(node.body):
+                name = statement.name
+                if name == "__iter__":
+                    iter_arities = _iter_yield_arities(statement)
+                    continue
+                if name.startswith("__") and name.endswith("__"):
+                    continue
+                if bindings.decorated_by(
+                    statement, (CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR)
+                ):
+                    if _is_none_dispatch_factory(statement):
+                        none_factories.append(name)
+                    continue
+                if not declares_abstract_stub(statement, bindings):
+                    has_domain_methods = True
+            if iter_arities or has_domain_methods or none_factories:
+                classes.append(
+                    ZeroOneIterableClassInfo(
+                        symbol=f"{parsed_module.module_name}.{qualname}",
+                        iter_arities=iter_arities,
+                        has_domain_methods=has_domain_methods,
+                        none_factories=tuple(sorted(none_factories)),
+                    )
+                )
+        return_types: list[tuple[str, str]] = []
+        for definition in scoped_definitions(parsed_module):
+            for return_ann in declared_annotations(definition.node):
+                target = _resolved_annotation_base_symbol(
+                    return_ann,
+                    import_aliases,
+                    local_classes,
+                    parsed_module.module_name,
+                )
+                if target:
+                    return_types.append(
+                        (f"{parsed_module.module_name}.{definition.qualname}", target)
+                    )
+        return [
+            ZeroOneIterableModule(
+                module_name=parsed_module.module_name,
+                classes=tuple(classes),
+                return_types=tuple(return_types),
+            )
+        ]
+
+
+def _resolve_iterable_call(
+    call: ast.Call,
+    *,
+    import_aliases: Mapping[str, str],
+    local_symbols: frozenset[str],
+    module_name: str,
+    owner_qualname: str,
+) -> tuple[str, str, str, str, str] | None:
+    """Resolve `Cls.factory(x)`, `Cls(x)`, `fn(x)`, or `self.fn(x)` on an iterable call.
+
+    Returns `(callee_symbol, method_name, iter_kind, display, arg_display)` or `None`.
+    """
+
+    arg_display = ""
+    if call.args:
+        arg_display = ast.unparse(call.args[0])
+    elif call.keywords:
+        arg_display = ast.unparse(call.keywords[0].value)
+
+    ref = ExpressionReference.decoded(call.func)
+    chain = ref.attribute_chain
+    if chain is not None and len(chain) == 2:
+        receiver_name, attr_name = chain
+        if receiver_name in {"self", "cls"} and owner_qualname:
+            return (
+                f"{module_name}.{owner_qualname}.{attr_name}",
+                "",
+                "call",
+                f"{receiver_name}.{attr_name}",
+                arg_display,
+            )
+        if receiver_name in import_aliases:
+            return (
+                import_aliases[receiver_name],
+                attr_name,
+                "factory",
+                f"{receiver_name}.{attr_name}",
+                arg_display,
+            )
+        if receiver_name in local_symbols:
+            return (
+                f"{module_name}.{receiver_name}",
+                attr_name,
+                "factory",
+                f"{receiver_name}.{attr_name}",
+                arg_display,
+            )
+        return None
+    callee_name = ref.identifier
+    if callee_name is not None:
+        if callee_name in import_aliases:
+            return (
+                import_aliases[callee_name],
+                "",
+                "call",
+                callee_name,
+                arg_display,
+            )
+        if callee_name in local_symbols:
+            return (
+                f"{module_name}.{callee_name}",
+                "",
+                "call",
+                callee_name,
+                arg_display,
+            )
+    return None
+
+
+class _IterLoopCollector(ShallowAstNodeProbe):
+    """Collects `(lineno, iter_expr, loop_kind)` for loops and comprehensions."""
+
+    def __init__(self) -> None:
+        self.targets: list[tuple[int, ast.expr, str]] = []
+
+    def visit_For(self, node: ast.For) -> None:
+        self.targets.append((node.lineno, node.iter, "for"))
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.targets.append((node.lineno, node.iter, "async for"))
+
+    def _record_comp(self, lineno: int, generators: list[ast.comprehension]) -> None:
+        for generator in generators:
+            self.targets.append((lineno, generator.iter, "comprehension"))
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._record_comp(node.lineno, node.generators)
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._record_comp(node.lineno, node.generators)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._record_comp(node.lineno, node.generators)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._record_comp(node.lineno, node.generators)
+
+
+class _IterTargetExprProbe(ShallowAstNodeProbe):
+    """Resolves a loop iterable or RHS expression as a call or a bound local name."""
+
+    def __init__(
+        self,
+        *,
+        import_aliases: Mapping[str, str],
+        local_symbols: frozenset[str],
+        module_name: str,
+        owner_qualname: str,
+        local_bindings: Mapping[str, tuple[str, str, str, str, str]] = MappingProxyType({}),
+    ) -> None:
+        self.import_aliases = import_aliases
+        self.local_symbols = local_symbols
+        self.module_name = module_name
+        self.owner_qualname = owner_qualname
+        self.local_bindings = local_bindings
+        self.matches: list[tuple[str, str, str, str, str]] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        resolved = _resolve_iterable_call(
+            node,
+            import_aliases=self.import_aliases,
+            local_symbols=self.local_symbols,
+            module_name=self.module_name,
+            owner_qualname=self.owner_qualname,
+        )
+        if resolved is not None:
+            self.matches.append(resolved)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        resolved = self.local_bindings.get(node.id)
+        if resolved is not None:
+            self.matches.append(resolved)
+
+
+class _LocalCallBindingCollector(ShallowAstNodeProbe):
+    """Tracks single-variable assignments `var = call(...)` within one function scope."""
+
+    def __init__(
+        self,
+        *,
+        import_aliases: Mapping[str, str],
+        local_symbols: frozenset[str],
+        module_name: str,
+        owner_qualname: str,
+    ) -> None:
+        self.import_aliases = import_aliases
+        self.local_symbols = local_symbols
+        self.module_name = module_name
+        self.owner_qualname = owner_qualname
+        self.bindings: dict[str, tuple[str, str, str, str, str]] = {}
+
+    def _record(self, target: ast.expr, value: ast.expr) -> None:
+        var_name = ExpressionReference.decoded(target).identifier
+        if var_name is None:
+            return
+        expr_probe = _IterTargetExprProbe(
+            import_aliases=self.import_aliases,
+            local_symbols=self.local_symbols,
+            module_name=self.module_name,
+            owner_qualname=self.owner_qualname,
+        )
+        expr_probe.visit(value)
+        if expr_probe.matches:
+            self.bindings[var_name] = expr_probe.matches[0]
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) == 1:
+            self._record(node.targets[0], node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        for value in optional_values(node):
+            self._record(node.target, value)
+
+
+class _OwnerClassQualnameProbe(ShallowAstNodeProbe):
+    """Whether an AST scope owner is a class definition."""
+
+    def __init__(self) -> None:
+        self.is_class = False
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        del node
+        self.is_class = True
+
+
+class IteratedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
+    """`for` loops and comprehensions iterating over calls or locally bound wrapper calls."""
+
+    item_type = RestatingSiteModule
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        import_aliases = module_import_aliases(parsed_module)
+        top_names = _ModuleTopLevelNameCollector()
+        for stmt in parsed_module.module.body:
+            top_names.visit(stmt)
+        local_symbols = frozenset(top_names.all_symbols)
+        for definition in scoped_definitions(parsed_module):
+            owner_probe = _OwnerClassQualnameProbe()
+            owner_probe.visit(definition.owner)
+            owner_qualname = (
+                definition.qualname.rsplit(".", 1)[0]
+                if owner_probe.is_class and "." in definition.qualname
+                else ""
+            )
+            scoped_nodes = list(function_nodes(definition.node))
+            binding_collector = _LocalCallBindingCollector(
+                import_aliases=import_aliases,
+                local_symbols=local_symbols,
+                module_name=parsed_module.module_name,
+                owner_qualname=owner_qualname,
+            )
+            loop_collector = _IterLoopCollector()
+            for child in scoped_nodes:
+                binding_collector.visit(child)
+                loop_collector.visit(child)
+            for lineno, iter_expr, loop_kind in loop_collector.targets:
+                expr_probe = _IterTargetExprProbe(
+                    import_aliases=import_aliases,
+                    local_symbols=local_symbols,
+                    module_name=parsed_module.module_name,
+                    owner_qualname=owner_qualname,
+                    local_bindings=binding_collector.bindings,
+                )
+                expr_probe.visit(iter_expr)
+                if not expr_probe.matches:
+                    continue
+                callee_symbol, method_name, iter_kind, display, arg_display = expr_probe.matches[0]
+                group = f"{display}:{arg_display}" if arg_display else display
+                yield RestatingSite(
+                    parsed_module.file_path,
+                    lineno,
+                    definition.qualname,
+                    group,
+                    (callee_symbol, method_name, iter_kind, display, loop_kind),
+                )
