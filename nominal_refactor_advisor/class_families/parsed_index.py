@@ -265,7 +265,11 @@ class ClassReferenceSymbolCollector(ast.NodeVisitor):
 
 
 class _CollectionAttributeClassReferenceCollector(ClassReferenceSymbolCollector):
-    """Also collect class qualifiers of `Class.attr` items inside collection literals."""
+    """Also collect class qualifiers of `Class.attr` items inside collection literals,
+    without scooping unrelated class arguments buried inside item constructor calls."""
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self._add_symbol(self.resolver._direct_constructor_symbol(node))
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         symbol = self.resolver.reference_resolution.symbol_for_node(node)

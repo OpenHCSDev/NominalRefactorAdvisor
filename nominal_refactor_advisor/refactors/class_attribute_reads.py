@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import dataclasses
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
@@ -15,7 +16,8 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSetFact,
 )
 from nominal_refactor_advisor.class_index import CompactIndexedClass
-from nominal_refactor_advisor.class_mro import NativeMroBase
+from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
+from nominal_refactor_advisor.class_overlap import ClassReceiverBound
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -152,6 +154,54 @@ class InstalledPackageBaseReads:
         return tuple(found)
 
 
+class _BoundScope:
+    """Lexical scope enclosing an expression evaluated for a class-receiver bound."""
+
+    def var_guarded_is_dataclass(
+        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
+    ) -> bool:
+        del readers, module, name
+        return False
+
+    def local_iterable_rhs(
+        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
+    ) -> ast.expr | None:
+        del readers, module, name
+        return None
+
+    def assigned_local_rhs(
+        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
+    ) -> ast.expr | None:
+        del readers, module, name
+        return None
+
+
+class _ModuleBoundScope(_BoundScope):
+    """Module-level scope: no enclosing function locals or early-return guards."""
+
+
+@dataclass(frozen=True)
+class _FunctionBoundScope(_BoundScope):
+    """Function-level scope owning local single-assignment and guard lookups."""
+
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+
+    def var_guarded_is_dataclass(
+        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
+    ) -> bool:
+        return readers._var_guarded_is_dataclass(module, self.node, name)
+
+    def local_iterable_rhs(
+        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
+    ) -> ast.expr | None:
+        return readers._single_local_rhs(module, self.node, name)
+
+    def assigned_local_rhs(
+        self, readers: ClassAttributeReaders, module: ParsedModule, name: str
+    ) -> ast.expr | None:
+        return readers._single_assigned_local_rhs(module, self.node, name)
+
+
 @dataclass(frozen=True)
 class ClassAttributeReaders:
     """Reads of one class attribute (`X.<attribute>`, or `vars(X)` for the
@@ -182,6 +232,7 @@ class ClassAttributeReaders:
             if non_type_instance:
                 family = None
                 mro_family = None
+                helper_bound = None
             else:
                 family = (
                     self.annotated_family(module, read, receiver)
@@ -195,15 +246,22 @@ class ClassAttributeReaders:
                     if family is not None
                     else self.mro_owner_family(module, read, receiver)
                 )
-            cached = (family, mro_family, non_type_instance)
+                helper_bound = (
+                    None
+                    if family is not None or mro_family is not None
+                    else self.private_helper_receiver_bound(module, read, receiver)
+                )
+            cached = (family, mro_family, non_type_instance, helper_bound)
             verdicts._attribute_read_scopes[cache_key] = cached
-        family, mro_family, non_type_instance = cached
+        family, mro_family, non_type_instance, helper_bound = cached
         if non_type_instance:
             return False
         if family is not None:
             return self.family_holds(family, indexed)
         if mro_family is not None:
             return self.mro_universe_holds(mro_family, indexed)
+        if helper_bound is not None:
+            return self._receiver_bound_holds(helper_bound, indexed)
         named = self.named(module, receiver)
         if named is None or verdicts.class_index.class_for(named) is None:
             return True
@@ -600,6 +658,477 @@ class ClassAttributeReaders:
         if universe is None:
             return True
         return indexed.symbol in universe
+
+    def _receiver_bound_holds(
+        self, bound: ClassReceiverBound, indexed: CompactIndexedClass
+    ) -> bool:
+        if indexed.symbol in bound.explicit_classes:
+            return True
+        if any(self.family_holds(family, indexed) for family in bound.families):
+            return True
+        return bound.dataclass_only and self._class_may_be_dataclass(indexed)
+
+    def _class_ast_node(self, indexed: CompactIndexedClass) -> ast.ClassDef | None:
+        """Resolve `indexed`'s AST `ClassDef` from the snapshot or its installed `.py` source."""
+
+        if self.snapshot.class_overlap_verdicts.class_index.class_for(indexed.symbol) is not None:
+            return ResolvedClassTarget.from_rewrite_target(
+                self.snapshot,
+                SourceRewriteTarget(
+                    file_path=indexed.file_path, qualname=indexed.qualname
+                ),
+            ).node
+        installed = InstalledModule.parsed(indexed.module_name)
+        if installed is None:
+            return None
+        parts = indexed.qualname.split(".")
+        body: list[ast.stmt] = installed.module.body
+        target: ast.ClassDef | None = None
+        for part in parts:
+            found = next(
+                (
+                    stmt
+                    for stmt in body
+                    if isinstance(stmt, ast.ClassDef) and stmt.name == part
+                ),
+                None,
+            )
+            if found is None:
+                return None
+            target = found
+            body = found.body
+        return target
+
+    def _class_may_be_dataclass(self, indexed: CompactIndexedClass) -> bool:
+        """Whether `indexed` (or any class in its MRO) may satisfy `dataclasses.is_dataclass`."""
+
+        verdicts = self.snapshot.class_overlap_verdicts
+        try:
+            order = verdicts.linearized(indexed.symbol)
+        except NeedsInput:
+            return True
+        for anc_sym in order:
+            if (native := native_root_type(anc_sym)) is not None:
+                if dataclasses.is_dataclass(native):
+                    return True
+                continue
+            anc = verdicts.ancestor(anc_sym)
+            if anc is None:
+                return True
+            if anc.dataclass_declaration.generates_construction:
+                return True
+            anc_node = self._class_ast_node(anc)
+            if anc_node is None or anc_node.decorator_list:
+                return True
+            for stmt in anc_node.body:
+                match stmt:
+                    case (
+                        ast.FunctionDef(name="__init_subclass__")
+                        | ast.AsyncFunctionDef(name="__init_subclass__")
+                    ) if (
+                        "dataclass" in ast.unparse(stmt)
+                        or "__dataclass_fields__" in ast.unparse(stmt)
+                    ):
+                        return True
+            for meta_ref in anc.registry_facts.metaclass_references:
+                meta_sym = ".".join(meta_ref.resolved_parts)
+                if meta_sym.startswith(("abc.", "builtins.", "metaclass_registry.")):
+                    continue
+                meta_cls = verdicts.ancestor(meta_sym)
+                if meta_cls is None:
+                    return True
+                meta_node = self._class_ast_node(meta_cls)
+                if meta_node is None:
+                    return True
+                meta_text = ast.unparse(meta_node)
+                if "dataclass" in meta_text or "__dataclass_fields__" in meta_text:
+                    return True
+        return False
+
+    def _is_module_private_function(
+        self, module: ParsedModule, func_name: str
+    ) -> bool:
+        """Whether top-level private helper `func_name` is never imported or read outside `module`."""
+
+        if not func_name.startswith("_"):
+            return False
+        for other in self.snapshot.parsed_modules:
+            if other.file_path == module.file_path:
+                continue
+            if func_name not in other.source and "import *" not in other.source:
+                continue
+            for node in ast.walk(other.module):
+                match node:
+                    case ast.ImportFrom(module=imported_mod, names=aliases):
+                        for alias in aliases:
+                            if alias.name == func_name:
+                                return False
+                            if alias.name == "*" and imported_mod == module.module_name:
+                                return False
+                    case ast.Attribute(attr=attr) if attr == func_name:
+                        return False
+        return True
+
+    def private_helper_receiver_bound(
+        self, module: ParsedModule, read: ast.expr, receiver: ast.expr
+    ) -> ClassReceiverBound | None:
+        """Sound upper bound on `receiver` when `read` sits inside a module-private
+        top-level helper whose every call site passes a provably bounded class set."""
+
+        if not isinstance(receiver, ast.Name):
+            return None
+        scope = self._enclosing_function(module, read)
+        if scope is None or scope not in module.module.body:
+            return None
+        if not self._is_module_private_function(module, scope.name):
+            return None
+        parents = module.syntax_index.parent_index
+        param_names = [
+            arg.arg for arg in (*scope.args.posonlyargs, *scope.args.args)
+        ]
+        param_name: str | None = None
+        if receiver.id in param_names and not self._is_comprehension_shadowed(
+            parents, receiver, scope, receiver.id
+        ):
+            param_name = receiver.id
+        else:
+            walked = self._loop_iterable_for(module, read, receiver.id, scope)
+            if isinstance(walked, ast.Name) and walked.id in param_names:
+                param_name = walked.id
+        if param_name is None:
+            return None
+        if any(
+            self._is_write_or_delete_name(other, param_name)
+            and self._in_own_function_scope(scope, parents, other)
+            for other in ast.walk(scope)
+        ):
+            return None
+        param_index = param_names.index(param_name)
+        call_sites: list[tuple[ast.Call, _BoundScope]] = []
+        for node in ast.walk(module.module):
+            if not (
+                isinstance(node, ast.Name)
+                and node.id == scope.name
+                and isinstance(node.ctx, ast.Load)
+            ):
+                continue
+            parent = parents.get(node)
+            if not (isinstance(parent, ast.Call) and parent.func is node):
+                return None
+            enclosing = self._enclosing_function(module, parent)
+            call_scope: _BoundScope = (
+                _FunctionBoundScope(enclosing)
+                if enclosing is not None
+                else _ModuleBoundScope()
+            )
+            call_sites.append((parent, call_scope))
+        combined = ClassReceiverBound()
+        for call, caller_scope in call_sites:
+            arg_expr = self._call_argument_for(call, param_name, param_index)
+            if arg_expr is None:
+                return None
+            arg_bound = self._expr_class_bound(
+                module, arg_expr, caller_scope, depth=0, seen=frozenset()
+            )
+            if arg_bound is None:
+                return None
+            combined = combined.union(arg_bound)
+        return combined
+
+    @staticmethod
+    def _is_write_or_delete_name(node: ast.AST, name: str) -> bool:
+        match node:
+            case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if bound == name:
+                return True
+        return False
+
+    @staticmethod
+    def _call_argument_for(
+        call: ast.Call, param_name: str, param_index: int
+    ) -> ast.expr | None:
+        if any(isinstance(arg, ast.Starred) for arg in call.args):
+            return None
+        for kw in call.keywords:
+            match kw:
+                case ast.keyword(arg=None):
+                    return None
+        for kw in call.keywords:
+            if kw.arg == param_name:
+                return kw.value
+        if param_index < len(call.args):
+            return call.args[param_index]
+        return None
+
+    def _is_dataclass_call(self, module: ParsedModule, expr: ast.expr) -> ast.expr | None:
+        """If `expr` is `is_dataclass(arg)` (resolved to `dataclasses.is_dataclass`), return `arg`."""
+
+        match expr:
+            case ast.Call(func=fn, args=[arg], keywords=[]) if self.named(module, fn) == "dataclasses.is_dataclass":
+                return arg
+        return None
+
+    def _test_requires_dataclass(
+        self, module: ParsedModule, test: ast.expr, var_name: str
+    ) -> bool:
+        conjuncts = (
+            test.values
+            if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And)
+            else [test]
+        )
+        for conjunct in conjuncts:
+            arg = self._is_dataclass_call(module, conjunct)
+            if isinstance(arg, ast.Name) and arg.id == var_name:
+                return True
+        return False
+
+    @staticmethod
+    def _stmt_is_empty_exit(stmt: ast.stmt) -> bool:
+        match stmt:
+            case ast.Raise():
+                return True
+            case ast.Return(value=None | ast.Tuple(elts=[]) | ast.List(elts=[])):
+                return True
+        return False
+
+    def _var_guarded_is_dataclass(
+        self,
+        module: ParsedModule,
+        scope: ast.FunctionDef | ast.AsyncFunctionDef,
+        var_name: str,
+    ) -> bool:
+        """Whether `scope` exits early with an empty/None return whenever `not is_dataclass(var_name)`."""
+
+        for stmt in scope.body:
+            match stmt:
+                case ast.If(test=test, body=if_body, orelse=[]) if (
+                    self._stmts_always_exit(if_body)
+                    and all(self._stmt_is_empty_exit(s) for s in if_body)
+                ):
+                    disjuncts = (
+                        test.values
+                        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or)
+                        else [test]
+                    )
+                    for disjunct in disjuncts:
+                        match disjunct:
+                            case ast.UnaryOp(op=ast.Not(), operand=inner):
+                                arg = self._is_dataclass_call(module, inner)
+                                if isinstance(arg, ast.Name) and arg.id == var_name:
+                                    return True
+        return False
+
+    def _return_type_family(
+        self, module: ParsedModule, annotation: ast.expr | None
+    ) -> str | None:
+        match annotation:
+            case ast.Subscript(
+                value=ast.Name(id="type" | "Type") | ast.Attribute(attr="type" | "Type"),
+                slice=held,
+            ):
+                family = self.named(module, held)
+                if (
+                    family is not None
+                    and self.snapshot.class_overlap_verdicts.class_index.class_for(family)
+                    is not None
+                ):
+                    return family
+        return None
+
+    def _single_assigned_local_rhs(
+        self,
+        module: ParsedModule,
+        scope: ast.FunctionDef | ast.AsyncFunctionDef,
+        name: str,
+    ) -> ast.expr | None:
+        """The single RHS expression bound to non-parameter local `name` in `scope`,
+        when `name` is never rebound or deleted."""
+
+        parents = module.syntax_index.parent_index
+        arguments = scope.args
+        if any(
+            argument.arg == name
+            for argument in (
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+                *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
+            )
+        ) or any(
+            self._declares_nonlocal_or_global(node, name)
+            for node in ast.walk(scope)
+        ):
+            return None
+        stores = [
+            node
+            for node in ast.walk(scope)
+            if self._is_write_or_delete_name(node, name)
+            and self._in_own_function_scope(scope, parents, node)
+        ]
+        if len(stores) != 1:
+            return None
+        match parents.get(stores[0]):
+            case ast.Assign(targets=[target], value=value) | ast.AnnAssign(
+                target=target, value=value
+            ) if target is stores[0] and value is not None:
+                return value
+        return None
+
+    @staticmethod
+    def _declares_nonlocal_or_global(node: ast.AST, name: str) -> bool:
+        match node:
+            case ast.Global(names=names) | ast.Nonlocal(names=names) if name in names:
+                return True
+        return False
+
+    def _receiver_type_family(
+        self,
+        module: ParsedModule,
+        expr: ast.expr,
+        receiver: ast.Name,
+        scope: _BoundScope,
+    ) -> str | None:
+        family = self.annotated_family(module, expr, receiver)
+        if family is not None:
+            return family
+        rhs = scope.assigned_local_rhs(self, module, receiver.id)
+        match rhs:
+            case ast.Call(func=ast.Name(id=fn_name)):
+                for stmt in module.module.body:
+                    match stmt:
+                        case ast.FunctionDef(name=found) | ast.AsyncFunctionDef(name=found) if found == fn_name:
+                            return self._return_type_family(module, stmt.returns)
+        return None
+
+    def _function_return_bound(
+        self,
+        module: ParsedModule,
+        func_node: ast.FunctionDef | ast.AsyncFunctionDef,
+        depth: int,
+        seen: frozenset[tuple[str, str]],
+    ) -> ClassReceiverBound | None:
+        key = (module.file_path, f"{func_node.lineno}:{func_node.name}")
+        if key in seen:
+            return ClassReceiverBound()
+        next_seen = seen | {key}
+        returns = [
+            node.value
+            for node in ast.walk(func_node)
+            if isinstance(node, ast.Return)
+            and self._enclosing_function(module, node) is func_node
+        ]
+        if not returns:
+            return None
+        fn_scope = _FunctionBoundScope(func_node)
+        combined = ClassReceiverBound()
+        for value in returns:
+            if value is None:
+                continue
+            part = self._expr_class_bound(module, value, fn_scope, depth + 1, next_seen)
+            if part is None:
+                return None
+            combined = combined.union(part)
+        return combined
+
+    def _expr_class_bound(
+        self,
+        module: ParsedModule,
+        expr: ast.expr,
+        scope: _BoundScope,
+        depth: int,
+        seen: frozenset[tuple[str, str]],
+    ) -> ClassReceiverBound | None:
+        if depth > 20:
+            return None
+        match expr:
+            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts):
+                combined = ClassReceiverBound()
+                for elt in elts:
+                    part = self._expr_class_bound(module, elt, scope, depth + 1, seen)
+                    if part is None:
+                        return None
+                    combined = combined.union(part)
+                return combined
+            case ast.Starred(value=inner):
+                return self._expr_class_bound(module, inner, scope, depth + 1, seen)
+            case (
+                ast.GeneratorExp(elt=ast.Name(id=elt_name), generators=gens)
+                | ast.ListComp(elt=ast.Name(id=elt_name), generators=gens)
+                | ast.SetComp(elt=ast.Name(id=elt_name), generators=gens)
+            ) if gens:
+                for gen in reversed(gens):
+                    if isinstance(gen.target, ast.Name) and gen.target.id == elt_name:
+                        if any(
+                            self._test_requires_dataclass(module, guard, elt_name)
+                            for guard in gen.ifs
+                        ):
+                            return ClassReceiverBound(dataclass_only=True)
+                        return self._expr_class_bound(module, gen.iter, scope, depth + 1, seen)
+                return None
+            case ast.Name(id=name):
+                if scope.var_guarded_is_dataclass(self, module, name):
+                    return ClassReceiverBound(dataclass_only=True)
+                named = self.named(module, expr)
+                if (
+                    named is not None
+                    and self.snapshot.class_overlap_verdicts.class_index.class_for(named)
+                    is not None
+                ):
+                    return ClassReceiverBound(explicit_classes=frozenset((named,)))
+                rhs = scope.local_iterable_rhs(self, module, name)
+                if rhs is not None:
+                    return self._expr_class_bound(module, rhs, scope, depth + 1, seen)
+                return None
+            case ast.Call(
+                func=ast.Name(id="tuple" | "list" | "set" | "frozenset"),
+                args=[inner],
+                keywords=[],
+            ):
+                return self._expr_class_bound(module, inner, scope, depth + 1, seen)
+            case ast.Call(
+                func=ast.Attribute(value=ast.Name(id="dict"), attr="fromkeys"),
+                args=[inner],
+                keywords=[],
+            ):
+                return self._expr_class_bound(module, inner, scope, depth + 1, seen)
+            case ast.Call(func=ast.Name(id=fn_name)):
+                for stmt in module.module.body:
+                    match stmt:
+                        case ast.FunctionDef(name=found) | ast.AsyncFunctionDef(name=found) if found == fn_name:
+                            return self._function_return_bound(module, stmt, depth, seen)
+                return None
+            case ast.Call(func=ast.Attribute(value=ast.Name() as recv, attr=method_name)):
+                family = self._receiver_type_family(module, expr, recv, scope)
+                if family is None:
+                    return None
+                verdicts = self.snapshot.class_overlap_verdicts
+                members = (family, *verdicts.class_index.descendant_symbols(family))
+                found_method = False
+                combined = ClassReceiverBound()
+                for member_sym in members:
+                    member_cls = verdicts.class_index.class_for(member_sym)
+                    if member_cls is None:
+                        return None
+                    member_node = ResolvedClassTarget.from_rewrite_target(
+                        self.snapshot,
+                        SourceRewriteTarget(
+                            file_path=member_cls.file_path, qualname=member_cls.qualname
+                        ),
+                    ).node
+                    member_mod = self.snapshot.parsed_module_for_source_path(
+                        member_cls.file_path
+                    )
+                    for stmt in member_node.body:
+                        match stmt:
+                            case ast.FunctionDef(name=found) | ast.AsyncFunctionDef(name=found) if found == method_name:
+                                found_method = True
+                                part = self._function_return_bound(
+                                    member_mod, stmt, depth, seen
+                                )
+                                if part is None:
+                                    return None
+                                combined = combined.union(part)
+                return combined if found_method else None
+        return None
 
     @staticmethod
     def _enclosing_function(

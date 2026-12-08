@@ -17,11 +17,12 @@ import copy
 import keyword
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_annotation_types import _parse_annotation_expr
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.class_families.parsed_index import (
     ClassFamilyIndex,
@@ -736,6 +737,7 @@ class _DataclassAuthoritySchema:
     required_fields: frozenset[str]
     all_init_fields: frozenset[str]
     ordered_fields: tuple[str, ...]
+    nullable_fields: frozenset[str] = frozenset()
 
 
 def _stmt_start_line(geometry: SourceTextGeometry, stmt: ast.stmt) -> int:
@@ -2521,6 +2523,47 @@ def _build_site_edits(
     )
 
 
+def _union_allows_none(inner: ast.expr) -> bool:
+    match inner:
+        case ast.Tuple(elts=arms):
+            return any(_annotation_allows_none(arm) for arm in arms)
+    return _annotation_allows_none(inner)
+
+
+def _annotated_allows_none(inner: ast.expr) -> bool:
+    match inner:
+        case ast.Tuple(elts=[first, *_]):
+            return _annotation_allows_none(first)
+    return _annotation_allows_none(inner)
+
+
+_NULLABLE_SUBSCRIPT_CHECKERS: dict[str, Callable[[ast.expr], bool]] = {
+    "Optional": lambda _inner: True,
+    "Union": _union_allows_none,
+    "Annotated": _annotated_allows_none,
+}
+
+
+def _annotation_allows_none(annotation: ast.expr) -> bool:
+    """Return whether a dataclass field type annotation admits `None`."""
+
+    resolved = _parse_annotation_expr(annotation)
+    match resolved:
+        case ast.Constant(value=None):
+            return True
+        case ast.Name(id="None" | "object" | "Any"):
+            return True
+        case ast.Attribute(attr="Any"):
+            return True
+        case ast.BinOp(op=ast.BitOr(), left=left, right=right):
+            return _annotation_allows_none(left) or _annotation_allows_none(right)
+        case ast.Subscript(value=base, slice=inner):
+            chain = ExpressionReference.decoded(base).attribute_chain
+            checker = _NULLABLE_SUBSCRIPT_CHECKERS.get(chain[-1]) if chain else None
+            return checker(inner) if checker is not None else False
+    return False
+
+
 def _annotation_is_classvar_or_initvar(annotation: ast.expr) -> tuple[bool, bool]:
     """Return `(is_classvar, is_initvar)` for an `AnnAssign.annotation`."""
 
@@ -2675,6 +2718,7 @@ def _resolve_dataclass_authority_schema(
                 )
 
     fields_required: dict[str, bool] = {}
+    fields_nullable: dict[str, bool] = {}
     ordered_fields: list[str] = []
     abstract_methods: set[str] = set()
     for indexed, cls_node in mro_classes:
@@ -2723,10 +2767,12 @@ def _resolve_dataclass_authority_schema(
             name = stmt.target.id
             if not init_enabled:
                 fields_required.pop(name, None)
+                fields_nullable.pop(name, None)
                 continue
             if name not in fields_required:
                 ordered_fields.append(name)
             fields_required[name] = not has_default
+            fields_nullable[name] = _annotation_allows_none(stmt.annotation)
 
     if abstract_methods:
         first_abstract = sorted(abstract_methods)[0]
@@ -2744,6 +2790,7 @@ def _resolve_dataclass_authority_schema(
         required_fields=frozenset(k for k, req in fields_required.items() if req),
         all_init_fields=frozenset(fields_required),
         ordered_fields=tuple(k for k in ordered_fields if k in fields_required),
+        nullable_fields=frozenset(k for k, nullable in fields_nullable.items() if nullable),
     )
 
 
@@ -3309,6 +3356,19 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
                 f"mapping read does not supply required `{authority.qualname}` field(s) {sorted(missing_required)}",
                 NeededInput.SOURCE_CHANGE,
             )
+
+        for scope_plan in matching_scopes:
+            for ks in scope_plan.key_specs:
+                if (
+                    ks.is_get
+                    and ks.default_repr == "None"
+                    and ks.key not in schema.nullable_fields
+                ):
+                    raise NeedsInput(
+                        f"mapping read `.get({ks.key!r})` may produce `None` for non-optional "
+                        f"`{authority.qualname}.{ks.key}`",
+                        NeededInput.PROOF,
+                    )
 
         if authority.name in site_proof.local_names:
             raise NeedsInput(

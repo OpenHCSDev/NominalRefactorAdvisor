@@ -3276,10 +3276,20 @@ class IdentityPositions:
 
     # Argument and return positions -----------------------------------------------
 
+    TYPE_POSITION_CALLS: ClassVar[frozenset[str]] = frozenset(
+        (ModuleReferenceScope.TYPE_VARIABLE, "ParamSpec", "TypeVarTuple")
+    )
+
     def call_sites(
         self, node_index: int, node: ast.Call
     ) -> Iterator[tuple[ast.expr, tuple[str, ...]]]:
-        for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
+        callee_name = self.called(node.func)
+        if callee_name in self.TYPE_POSITION_CALLS:
+            return
+        value_arguments: Sequence[ast.expr] = (
+            node.args[1:] if callee_name == ModuleReferenceScope.CAST else node.args
+        )
+        for argument in (*value_arguments, *(keyword.value for keyword in node.keywords)):
             yield from self.passed_sites(node_index, argument, "argument")
         match node:
             case ast.Call(
