@@ -81,7 +81,20 @@ from nominal_refactor_advisor.codemod_spacing import (
     SourceInsertionBoundary,
     SourceInsertionLayer,
 )
+from nominal_refactor_advisor.fresh_names import (
+    has_numbered_declaration_suffix,
+    require_fresh_declaration_name,
+)
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.observation_families import ShallowAstNodeProbe
+from nominal_refactor_advisor.relocation_observations import (
+    CallParamChurchRole,
+    ChurchDispatchRole,
+    ChurchFamilySummary,
+    NoOpChurchRole,
+    ParametricReturnChurchRole,
+    effective_method_statements,
+)
 from nominal_refactor_advisor.local_dataflow import (
     FunctionNode,
     body_bound_names,
@@ -2261,12 +2274,12 @@ def _with_loop_fallback_return(
 
 
 def _fresh_loop_result_binding(used_names: frozenset[str]) -> str:
-    candidate = "_found"
-    suffix = 2
-    while candidate in used_names:
-        candidate = f"_found_{suffix}"
-        suffix += 1
-    return candidate
+    return require_fresh_declaration_name(
+        "_found",
+        used_names,
+        kind="local variable",
+        alternatives=("_matched", "_dispatch_found", "_loop_result"),
+    )
 
 
 def _build_loop_return_site(
@@ -4857,16 +4870,12 @@ def _outer_receiver_aliases(
     for src in candidates:
         if src not in referenced:
             continue
-        chosen: str | None = None
-        for candidate in ("owner", "caller", "other"):
-            if candidate not in used_names:
-                chosen = candidate
-                break
-        if chosen is None:
-            suffix = 1
-            while f"outer_{src}_{suffix}" in used_names:
-                suffix += 1
-            chosen = f"outer_{src}_{suffix}"
+        chosen = require_fresh_declaration_name(
+            "owner",
+            used_names,
+            kind="parameter",
+            alternatives=("caller", "other", "host", "context", f"outer_{src}"),
+        )
         used_names.add(chosen)
         aliases.append(OuterReceiverAlias(source_name=src, param_name=chosen))
     return tuple(aliases)
@@ -7900,6 +7909,150 @@ def _upgrade_dispatch_site_to_assigning(
     )
 
 
+class _ChurchNameProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.name: str | None = None
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.name = node.id
+
+
+def _expr_name_id(node: ast.AST) -> str | None:
+    probe = _ChurchNameProbe()
+    probe.visit(node)
+    return probe.name
+
+
+class _ChurchCallProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.call: ast.Call | None = None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.call = node
+
+
+class _ChurchNoneProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_none = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_none = node.value is None
+
+
+def _expr_call(node: ast.AST) -> ast.Call | None:
+    probe = _ChurchCallProbe()
+    probe.visit(node)
+    return probe.call
+
+
+def _is_none_const_expr(node: ast.AST) -> bool:
+    probe = _ChurchNoneProbe()
+    probe.visit(node)
+    return probe.is_none
+
+
+class _SynthesizedChurchStmtProbe(ShallowAstNodeProbe):
+    """Classify one synthesized arm statement using the shared `ChurchDispatchRole` family."""
+
+    def __init__(self, param_names: frozenset[str], allowed_call_args: frozenset[str]) -> None:
+        self._param_names = param_names
+        self._allowed_call_args = allowed_call_args
+        self.role: type[ChurchDispatchRole] | None = None
+        self.parameter = ""
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        del node
+        self.role = NoOpChurchRole
+
+    def visit_Return(self, node: ast.Return) -> None:
+        returned = optional_values(node)
+        if not returned:
+            self.role = NoOpChurchRole
+            return
+        none_probe = _ChurchNoneProbe()
+        none_probe.visit(returned[0])
+        if none_probe.is_none:
+            self.role = NoOpChurchRole
+            return
+        selected = _expr_name_id(returned[0])
+        if selected is not None and selected in self._param_names:
+            self.role = ParametricReturnChurchRole
+            self.parameter = selected
+            return
+        self._check_param_call(returned[0])
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self._check_param_call(node.value)
+
+    def _check_param_call(self, expr: ast.expr) -> None:
+        call_probe = _ChurchCallProbe()
+        call_probe.visit(expr)
+        call = call_probe.call
+        if call is None:
+            return
+        called = _expr_name_id(call.func)
+        if (
+            called is not None
+            and called in self._param_names
+            and all(
+                (arg_name := _expr_name_id(arg)) is not None
+                and arg_name in self._allowed_call_args
+                for arg in (*call.args, *(kw.value for kw in call.keywords))
+            )
+        ):
+            self.role = CallParamChurchRole
+            self.parameter = called
+
+    def classified(self) -> tuple[type[ChurchDispatchRole], str] | None:
+        if self.role is None:
+            return None
+        return (self.role, self.parameter)
+
+
+def _church_body_role(
+    statements: tuple[ast.stmt, ...],
+    param_names: frozenset[str],
+    receiver: str,
+) -> tuple[type[ChurchDispatchRole], str] | None:
+    """Classify a candidate arm body using `ChurchDispatchRole`."""
+
+    effective = effective_method_statements(list(statements), param_names)
+    if not effective:
+        return (NoOpChurchRole, "")
+    if len(effective) != 1:
+        return None
+    probe = _SynthesizedChurchStmtProbe(param_names, param_names | {receiver})
+    probe.visit(effective[0])
+    return probe.classified()
+
+
+def _church_encoded_dispatch_reason(
+    base_qualname: str,
+    arm_bodies: tuple[tuple[ast.stmt, ...], ...],
+    param_names: frozenset[str],
+    receiver: str,
+) -> str | None:
+    """Return a refusal reason when pushing `arm_bodies` onto `base_qualname` synthesizes Pattern 81."""
+
+    if not param_names or len(arm_bodies) < 2:
+        return None
+    summary = ChurchFamilySummary()
+    for body in arm_bodies:
+        classified = _church_body_role(body, param_names, receiver)
+        if classified is None:
+            return None
+        role, param = classified
+        role.record_in(summary, param)
+    if not summary.is_church_encoded():
+        return None
+    return (
+        f"pushing this type test onto `{base_qualname}` would synthesize a Church-encoded "
+        "selector or callback trampoline (Pattern 81) that keeps the caller's branches at "
+        f"the call site; move the actual domain behavior or value onto `{base_qualname}` "
+        "and its subtypes instead"
+    )
+
+
 @dataclass(frozen=True)
 class TypeTestDispatchProof:
     """A type test proved safe to push onto a closed scanned class family."""
@@ -8372,6 +8525,28 @@ class TypeTestDispatchProof:
                     )
                 )
             rewritten_arms = finalized_arms
+
+        if not folds_onto_base:
+            if has_numbered_declaration_suffix(method_name):
+                raise NeedsInput(
+                    f"method name `{method_name}` uses a numbered suffix; choose a domain method name",
+                    NeededInput.OWNER_PICK,
+                )
+            church_params = (
+                frozenset(
+                    p for p in _function_signature_param_names(function.args) if p != receiver
+                )
+                if is_in_place_base_method
+                else frozenset(arg.param_name for arg in captured_args)
+            )
+            church_reason = _church_encoded_dispatch_reason(
+                base.qualname,
+                (*(arm.body for arm in rewritten_arms), rewritten_default),
+                church_params,
+                receiver,
+            )
+            if church_reason is not None:
+                raise NeedsInput(church_reason, NeededInput.SOURCE_CHANGE)
 
         # Verify cross-module imports are cycle-free and unambiguous during proof.
         if is_in_place_base_method:

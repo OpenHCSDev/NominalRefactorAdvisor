@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
+from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordValueCodec,
     codemod_payload_field,
@@ -581,6 +582,33 @@ def _collect_straight_line_coercions(
     return tuple(collected)
 
 
+def _matching_existing_dataclasses(
+    snapshot: CodemodSourceSnapshot,
+    erased_symbol: str,
+    field_names: frozenset[str],
+) -> tuple[CompactIndexedClass, ...]:
+    """Find non-private scanned `@dataclass` records declaring the exact same fields."""
+
+    if len(field_names) < 2:
+        return ()
+    index = snapshot.compact_class_index
+    matches: list[CompactIndexedClass] = []
+    for symbol, indexed in index.classes_by_symbol.items():
+        if symbol == erased_symbol or indexed.qualname.rsplit(".", 1)[-1].startswith("_"):
+            continue
+        if not indexed.dataclass_declaration.generates_construction:
+            continue
+        declared_fields: set[str] = set(indexed.own_dataclass_field_names or ())
+        for ancestor_sym in index.ancestor_symbols(symbol):
+            ancestor = index.classes_by_symbol.get(ancestor_sym)
+            if ancestor is not None and ancestor.own_dataclass_field_names:
+                declared_fields.update(ancestor.own_dataclass_field_names)
+        if frozenset(declared_fields) == field_names:
+            matches.append(indexed)
+    matches.sort(key=lambda item: (item.file_path, item.line, item.symbol))
+    return tuple(matches)
+
+
 def _check_evaluation_order_safety(
     call_node: ast.Call,
     ordered_plans: Sequence[_CoercedFieldPlan],
@@ -659,6 +687,23 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
         field_names = frozenset(
             stmt.target.id for stmt in field_stmts if isinstance(stmt.target, ast.Name)
         )
+        erased_symbol = resolved.required_symbol(snapshot)
+        existing_matches = _matching_existing_dataclasses(
+            snapshot, erased_symbol, field_names
+        )
+        if existing_matches:
+            listed = ", ".join(
+                f"`{match.qualname}` ({match.file_path}:{match.line})"
+                for match in existing_matches[:4]
+            )
+            fields_text = ", ".join(sorted(field_names))
+            raise NeedsInput(
+                f"erased record `{cls_node.name}` duplicates the exact field set "
+                f"({fields_text}) of existing dataclass(es) {listed}; decode directly "
+                f"into the existing domain dataclass and delete `{cls_node.name}` "
+                "instead of typing a site-local copy in place",
+                NeededInput.OWNER_PICK,
+            )
 
         enclosing_fn, block, stmt_idx, assign_stmt, call_node = _locate_sole_construction(
             parsed, cls_node.name

@@ -2496,12 +2496,12 @@ class _DispatchExtractor:
 
     def _fresh_local_name(self, base: str) -> str:
         taken = frozenset(self.parameter_names) | self.function_locals
-        if base not in taken:
-            return base
-        suffix = 1
-        while f"{base}_{suffix}" in taken:
-            suffix += 1
-        return f"{base}_{suffix}"
+        return require_fresh_declaration_name(
+            base,
+            taken,
+            kind="local variable",
+            alternatives=(f"_{base}", f"{base}_value", f"dispatched_{base}"),
+        )
 
     def _finalize_non_terminal_extraction(
         self,
@@ -3454,12 +3454,16 @@ class DispatchPolymorphismSource:
         ) | frozenset(self.dispatch_function.parameter_names)
 
     def generated_binding_name(self, preferred_name: str) -> str:
-        candidate = preferred_name
-        suffix = 2
-        while candidate in self.source_names:
-            candidate = f"{preferred_name}_{suffix}"
-            suffix += 1
-        return candidate
+        return require_fresh_declaration_name(
+            preferred_name,
+            self.source_names,
+            kind="local variable",
+            alternatives=(
+                f"_{preferred_name}",
+                f"{preferred_name}_value",
+                f"dispatched_{preferred_name}",
+            ),
+        )
 
     def support_binding_conflicts(self, module: ast.Module) -> tuple[str, ...]:
         required_sources = {

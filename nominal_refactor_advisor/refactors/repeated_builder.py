@@ -55,6 +55,7 @@ from nominal_refactor_advisor.declaration_dependencies import (
     ModuleLexicalDependencyProjection,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import (
     ClassReferenceSites,
@@ -2856,11 +2857,12 @@ class SiblingReceiptTemplateDerivation(
         used_names = set(param_names) | {constructor_name}
         varying_vars: list[str] = []
         for kw_name in varying_names:
-            candidate = kw_name if kw_name not in used_names else f"_{kw_name}"
-            suffix = 2
-            while candidate in used_names:
-                candidate = f"_{kw_name}_{suffix}"
-                suffix += 1
+            candidate = require_fresh_declaration_name(
+                kw_name,
+                used_names,
+                kind="parameter",
+                alternatives=(f"_{kw_name}", f"{kw_name}_value", f"{kw_name}_arg"),
+            )
             used_names.add(candidate)
             varying_vars.append(candidate)
         return _SiblingReceiptSlotPlan(
