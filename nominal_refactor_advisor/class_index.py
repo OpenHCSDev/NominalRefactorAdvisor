@@ -4343,6 +4343,7 @@ class ClassBodyDeclarationKind(StrEnum):
     shared_receipt: OverlapReceiptKind
     is_field: bool
     is_method: bool
+    is_concrete_method: bool
 
     def __new__(
         cls,
@@ -4350,19 +4351,21 @@ class ClassBodyDeclarationKind(StrEnum):
         shared_receipt: OverlapReceiptKind,
         is_field: bool,
         is_method: bool,
+        is_concrete_method: bool = False,
     ) -> Self:
         member = str.__new__(cls, value)
         member._value_ = value
         member.shared_receipt = shared_receipt
         member.is_field = is_field
         member.is_method = is_method
+        member.is_concrete_method = is_concrete_method
         return member
 
-    FIELD = "field", OverlapReceiptKind.SHARED_FIELD, True, False
-    DEFAULTED_FIELD = "defaulted_field", OverlapReceiptKind.SHARED_VALUE, True, False
-    VALUE = "value", OverlapReceiptKind.SHARED_VALUE, False, False
-    NOOP_METHOD = "noop_method", OverlapReceiptKind.SHARED_NOOP_METHOD, False, True
-    METHOD = "method", OverlapReceiptKind.SHARED_METHOD, False, True
+    FIELD = "field", OverlapReceiptKind.SHARED_FIELD, True, False, False
+    DEFAULTED_FIELD = "defaulted_field", OverlapReceiptKind.SHARED_VALUE, True, False, False
+    VALUE = "value", OverlapReceiptKind.SHARED_VALUE, False, False, False
+    NOOP_METHOD = "noop_method", OverlapReceiptKind.SHARED_NOOP_METHOD, False, True, False
+    METHOD = "method", OverlapReceiptKind.SHARED_METHOD, False, True, True
 
 
 class AnnotatedDeclarationKind(StatementValueQuestion[ClassBodyDeclarationKind]):

@@ -1025,7 +1025,7 @@ def _literal_tags(
     return tuple(tags)
 
 
-def _top_subpackage(module_name: str) -> str:
+def top_subpackage(module_name: str) -> str:
     """Return the two-segment subpackage (`pkg.sub`) for nested modules, or the
     root package for top-level modules (`pkg.mod` -> `pkg`)."""
 
@@ -1095,9 +1095,21 @@ class ClassOverlapCandidate(ScoredByReceipts):
         ):
             return False
         return not any(
-            shared.kind is ClassBodyDeclarationKind.METHOD
+            shared.kind.is_concrete_method
             for shared in self.overlap.shared
         )
+
+    def append_if_reportable(
+        self, out: list[ClassOverlapCandidate]
+    ) -> None:
+        """Append this candidate when it is a top-level certifiable overlap."""
+
+        if (
+            self.offered is None
+            and not self.python_forbids_inheritance
+            and not self.is_disconnected_package_coincidence
+        ):
+            out.append(self)
 
     @property
     def repairs(self) -> bool:
@@ -3332,14 +3344,33 @@ class ClassOverlapVerdicts(DeclaredC3):
         )
 
     @cached_property
-    def _subpackage_edges(self) -> frozenset[tuple[str, str]]:
+    def reportable_candidates(self) -> tuple[ClassOverlapCandidate, ...]:
+        """Top-level certifiable overlap candidates across the scan."""
+
+        out: list[ClassOverlapCandidate] = []
+        for candidate in self.candidates:
+            candidate.append_if_reportable(out)
+        return tuple(out)
+
+    def reportable_candidates_touching(
+        self, target_symbols: frozenset[str]
+    ) -> tuple[ClassOverlapCandidate, ...]:
+        """Top-level certifiable overlap candidates touching `target_symbols`."""
+
+        out: list[ClassOverlapCandidate] = []
+        for candidate in self.candidates_touching(target_symbols):
+            candidate.append_if_reportable(out)
+        return tuple(out)
+
+    @cached_property
+    def subpackage_edges(self) -> frozenset[tuple[str, str]]:
         """Direct import edges between distinct top-level subpackages in the scan."""
 
         edges: set[tuple[str, str]] = set()
         for source_module, targets in self.module_imports.imports.items():
-            source_package = _top_subpackage(source_module)
+            source_package = top_subpackage(source_module)
             for target_module in targets:
-                target_package = _top_subpackage(target_module)
+                target_package = top_subpackage(target_module)
                 if source_package != target_package:
                     edges.add((source_package, target_package))
         return frozenset(edges)
@@ -3355,11 +3386,11 @@ class ClassOverlapVerdicts(DeclaredC3):
         """Append `UNRELATED_PACKAGES` when coupling disconnected subpackages that
         share no ancestor or consumer."""
 
-        first_package = _top_subpackage(first.module_name)
-        second_package = _top_subpackage(second.module_name)
+        first_package = top_subpackage(first.module_name)
+        second_package = top_subpackage(second.module_name)
         if first_package == second_package:
             return receipts
-        edges = self._subpackage_edges
+        edges = self.subpackage_edges
         if (first_package, second_package) in edges or (
             second_package,
             first_package,
@@ -3411,6 +3442,21 @@ class ClassOverlapVerdicts(DeclaredC3):
         self, checked_classes: Sequence[CompactIndexedClass]
     ) -> bool:
         return len({self._closed_base_regime(indexed) for indexed in checked_classes}) > 1
+
+    def python_forbids_pair(
+        self, first: CompactIndexedClass, second: CompactIndexedClass
+    ) -> bool:
+        """Whether Python forbids combining `first` and `second` through a shared
+        base or mixin (TypedDict/NamedTuple mismatch or frozen vs mutable dataclass)."""
+
+        if self._has_incompatible_base_regime((first, second)):
+            return True
+        return not DataclassFrozenness.agree(
+            (
+                first.dataclass_declaration.frozenness,
+                second.dataclass_declaration.frozenness,
+            )
+        )
 
     def _incompatible_base_regime_detail(
         self, checked_classes: Sequence[CompactIndexedClass]

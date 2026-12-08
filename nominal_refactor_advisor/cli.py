@@ -2110,9 +2110,16 @@ class MarkdownReportRenderer(ABC):
                     (
                         "## Execution directives (execute now — do not hedge, defer, or hand-nibble)",
                         (
-                            f"- {len(findings)} finding(s) detected. Every restated fact is slop; "
-                            "do not write provisional memos, ask permission to delete slop, or "
-                            "leave compatibility shims or silent fallbacks."
+                            f"- {len(findings)} finding(s) detected. Goal: couple real shared "
+                            "states at their owning type or mixin so they cannot diverge — the "
+                            "finding count is only a proxy."
+                        ),
+                        (
+                            "- Never game the finding count by minting per-site `*Presence` "
+                            "wrappers, numbered sibling copies, Church-encoded `when_*`/`select_*` "
+                            "callbacks, flat optional-field trampolines, or cross-package "
+                            "attribute-coincidence mixins. If a finding names an unrelated "
+                            "coincidence, report it instead of wiring a fake coupling."
                         ),
                         (
                             "- 1. Apply proved codemods in one batch: re-run with "
@@ -2122,7 +2129,7 @@ class MarkdownReportRenderer(ABC):
                         (
                             "- 2. Supply remaining `owner_pick` findings in one pass: run "
                             "`--codemod-synthesize-plan --emit-owner-picks-template picks.json`, "
-                            "fill names/docstrings, and re-run with "
+                            "fill real domain names/docstrings, and re-run with "
                             "`--codemod-owner-picks picks.json --codemod-apply`."
                         ),
                         (
@@ -2131,8 +2138,8 @@ class MarkdownReportRenderer(ABC):
                         ),
                         (
                             "- 4. Fix `source_change` findings in one coherent overhaul: declare "
-                            "the owning ABC/family/mixin and delete every restated copy and dead "
-                            "path — no micro-PRs."
+                            "the owning ABC/family/mixin and delete every restated copy, "
+                            "compatibility shim, silent fallback, and dead path — no micro-PRs."
                         ),
                     )
                 )
