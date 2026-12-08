@@ -823,7 +823,6 @@ class SourceTopLevelDeclaration(
     """Registered syntax leaf for one movable module binding."""
 
     __registry__: ClassVar[dict[str, type[SourceTopLevelDeclaration]]] = {}
-    __skip_if_no_key__ = True
     _registry_root = True
 
     source_path: str

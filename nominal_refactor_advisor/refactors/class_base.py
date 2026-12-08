@@ -71,7 +71,10 @@ from nominal_refactor_advisor.declaration_dependencies import (
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
-from nominal_refactor_advisor.refactor_concepts import PartialSiblingCapabilityConcept
+from nominal_refactor_advisor.refactor_concepts import (
+    PartialSiblingCapabilityConcept,
+    UnreadCapabilityMarkerConcept,
+)
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
     PrimaryEvidenceActionKeysMixin,
@@ -520,10 +523,13 @@ class _RemainingNameReferenceCollector(ast.NodeVisitor):
         *,
         target_names: frozenset[str],
         excluded_node_ids: frozenset[int],
+        target_attribute: str = "",
     ) -> None:
         self._target_names = target_names
         self._excluded_node_ids = excluded_node_ids
+        self._target_attribute = target_attribute
         self.remaining: set[str] = set()
+        self.remaining_attribute_refs = False
 
     def visit(self, node: ast.AST) -> None:
         if id(node) in self._excluded_node_ids:
@@ -539,6 +545,11 @@ class _RemainingNameReferenceCollector(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if node.id in self._target_names:
             self.remaining.add(node.id)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if self._target_attribute and node.attr == self._target_attribute:
+            self.remaining_attribute_refs = True
+        self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
         if node.value in self._target_names:
@@ -1596,6 +1607,419 @@ class PartialSiblingCapabilityFindingRecipeSynthesizer(
                     "without adding the mixin to omitted siblings."
                 ),
             ).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
+
+class _EllipsisConstantProbe(ShallowAstNodeProbe):
+    """Whether an expression is the literal ellipsis `...`."""
+
+    is_ellipsis: bool = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_ellipsis = node.value is Ellipsis
+
+
+class _MemberlessStatementProbe(ShallowAstNodeProbe):
+    """Whether a class-body statement is `pass` or a bare `...` expression."""
+
+    is_empty: bool = False
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        self.is_empty = True
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        probe = _EllipsisConstantProbe()
+        probe.visit(node.value)
+        self.is_empty = probe.is_ellipsis
+
+
+def _is_memberless_class_node(class_node: ast.ClassDef) -> bool:
+    start_idx = 1 if ast.get_docstring(class_node) is not None else 0
+    for stmt in class_node.body[start_idx:]:
+        probe = _MemberlessStatementProbe()
+        probe.visit(stmt)
+        if not probe.is_empty:
+            return False
+    return True
+
+
+def _matched_base_expr_for_symbol(
+    class_node: ast.ClassDef,
+    resolver: ModuleClassReferenceResolver,
+    target_symbol: str,
+) -> ast.expr | None:
+    for base_expr in class_node.bases:
+        if resolver.symbol_for_reference(base_expr) == target_symbol:
+            return base_expr
+    return None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
+    """Delete an empty capability marker class that nothing queries, remove it from
+    every subclass base list, and prune now-unused imports atomically."""
+
+    def current_source_authority_claims(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[AuthorityClaim, ...]:
+        snapshot = context.execution_snapshot()
+        target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        return (
+            AstTargetAuthorityClaim.from_target(
+                target_class.target,
+                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
+            ),
+        )
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        target_node = target_class.node
+        target_symbol = target_class.required_symbol(snapshot)
+        if "." in target_class.qualname:
+            raise NeedsInput(
+                f"delete_unused_base requires a module-level class; got {target_class.qualname!r}",
+                NeededInput.PROOF,
+            )
+        if target_node.decorator_list or target_node.keywords:
+            raise NeedsInput(
+                f"`{target_class.qualname}` declares decorators or class keywords and is not a plain marker base",
+                NeededInput.PROOF,
+            )
+        if not _is_memberless_class_node(target_node):
+            raise NeedsInput(
+                f"`{target_class.qualname}` declares members and is not an empty marker base",
+                NeededInput.PROOF,
+            )
+        overlap_index = snapshot.overlap_class_index
+        target_indexed = overlap_index.classes_by_symbol.get(target_symbol)
+        if target_indexed is None:
+            raise NeedsInput(
+                f"`{target_class.qualname}` is absent from the class index",
+                NeededInput.PROOF,
+            )
+        neutral_declared = frozenset(("object", "ABC", "abc.ABC"))
+        non_neutral_bases = tuple(
+            base
+            for base in target_indexed.resolved_base_symbols
+            if base not in _INERT_EXTERNAL_BASES
+        )
+        non_neutral_external = tuple(
+            base
+            for base in target_indexed.declared_base_names
+            if base not in neutral_declared
+        )
+        if non_neutral_bases:
+            raise NeedsInput(
+                f"`{target_class.qualname}` inherits non-neutral base(s) "
+                f"{', '.join(non_neutral_bases)}; use collapse_intermediate_class_authority",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if non_neutral_external:
+            raise NeedsInput(
+                f"`{target_class.qualname}` inherits external base(s) "
+                f"{', '.join(non_neutral_external)} and is not an empty marker base",
+                NeededInput.PROOF,
+            )
+        inherits_abc = any(
+            base in ("ABC", "abc.ABC") for base in target_indexed.declared_base_names
+        )
+
+        subclass_edits: list[NominalSourceEdit] = []
+        excluded_ids_by_file: dict[str, set[int]] = {
+            target_class.file_path: {id(target_node)}
+        }
+        verdicts = snapshot.class_overlap_verdicts
+        for candidate_symbol in sorted(overlap_index.classes_by_symbol):
+            if candidate_symbol == target_symbol:
+                continue
+            candidate_cls = overlap_index.classes_by_symbol[candidate_symbol]
+            if target_symbol not in candidate_cls.resolved_base_symbols:
+                continue
+            if candidate_cls.file_path not in snapshot.sources_by_file_path:
+                raise NeedsInput(
+                    f"subclass `{candidate_cls.qualname}` lives outside the indexed source snapshot",
+                    NeededInput.PROOF,
+                )
+            sub_target = ResolvedClassTarget.from_rewrite_target(
+                snapshot,
+                SourceRewriteTarget(
+                    file_path=candidate_cls.file_path,
+                    qualname=candidate_cls.qualname,
+                ),
+            )
+            resolver = snapshot.class_reference_resolver_for_source_path(
+                candidate_cls.file_path
+            )
+            matched_base = _matched_base_expr_for_symbol(
+                sub_target.node, resolver, target_symbol
+            )
+            if matched_base is None:
+                raise NeedsInput(
+                    f"could not locate `{target_class.name}` in `{candidate_cls.qualname}` base list",
+                    NeededInput.PROOF,
+                )
+            if inherits_abc and candidate_cls.abstract_method_names:
+                other_declared_abc = any(
+                    base in ("ABC", "abc.ABC")
+                    for base in candidate_cls.declared_base_names
+                )
+                other_bases = tuple(
+                    base
+                    for base in candidate_cls.resolved_base_symbols
+                    if base != target_symbol
+                )
+                other_supplies_abc = other_declared_abc or any(
+                    any(
+                        anc_base in ("ABC", "abc.ABC")
+                        for anc_base in overlap_index.classes_by_symbol[anc].declared_base_names
+                    )
+                    for base in other_bases
+                    if base in overlap_index.classes_by_symbol
+                    for anc in verdicts.linearized(base)
+                    if anc in overlap_index.classes_by_symbol
+                )
+                if not other_supplies_abc:
+                    raise NeedsInput(
+                        f"subclass `{candidate_cls.qualname}` declares abstract methods that "
+                        f"depend on `{target_class.name}` inheriting `ABC`",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+            header = ClassHeaderSpanSourceAuthority(
+                node=sub_target.node,
+                source=snapshot.sources_by_file_path[candidate_cls.file_path],
+            )
+            base_spelling = ast.unparse(matched_base)
+            replacement_lines = header.without_base(base_spelling)
+            if replacement_lines == header.current_header_lines:
+                raise NeedsInput(
+                    f"could not remove base `{base_spelling}` from `{candidate_cls.qualname}`",
+                    NeededInput.PROOF,
+                )
+            subclass_edits.extend(
+                header.source_edits(
+                    replacement_lines,
+                    file_path=candidate_cls.file_path,
+                    rationale=self.rationale_text(
+                        f"Drop unread marker base {target_class.name!r} from {candidate_cls.qualname!r}."
+                    ),
+                )
+            )
+            excluded_ids_by_file.setdefault(candidate_cls.file_path, set()).add(
+                id(matched_base)
+            )
+
+        target_module_name = snapshot.module_import_graph.module_name_for_file_path(
+            target_class.file_path
+        )
+        import_cleanup_edits: list[NominalSourceEdit] = []
+        for file_path in sorted(snapshot.sources_by_file_path):
+            module = snapshot.module_nodes_by_file_path[file_path]
+            table = ModuleSymbolTable(
+                file_path=file_path,
+                source=snapshot.sources_by_file_path[file_path],
+                module=module,
+            )
+            excluded_ids = frozenset(excluded_ids_by_file.get(file_path, ()))
+            if file_path == target_class.file_path:
+                bound_names = frozenset((target_class.name,))
+                check_attr = ""
+            else:
+                imported_names: set[str] = set()
+                check_attr = ""
+                for binding in table.import_bindings:
+                    identity = binding.identity(snapshot.module_import_graph, file_path)
+                    if identity is None:
+                        continue
+                    if target_module_name is not None and identity.module_name != target_module_name:
+                        continue
+                    if identity.imported_name == target_class.name:
+                        imported_names.add(binding.name)
+                    elif target_module_name is not None:
+                        attr_ref = identity.attribute_reference_for_symbol(
+                            target_module_name, target_class.name
+                        )
+                        if attr_ref:
+                            check_attr = attr_ref
+                bound_names = frozenset(imported_names)
+                if not bound_names and not check_attr:
+                    continue
+            collector = _RemainingNameReferenceCollector(
+                target_names=bound_names,
+                excluded_node_ids=excluded_ids,
+                target_attribute=check_attr,
+            )
+            collector.visit(module)
+            if collector.remaining or collector.remaining_attribute_refs:
+                raise NeedsInput(
+                    f"`{target_class.qualname}` is still referenced outside subclass base lists in {file_path!r}",
+                    NeededInput.PROOF,
+                )
+            public_export = ModulePublicExportSourceAuthority.from_module(module)
+            for bound_name in sorted(bound_names):
+                if public_export is not None and bool(
+                    public_export.name_references(bound_name)
+                ):
+                    raise NeedsInput(
+                        f"`{target_class.qualname}` is listed in `__all__` in {file_path!r}",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                if file_path == target_class.file_path:
+                    continue
+                if bound_name in table.explicit_reexport_bound_names:
+                    raise NeedsInput(
+                        f"`{target_class.qualname}` is explicitly re-exported in {file_path!r}",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                bindings = table.import_bindings_by_name.get(bound_name, ())
+                for scope in dict.fromkeys(binding.scope for binding in bindings):
+                    import_cleanup_edits.append(
+                        ModuleImportMutation.remove_bound_names(
+                            file_path=file_path,
+                            names=(bound_name,),
+                            scope=scope,
+                            rationale=self.rationale_text(
+                                f"Remove unused import {bound_name!r} after deleting "
+                                f"unread marker {target_class.name!r}."
+                            ),
+                        )
+                    )
+
+        target_module = snapshot.module_nodes_by_file_path[target_class.file_path]
+        target_table = ModuleSymbolTable(
+            file_path=target_class.file_path,
+            source=snapshot.sources_by_file_path[target_class.file_path],
+            module=target_module,
+        )
+        base_dep_names = DeclarationDependencyProjection.from_declarations(
+            (target_node,)
+        ).names
+        if base_dep_names:
+            target_collector = _RemainingNameReferenceCollector(
+                target_names=frozenset(base_dep_names),
+                excluded_node_ids=frozenset((id(target_node),)),
+            )
+            target_collector.visit(target_module)
+            target_public = ModulePublicExportSourceAuthority.from_module(target_module)
+            for dep_name in sorted(base_dep_names):
+                if (
+                    dep_name in target_collector.remaining
+                    or dep_name in target_table.explicit_reexport_bound_names
+                    or (
+                        target_public is not None
+                        and bool(target_public.name_references(dep_name))
+                    )
+                ):
+                    continue
+                bindings = target_table.import_bindings_by_name.get(dep_name, ())
+                for scope in dict.fromkeys(binding.scope for binding in bindings):
+                    import_cleanup_edits.append(
+                        ModuleImportMutation.remove_bound_names(
+                            file_path=target_class.file_path,
+                            names=(dep_name,),
+                            scope=scope,
+                            rationale=self.rationale_text(
+                                f"Remove import {dep_name!r} used only by deleted marker {target_class.name!r}."
+                            ),
+                        )
+                    )
+
+        delete_edits = DeleteTargetOperation(
+            target=self.target,
+            rationale=self.rationale_text(
+                f"Delete unread capability marker {target_class.name!r}."
+            ),
+        ).source_edits(snapshot)
+        return (
+            *subclass_edits,
+            *import_cleanup_edits,
+            *delete_edits,
+        )
+
+
+class UnreadCapabilityMarkerFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    UnreadCapabilityMarkerConcept,
+):
+    """Delete empty unread capability marker classes (dropping them from subclass base
+    lists and pruning dead imports, or collapsing through a non-neutral sole parent)."""
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                "deleting an unread capability marker requires source context and marker evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        family_index = snapshot.required_class_family_index
+        index = snapshot.overlap_class_index
+        operations: list[RepositorySourceReprovedOperation] = []
+        for location in finding.evidence:
+            marker_sym = index.symbol_for(
+                file_path=location.file_path, qualname=location.symbol
+            )
+            if marker_sym is None or marker_sym not in family_index.classes_by_symbol:
+                return self.rejected_evaluation(
+                    f"`{location.symbol}` left the source",
+                    (NeededInput.PROOF,),
+                )
+            marker_cls = family_index.classes_by_symbol[marker_sym]
+            non_neutral = tuple(
+                base
+                for base in marker_cls.resolved_base_symbols
+                if base not in _INERT_EXTERNAL_BASES
+            )
+            target = SourceRewriteTarget(
+                file_path=marker_cls.file_path,
+                qualname=marker_cls.qualname,
+            )
+            if not non_neutral:
+                operations.append(
+                    DeleteUnusedBaseOperation(
+                        target=target,
+                        rationale=(
+                            f"Delete unread capability marker `{marker_cls.qualname}` "
+                            "and drop it from subclass base lists."
+                        ),
+                    )
+                )
+            elif len(non_neutral) == 1 and non_neutral[0] in family_index.classes_by_symbol:
+                parent_cls = family_index.classes_by_symbol[non_neutral[0]]
+                operations.append(
+                    CollapseIntermediateClassAuthorityOperation(
+                        target=target,
+                        replacement_base=SourceRewriteTarget(
+                            file_path=parent_cls.file_path,
+                            qualname=parent_cls.qualname,
+                        ),
+                        rationale=(
+                            f"Collapse unread intermediate marker `{marker_cls.qualname}` "
+                            f"into `{parent_cls.qualname}`."
+                        ),
+                    )
+                )
+            else:
+                return self.rejected_evaluation(
+                    f"`{marker_cls.qualname}` inherits non-neutral base(s) {', '.join(non_neutral)}",
+                    (NeededInput.SOURCE_CHANGE,),
+                )
+        recipe = RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-delete-unused-base",
+            reason="Delete empty capability marker(s) that nothing queries and drop them from subclass headers.",
+        )
+        try:
+            for operation in operations:
+                recipe = recipe.with_proved_operation(operation, context)
         except (NeedsInput, ValueError) as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

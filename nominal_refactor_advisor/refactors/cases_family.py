@@ -33,6 +33,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
 )
 from nominal_refactor_advisor.ast_projection import (
     NoStatementValue,
+    ShallowAstNodeProbe,
     StatementValue,
     StatementValueQuestion,
     StatementValues,
@@ -63,6 +64,8 @@ from nominal_refactor_advisor.descent import (
     EnumDeclaration,
     Member,
     MethodName,
+    ModuleNames,
+    PreparedEnumRewrite,
     ModuleNames,
     Question,
     Rewrite,
@@ -933,32 +936,37 @@ class CasesFamily(Cases):
             ),
         )
 
-    def rewrite(self, snapshot: CodemodSourceSnapshot) -> Rewrite:
-        enum = self.enum(snapshot)
+    def prepare_enum_rewrite(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        enum: EnumDeclaration,
+    ) -> PreparedEnumRewrite:
         model = self.model(enum, snapshot)
-        rewrite = Rewrite(snapshot)
-        answer = Answers(self.names)
-        aliases = self.aliases(snapshot, enum, enum.module, enum.name)
-        self.require_free_class_names(model)
-        base = self.root_base(model)
-        methods = [self.method(model, rewrite, function) for function in enum.methods]
-        handled: set[int] = {id(node) for node in ast.walk(enum.node)}
-        for site in self.sites(snapshot, model, aliases, answer):
-            methods.append(site.install(self, model, rewrite, answer, handled))
-        rewrite.replace(
-            enum.module, enum.node, self.family_source(model, rewrite, methods, base)
-        )
-        for module, names in aliases.items():
-            self.rewrite_reads(rewrite, module, names, model, handled)
-        ValueReads(model, snapshot, aliases).rewrite(rewrite, handled)
-        self.rewrite_called(rewrite, snapshot, model, handled)
-        answer.require_complete()
-        if self.imported_root(model) is None:
-            rewrite.ensure_import(
-                enum.module, model.declared.module, (model.declared.name,)
+
+        def apply(rewrite: Rewrite, aliases: dict[ParsedModule, ModuleNames]) -> None:
+            answer = Answers(self.names)
+            self.require_free_class_names(model)
+            base = self.root_base(model)
+            methods = [
+                self.method(model, rewrite, function) for function in enum.methods
+            ]
+            handled: set[int] = {id(node) for node in ast.walk(enum.node)}
+            for site in self.sites(snapshot, model, aliases, answer):
+                methods.append(site.install(self, model, rewrite, answer, handled))
+            rewrite.replace(
+                enum.module, enum.node, self.family_source(model, rewrite, methods, base)
             )
-        self.rebind_imports(rewrite, aliases, enum, enum.module)
-        return rewrite
+            for module, names in aliases.items():
+                self.rewrite_reads(rewrite, module, names, model, handled)
+            ValueReads(model, snapshot, aliases).rewrite(rewrite, handled)
+            self.rewrite_called(rewrite, snapshot, model, handled)
+            answer.require_complete()
+            if self.imported_root(model) is None:
+                rewrite.ensure_import(
+                    enum.module, model.declared.module, (model.declared.name,)
+                )
+
+        return PreparedEnumRewrite.on_enum(enum, apply)
 
     @staticmethod
     def imported_root(model: CaseModel) -> str | None:
@@ -2909,6 +2917,47 @@ def _match_held_member_compare(
     return visitor.match
 
 
+class _IfTestNodeProbe(ShallowAstNodeProbe):
+    """Extract the `test` expression from an `ast.If` statement."""
+
+    def __init__(self) -> None:
+        self.tests: tuple[ast.expr, ...] = ()
+
+    def visit_If(self, node: ast.If) -> None:
+        self.tests = (node.test,)
+
+
+class _FieldAttributeRenamesCollector(ast.NodeVisitor):
+    """Collect `cls.<attr>` renames for attribute reads off `site.field_read(...)`."""
+
+    def __init__(self, site: Site, model: CaseModel) -> None:
+        self._site = site
+        self._model = model
+        self.renames: dict[int, str] = {}
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if self._site.field_read(node.value):
+            self.renames[id(node)] = f"cls.{self._model.attribute_name(node.attr)}"
+        self.generic_visit(node)
+
+
+@dataclass(frozen=True)
+class _InstalledSitePlan:
+    """Site-specific details consumed by ``Site.install``."""
+
+    raw_return_type: str
+    build_header_params: Callable[[Callable[[str], str], str], list[str]]
+    fold_renames: dict[int, str]
+    fold_booleans: frozenset[str]
+    fold_member: Callable[[Folding], list[str]]
+    generic: list[str]
+    call_returns: bool
+    call_arguments: list[str]
+    call_col_offset: int
+    replace_span: Callable[[str], None]
+    handled_statements: list[ast.stmt]
+
+
 @dataclass
 class Site:
     """A run of a reader's ``if`` statements deciding member data or identity through one field."""
@@ -3024,6 +3073,25 @@ class Site:
 
         return read
 
+    def _field_read_roots(self) -> Iterable[ast.AST]:
+        raise NotImplementedError
+
+    def _plan_install(
+        self,
+        family: CasesFamily,
+        model: CaseModel,
+        rewrite: Rewrite,
+        answer: Answers,
+        field_attr_renames: dict[int, str],
+    ) -> _InstalledSitePlan:
+        raise NotImplementedError
+
+    def _takes_only_receiver(self) -> bool:
+        args = self.function.args
+        return len(args.args) == 1 and not any(
+            (args.kwonlyargs, args.vararg, args.kwarg)
+        )
+
     def install(
         self,
         family: CasesFamily,
@@ -3032,7 +3100,45 @@ class Site:
         answer: Answers,
         handled: set[int],
     ) -> MethodBodies:
-        raise NotImplementedError
+        collector = _FieldAttributeRenamesCollector(self, model)
+        for root in self._field_read_roots():
+            collector.visit(root)
+        field_attr_renames = collector.renames
+        plan = self._plan_install(family, model, rewrite, answer, field_attr_renames)
+        resolve: Callable[[str], str] = lambda annotation: self.resolvable(
+            model, annotation
+        )
+        returns = resolve(plan.raw_return_type)
+        header = [
+            "@classmethod",
+            *signature(
+                self.method,
+                ["cls", *plan.build_header_params(resolve, returns)],
+                returns,
+                "    ",
+                model.declared.line_length,
+            ),
+        ]
+        bodies: dict[str, list[str]] = {}
+        for member in model.enum.members:
+            folding = Folding(
+                self.module,
+                rewrite,
+                self.literal(model, member),
+                plan.fold_renames,
+                plan.fold_booleans,
+            )
+            bodies[member.name] = plan.fold_member(folding)
+        call = self.family_call(
+            plan.call_returns, plan.call_arguments, plan.call_col_offset
+        )
+        plan.replace_span(call)
+        handled.update(
+            id(node)
+            for statement in plan.handled_statements
+            for node in ast.walk(statement)
+        )
+        return MethodBodies(self.method, header, bodies, plan.generic)
 
     def resolvable(self, model: CaseModel, annotation: str) -> str:
         """``annotation``, if every name in it is bound where the family lives."""
@@ -3087,14 +3193,18 @@ class Site:
 class Block(Site):
     """The run moves whole: free reads become parameters, its returns the method's."""
 
-    def install(
+    def _field_read_roots(self) -> Iterable[ast.AST]:
+        return self.statements
+
+    def _plan_install(
         self,
         family: CasesFamily,
         model: CaseModel,
         rewrite: Rewrite,
         answer: Answers,
-        handled: set[int],
-    ) -> MethodBodies:
+        field_attr_renames: dict[int, str],
+    ) -> _InstalledSitePlan:
+        del answer
         statements = self.statements
         module = self.module
         if any(
@@ -3116,7 +3226,7 @@ class Block(Site):
             raise handback(
                 module, self.node, "branch binds a name the function reads after it"
             )
-        renames: dict[int, str] = {}
+        renames: dict[int, str] = dict(field_attr_renames)
         parameters: dict[str, str] = {}
         arguments: dict[str, str] = {}
         prefix = self.body[: self.start]
@@ -3140,9 +3250,9 @@ class Block(Site):
         ).parent_by_node
         for statement in statements:
             for node in ast.walk(statement):
-                if isinstance(node, ast.Attribute) and self.field_read(node.value):
-                    renames[id(node)] = f"cls.{model.attribute_name(node.attr)}"
-                elif self.field_read(node):
+                if id(node) in renames:
+                    continue
+                if self.field_read(node):
                     parent = parents.get(node)
                     if not (
                         isinstance(parent, ast.Attribute) and id(parent) in renames
@@ -3212,44 +3322,43 @@ class Block(Site):
             )
         if "cls" in parameters:
             raise handback(module, self.node, "branch parameters collide")
-        family_returns = (
-            self.resolvable(model, ast.unparse(self.function.returns))
-            if returns and self.function.returns is not None
-            else "None"
+        booleans = frozenset(
+            boolean_names
+            | {name for name, annotation in parameters.items() if annotation == "bool"}
         )
-        header = [
-            "@classmethod",
-            *signature(
-                self.method,
-                [
-                    "cls",
-                    *(
-                        f"{name}: {self.resolvable(model, annotation)}"
-                        for name, annotation in parameters.items()
-                    ),
-                ],
-                family_returns,
-                "    ",
-                model.declared.line_length,
-            ),
-        ]
-        booleans = boolean_names | {
-            name for name, annotation in parameters.items() if annotation == "bool"
-        }
-        bodies: dict[str, list[str]] = {}
-        for member in model.enum.members:
-            folding = Folding(
-                module, rewrite, self.literal(model, member), renames, booleans
-            )
-            bodies[member.name], _ends = folding.block(statements)
         generic, _ends = Folding(
             module, rewrite, lambda node: UNKNOWN, renames, booleans
         ).block(statements)
-        call = self.family_call(
-            returns, list(arguments.values()), statements[0].col_offset
+
+        def replace_block(call: str) -> None:
+            geometry = rewrite.geometry(module)
+            start = geometry.line_offsets[statements[0].lineno - 1]
+            end = geometry.required_node_offsets(statements[-1])[1]
+            indent = " " * statements[0].col_offset
+            rewrite.span(
+                module, start, end, textwrap.indent(call, indent).rstrip("\n")
+            )
+
+        return _InstalledSitePlan(
+            raw_return_type=(
+                ast.unparse(self.function.returns)
+                if returns and self.function.returns is not None
+                else "None"
+            ),
+            build_header_params=lambda resolve, _returns: [
+                f"{name}: {resolve(annotation)}"
+                for name, annotation in parameters.items()
+            ],
+            fold_renames=renames,
+            fold_booleans=booleans,
+            fold_member=lambda folding: folding.block(statements)[0],
+            generic=generic,
+            call_returns=returns,
+            call_arguments=list(arguments.values()),
+            call_col_offset=statements[0].col_offset,
+            replace_span=replace_block,
+            handled_statements=statements,
         )
-        self.replace_statements(rewrite, statements, call, handled)
-        return MethodBodies(self.method, header, bodies, generic)
 
 
 @dataclass
@@ -3268,24 +3377,25 @@ class Guard(Site):
         self.tail = answer(TailName(self.module, self.node))
         self.callback = answer(CallbackName(self.module, self.node))
 
-    def install(
+    def _field_read_roots(self) -> Iterable[ast.AST]:
+        probe = _IfTestNodeProbe()
+        probe.visit(self.node)
+        return probe.tests
+
+    def _plan_install(
         self,
         family: CasesFamily,
         model: CaseModel,
         rewrite: Rewrite,
         answer: Answers,
-        handled: set[int],
-    ) -> MethodBodies:
+        field_attr_renames: dict[int, str],
+    ) -> _InstalledSitePlan:
+        del family, answer
         module = self.module
         guard = self.node
         assert isinstance(guard, ast.If)
         rest = self.body[self.end :]
-        if (
-            len(self.function.args.args) != 1
-            or self.function.args.kwonlyargs
-            or self.function.args.vararg
-            or self.function.args.kwarg
-        ):
+        if not self._takes_only_receiver():
             raise handback(
                 module,
                 guard,
@@ -3305,31 +3415,8 @@ class Guard(Site):
             raise handback(
                 module, guard, f"{self.owner.name} already declares {self.tail}"
             )
-        returns = (
-            "None"
-            if self.function.returns is None
-            else self.resolvable(model, ast.unparse(self.function.returns))
-        )
-        bodies: dict[str, list[str]] = {}
-        for member in model.enum.members:
-            folding = Folding(
-                module, rewrite, self.literal(model, member), {}, frozenset()
-            )
-            test = folding.truth(guard.test)
-            if not isinstance(test, ast.Constant):
-                raise handback(
-                    module, guard, "guard is not decided by member data alone"
-                )
-            bodies[member.name] = (
-                ["return"] if test.value else [f"return {self.callback}()"]
-            )
-        renames = {
-            id(node): f"cls.{model.attribute_name(node.attr)}"
-            for node in ast.walk(guard.test)
-            if isinstance(node, ast.Attribute) and self.field_read(node.value)
-        }
         generic = [
-            f"if {ast.unparse(rebuilt(guard.test, renames))}:",
+            f"if {ast.unparse(rebuilt(guard.test, field_attr_renames))}:",
             "    return",
             f"return {self.callback}()",
         ]
@@ -3347,16 +3434,6 @@ class Guard(Site):
         if callable_name is None:
             rewrite.ensure_import(model.enum.module, "collections.abc", ("Callable",))
             callable_name = "Callable"
-        header = [
-            "@classmethod",
-            *signature(
-                self.method,
-                ["cls", f"{self.callback}: {callable_name}[[], {returns}]"],
-                returns,
-                "    ",
-                model.declared.line_length,
-            ),
-        ]
         tail_source = rewrite.statements_source(module, rest)
         indent = " " * self.function.col_offset
         tail = textwrap.indent(
@@ -3377,21 +3454,42 @@ class Guard(Site):
             + textwrap.indent(tail_source, "    "),
             indent,
         )
-        call = self.family_call(
-            True, [f"{self.receiver}.{self.tail}"], guard.col_offset
+
+        def fold_guard(folding: Folding) -> list[str]:
+            test = folding.truth(guard.test)
+            if not isinstance(test, ast.Constant):
+                raise handback(
+                    module, guard, "guard is not decided by member data alone"
+                )
+            return ["return"] if test.value else [f"return {self.callback}()"]
+
+        def replace_guard(call: str) -> None:
+            geometry = rewrite.geometry(module)
+            start = geometry.line_offsets[guard.lineno - 1]
+            end = geometry.required_node_offsets(self.function)[1]
+            rewrite.span(
+                module,
+                start,
+                end,
+                textwrap.indent(call, " " * guard.col_offset) + "\n" + tail.rstrip("\n"),
+            )
+
+        return _InstalledSitePlan(
+            raw_return_type=(
+                "None"
+                if self.function.returns is None
+                else ast.unparse(self.function.returns)
+            ),
+            build_header_params=lambda _resolve, returns: [
+                f"{self.callback}: {callable_name}[[], {returns}]"
+            ],
+            fold_renames={},
+            fold_booleans=frozenset(),
+            fold_member=fold_guard,
+            generic=generic,
+            call_returns=True,
+            call_arguments=[f"{self.receiver}.{self.tail}"],
+            call_col_offset=guard.col_offset,
+            replace_span=replace_guard,
+            handled_statements=self.body[self.start :],
         )
-        geometry = rewrite.geometry(module)
-        start = geometry.line_offsets[guard.lineno - 1]
-        end = geometry.required_node_offsets(self.function)[1]
-        rewrite.span(
-            module,
-            start,
-            end,
-            textwrap.indent(call, " " * guard.col_offset) + "\n" + tail.rstrip("\n"),
-        )
-        handled.update(
-            id(node)
-            for statement in self.body[self.start :]
-            for node in ast.walk(statement)
-        )
-        return MethodBodies(self.method, header, bodies, generic)
