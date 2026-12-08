@@ -17,7 +17,7 @@ import copy
 import keyword
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
@@ -44,6 +44,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipeEvaluation,
     RefactorRecipe,
 )
+from nominal_refactor_advisor.codemod_scope_validation import _has_future_annotations
 from nominal_refactor_advisor.codemod_selection_context import (
     CodemodSelectorContext,
     ResolvedClassTarget,
@@ -138,6 +139,7 @@ class _KeyDecodeSpec:
     default_repr: str
     mutable_empty_default: bool
     conditional_required: bool
+    is_expr_default: bool
 
     @classmethod
     def required(cls, key: str) -> _KeyDecodeSpec:
@@ -147,6 +149,7 @@ class _KeyDecodeSpec:
             default_repr="",
             mutable_empty_default=False,
             conditional_required=False,
+            is_expr_default=False,
         )
 
     @classmethod
@@ -157,6 +160,7 @@ class _KeyDecodeSpec:
             default_repr="",
             mutable_empty_default=False,
             conditional_required=True,
+            is_expr_default=False,
         )
 
     @classmethod
@@ -165,6 +169,8 @@ class _KeyDecodeSpec:
         key: str,
         default_repr: str,
         mutable_empty_default: bool,
+        *,
+        is_expr_default: bool = False,
     ) -> _KeyDecodeSpec:
         return cls(
             key=key,
@@ -172,6 +178,7 @@ class _KeyDecodeSpec:
             default_repr=default_repr,
             mutable_empty_default=mutable_empty_default,
             conditional_required=False,
+            is_expr_default=is_expr_default,
         )
 
     @property
@@ -188,7 +195,12 @@ class _KeyDecodeSpec:
         return f"{subject_expr}.get({self.key!r}, {self.default_repr})"
 
     def has_immutable_field_default(self) -> bool:
-        return self.is_get and not self.mutable_empty_default and not self.conditional_required
+        return (
+            self.is_get
+            and not self.mutable_empty_default
+            and not self.conditional_required
+            and not self.is_expr_default
+        )
 
 
 def _require_method_names(schema_specs: Sequence[_KeyDecodeSpec]) -> dict[str, str]:
@@ -347,60 +359,69 @@ class _MethodRequireReadAccess(_DirectReadAccess):
         return super().render_ast(decoded_var, occ, default_ast=default_ast)
 
 
+class _BoundaryDecodeCall(ABC):
+    """Nominal renderer for the single boundary decode expression at a site."""
+
+    @abstractmethod
+    def render_statement(
+        self,
+        indent: str,
+        decoded_var: str,
+        subject_expr: str,
+    ) -> str:
+        raise NotImplementedError
+
+    @abstractmethod
+    def render_expression(self, subject_expr: str) -> str:
+        raise NotImplementedError
+
+
 @dataclass(frozen=True)
-class _HelperRequireReadAccess(_DirectReadAccess):
-    conditional_keys: frozenset[str]
-    helper_name: str
+class _ClassmethodBoundaryDecode(_BoundaryDecodeCall):
+    """Decode a mapping once via `{class_name}.{method_name}({subject_expr})`."""
+
+    class_name: str
+    method_name: str
+
+    def render_statement(
+        self,
+        indent: str,
+        decoded_var: str,
+        subject_expr: str,
+    ) -> str:
+        return f"{indent}{decoded_var} = {self.class_name}.{self.method_name}({subject_expr})\n"
+
+    def render_expression(self, subject_expr: str) -> str:
+        return f"{self.class_name}.{self.method_name}({subject_expr})"
+
+
+@dataclass(frozen=True)
+class _InlineConstructorBoundaryDecode(_BoundaryDecodeCall):
+    """Inline `{class_name}(field=...)` decode for site-local expression defaults or existing models."""
+
+    class_name: str
+    ordered_decode_specs: tuple[_KeyDecodeSpec, ...]
     sentinel_name: str
 
-    def render_source(
+    def render_statement(
         self,
+        indent: str,
         decoded_var: str,
-        occ: _ReadOccurrence,
-        *,
-        default_source: str = "None",
+        subject_expr: str,
     ) -> str:
-        if occ.key in self.conditional_keys:
-            field_name = _field_name_for_key(occ.key)
-            if occ.is_get:
-                return _lazy_get_source(
-                    decoded_var,
-                    field_name,
-                    self.sentinel_name,
-                    default_source,
-                )
-            return f"{self.helper_name}({decoded_var}.{field_name}, {occ.key!r})"
-        return super().render_source(decoded_var, occ, default_source=default_source)
+        inner_indent = f"{indent}    "
+        arg_lines = "\n".join(
+            f"{inner_indent}{ks.field_name}={ks.decode_value_expr(subject_expr, self.sentinel_name)},"
+            for ks in self.ordered_decode_specs
+        )
+        return f"{indent}{decoded_var} = {self.class_name}(\n{arg_lines}\n{indent})\n"
 
-    def render_ast(
-        self,
-        decoded_var: str,
-        occ: _ReadOccurrence,
-        *,
-        default_ast: ast.expr = _NONE_CONST_AST,
-    ) -> ast.expr:
-        if occ.key in self.conditional_keys:
-            field_name = _field_name_for_key(occ.key)
-            if occ.is_get:
-                return _lazy_get_ast(
-                    decoded_var,
-                    field_name,
-                    self.sentinel_name,
-                    default_ast,
-                )
-            return ast.Call(
-                func=ast.Name(id=self.helper_name, ctx=ast.Load()),
-                args=[
-                    ast.Attribute(
-                        value=ast.Name(id=decoded_var, ctx=ast.Load()),
-                        attr=field_name,
-                        ctx=ast.Load(),
-                    ),
-                    ast.Constant(value=occ.key),
-                ],
-                keywords=[],
-            )
-        return super().render_ast(decoded_var, occ, default_ast=default_ast)
+    def render_expression(self, subject_expr: str) -> str:
+        decode_args = ", ".join(
+            f"{ks.field_name}={ks.decode_value_expr(subject_expr, self.sentinel_name)}"
+            for ks in self.ordered_decode_specs
+        )
+        return f"{self.class_name}({decode_args})"
 
 
 class _ExprGuardStep(ABC):
@@ -468,10 +489,8 @@ class _DecodeScopeSite(ABC):
         geometry: SourceTextGeometry,
         spec: MappingReadSiteSpec,
         scope_plan: _ScopedDecodePlan,
-        class_name: str,
-        ordered_decode_specs: Sequence[_KeyDecodeSpec],
+        decode_call: _BoundaryDecodeCall,
         read_access: _ReadAccessStrategy,
-        sentinel_name: str,
         rationale: str,
     ) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
         raise NotImplementedError
@@ -524,21 +543,18 @@ class _StatementDecodeSite(_DecodeScopeSite):
         geometry: SourceTextGeometry,
         spec: MappingReadSiteSpec,
         scope_plan: _ScopedDecodePlan,
-        class_name: str,
-        ordered_decode_specs: Sequence[_KeyDecodeSpec],
+        decode_call: _BoundaryDecodeCall,
         read_access: _ReadAccessStrategy,
-        sentinel_name: str,
         rationale: str,
     ) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
         insert_line = _stmt_start_line(geometry, self.insert_stmt)
         insert_offset = geometry.line_anchor_offset(insert_line)
         indent = geometry.line_indent(insert_offset)
-        inner_indent = f"{indent}    "
-        arg_lines = "\n".join(
-            f"{inner_indent}{ks.field_name}={ks.decode_value_expr(spec.subject_expr, sentinel_name)},"
-            for ks in ordered_decode_specs
+        decode_stmt = decode_call.render_statement(
+            indent,
+            scope_plan.decoded_var,
+            spec.subject_expr,
         )
-        decode_stmt = f"{indent}{scope_plan.decoded_var} = {class_name}(\n{arg_lines}\n{indent})\n"
         insertion = SourceInsertion(
             file_path=spec.file_path,
             insertion_line=insert_line,
@@ -655,10 +671,8 @@ class _CompDecodeSite(_DecodeScopeSite):
         geometry: SourceTextGeometry,
         spec: MappingReadSiteSpec,
         scope_plan: _ScopedDecodePlan,
-        class_name: str,
-        ordered_decode_specs: Sequence[_KeyDecodeSpec],
+        decode_call: _BoundaryDecodeCall,
         read_access: _ReadAccessStrategy,
-        sentinel_name: str,
         rationale: str,
     ) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
         del rationale
@@ -666,10 +680,8 @@ class _CompDecodeSite(_DecodeScopeSite):
         rendered = _render_comp_decode_source(
             comp_site=self,
             decoded_var=scope_plan.decoded_var,
-            class_name=class_name,
-            ordered_decode_specs=ordered_decode_specs,
+            decode_call=decode_call,
             read_access=read_access,
-            sentinel_name=sentinel_name,
             subject_expr=spec.subject_expr,
             occurrences=scope_plan.occurrences,
         )
@@ -693,7 +705,6 @@ class _ReadOccurrence(_KeyDecodeSpec):
     stmt_chain: tuple[tuple[ast.AST, tuple[ast.stmt, ...], int], ...]
     expr_chain: tuple[_ExprGuardStep, ...]
     default_expr_node: ast.expr | None
-    is_expr_default: bool
     binding_comp: tuple[_ComprehensionNode, int] | None
     binding_for: ast.For | ast.AsyncFor | None = None
     lazy_default: bool = False
@@ -2059,6 +2070,7 @@ def _unify_key_specs_for_site(
                 key,
                 first_get.default_repr,
                 first_get.mutable_empty_default,
+                is_expr_default=first_get.is_expr_default,
             )
         )
     return tuple(resolved)
@@ -2217,14 +2229,19 @@ def _unify_scopes_key_specs(
         items = by_key[key]
         if len(items) < scope_count or any(item.conditional_required for item in items):
             unified.append(_KeyDecodeSpec.conditional_subscript(key))
-        elif any(not item.has_immutable_field_default() for item in items):
+        elif all(not item.is_get for item in items):
             unified.append(_KeyDecodeSpec.required(key))
-        else:
-            defaults = {item.default_repr for item in items}
+        elif any(item.is_expr_default for item in items):
+            unified.append(_KeyDecodeSpec.required(key))
+        elif all(item.is_get for item in items):
+            defaults = {(item.default_repr, item.mutable_empty_default) for item in items}
             if len(defaults) == 1:
-                unified.append(_KeyDecodeSpec.optional_get(key, next(iter(defaults)), False))
+                default_repr, mutable_empty = next(iter(defaults))
+                unified.append(_KeyDecodeSpec.optional_get(key, default_repr, mutable_empty))
             else:
                 unified.append(_KeyDecodeSpec.conditional_subscript(key))
+        else:
+            unified.append(_KeyDecodeSpec.conditional_subscript(key))
     return tuple(unified)
 
 
@@ -2388,29 +2405,24 @@ def _pick_record_name(
     return require_fresh_declaration_name(base, taken, kind="record class")
 
 
-def _dataclass_decorator_and_import(
-    snapshot: CodemodSourceSnapshot,
-    file_path: str,
-    rationale: str,
-) -> tuple[str, NominalSourceEdit | None]:
-    module_node = snapshot.module_nodes_by_file_path[file_path]
-    has_dataclass = False
-    has_dataclasses_mod = False
+def _module_top_level_bindings(
+    module_node: ast.Module,
+) -> tuple[set[tuple[str | None, str]], set[str], set[str]]:
+    """Collect unaliased `from mod import name` pairs, unaliased `import mod` names, and top-level definitions."""
+
+    imported_from: set[tuple[str | None, str]] = set()
+    imported_modules: set[str] = set()
     top_defined: set[str] = set()
     for stmt in module_node.body:
         match stmt:
-            case ast.ImportFrom(module="dataclasses", names=aliases):
-                if any(
-                    isinstance(alias, ast.alias) and not alias.asname and alias.name == "dataclass"
-                    for alias in aliases
-                ):
-                    has_dataclass = True
+            case ast.ImportFrom(module=mod, names=aliases):
+                for alias in aliases:
+                    if not alias.asname:
+                        imported_from.add((mod, alias.name))
             case ast.Import(names=aliases):
-                if any(
-                    isinstance(alias, ast.alias) and not alias.asname and alias.name == "dataclasses"
-                    for alias in aliases
-                ):
-                    has_dataclasses_mod = True
+                for alias in aliases:
+                    if not alias.asname:
+                        imported_modules.add(alias.name)
             case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                 top_defined.add(name)
             case ast.Assign(targets=targets):
@@ -2418,6 +2430,18 @@ def _dataclass_decorator_and_import(
                     top_defined.update(_bound_target_names(target))
             case ast.AnnAssign(target=target):
                 top_defined.update(_bound_target_names(target))
+    return imported_from, imported_modules, top_defined
+
+
+def _dataclass_decorator_and_import(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    rationale: str,
+) -> tuple[str, NominalSourceEdit | None]:
+    module_node = snapshot.module_nodes_by_file_path[file_path]
+    imported_from, imported_modules, top_defined = _module_top_level_bindings(module_node)
+    has_dataclass = ("dataclasses", "dataclass") in imported_from
+    has_dataclasses_mod = "dataclasses" in imported_modules
 
     dataclass_shadowed = "dataclass" in top_defined
     dataclasses_shadowed = "dataclasses" in top_defined
@@ -2450,22 +2474,98 @@ def _dataclass_decorator_and_import(
     )
 
 
+def _mapping_type_and_imports(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    rationale: str,
+) -> tuple[str, tuple[NominalSourceEdit, ...]]:
+    module_node = snapshot.module_nodes_by_file_path[file_path]
+    imported_from, _imported_modules, top_defined = _module_top_level_bindings(module_node)
+    has_mapping = (
+        ("collections.abc", "Mapping") in imported_from
+        or ("typing", "Mapping") in imported_from
+    )
+    mapping_shadowed = "Mapping" in top_defined
+    if has_mapping and not mapping_shadowed:
+        return "Mapping[str, object]", ()
+    if not mapping_shadowed:
+        return (
+            "Mapping[str, object]",
+            (
+                ModuleImportMutation.from_source(
+                    file_path=file_path,
+                    import_source="from collections.abc import Mapping",
+                    rationale=rationale,
+                ),
+            ),
+        )
+    alias = require_fresh_declaration_name(
+        "_Mapping",
+        _module_top_level_names(module_node),
+        kind="import alias",
+        alternatives=("_RecordMapping",),
+    )
+    return (
+        f"{alias}[str, object]",
+        (
+            ModuleImportMutation.from_source(
+                file_path=file_path,
+                import_source=f"from collections.abc import Mapping as {alias}",
+                rationale=rationale,
+            ),
+        ),
+    )
+
+
+def _from_mapping_method_name(
+    schema_specs: Sequence[_KeyDecodeSpec],
+    require_methods: Mapping[str, str],
+) -> str:
+    used = {ks.field_name for ks in schema_specs} | set(require_methods.values())
+    return require_fresh_declaration_name(
+        "from_mapping",
+        used,
+        kind="classmethod",
+        alternatives=("decode_mapping", "_from_mapping"),
+    )
+
+
+def _render_from_mapping_lines(
+    method_name: str,
+    record_name: str,
+    schema_specs: Sequence[_KeyDecodeSpec],
+    sentinel_name: str,
+    mapping_type_expr: str,
+    future_annotations: bool,
+) -> list[str]:
+    return_type = record_name if future_annotations else f'"{record_name}"'
+    lines = [
+        "",
+        "    @classmethod",
+        f"    def {method_name}(cls, raw: {mapping_type_expr}) -> {return_type}:",
+        "        return cls(",
+    ]
+    for ks in schema_specs:
+        lines.append(
+            f"            {ks.field_name}={ks.decode_value_expr('raw', sentinel_name)},"
+        )
+    lines.append("        )")
+    return lines
+
+
 def _render_comp_decode_source(
     comp_site: _CompDecodeSite,
     decoded_var: str,
-    class_name: str,
-    ordered_decode_specs: Sequence[_KeyDecodeSpec],
+    decode_call: _BoundaryDecodeCall,
     read_access: _ReadAccessStrategy,
-    sentinel_name: str,
     subject_expr: str,
     occurrences: Sequence[_ReadOccurrence],
 ) -> str:
     span_to_occ = {_node_span_key(occ.node): occ for occ in occurrences}
-    decode_args = ", ".join(
-        f"{ks.field_name}={ks.decode_value_expr(subject_expr, sentinel_name)}"
-        for ks in ordered_decode_specs
-    )
-    decode_call = ast.parse(f"{class_name}({decode_args})", mode="eval").body
+    decode_call_ast = ast.parse(
+        decode_call.render_expression(subject_expr),
+        mode="eval",
+    ).body
     rewritten = copy.deepcopy(comp_site.comp_node)
     pre_ifs = [copy.deepcopy(expr) for expr in comp_site.pre_ifs]
     post_ifs = [
@@ -2488,7 +2588,7 @@ def _render_comp_decode_source(
 
     decode_gen = ast.comprehension(
         target=ast.Name(id=decoded_var, ctx=ast.Store()),
-        iter=ast.Tuple(elts=[decode_call], ctx=ast.Load()),
+        iter=ast.Tuple(elts=[decode_call_ast], ctx=ast.Load()),
         ifs=post_ifs,
         is_async=0,
     )
@@ -2503,20 +2603,16 @@ def _build_site_edits(
     geometry: SourceTextGeometry,
     spec: MappingReadSiteSpec,
     scope_plan: _ScopedDecodePlan,
-    class_name: str,
-    ordered_decode_specs: Sequence[_KeyDecodeSpec],
+    decode_call: _BoundaryDecodeCall,
     read_access: _ReadAccessStrategy,
-    sentinel_name: str,
     rationale: str,
 ) -> tuple[list[SourceInsertion], list[SourceTextSpanReplacement]]:
     return scope_plan.decode_site.build_site_edits(
         geometry=geometry,
         spec=spec,
         scope_plan=scope_plan,
-        class_name=class_name,
-        ordered_decode_specs=ordered_decode_specs,
+        decode_call=decode_call,
         read_access=read_access,
-        sentinel_name=sentinel_name,
         rationale=rationale,
     )
 
@@ -2897,16 +2993,23 @@ def _unify_multi_site_schema(
         ]
         if any(item.conditional_required for item in per_site):
             defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
-        elif any(not item.has_immutable_field_default() for item in per_site):
+        elif all(not item.is_get for item in per_site):
             no_default_specs.append(_KeyDecodeSpec.required(key))
-        else:
-            get_defaults = {item.default_repr for item in per_site}
-            if len(get_defaults) != 1:
-                defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
+        elif any(item.is_expr_default for item in per_site):
+            no_default_specs.append(_KeyDecodeSpec.required(key))
+        elif all(item.is_get for item in per_site):
+            defaults = {(item.default_repr, item.mutable_empty_default) for item in per_site}
+            if len(defaults) == 1:
+                default_repr, mutable_empty = next(iter(defaults))
+                unified_spec = _KeyDecodeSpec.optional_get(key, default_repr, mutable_empty)
+                if mutable_empty:
+                    no_default_specs.append(unified_spec)
+                else:
+                    defaulted_specs.append(unified_spec)
             else:
-                defaulted_specs.append(
-                    _KeyDecodeSpec.optional_get(key, next(iter(get_defaults)), False)
-                )
+                defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
+        else:
+            defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
     return (*no_default_specs, *defaulted_specs)
 
 
@@ -2916,6 +3019,7 @@ def _render_dataclass_declaration(
     schema_specs: Sequence[_KeyDecodeSpec],
     require_methods: dict[str, str],
     sentinel_name: str,
+    decoder_lines: Sequence[str],
 ) -> str:
     lines: list[str] = [decorator_line, f"class {record_name}:"]
     for ks in schema_specs:
@@ -2925,6 +3029,7 @@ def _render_dataclass_declaration(
             lines.append(f"    {ks.field_name}: object = {ks.default_repr}")
         else:
             lines.append(f"    {ks.field_name}: object")
+    lines.extend(decoder_lines)
     for ks in schema_specs:
         if not ks.conditional_required:
             continue
@@ -2950,18 +3055,6 @@ def _module_sentinel_name(module_node: ast.Module) -> str:
         top_names,
         kind="sentinel",
         alternatives=("_UNSET_MAPPING_KEY", "_ABSENT_MAPPING_KEY"),
-    )
-
-
-def _module_require_helper_name(module_node: ast.Module) -> str:
-    """Return a deterministic module-level lazy-KeyError helper name free of top-level collisions."""
-
-    top_names = _module_top_level_names(module_node)
-    return require_fresh_declaration_name(
-        "_require_mapping_key",
-        top_names,
-        kind="helper function",
-        alternatives=("_require_decoded_key", "_fetch_required_key"),
     )
 
 
@@ -3036,6 +3129,30 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
         declaring_module = snapshot.module_nodes_by_file_path[declaring_file]
         sentinel_name = _module_sentinel_name(declaring_module)
 
+        use_from_mapping = not any(
+            ks.is_expr_default
+            for sp in site_proofs
+            for scope_plan in sp.scopes
+            for ks in scope_plan.key_specs
+        )
+        sentinel_required_files: set[str] = set()
+        if require_methods:
+            sentinel_required_files.add(declaring_file)
+            for sp in site_proofs:
+                if not use_from_mapping:
+                    if any(
+                        ks.conditional_required
+                        for scope_plan in sp.scopes
+                        for ks in scope_plan.key_specs
+                    ):
+                        sentinel_required_files.add(sp.spec.file_path)
+                elif any(
+                    occ.key in require_methods and occ.is_get
+                    for scope_plan in sp.scopes
+                    for occ in scope_plan.occurrences
+                ):
+                    sentinel_required_files.add(sp.spec.file_path)
+
         if self.record_name in _module_top_level_names(declaring_module):
             raise NeedsInput(
                 f"record name `{self.record_name}` already exists in `{declaring_file}`",
@@ -3052,7 +3169,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                     f"record name `{self.record_name}` conflicts with an existing binding in `{sp.spec.file_path}`",
                     NeededInput.SOURCE_CHANGE,
                 )
-            if require_methods and (
+            if sp.spec.file_path in sentinel_required_files and (
                 sentinel_name in sp.local_names
                 or _name_conflicts_in_module(snapshot, sp.spec.file_path, declaring_file, sentinel_name)
             ):
@@ -3070,19 +3187,38 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
             declaring_file,
             rationale,
         )
+        import_edits: list[NominalSourceEdit] = []
+        if dc_import_edit is not None:
+            import_edits.append(dc_import_edit)
+        decoder_lines: list[str] = []
+        from_mapping_name = ""
+        if use_from_mapping:
+            mapping_type_expr, mapping_import_edits = _mapping_type_and_imports(
+                snapshot,
+                declaring_file,
+                rationale,
+            )
+            import_edits.extend(mapping_import_edits)
+            from_mapping_name = _from_mapping_method_name(schema_specs, require_methods)
+            decoder_lines = _render_from_mapping_lines(
+                method_name=from_mapping_name,
+                record_name=self.record_name,
+                schema_specs=schema_specs,
+                sentinel_name=sentinel_name,
+                mapping_type_expr=mapping_type_expr,
+                future_annotations=_has_future_annotations(declaring_module),
+            )
         class_source = _render_dataclass_declaration(
             decorator_line,
             self.record_name,
             schema_specs,
             require_methods,
             sentinel_name,
+            decoder_lines,
         )
 
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
         insertions: list[NominalSourceEdit] = []
-        import_edits: list[NominalSourceEdit] = []
-        if dc_import_edit is not None:
-            import_edits.append(dc_import_edit)
         imported_files: set[str] = {declaring_file}
 
         declaring_sites = [sp for sp in site_proofs if sp.spec.file_path == declaring_file]
@@ -3131,7 +3267,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                 )
                 if imp_edit is not None:
                     import_edits.append(imp_edit)
-                if require_methods:
+                if site_file in sentinel_required_files:
                     sent_edit = _import_edit_for_class(
                         snapshot,
                         site_file,
@@ -3151,21 +3287,29 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                 scope_require_methods = {
                     k: require_methods[k]
                     for k in require_methods
-                    if k in scope_spec_by_key and scope_spec_by_key[k].conditional_required
+                    if k in scope_spec_by_key
+                    and (use_from_mapping or scope_spec_by_key[k].conditional_required)
                 }
                 read_access: _ReadAccessStrategy = (
                     _MethodRequireReadAccess(scope_require_methods, sentinel_name)
                     if scope_require_methods
                     else _DirectReadAccess()
                 )
+                decode_call: _BoundaryDecodeCall = (
+                    _ClassmethodBoundaryDecode(self.record_name, from_mapping_name)
+                    if use_from_mapping
+                    else _InlineConstructorBoundaryDecode(
+                        self.record_name,
+                        ordered_scope_specs,
+                        sentinel_name,
+                    )
+                )
                 site_insertions, site_reps = _build_site_edits(
                     site_geometry,
                     sp.spec,
                     scope_plan,
-                    self.record_name,
-                    ordered_scope_specs,
+                    decode_call,
                     read_access,
-                    sentinel_name,
                     rationale,
                 )
                 insertions.extend(site_insertions)
@@ -3325,7 +3469,7 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
         site_proof = _prove_mapping_read_site(
             snapshot,
             self.site,
-            allow_conditional_required=True,
+            allow_conditional_required=False,
         )
 
         read_keys = frozenset(ks.key for ks in site_proof.key_specs)
@@ -3384,29 +3528,6 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
                 NeededInput.SOURCE_CHANGE,
             )
 
-        site_module = snapshot.module_nodes_by_file_path[self.site.file_path]
-        has_conditional = any(
-            ks.conditional_required
-            for scope_plan in matching_scopes
-            for ks in scope_plan.key_specs
-        )
-        has_conditional_subscript = any(
-            ks.conditional_required
-            and any(occ.key == ks.key and not occ.is_get for occ in scope_plan.occurrences)
-            for scope_plan in matching_scopes
-            for ks in scope_plan.key_specs
-        )
-        sentinel_name = _module_sentinel_name(site_module)
-        helper_name = _module_require_helper_name(site_module)
-        if has_conditional and (
-            sentinel_name in site_proof.local_names
-            or (has_conditional_subscript and helper_name in site_proof.local_names)
-        ):
-            raise NeedsInput(
-                f"helper `{sentinel_name}`/`{helper_name}` conflicts locally in `{self.site.function_name}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-
         rationale = self.rationale_text(
             f"Decode `{self.site.subject_expr}` into `{authority.qualname}` at the boundary "
             f"in `{self.site.function_name}`."
@@ -3421,56 +3542,22 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.site.file_path])
         all_insertions: list[SourceInsertion] = []
         all_replacements: list[SourceTextSpanReplacement] = []
-        if has_conditional:
-            helper_line = _first_non_import_top_level_line(site_module, geometry)
-            all_insertions.append(
-                SourceInsertion(
-                    file_path=self.site.file_path,
-                    insertion_line=helper_line,
-                    inserted_lines=SourceTargetEditor.source_lines(f"{sentinel_name} = object()\n\n"),
-                    layer=SourceInsertionLayer.MODULE_CONSTANT,
-                    declared_member_names=(sentinel_name,),
-                    rationale=rationale,
-                )
-            )
-            if has_conditional_subscript:
-                helper_src = (
-                    f"def {helper_name}(value: object, key: str) -> object:\n"
-                    f"    if value is {sentinel_name}:\n"
-                    f"        raise KeyError(key)\n"
-                    f"    return value\n\n\n"
-                )
-                all_insertions.append(
-                    SourceInsertion(
-                        file_path=self.site.file_path,
-                        insertion_line=helper_line,
-                        inserted_lines=SourceTargetEditor.source_lines(helper_src),
-                        layer=SourceInsertionLayer.MODULE_CONSTANT,
-                        declared_member_names=(helper_name,),
-                        rationale=rationale,
-                    )
-                )
         for scope_plan in matching_scopes:
             scope_spec_by_key = {ks.key: ks for ks in scope_plan.key_specs}
             ordered_specs = tuple(
                 scope_spec_by_key[k] for k in schema.ordered_fields if k in scope_spec_by_key
             )
-            cond_keys = frozenset(
-                ks.key for ks in ordered_specs if ks.conditional_required
-            )
-            read_access: _ReadAccessStrategy = (
-                _HelperRequireReadAccess(cond_keys, helper_name, sentinel_name)
-                if cond_keys
-                else _DirectReadAccess()
+            decode_call = _InlineConstructorBoundaryDecode(
+                authority.name,
+                ordered_specs,
+                "",
             )
             site_insertions, replacements = _build_site_edits(
                 geometry,
                 site_proof.spec,
                 scope_plan,
-                authority.name,
-                ordered_specs,
-                read_access,
-                sentinel_name,
+                decode_call,
+                _DirectReadAccess(),
                 rationale,
             )
             all_insertions.extend(site_insertions)

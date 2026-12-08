@@ -143,10 +143,10 @@ def _apply_edits_to_snapshot(
 ) -> CodemodSourceSnapshot:
     if not edits:
         return snapshot
-    simulation = snapshot.simulate_rewrites(
+    rewritten_sources = snapshot.validate_rewrites(
         NominalEditBatch(snapshot, edits).planned_rewrites
     )
-    return snapshot.with_virtual_sources(simulation.rewritten_sources)
+    return snapshot.with_virtual_sources(rewritten_sources)
 
 
 @dataclass(frozen=True, kw_only=True)
