@@ -14,6 +14,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import PurePath
 from typing import ClassVar, Generic
 
 from nominal_refactor_advisor.detectors._base import (
@@ -86,6 +87,24 @@ class FileScopedEscapeDetector(
     ) -> tuple[str, str, str]:
         del context
         return (site.file_path, "", "")
+
+
+class GroupMembershipEscapeDetector(
+    FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]],
+):
+    """File-scoped escape detector admitting sites whose `group` is in the joined set."""
+
+    def restates(self, site: RestatingSite, context: frozenset[str]) -> bool:
+        return site.group in context
+
+
+def is_test_module_path(file_path: str) -> bool:
+    """True when `file_path` belongs to a test module or `tests/` subtree."""
+
+    pure = PurePath(file_path)
+    return pure.name.startswith("test_") or any(
+        part in {"tests", "test"} for part in pure.parts
+    )
 
 
 class NumberedSiblingDetector(

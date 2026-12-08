@@ -1268,6 +1268,94 @@ class PatternId(IntEnum):
         ),
     )
 
+    VOLATILE_CACHE_FINGERPRINT = _pattern(
+        stable_id=100,
+        display_name="Volatile Source or Mtime Metadata Hashed into Cache Key",
+        required_relation=(
+            "A cache fingerprint or digest hashing `inspect.getsource`, raw module "
+            "`__file__` bytes, or filesystem `st_mtime`/`st_mtime_ns` is wider than "
+            "the semantic identity of the cached artifact: comment edits, docstring "
+            "fixes, or file copies/restores silently bust caches and waste compute (IDEN-7)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    AMBIENT_GLOBAL_RNG_MUTATION = _pattern(
+        stable_id=101,
+        display_name="Ambient Process-Global RNG Mutation in Library or Stage Code",
+        required_relation=(
+            "Calling `torch.manual_seed`, `torch.cuda.manual_seed*`, `random.seed`, or "
+            "`np.random.seed` inside library or stage code mutates shared global RNG state "
+            "across unrelated owners so upstream cache hits/misses shift downstream weights "
+            "and invalidate content-addressed caches (IDEN-5)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
+    )
+
+    HOT_LOOP_DEVICE_SYNC = _pattern(
+        stable_id=102,
+        display_name="Unguarded Host-Device Sync Inside Training or Step Loop",
+        required_relation=(
+            "Calling `.item()`, `.tolist()`, `.cpu()`, `.numpy()`, `cuda.synchronize()`, "
+            "or discarding a synchronous method when a `*_tensor`/`*_deferred` sibling "
+            "exists stalls the accelerator every step instead of accumulating tensors on "
+            "device and flushing on cadence (IMPL-13)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
+    )
+
+    EMPTY_LITERAL_TARGET_CALL = _pattern(
+        stable_id=103,
+        display_name="Empty Literal Target Collection Passed to Policy Context",
+        required_relation=(
+            "Passing an empty literal `()` or `[]` as the target collection to a scanned "
+            "context-manager method where sibling call sites pass real targets silently "
+            "turns the policy scope into a no-op (IMPL-10)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
+    NON_EXCEPTION_EXCEPT_HANDLER = _pattern(
+        stable_id=104,
+        display_name="Except Handler Catches Non-BaseException Class",
+        required_relation=(
+            "An `except` handler naming a scanned class that does not inherit "
+            "`BaseException` is a latent `TypeError` bomb that crashes the first time "
+            "the guarded block raises (BOUND-7 / IMPL-10)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    UNDER_HOISTED_CAPABILITY = _pattern(
+        stable_id=105,
+        display_name="Capability Inherited by Some Siblings and Hand-Wired by Peers",
+        required_relation=(
+            "When concrete subclasses of one family inherit a capability class while "
+            "peer subclasses of the same family reference or wire that capability by hand "
+            "instead of inheriting it in the MRO, the lattice is split and hand-wired "
+            "peers drift out of sync (Paper1 Thm 4.3, Thm 4.6; MEMB-2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,

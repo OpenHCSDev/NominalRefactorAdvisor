@@ -54,10 +54,10 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-_MIN_BASE_LEAVES = 3
-_MIN_DIRECT_LEAF_MI_SITES = 3
-_MIN_DOMINANCE_NUMERATOR = 3
-_MIN_DOMINANCE_DENOMINATOR = 4
+_MIN_BASE_LEAVES = 2
+_MIN_DIRECT_LEAF_MI_SITES = 2
+_MIN_DOMINANCE_NUMERATOR = 1
+_MIN_DOMINANCE_DENOMINATOR = 2
 _MIN_SUITCASE_CLASSES = 2
 
 
@@ -373,14 +373,14 @@ class PartialSiblingCapabilityInheritanceDetector(
 
     finding_spec = finding_spec_template(
         PatternId.PARTIAL_SIBLING_CAPABILITY_INHERITANCE,
-        "Dedicated capability mixin repeated directly across >=75% of concrete sibling leaves (IMPL-12)",
+        "Dedicated capability mixin repeated directly across >=50% of concrete sibling leaves (IMPL-12)",
         "A behavior-bearing capability mixin used exclusively under one base (`A_mixin ⊊ A_base`, "
-        "non-crossing) is manually repeated in `>= 3` direct concrete-leaf MI headers covering "
-        "`>= 75%` of the base's leaves while sibling(s) omit it. Either the omitted sibling(s) "
+        "non-crossing) is manually repeated in `>= 2` direct concrete-leaf MI headers covering "
+        "`>= 50%` of the base's leaves while sibling(s) omit it. Either the omitted sibling(s) "
         "forgot the capability (hoist onto `Base` via `nra codemod hoist-base`), or `Mixin` "
         "should inherit `Base` so leaves stop repeating `(Base, Mixin)` (Paper1 Prop 4.2, Thm 4.6, Cor 6.2).",
         "hoist the mixin onto the shared base via `nra codemod hoist-base` if omitted siblings should have it, or make the mixin inherit the base so leaves stay at edit locations = 1",
-        "common base with >= 3 concrete leaves where a dedicated non-crossing capability mixin is repeated directly in >= 3 leaf MI headers covering >= 75% of leaves",
+        "common base with >= 2 concrete leaves where a dedicated non-crossing capability mixin is repeated directly in >= 2 leaf MI headers covering >= 50% of leaves",
         (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY),
         (ObservationTag.CLASS_FAMILY,),
     )
