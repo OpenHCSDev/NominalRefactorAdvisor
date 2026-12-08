@@ -1072,6 +1072,133 @@ class ClassNameOwners:
             if name in self.scanned
         }
 
+    @cached_property
+    def _dependency_graph(
+        self,
+    ) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+        """Direct internal module imports (including ancestor packages) and direct
+        third-party top-level packages for each scanned module."""
+
+        internal: dict[str, frozenset[str]] = {}
+        external: dict[str, frozenset[str]] = {}
+        non_third_party = self.STANDARD | self.scanned_roots
+        for name in self.scanned:
+            module = self.modules[name]
+            int_edges: set[str] = set()
+            ext_pkgs: set[str] = set()
+            for target, imported_names in module.imported:
+                matched_internal = target in self.scanned
+                if matched_internal:
+                    int_edges.add(target)
+                for imported_name in imported_names:
+                    sub = f"{target}.{imported_name}"
+                    if sub in self.scanned:
+                        int_edges.add(sub)
+                        matched_internal = True
+                if not matched_internal:
+                    top = target.partition(".")[0]
+                    if top and top not in non_third_party:
+                        ext_pkgs.add(top)
+            for edge in tuple(int_edges):
+                edge_parts = edge.split(".")
+                for i in range(1, len(edge_parts)):
+                    ancestor = ".".join(edge_parts[:i])
+                    if ancestor in self.scanned:
+                        int_edges.add(ancestor)
+            internal[name] = frozenset(int_edges)
+            external[name] = frozenset(ext_pkgs)
+        return internal, external
+
+    @cached_property
+    def _reachable_cache(self) -> dict[str, frozenset[str]]:
+        return {}
+
+    @cached_property
+    def _transitive_external_cache(self) -> dict[str, frozenset[str]]:
+        return {}
+
+    def reachable_internal(self, module_name: str) -> frozenset[str]:
+        """All scanned modules transitively imported (or executed as ancestor packages) by `module_name`."""
+
+        cached = self._reachable_cache.get(module_name)
+        if cached is not None:
+            return cached
+        internal, _external = self._dependency_graph
+        seen: set[str] = set()
+        stack = list(internal.get(module_name, ()))
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(internal.get(current, ()))
+        result = frozenset(seen)
+        self._reachable_cache[module_name] = result
+        return result
+
+    def transitive_external(self, module_name: str) -> frozenset[str]:
+        """All third-party top-level packages transitively imported by `module_name`."""
+
+        cached = self._transitive_external_cache.get(module_name)
+        if cached is not None:
+            return cached
+        if module_name not in self.scanned:
+            return frozenset()
+        _internal, external = self._dependency_graph
+        result = frozenset().union(
+            external.get(module_name, ()),
+            *(
+                external.get(dep, ())
+                for dep in self.reachable_internal(module_name)
+            ),
+        )
+        self._transitive_external_cache[module_name] = result
+        return result
+
+    def crosses_dependency_boundary(
+        self,
+        caller_path: str,
+        target_paths: Iterable[str],
+        *,
+        is_module_spelling: bool,
+    ) -> bool:
+        """Whether importing every declaring module of an identity from `caller_path`
+        would cross a dependency boundary (cycle or newly pulled third-party packages
+        for an unimported spelled module, or any third-party package pulled into a
+        strictly third-party-dependency-free caller)."""
+
+        caller_mod = self.by_path.get(caller_path)
+        if caller_mod is None:
+            return False
+        caller = caller_mod.module_name
+        caller_reachable = self.reachable_internal(caller)
+        caller_external = self.transitive_external(caller)
+        targets = [
+            target_mod.module_name
+            for path in target_paths
+            if (target_mod := self.by_path.get(path)) is not None
+        ]
+        if not targets:
+            return False
+        for target in targets:
+            if (
+                target == caller
+                or caller.startswith(f"{target}.")
+                or target in caller_reachable
+            ):
+                return False
+            target_external = self.transitive_external(target)
+            if is_module_spelling:
+                if caller in self.reachable_internal(target):
+                    continue
+                if not target_external.issubset(caller_external):
+                    continue
+                return False
+            if not caller_external and target_external:
+                continue
+            return False
+        return True
+
     def foreign_origins(self) -> Iterator[str]:
         """Decorators, bases and metaclasses that resolve to no class read here and are not the standard library's."""
 
@@ -1545,6 +1672,8 @@ class IdentitySpelling(ABC):
     tag: ClassVar[str]
     rewrite_kind: ClassVar[type[IdentitySpelling]]
     """The rewrite a rewritable site of this position belongs to, one recipe per scan."""
+    respects_target_import_boundary: ClassVar[bool] = False
+    """Whether an unimported target module is exempt when importing it adds a cycle or third-party deps."""
     _positions_cache: ClassVar[dict[str, type[IdentitySpelling]] | None] = None
 
     @classmethod
@@ -1822,6 +1951,7 @@ class ModuleSpelling(IdentitySpelling):
     """A dotted module name given to an importer, `sys.modules`, or an interpreter's `-m`."""
 
     tag = "module"
+    respects_target_import_boundary = True
 
     @classmethod
     def rewrite(cls, detail, identities, file_path):
@@ -2135,13 +2265,20 @@ class DeclaredIdentities:
                     old_m = base_by_path.get(m.file_path)
                     if old_m is m:
                         continue
-                    if (
-                        old_m is not None
-                        and old_m.module_name == m.module_name
-                        and old_m.classes == m.classes
-                        and old_m.imports == m.imports
-                        and old_m.star_imports == m.star_imports
-                        and old_m.renamed == m.renamed
+                    if old_m is not None and (
+                        old_m.module_name,
+                        old_m.classes,
+                        old_m.imports,
+                        old_m.star_imports,
+                        old_m.renamed,
+                        old_m.imported,
+                    ) == (
+                        m.module_name,
+                        m.classes,
+                        m.imports,
+                        m.star_imports,
+                        m.renamed,
+                        m.imported,
                     ):
                         continue
                     changed_mods.append(m)
@@ -2973,7 +3110,15 @@ class DeclaredIdentities:
     def resolve(self, site: RestatingSite) -> RestatingSite | None:
         position = IdentitySpelling.positions()[site.detail[0]]
         resolved = position.resolve(site, self)
-        return None if resolved is None else resolved.restated_by(site)
+        if resolved is None:
+            return None
+        if self.class_names.crosses_dependency_boundary(
+            site.file_path,
+            (location.file_path for location in resolved.declared_at),
+            is_module_spelling=position.respects_target_import_boundary,
+        ):
+            return None
+        return resolved.restated_by(site)
 
     def with_carriers(self, sites: Sequence[RestatingSite]) -> DeclaredIdentities:
         """Name, per rewrite, the one finding that carries it for the whole scan, and the files it rewrites.
