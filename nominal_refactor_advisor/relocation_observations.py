@@ -1756,6 +1756,81 @@ def _is_direct_external_callback_closure(
     )
 
 
+class _ReturnOrIfStmtProbe(ShallowAstNodeProbe):
+    """Classifies a single statement as `ast.Return` or `ast.If` without type switches."""
+
+    def __init__(self) -> None:
+        self.returns: list[ast.Return] = []
+        self.ifs: list[ast.If] = []
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self.returns.append(node)
+
+    def visit_If(self, node: ast.If) -> None:
+        self.ifs.append(node)
+
+
+class _CallFuncReceiverProbe(ShallowAstNodeProbe):
+    """Extracts a call's callee and, for `receiver.method(...)`, its receiver expression."""
+
+    def __init__(self) -> None:
+        self.callee_exprs: list[ast.expr] = []
+        self.receiver_exprs: list[ast.expr] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.callee_exprs.append(node.func)
+        self.visit(node.func)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.receiver_exprs.append(node.value)
+
+
+class _OwnerClassNameProbe(ShallowAstNodeProbe):
+    """Reads an enclosing class definition's name when the scope owner is a class."""
+
+    def __init__(self) -> None:
+        self.class_name = ""
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.class_name = node.name
+
+
+def _block_ends_with_return(stmts: list[ast.stmt]) -> bool:
+    if not stmts:
+        return False
+    probe = _ReturnOrIfStmtProbe()
+    probe.visit(stmts[-1])
+    return bool(probe.returns)
+
+
+def _classmethod_decodes_own_class(definition: ScopedDefinition) -> bool:
+    """Whether `definition` is a `@classmethod` whose non-optional return is its own class."""
+
+    owner_probe = _OwnerClassNameProbe()
+    owner_probe.visit(definition.owner)
+    owner_name = owner_probe.class_name
+    if not owner_name:
+        return False
+    is_classmethod = any(
+        ExpressionReference.decoded(dec).terminal_name == "classmethod"
+        for dec in definition.node.decorator_list
+    )
+    if not is_classmethod:
+        return False
+    annotations = declared_annotations(definition.node)
+    if not annotations:
+        return False
+    ann = annotations[0]
+    if optional_annotation(ann):
+        return False
+    terminal = ExpressionReference.decoded(ann).terminal_name or ""
+    if not terminal:
+        fallback = _AnnotationTextFallbackProbe()
+        fallback.visit(ann)
+        terminal = fallback.name.rsplit(".", 1)[-1]
+    return terminal in {owner_name, "Self"}
+
+
 class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """An undefaulted `X | None` parameter that its own body compares with None.
 
@@ -1904,6 +1979,28 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 deciding.add(id(node.value.test))
             elif isinstance(node, ast.Compare):
                 compares.append(node)
+        decodes_own_class = settles and _classmethod_decodes_own_class(definition)
+        body_stmts = statements_after_docstring(definition.node.body)
+        for index, stmt in enumerate(body_stmts):
+            stmt_probe = _ReturnOrIfStmtProbe()
+            stmt_probe.visit(stmt)
+            if not stmt_probe.ifs:
+                continue
+            if_stmt = stmt_probe.ifs[0]
+            if not _block_ends_with_return(if_stmt.body):
+                continue
+            if not if_stmt.orelse and index + 1 < len(body_stmts):
+                next_probe = _ReturnOrIfStmtProbe()
+                next_probe.visit(body_stmts[index + 1])
+                if next_probe.returns:
+                    branches[id(if_stmt.test)] = (
+                        list(if_stmt.body),
+                        [next_probe.returns[0]],
+                    )
+                    if decodes_own_class:
+                        deciding.add(id(if_stmt.test))
+            elif decodes_own_class and _block_ends_with_return(if_stmt.orelse):
+                deciding.add(id(if_stmt.test))
         for node in compares:
             match node:
                 case ast.Compare(
@@ -1941,10 +2038,20 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 pass
             case _:
                 return ""
-        named = answer.func if isinstance(answer, ast.Call) else answer
-        if not isinstance(named, ast.Name | ast.Attribute):
-            return ""
-        return resolver.qualified_class_at(named, (definition.node,)) or ""
+        call_probe = _CallFuncReceiverProbe()
+        call_probe.visit(answer)
+        candidates = (
+            (*call_probe.callee_exprs, *call_probe.receiver_exprs)
+            if call_probe.callee_exprs
+            else (answer,)
+        )
+        for candidate in candidates:
+            if not ExpressionReference.decoded(candidate).attribute_chain:
+                continue
+            resolved = resolver.qualified_class_at(candidate, (definition.node,))
+            if resolved:
+                return resolved
+        return ""
 
     @staticmethod
     def index_calls(
