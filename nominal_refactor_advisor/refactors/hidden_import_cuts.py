@@ -896,12 +896,18 @@ class HiddenImportCutFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation("cutting a hidden cycle needs source context and its hub")
+            return self.rejected_evaluation(
+                "cutting a hidden cycle needs source context and its hub",
+                (NeededInput.OPERATION,),
+            )
         snapshot = context.execution_snapshot()
         cuts = HiddenImportCuts.of(snapshot)
         plans = cuts.plans_for_hub(evidence.symbol)
         if not plans:
-            return self.rejected_evaluation(f"`{evidence.symbol}` keeps no cycle a hidden import closes")
+            return self.rejected_evaluation(
+                f"`{evidence.symbol}` keeps no cycle a hidden import closes",
+                (NeededInput.SOURCE_CHANGE,),
+            )
         plan = next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1])
         if isinstance(plan, HubStays):
             picked = (
@@ -991,7 +997,10 @@ class LayeringViolationFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation("moving a misplaced declaration needs source context and its declaration")
+            return self.rejected_evaluation(
+                "moving a misplaced declaration needs source context and its declaration",
+                (NeededInput.OPERATION,),
+            )
         snapshot = context.execution_snapshot()
         layering = snapshot.module_set.fact(CompositionRootLayering)
         module = snapshot.parsed_module_for_source_path(evidence.file_path).module_name
@@ -1002,7 +1011,10 @@ class LayeringViolationFindingRecipeSynthesizer(
             )
         reads = layering.by_declaration.get((module, evidence.symbol))
         if not reads:
-            return self.rejected_evaluation(f"`{module}.{evidence.symbol}` is read from no layer below it")
+            return self.rejected_evaluation(
+                f"`{module}.{evidence.symbol}` is read from no layer below it",
+                (NeededInput.SOURCE_CHANGE,),
+            )
         if not layering.layer_of(module, (evidence.symbol,)):
             return self.rejected_evaluation(
                 f"no service at or below {', '.join(sorted({f'`{read.lower}`' for read in reads}))} "

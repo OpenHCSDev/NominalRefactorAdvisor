@@ -33,6 +33,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.product_flow import (
     CompactDefinitionTarget,
     CompactMutation,
@@ -132,15 +133,29 @@ class DeclaredNativeUseInvariants(CodemodPayloadRecord):
 
 
 class NativeUseProvenance(StrEnum):
-    PROVED = ("proved", CodemodPreflightStatus.PASSED)
-    CAPTURED_IDENTITY = ("captured_identity", CodemodPreflightStatus.FAILED)
-    DECLARED = ("declared", CodemodPreflightStatus.PASSED)
-    UNRESOLVED = ("unresolved", CodemodPreflightStatus.FAILED)
+    PROVED = ("proved", CodemodPreflightStatus.PASSED, ())
+    CAPTURED_IDENTITY = (
+        "captured_identity",
+        CodemodPreflightStatus.FAILED,
+        (NeededInput.PROOF,),
+    )
+    DECLARED = ("declared", CodemodPreflightStatus.PASSED, ())
+    UNRESOLVED = (
+        "unresolved",
+        CodemodPreflightStatus.FAILED,
+        (NeededInput.PROOF,),
+    )
 
-    def __new__(cls, value: str, status: CodemodPreflightStatus) -> NativeUseProvenance:
+    def __new__(
+        cls,
+        value: str,
+        status: CodemodPreflightStatus,
+        preflight_needs: tuple[NeededInput, ...],
+    ) -> NativeUseProvenance:
         member = str.__new__(cls, value)
         member._value_ = value
         member.preflight_status = status
+        member.preflight_needs = preflight_needs
         return member
 
     @property
@@ -149,9 +164,10 @@ class NativeUseProvenance(StrEnum):
 
     def require_admitted(self, receipt: NativeUseReceipt) -> None:
         if not self.is_admitted:
-            raise ValueError(
+            raise NeedsInput(
                 f"Native use at {receipt.revision.file_path}:{receipt.span.start_line} "
-                "requires proof or an explicit supported-execution invariant"
+                "requires proof or an explicit supported-execution invariant",
+                *self.preflight_needs,
             )
 
 
@@ -168,6 +184,7 @@ class NativeUseResolution(DataclassJsonReport):
             status=self.provenance.preflight_status,
             message=self.rationale,
             detail=self,
+            needs=self.provenance.preflight_needs,
         )
 
     def require_admitted(self) -> None:

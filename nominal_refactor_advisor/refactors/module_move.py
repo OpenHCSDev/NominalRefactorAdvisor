@@ -207,6 +207,13 @@ class PromoteGuardedImportOperation(RefactorRecipeOperation):
                     module_name=self.module_name,
                     import_names=self.import_names,
                 ),
+                needs=(
+                    (NeededInput.OPERATION,)
+                    if missing
+                    else (NeededInput.SOURCE_CHANGE,)
+                    if cycle
+                    else ()
+                ),
             ),
         )
 
@@ -4035,10 +4042,11 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
                 if importer == package or importer.startswith(f"{package}."):
                     continue
                 if importer in reached:
-                    raise ValueError(
+                    raise NeedsInput(
                         f"{importer} imports {source}, which would then live under {package}: "
                         f"loading it runs {package}'s __init__ first, which imports {importer} "
-                        "back, a cycle that leaves one of them half-built"
+                        "back, a cycle that leaves one of them half-built",
+                        NeededInput.SOURCE_CHANGE,
                     )
 
     def require_members_stay_walked(self, context: CodemodSelectorContext) -> None:
@@ -4093,9 +4101,10 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
             for family_name, root in roots:
                 reason = root.leaving_reason(source, destination)
                 if reason is not None:
-                    raise ValueError(
+                    raise NeedsInput(
                         f"{bound_name} is a member of the {family_name} family, "
-                        f"and moving it to {destination} would stop it registering: {reason}"
+                        f"and moving it to {destination} would stop it registering: {reason}",
+                        NeededInput.SOURCE_CHANGE,
                     )
 
     def preflight_reports(
@@ -4122,6 +4131,7 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
                 status=status,
                 message=message,
                 detail=dependency_report,
+                needs=dependency_report.needs,
             ),
         )
 
@@ -4176,7 +4186,10 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
             context.source_index,
         ).required_path()
         if source_path == destination_path:
-            raise ValueError("Module symbol move destination must differ from source")
+            raise NeedsInput(
+                "Module symbol move destination must differ from source",
+                NeededInput.OPERATION,
+            )
         return SourceTopLevelSymbolClosureMovePlan.from_request(
             SourceTopLevelSymbolClosureMoveRequest(
                 selection=self.move_selection(context, source_path),

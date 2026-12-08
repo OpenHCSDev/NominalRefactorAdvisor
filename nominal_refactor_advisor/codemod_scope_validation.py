@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,7 @@ from nominal_refactor_advisor.local_dataflow import (
     target_binding_names,
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 _BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | frozenset(
@@ -63,8 +65,11 @@ _BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | froze
 )
 
 
-class CodemodLexicalScopeError(ValueError):
+class CodemodLexicalScopeError(NeedsInput):
     """Raised when a simulated codemod introduces a new lexical-scope error."""
+
+    def __init__(self, message: str, *needs: NeededInput) -> None:
+        super().__init__(message, *(needs or (NeededInput.OPERATION,)))
 
 
 @dataclass(frozen=True)
@@ -565,6 +570,78 @@ def _lexical_scope_issues_for_source(
     return _collect_lexical_scope_issues_for_parsed(parsed)
 
 
+def _before_lexical_scope_issues(
+    before_source: str,
+    file_path: str,
+) -> tuple[LexicalScopeIssue, ...]:
+    if not before_source:
+        return ()
+    try:
+        return _lexical_scope_issues_for_source(before_source, file_path)
+    except SyntaxError:
+        return ()
+
+
+def validate_rewritten_lexical_scopes_batch(
+    file_pairs: Sequence[tuple[str, str, str]],
+) -> None:
+    """Refuse any rewrite batch that introduces new lexical-scope errors.
+
+    Issues whose `(scope, kind, name)` identity was retired from another file
+    in the same rewrite batch (e.g. a class with a pre-existing deferred
+    annotation moved into a newly created module) are accounted for 1-for-1
+    instead of reported as newly introduced.
+    """
+
+    after_by_path: list[tuple[str, str, tuple[LexicalScopeIssue, ...]]] = []
+    any_after_issues = False
+    for file_path, before_source, after_source in file_pairs:
+        after_issues = _lexical_scope_issues_for_source(after_source, file_path)
+        if after_issues:
+            any_after_issues = True
+        after_by_path.append((file_path, before_source, after_issues))
+    if not any_after_issues:
+        return
+
+    before_by_path: dict[str, tuple[LexicalScopeIssue, ...]] = {
+        file_path: _before_lexical_scope_issues(before_source, file_path)
+        for file_path, before_source, _ in after_by_path
+    }
+    retired_pool: Counter[tuple[str, str, str]] = Counter()
+    for file_path, _, after_issues in after_by_path:
+        before_counts = Counter(issue.identity for issue in before_by_path[file_path])
+        after_counts = Counter(issue.identity for issue in after_issues)
+        for identity, before_count in before_counts.items():
+            retired = before_count - after_counts[identity]
+            if retired > 0:
+                retired_pool[identity] += retired
+
+    new_entries: list[tuple[str, LexicalScopeIssue]] = []
+    for file_path, _, after_issues in after_by_path:
+        if not after_issues:
+            continue
+        before_identities = frozenset(
+            issue.identity for issue in before_by_path[file_path]
+        )
+        for issue in after_issues:
+            if issue.identity in before_identities:
+                continue
+            if retired_pool[issue.identity] > 0:
+                retired_pool[issue.identity] -= 1
+                continue
+            new_entries.append((file_path, issue))
+    if not new_entries:
+        return
+    details = "; ".join(
+        f"{file_path}:{issue.line} in `{issue.scope}`: {issue.kind} `{issue.name}`"
+        for file_path, issue in new_entries[:6]
+    )
+    extra = f" (+{len(new_entries) - 6} more)" if len(new_entries) > 6 else ""
+    raise CodemodLexicalScopeError(
+        f"rewritten module introduces {len(new_entries)} lexical-scope error(s): {details}{extra}"
+    )
+
+
 def validate_rewritten_lexical_scopes(
     before_source: str,
     after_source: str,
@@ -572,28 +649,4 @@ def validate_rewritten_lexical_scopes(
 ) -> None:
     """Refuse any rewrite that introduces new undefined/unbound-local/read-after-del names."""
 
-    after_issues = _lexical_scope_issues_for_source(after_source, file_path)
-    if not after_issues:
-        return
-    if before_source:
-        try:
-            before_issues = _lexical_scope_issues_for_source(before_source, file_path)
-        except SyntaxError:
-            before_identities: frozenset[tuple[str, str, str]] = frozenset()
-        else:
-            before_identities = frozenset(issue.identity for issue in before_issues)
-    else:
-        before_identities = frozenset()
-    new_issues = tuple(
-        issue for issue in after_issues if issue.identity not in before_identities
-    )
-    if not new_issues:
-        return
-    details = "; ".join(
-        f"{file_path}:{issue.line} in `{issue.scope}`: {issue.kind} `{issue.name}`"
-        for issue in new_issues[:6]
-    )
-    extra = f" (+{len(new_issues) - 6} more)" if len(new_issues) > 6 else ""
-    raise CodemodLexicalScopeError(
-        f"rewritten module introduces {len(new_issues)} lexical-scope error(s): {details}{extra}"
-    )
+    validate_rewritten_lexical_scopes_batch(((file_path, before_source, after_source),))

@@ -21,7 +21,12 @@ class CodemodOperationPreflightReport(DataclassJsonReport):
     status: CodemodPreflightStatus
     message: str
     detail: JsonReport = json_report_field(field_name="details")
-    needs: tuple[NeededInput, ...] = (NeededInput.UNTYPED,)
+    needs: tuple[NeededInput, ...] = ()
+
+    def __post_init__(self) -> None:
+        normalized = self.status.normalize_needs(self.needs)
+        if normalized != self.needs:
+            object.__setattr__(self, "needs", normalized)
 
 
 class CodemodOperationPreflightError(NeedsInput):

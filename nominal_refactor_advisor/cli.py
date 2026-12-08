@@ -2941,7 +2941,7 @@ class CodemodExecutionModeCliCommand(ABC):
 
 
 class CodemodApplyExecutionModeCliCommand(ABC):
-    """Nominal family accepting default and apply execution modes."""
+    """Nominal family accepting default, simulate, and apply execution modes."""
 
     @classmethod
     def accepts_apply_execution_mode(cls) -> bool:
@@ -3286,6 +3286,10 @@ class SimulateCodemodExecutionStrategy(CodemodExecutionStrategy):
     allows_projected_findings = True
 
     @classmethod
+    def accepted_by(cls, command_type: type[CliCommand]) -> bool:
+        return super().accepted_by(command_type) or command_type.accepts_apply_execution_mode()
+
+    @classmethod
     def execute(
         cls,
         sequence: CodemodPlanSequence,
@@ -3320,10 +3324,6 @@ class ApplyCodemodExecutionStrategy(SimulateCodemodExecutionStrategy):
     unified_diff_requested = False
     requires_json_report = False
     allows_projected_findings = False
-
-    @classmethod
-    def accepted_by(cls, command_type: type[CliCommand]) -> bool:
-        return super().accepted_by(command_type) or command_type.accepts_apply_execution_mode()
 
     @classmethod
     def require_valid(
