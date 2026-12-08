@@ -957,6 +957,20 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    PARTIAL_POLICY_BYPASS = _pattern(
+        stable_id=79,
+        display_name="Partial Owner-Policy Bypass via External Base Escape Hatch",
+        required_relation=(
+            "Consumers reach through an external base class's raw-state method on an "
+            "owned class family while bypassing a polymorphic policy method declared "
+            "on that family that peer consumers call alongside it (IMPL-12 / BOUND-2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     def __new__(
         cls,

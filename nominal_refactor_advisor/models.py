@@ -946,6 +946,7 @@ class SiblingOverrideMetrics(DeclaredBasePickMetrics):
     declaring_qualname: str
     declaring_symbol: str
     sibling_count: int
+    parent_qualname: str | None = None
 
     def base_pick_owner_name(
         self, authority_evidence: SourceLocation | None
@@ -959,11 +960,16 @@ class SiblingOverrideMetrics(DeclaredBasePickMetrics):
         used_names: set[str],
     ) -> DefaultBasePickSpec | None:
         del authority_evidence
-        base_short = self.declaring_qualname.rpartition(".")[2]
-        name = reserve_fresh_declaration_name(
-            f"{_default_pascal_name(self.member_name, 'Shared')}{_default_pascal_name(base_short, 'Base')}",
-            used_names,
+        parent_qual = self.parent_qualname or self.declaring_qualname
+        base_short = parent_qual.rpartition(".")[2]
+        member_pascal = _default_pascal_name(self.member_name, "Shared")
+        base_pascal = _default_pascal_name(base_short, "Base")
+        stem = (
+            f"Shared{base_pascal}"
+            if member_pascal.lower() in base_pascal.lower()
+            else f"{member_pascal}{base_pascal}"
         )
+        name = reserve_fresh_declaration_name(stem, used_names)
         if name is None:
             return None
         return DefaultBasePickSpec(

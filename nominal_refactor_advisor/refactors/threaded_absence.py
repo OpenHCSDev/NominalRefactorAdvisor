@@ -61,12 +61,18 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
 )
+from nominal_refactor_advisor.local_dataflow import (
+    FunctionNode,
+    body_bound_names,
+    escaping_local_stores,
+    names_referenced_outside,
+    names_stored_in,
+)
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AnalysisDispatchSiteAdapter,
     CapturedArgument,
     DispatchSite,
     FunctionEnclosure,
-    FunctionNode,
     InstanceDispatchKind,
     OuterReceiverAlias,
     ResolvedMethodAnnotations,
@@ -85,10 +91,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _has_value_return,
     _is_bound_before_line,
     _is_definitely_bound_before,
-    _body_bound_names,
-    _escaping_local_stores,
-    _names_referenced_outside,
-    _names_stored_in,
     _outer_receiver_aliases,
     _reads_before_assign_in_block,
     _render_indented_statements,
@@ -2198,7 +2200,7 @@ def _resolve_local_store_escapes(
 ) -> ThreadedAbsenceBranchSite:
     if not site.checks_local_store_escapes:
         return site
-    escaping = _escaping_local_stores(
+    escaping = escaping_local_stores(
         function,
         site.replaced_ast_nodes(),
         (site.absent_body, site.held_body),
@@ -2244,7 +2246,7 @@ def _prove_pushed_branches(
     primary_site = _resolve_local_store_escapes(function, primary_site)
     selected: list[tuple[int, ThreadedAbsenceBranchSite]] = [(probe_line, primary_site)]
 
-    outside_names = _names_referenced_outside(
+    outside_names = names_referenced_outside(
         function, primary_site.replaced_ast_nodes()
     )
     if parameter_name in outside_names:
@@ -2275,7 +2277,7 @@ def _prove_pushed_branches(
     all_replaced = tuple(
         node for _, site in selected for node in site.replaced_ast_nodes()
     )
-    if parameter_name in _names_referenced_outside(function, all_replaced):
+    if parameter_name in names_referenced_outside(function, all_replaced):
         raise NeedsInput(
             f"parameter `{parameter_name}` is still referenced outside the pushed absence branch",
             NeededInput.SOURCE_CHANGE,
@@ -2286,7 +2288,7 @@ def _prove_pushed_branches(
                 f"absent branch still reads `{parameter_name}`",
                 NeededInput.SOURCE_CHANGE,
             )
-    if parameter_name in _names_stored_in(function.body):
+    if parameter_name in names_stored_in(function.body):
         raise NeedsInput(
             f"`{function.name}` rebinds `{parameter_name}`",
             NeededInput.SOURCE_CHANGE,
@@ -2386,7 +2388,7 @@ def _collect_super_passthrough_arg_nodes(
     """Return `super().<method_name>(..., param_name, ...)` argument nodes when
     every load of `param_name` in `function` is a direct passthrough to `super()`."""
 
-    if param_name in _names_stored_in(function.body):
+    if param_name in names_stored_in(function.body):
         return ()
 
     matched: list[ast.Name] = []
@@ -3077,7 +3079,7 @@ def _is_unshadowed_in_enclosing_function(
                 }
                 if target_name in params:
                     return False
-                bound = set(_body_bound_names(cursor.body))
+                bound = set(body_bound_names(cursor.body))
                 if target_name in bound:
                     has_global = any(
                         isinstance(stmt, ast.Global) and target_name in stmt.names

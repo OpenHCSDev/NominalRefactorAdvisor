@@ -65,6 +65,10 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
+from nominal_refactor_advisor.local_dataflow import (
+    FunctionNode,
+    escaping_local_stores,
+)
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     BooleanPredicateDispatchSite,
     BoolOpSuffixDispatchSite,
@@ -76,7 +80,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     DispatchSite,
     ElifDispatchSite,
     FunctionEnclosure,
-    FunctionNode,
     InstanceDispatchKind,
     LoopBoolReturnDispatchSite,
     OrElseGuardedStatementDispatchSite,
@@ -109,9 +112,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _is_pure_subject,
     _subject_root_name,
     ClassDispatchKind,
-    _escaping_local_stores,
-    _names_referenced_outside,
-    _names_stored_in,
     _node_covers_line,
     _outer_receiver_aliases,
     _render_method,
@@ -2252,7 +2252,7 @@ class ConstantAnswerPushProof:
         )
         if not in_place and site.checks_local_store_escapes:
             replaced_nodes = site.replaced_ast_nodes()
-            escaping = _escaping_local_stores(
+            escaping = escaping_local_stores(
                 function,
                 replaced_nodes,
                 (*(arm.body for arm in site.arms), site.default_body),

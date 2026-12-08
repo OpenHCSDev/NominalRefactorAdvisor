@@ -432,6 +432,47 @@ def resolve_class_constant_str(
     return None
 
 
+def constant_loop_key_avoids(
+    parents: Mapping[ast.AST, ast.AST],
+    node: ast.Name,
+    avoided: frozenset[str],
+) -> bool:
+    """Whether `node` is a comprehension or non-rebound `for`-loop variable ranging
+    strictly over literal string keys none of which is in `avoided`."""
+
+    def _literal_avoided_strings(expr: ast.expr) -> bool:
+        match expr:
+            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts) if elts:
+                return all(
+                    isinstance(elt, ast.Constant)
+                    and isinstance(elt.value, str)
+                    and elt.value not in avoided
+                    for elt in elts
+                )
+        return False
+
+    current = parents.get(node)
+    while current is not None:
+        if isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            for generator in reversed(current.generators):
+                if isinstance(generator.target, ast.Name) and generator.target.id == node.id:
+                    return _literal_avoided_strings(generator.iter)
+        elif isinstance(current, ast.For):
+            if isinstance(current.target, ast.Name) and current.target.id == node.id:
+                rebound = any(
+                    isinstance(other, ast.Name)
+                    and other.id == node.id
+                    and isinstance(other.ctx, (ast.Store, ast.Del))
+                    and other is not current.target
+                    for other in ast.walk(current)
+                )
+                return not rebound and _literal_avoided_strings(current.iter)
+        elif isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return False
+        current = parents.get(current)
+    return False
+
+
 def resolve_constant_str_expr(
     snapshot: CodemodSourceSnapshot, module: ParsedModule, expr: ast.expr
 ) -> str | None:
@@ -2095,6 +2136,28 @@ class CreationReads:
         text = self.text(expr)
         if text is not None:
             return text
+        match expr:
+            case ast.Attribute(value=ast.Name(id=param), attr=attr) if (
+                self.code.is_method
+                and param == ClassCreationProof.first_parameter(self.code.node)
+            ):
+                if self.code.owner is not None:
+                    owner_mod = self.proof.module(self.code.owner)
+                    found = single_assigned_class_constant_str(
+                        owner_mod, self.code.owner.qualname, attr
+                    )
+                    if found is not None:
+                        return found
+                elif self.code.parsed_module is not None:
+                    enclosing_cls = self.code.parsed_module.syntax_index.parent_index.get(
+                        self.code.node
+                    )
+                    if isinstance(enclosing_cls, ast.ClassDef):
+                        found = single_assigned_class_constant_str(
+                            self.code.parsed_module, enclosing_cls.name, attr
+                        )
+                        if found is not None:
+                            return found
         if not isinstance(expr, ast.Name):
             return None
         bound = self.single_local_value(expr.id)
@@ -2263,35 +2326,7 @@ class CreationReads:
         """Whether `node` is a comprehension or `for`-loop variable ranging strictly
         over literal string keys none of which is moved."""
 
-        current = self.parents.get(node)
-        while current is not None:
-            if isinstance(current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-                for generator in reversed(current.generators):
-                    if isinstance(generator.target, ast.Name) and generator.target.id == node.id:
-                        return self._literal_unmoved_strings(generator.iter)
-            elif isinstance(current, ast.For):
-                if isinstance(current.target, ast.Name) and current.target.id == node.id:
-                    rebound = any(
-                        isinstance(other, ast.Name)
-                        and other.id == node.id
-                        and isinstance(other.ctx, (ast.Store, ast.Del))
-                        and other is not current.target
-                        for other in ast.walk(current)
-                    )
-                    return not rebound and self._literal_unmoved_strings(current.iter)
-            current = self.parents.get(current)
-        return False
-
-    def _literal_unmoved_strings(self, expr: ast.expr) -> bool:
-        match expr:
-            case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts) if elts:
-                return all(
-                    isinstance(elt, ast.Constant)
-                    and isinstance(elt.value, str)
-                    and elt.value not in self.proof.moved
-                    for elt in elts
-                )
-        return False
+        return constant_loop_key_avoids(self.parents, node, self.proof.moved)
 
     def plain_class(self, kind: ast.expr) -> bool:
         """Whether `kind` names a class NRA reads whose order names no metaclass:

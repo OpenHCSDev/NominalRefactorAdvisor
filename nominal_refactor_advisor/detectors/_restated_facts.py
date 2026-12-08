@@ -111,6 +111,9 @@ from nominal_refactor_advisor.restated_fact_observations import (
     ModuleReferenceFamily,
     NamedAttributeSite,
     NamedAttributeSiteFamily,
+    ReceiverMethodCallModule,
+    ReceiverMethodCallSite,
+    ReceiverMethodCallSiteFamily,
     ReferenceIndex,
     RestatingSiteFamily,
     RestatingSiteModule,
@@ -1324,6 +1327,403 @@ class DeadModuleDetector(
         )
 
 
+_NON_STATE_BASE_NAMES: frozenset[str] = frozenset(
+    {
+        "builtins.object",
+        "object",
+        "abc.ABC",
+        "ABC",
+        "typing.Generic",
+        "Generic",
+        "typing.Protocol",
+        "Protocol",
+    }
+)
+
+_GENERIC_EXTERNAL_METHODS: frozenset[str] = frozenset(
+    {
+        "add",
+        "addWidget",
+        "append",
+        "apply",
+        "as_posix",
+        "backward",
+        "bfloat16",
+        "blockSignals",
+        "children",
+        "clear",
+        "clone",
+        "close",
+        "connect",
+        "copy",
+        "count",
+        "cpu",
+        "cuda",
+        "decode",
+        "deleteLater",
+        "detach",
+        "difference",
+        "discard",
+        "disconnect",
+        "double",
+        "emit",
+        "encode",
+        "endswith",
+        "eval",
+        "exists",
+        "extend",
+        "findChild",
+        "findChildren",
+        "float",
+        "flush",
+        "format",
+        "get",
+        "glob",
+        "half",
+        "hide",
+        "index",
+        "insert",
+        "intersection",
+        "isChecked",
+        "items",
+        "iterdir",
+        "join",
+        "keys",
+        "layout",
+        "load_state_dict",
+        "lower",
+        "mkdir",
+        "modules",
+        "move",
+        "named_children",
+        "named_modules",
+        "objectName",
+        "open",
+        "parent",
+        "pop",
+        "property",
+        "raise_",
+        "read",
+        "register_buffer",
+        "register_parameter",
+        "relative_to",
+        "remove",
+        "repaint",
+        "replace",
+        "requires_grad_",
+        "resize",
+        "resolve",
+        "reverse",
+        "rglob",
+        "seek",
+        "setChecked",
+        "setEnabled",
+        "setFocus",
+        "setLayout",
+        "setObjectName",
+        "setParent",
+        "setProperty",
+        "setStyleSheet",
+        "setText",
+        "setToolTip",
+        "setVisible",
+        "show",
+        "sort",
+        "split",
+        "startswith",
+        "state_dict",
+        "step",
+        "strip",
+        "text",
+        "to",
+        "to_empty",
+        "train",
+        "type",
+        "union",
+        "unlink",
+        "update",
+        "upper",
+        "values",
+        "with_name",
+        "with_suffix",
+        "write",
+        "zero_grad",
+    }
+)
+
+
+@dataclass(frozen=True)
+class PartialPolicyBypassGroup:
+    """One `(family_root, raw_method, policy_method)` pair where peer consumer(s)
+    honor the family policy alongside `raw_method` while >= 2 consumers bypass it."""
+
+    family_root: str
+    family_qualname: str
+    raw_method: str
+    policy_method: str
+    policy_location: SourceLocation
+    adopters: tuple[SourceLocation, ...]
+    bypassers: tuple[SourceLocation, ...]
+
+
+@dataclass(frozen=True)
+class PartialPolicyBypassContext:
+    """All partial owner-policy bypass groups detected across the scan."""
+
+    groups: tuple[PartialPolicyBypassGroup, ...]
+
+
+def _partial_policy_bypass_context(
+    projections_by_family: CompactProjectionGroups,
+) -> PartialPolicyBypassContext:
+    projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
+    index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+    typing = DeclaredReceiverTyping.from_projections(projections, index)
+    call_modules = ReceiverMethodCallSiteFamily.modules_in(projections_by_family)
+    scanned = index.classes_by_symbol
+
+    # Collect class `self.<method>` delegation graphs across all scanned modules.
+    self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {}
+    for mod in call_modules:
+        for profile in mod.class_self_calls:
+            self_calls_by_class[profile.class_symbol] = {
+                m: frozenset(calls) for m, calls in profile.method_self_calls
+            }
+
+    # Resolve instance-only consumer sites once, indexing each site by its resolved instance symbols.
+    instance_sites: list[tuple[ReceiverMethodCallSite, frozenset[str], dict[str, int]]] = []
+    sites_by_symbol: dict[str, list[int]] = defaultdict(list)
+    for mod in call_modules:
+        for site in mod.sites:
+            inst_syms = site.owner.instance_class_symbols(typing)
+            if not inst_syms:
+                continue
+            sym_set = frozenset(inst_syms)
+            idx_pos = len(instance_sites)
+            instance_sites.append((site, sym_set, dict(site.called_methods)))
+            for sym in sym_set:
+                sites_by_symbol[sym].append(idx_pos)
+
+    if not instance_sites:
+        return PartialPolicyBypassContext(())
+
+    def _has_external_base(lineage: frozenset[str]) -> bool:
+        return any(
+            ".".join(ref.resolved_parts) not in scanned
+            and ".".join(ref.resolved_parts) not in _NON_STATE_BASE_NAMES
+            for sym in lineage
+            if sym in scanned
+            for ref in scanned[sym].base_references
+        )
+
+    groups: list[PartialPolicyBypassGroup] = []
+    for root_sym in sorted(scanned):
+        descendants = frozenset(
+            sym for sym in index.descendant_symbols(root_sym) if sym in scanned
+        )
+        if not descendants:
+            continue
+        root_indexed = scanned[root_sym]
+        ancestors = frozenset(
+            sym for sym in index.ancestor_symbols(root_sym) if sym in scanned
+        )
+        family = frozenset((root_sym, *descendants))
+        lineage = family | ancestors
+        if not _has_external_base(lineage):
+            continue
+
+        ancestor_methods = frozenset(
+            method_name
+            for anc in ancestors
+            for method_name in scanned[anc].method_names
+        )
+        # Polymorphic policy methods declared at `root_sym` and overridden by >= 1 descendant.
+        policy_methods = sorted(
+            method_name
+            for method_name in root_indexed.method_names
+            if not method_name.startswith("_")
+            and method_name not in ancestor_methods
+            and method_name not in _GENERIC_EXTERNAL_METHODS
+            and any(method_name in scanned[desc].method_names for desc in descendants)
+        )
+        if not policy_methods:
+            continue
+
+        # Gather all external instance sites whose resolved instance classes lie within `family`.
+        candidate_indices: set[int] = set()
+        for sym in family:
+            candidate_indices.update(sites_by_symbol.get(sym, ()))
+        family_sites: list[tuple[ReceiverMethodCallSite, dict[str, int]]] = []
+        for idx_pos in sorted(candidate_indices):
+            site, sym_set, method_map = instance_sites[idx_pos]
+            if not (sym_set <= family):
+                continue
+            if site.enclosing_class_symbol in lineage:
+                continue
+            family_sites.append((site, method_map))
+
+        if len(family_sites) < 3:
+            continue
+
+        declared_members = frozenset(
+            member
+            for sym in lineage
+            for member in scanned[sym].member_binding_names
+        )
+
+        # Transitive callers of each policy method via `self.<method>()` within `lineage`.
+        reverse_self_edges: dict[str, set[str]] = defaultdict(set)
+        for sym in lineage:
+            for caller_method, callees in self_calls_by_class.get(sym, {}).items():
+                for callee in callees:
+                    reverse_self_edges[callee].add(caller_method)
+
+        honoring_by_policy: dict[str, frozenset[str]] = {}
+        for policy in policy_methods:
+            honoring: set[str] = {policy}
+            worklist = [policy]
+            while worklist:
+                current = worklist.pop()
+                for caller in reverse_self_edges.get(current, ()):
+                    if caller not in honoring:
+                        honoring.add(caller)
+                        worklist.append(caller)
+            honoring_by_policy[policy] = frozenset(honoring)
+
+        # All methods called on `family` receivers per consumer function (to avoid flagging
+        # aliases when the same function honors the policy on another variable of `family`).
+        fn_all_methods: dict[tuple[str, str], set[str]] = defaultdict(set)
+        raw_sites_by_method: dict[str, list[tuple[ReceiverMethodCallSite, dict[str, int]]]] = defaultdict(list)
+        for site, method_map in family_sites:
+            fn_all_methods[(site.file_path, site.symbol)].update(method_map)
+            for method_name in method_map:
+                if (
+                    method_name not in declared_members
+                    and method_name not in _GENERIC_EXTERNAL_METHODS
+                ):
+                    raw_sites_by_method[method_name].append((site, method_map))
+
+        for raw_method in sorted(raw_sites_by_method):
+            raw_sites = raw_sites_by_method[raw_method]
+            if len({(s.file_path, s.symbol) for s, _ in raw_sites}) < 3:
+                continue
+            for policy in policy_methods:
+                honoring = honoring_by_policy[policy]
+                adopter_by_fn: dict[tuple[str, str], SourceLocation] = {}
+                bypasser_by_fn: dict[tuple[str, str], SourceLocation] = {}
+                for site, method_map in raw_sites:
+                    fn_key = (site.file_path, site.symbol)
+                    loc = SourceLocation(site.file_path, method_map[raw_method], site.symbol)
+                    if honoring.intersection(method_map):
+                        adopter_by_fn.setdefault(fn_key, loc)
+                    elif not honoring.intersection(fn_all_methods[fn_key]):
+                        bypasser_by_fn.setdefault(fn_key, loc)
+                for fn_key in adopter_by_fn:
+                    bypasser_by_fn.pop(fn_key, None)
+                if len(adopter_by_fn) >= 1 and len(bypasser_by_fn) >= 2:
+                    groups.append(
+                        PartialPolicyBypassGroup(
+                            family_root=root_sym,
+                            family_qualname=root_indexed.qualname,
+                            raw_method=raw_method,
+                            policy_method=policy,
+                            policy_location=SourceLocation(
+                                root_indexed.file_path,
+                                root_indexed.line,
+                                f"{root_indexed.qualname}.{policy}",
+                            ),
+                            adopters=tuple(
+                                adopter_by_fn[k] for k in sorted(adopter_by_fn)
+                            ),
+                            bypassers=tuple(
+                                bypasser_by_fn[k] for k in sorted(bypasser_by_fn)
+                            ),
+                        )
+                    )
+
+    return PartialPolicyBypassContext(tuple(groups))
+
+
+class PartialPolicyBypassDetector(
+    JoinedRestatedFactDetector[PartialPolicyBypassContext, ReceiverMethodCallSite]
+):
+    """External consumers calling an external-base raw-state method on an owned
+    family while bypassing a polymorphic policy method that peer consumers honor."""
+
+    module_projection_families = (
+        ReceiverMethodCallSiteFamily,
+        CompactModuleClassProjectionFamily,
+    )
+    restated = RestatedFact(
+        fact=(
+            "These consumers reach around the family's polymorphic policy through an "
+            "external base escape hatch, so policy updates apply only to adopting sites "
+            "while bypassing sites silently use raw defaults."
+        ),
+        owner="The owned class family should expose one complete consumer entrypoint that bundles the raw state with its policy.",
+        factoring=(
+            "Declare one policy-complete method on the family root (or route every "
+            "consumer through the policy method) and replace every raw-state bypass."
+        ),
+    )
+    finding_spec = restated.spec(
+        PatternId.PARTIAL_POLICY_BYPASS,
+        "Consumers bypass an owned family's polymorphic policy via an external base method",
+        "one complete entrypoint on the owned family replacing every raw-state bypass",
+        (
+            "a scanned class family inheriting an external base with a polymorphic policy "
+            "method declared on >= 2 classes, where >= 1 external consumer pairs an "
+            "external-base method with that policy (or a delegator) while >= 2 other "
+            "external consumers call the external-base method without it"
+        ),
+        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.SHARED_ALGORITHM_AUTHORITY),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+
+    compact_shared_group_context_builder = staticmethod(_partial_policy_bypass_context)
+
+    def describe(
+        self,
+        sites: Sequence[ReceiverMethodCallSite],
+        context: PartialPolicyBypassContext,
+    ) -> str:
+        del sites, context
+        return ""
+
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: PartialPolicyBypassContext,
+        config: DetectorConfig,
+    ) -> list[RefactorFinding]:
+        del projections_by_family, config
+        findings: list[RefactorFinding] = []
+        for group in context.groups:
+            adopter_list = _listed(
+                f"`{loc.symbol}` ({loc.file_path}:{loc.line})" for loc in group.adopters
+            )
+            bypasser_list = _listed(
+                f"`{loc.symbol}` ({loc.file_path}:{loc.line})" for loc in group.bypassers
+            )
+            summary = (
+                f"{len(group.bypassers)} consumer(s) call `.{group.raw_method}()` on "
+                f"`{group.family_qualname}` without consulting polymorphic policy "
+                f"`.{group.policy_method}()` ({bypasser_list}), while peer consumer(s) "
+                f"{adopter_list} pair `.{group.raw_method}()` with `.{group.policy_method}()`. "
+                f"{self.restated.fact} "
+                f"Owner: `{group.family_qualname}` ({group.policy_location.file_path}:{group.policy_location.line}). "
+                f"Factoring: {self.restated.factoring} {self.restated.recipe_status}"
+            )
+            findings.append(
+                self.build_finding(
+                    summary,
+                    (*group.bypassers, group.policy_location),
+                    authority_evidence=group.policy_location,
+                )
+            )
+        return findings
+
+
 __all__ = (
     "AbsentAttributeProbeDetector",
     "AttributeReach",
@@ -1333,5 +1733,6 @@ __all__ = (
     "ForwardingFacadeDetector",
     "LegacyPathMarkerDetector",
     "NamedAttributeDetector",
+    "PartialPolicyBypassDetector",
     "StringKindDispatchDetector",
 )

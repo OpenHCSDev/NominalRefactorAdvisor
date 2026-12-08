@@ -28,7 +28,6 @@ from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
-    exception_types,
     kwarg_parameters,
     match_guards,
     match_patterns,
@@ -83,6 +82,15 @@ from nominal_refactor_advisor.codemod_spacing import (
     SourceInsertionLayer,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.local_dataflow import (
+    FunctionNode,
+    body_bound_names,
+    escaping_local_stores,
+    live_in_names,
+    names_loaded_in,
+    names_loaded_in_source,
+    names_stored_in,
+)
 from nominal_refactor_advisor.declared_receivers import (
     DeclaredClassObject,
     DeclaredInstance,
@@ -110,8 +118,6 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
-
-FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
 class DispatchKind(ABC):
@@ -2122,7 +2128,7 @@ def _uniform_pure_return_expr(statements: Sequence[ast.stmt]) -> ast.expr | None
     """When every non-nested `return` in `statements` yields the same pure constant or
     unreassigned local `Name`, return that expression; otherwise return `None`."""
 
-    stored = _names_stored_in(statements)
+    stored = names_stored_in(statements)
     uniform: ast.expr | None = None
     uniform_dump: str | None = None
     stack: list[ast.AST] = list(statements)
@@ -2230,7 +2236,7 @@ def _all_returns_proved_non_none(
                         if not check_block(case.body, current):
                             return False
                 case _:
-                    stored = _names_stored_in((stmt,))
+                    stored = names_stored_in((stmt,))
                     if stored and current:
                         current = frozenset(
                             dump
@@ -2329,27 +2335,6 @@ def _build_loop_return_site(
     return None
 
 
-def _names_loaded_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
-    loaded: set[str] = set()
-    for root in nodes:
-        for node in ast.walk(root):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                loaded.add(node.id)
-    return frozenset(loaded)
-
-
-def _names_loaded_in_source(source: str) -> frozenset[str]:
-    dedented = textwrap.dedent(source)
-    try:
-        parsed = ast.parse(dedented)
-    except SyntaxError:
-        try:
-            parsed = ast.parse(dedented, mode="eval")
-        except SyntaxError:
-            return frozenset()
-    return _names_loaded_in((parsed,))
-
-
 def _super_fallback_return(
     method_name: str,
     param_names: Sequence[str],
@@ -2371,605 +2356,6 @@ def _super_fallback_return(
     if is_async:
         call = ast.Await(value=call)
     return ast.Return(value=call)
-
-
-def _target_store_names(node: ast.AST) -> frozenset[str]:
-    """Names bound by an assignment or comprehension target expression."""
-
-    return frozenset(
-        child.id
-        for child in ast.walk(node)
-        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
-    )
-
-
-def _walk_comprehension_walrus_stores(node: ast.AST, stored: set[str]) -> None:
-    """Collect PEP 572 `NamedExpr` targets inside a comprehension without entering nested defs/lambdas."""
-
-    match node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
-            return
-        case ast.NamedExpr(target=ast.Name(id=name), value=value):
-            stored.add(name)
-            _walk_comprehension_walrus_stores(value, stored)
-            return
-    for child in ast.iter_child_nodes(node):
-        _walk_comprehension_walrus_stores(child, stored)
-
-
-def _names_stored_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
-    """Names bound or deleted in the enclosing function scope by `nodes`."""
-
-    stored: set[str] = set()
-
-    def walk(node: ast.AST) -> None:
-        match node:
-            case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
-                stored.add(name)
-                return
-            case ast.ExceptHandler(name=name, body=body):
-                if isinstance(name, str):
-                    stored.add(name)
-                for exc_type in exception_types(node):
-                    walk(exc_type)
-                for stmt in body:
-                    walk(stmt)
-                return
-            case ast.MatchAs(name=name):
-                if isinstance(name, str):
-                    stored.add(name)
-                for pattern in match_patterns(node):
-                    walk(pattern)
-                return
-            case ast.MatchStar(name=name):
-                if isinstance(name, str):
-                    stored.add(name)
-                return
-            case ast.MatchMapping(keys=keys, patterns=patterns, rest=rest):
-                if isinstance(rest, str):
-                    stored.add(rest)
-                for item in (*keys, *patterns):
-                    walk(item)
-                return
-            case ast.FunctionDef(
-                name=name,
-                decorator_list=decorators,
-                args=args,
-            ) | ast.AsyncFunctionDef(
-                name=name,
-                decorator_list=decorators,
-                args=args,
-            ):
-                stored.add(name)
-                for expr in (
-                    *decorators,
-                    *args.defaults,
-                    *(d for d in args.kw_defaults if d is not None),
-                    *declared_annotations(node),
-                ):
-                    walk(expr)
-                return
-            case ast.ClassDef(
-                name=name,
-                decorator_list=decorators,
-                bases=bases,
-                keywords=keywords,
-            ):
-                stored.add(name)
-                for item in (*decorators, *bases, *keywords):
-                    walk(item)
-                return
-            case ast.Lambda(args=args):
-                for expr in (
-                    *args.defaults,
-                    *(d for d in args.kw_defaults if d is not None),
-                ):
-                    walk(expr)
-                return
-            case ast.ListComp(elt=elt, generators=generators) | ast.SetComp(
-                elt=elt, generators=generators
-            ) | ast.GeneratorExp(elt=elt, generators=generators):
-                if generators:
-                    walk(generators[0].iter)
-                    for gen in generators[1:]:
-                        _walk_comprehension_walrus_stores(gen.iter, stored)
-                    for gen in generators:
-                        for cond in gen.ifs:
-                            _walk_comprehension_walrus_stores(cond, stored)
-                _walk_comprehension_walrus_stores(elt, stored)
-                return
-            case ast.DictComp(key=key, value=value, generators=generators):
-                if generators:
-                    walk(generators[0].iter)
-                    for gen in generators[1:]:
-                        _walk_comprehension_walrus_stores(gen.iter, stored)
-                    for gen in generators:
-                        for cond in gen.ifs:
-                            _walk_comprehension_walrus_stores(cond, stored)
-                _walk_comprehension_walrus_stores(key, stored)
-                _walk_comprehension_walrus_stores(value, stored)
-                return
-        for child in ast.iter_child_nodes(node):
-            walk(child)
-
-    for root in nodes:
-        walk(root)
-    return frozenset(stored)
-
-
-def _walrus_bound_before_loads(expr: ast.expr) -> set[str]:
-    """Names unconditionally assigned by `:=` before any read inside a comprehension `if` clause."""
-
-    bound: set[str] = set()
-    read_before: set[str] = set()
-
-    def walk(node: ast.AST) -> None:
-        match node:
-            case ast.NamedExpr(target=ast.Name(id=name), value=value):
-                walk(value)
-                if name not in read_before:
-                    bound.add(name)
-                return
-            case ast.Name(id=name, ctx=ast.Load()):
-                if name not in bound:
-                    read_before.add(name)
-                return
-            case ast.BoolOp(op=ast.And(), values=values):
-                for value in values:
-                    walk(value)
-                return
-            case ast.BoolOp(op=ast.Or(), values=values):
-                if values:
-                    walk(values[0])
-                return
-            case ast.Compare(left=left, comparators=comparators):
-                walk(left)
-                for comp in comparators:
-                    walk(comp)
-                return
-            case ast.UnaryOp(operand=operand):
-                walk(operand)
-                return
-            case ast.IfExp(test=test, body=body, orelse=orelse):
-                walk(test)
-                for branch in (body, orelse):
-                    for inner in ast.walk(branch):
-                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load):
-                            if inner.id not in bound:
-                                read_before.add(inner.id)
-                return
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
-                return
-        for child in ast.iter_child_nodes(node):
-            walk(child)
-
-    walk(expr)
-    return bound
-
-
-def _pattern_bound_names(pattern: ast.pattern) -> set[str]:
-    names: set[str] = set()
-
-    def _visit(pat: ast.pattern) -> None:
-        match pat:
-            case ast.MatchAs(pattern=inner, name=name):
-                if inner is not None:
-                    _visit(inner)
-                if name:
-                    names.add(name)
-            case ast.MatchStar(name=name):
-                if name:
-                    names.add(name)
-            case ast.MatchMapping(patterns=pats, rest=rest):
-                for p in pats:
-                    _visit(p)
-                if rest:
-                    names.add(rest)
-            case ast.MatchSequence(patterns=pats) | ast.MatchOr(patterns=pats):
-                for p in pats:
-                    _visit(p)
-            case ast.MatchClass(patterns=pats, kwd_patterns=kw_pats):
-                for p in pats:
-                    _visit(p)
-                for p in kw_pats:
-                    _visit(p)
-
-    _visit(pattern)
-    return names
-
-
-def _live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
-    """Names that may be read in `body` before being definitely assigned on every path.
-
-    Replaces naive `loads - stores` so variables that are both read and rebound inside
-    an extracted arm (`if contracts is None: contracts = {}`, `payload = f(payload)`)
-    stay captured as parameters instead of raising `UnboundLocalError`.
-    """
-
-    live_in: set[str] = set()
-
-    def _eval_target_loads(target: ast.AST, da: set[str]) -> None:
-        match target:
-            case ast.Name():
-                return
-            case ast.Attribute(value=val):
-                _eval_expr(val, da)
-            case ast.Subscript(value=val, slice=sl):
-                _eval_expr(val, da)
-                _eval_expr(sl, da)
-            case ast.Tuple(elts=elts) | ast.List(elts=elts):
-                for elt in elts:
-                    _eval_target_loads(elt, da)
-            case ast.Starred(value=inner):
-                _eval_target_loads(inner, da)
-
-    def _eval_expr(expr: ast.AST, da: set[str]) -> None:
-        match expr:
-            case ast.Name(id=name, ctx=ast.Load()):
-                if name not in da:
-                    live_in.add(name)
-                return
-            case ast.Name():
-                return
-            case ast.NamedExpr(target=ast.Name(id=name), value=val):
-                _eval_expr(val, da)
-                da.add(name)
-                return
-            case ast.Lambda(args=args, body=lbody):
-                for default in (
-                    *args.defaults,
-                    *(d for d in args.kw_defaults if d is not None),
-                ):
-                    _eval_expr(default, da)
-                param_names = {
-                    arg.arg for arg in ast.walk(args) if isinstance(arg, ast.arg)
-                }
-                _eval_expr(lbody, set(da) | param_names)
-                return
-            case ast.ListComp(elt=elt, generators=gens) | ast.SetComp(
-                elt=elt, generators=gens
-            ) | ast.GeneratorExp(elt=elt, generators=gens):
-                comp_da = set(da)
-                for idx, gen in enumerate(gens):
-                    _eval_expr(gen.iter, da if idx == 0 else comp_da)
-                    comp_da.update(_target_store_names(gen.target))
-                    for cond in gen.ifs:
-                        _eval_expr(cond, comp_da)
-                _eval_expr(elt, comp_da)
-                return
-            case ast.DictComp(key=key, value=val, generators=gens):
-                comp_da = set(da)
-                for idx, gen in enumerate(gens):
-                    _eval_expr(gen.iter, da if idx == 0 else comp_da)
-                    comp_da.update(_target_store_names(gen.target))
-                    for cond in gen.ifs:
-                        _eval_expr(cond, comp_da)
-                _eval_expr(key, comp_da)
-                _eval_expr(val, comp_da)
-                return
-            case ast.IfExp(test=test, body=b, orelse=o):
-                _eval_expr(test, da)
-                da_b, da_o = set(da), set(da)
-                _eval_expr(b, da_b)
-                _eval_expr(o, da_o)
-                da.update(da_b & da_o)
-                return
-            case ast.BoolOp(values=vals):
-                if vals:
-                    _eval_expr(vals[0], da)
-                    sub_da = set(da)
-                    for val in vals[1:]:
-                        _eval_expr(val, sub_da)
-                return
-        for child in ast.iter_child_nodes(expr):
-            _eval_expr(child, da)
-
-    def _eval_block(stmts: Sequence[ast.stmt], da: set[str]) -> bool:
-        for stmt in stmts:
-            match stmt:
-                case ast.Assign(targets=targets, value=val):
-                    _eval_expr(val, da)
-                    for target in targets:
-                        _eval_target_loads(target, da)
-                        da.update(_target_store_names(target))
-                case ast.AnnAssign(target=target, value=val):
-                    if val is not None:
-                        _eval_expr(val, da)
-                        _eval_target_loads(target, da)
-                        da.update(_target_store_names(target))
-                case ast.AugAssign(target=target, value=val):
-                    if isinstance(target, ast.Name):
-                        if target.id not in da:
-                            live_in.add(target.id)
-                    else:
-                        _eval_target_loads(target, da)
-                    _eval_expr(val, da)
-                    da.update(_target_store_names(target))
-                case ast.Delete(targets=targets):
-                    for target in targets:
-                        _eval_target_loads(target, da)
-                        da.difference_update(_target_store_names(target))
-                case ast.If(test=test, body=b, orelse=o):
-                    _eval_expr(test, da)
-                    da_b, da_o = set(da), set(da)
-                    term_b = _eval_block(b, da_b)
-                    term_o = _eval_block(o, da_o) if o else False
-                    if term_b and term_o:
-                        return True
-                    if term_b:
-                        da.clear()
-                        da.update(da_o)
-                    elif term_o:
-                        da.clear()
-                        da.update(da_b)
-                    else:
-                        da.clear()
-                        da.update(da_b & da_o)
-                case ast.For(target=target, iter=it, body=b, orelse=o) | ast.AsyncFor(
-                    target=target, iter=it, body=b, orelse=o
-                ):
-                    _eval_expr(it, da)
-                    da_loop = set(da)
-                    _eval_target_loads(target, da_loop)
-                    da_loop.update(_target_store_names(target))
-                    _eval_block(b, da_loop)
-                    if o:
-                        _eval_block(o, set(da))
-                case ast.While(test=test, body=b, orelse=o):
-                    _eval_expr(test, da)
-                    _eval_block(b, set(da))
-                    if o:
-                        _eval_block(o, set(da))
-                case ast.With(items=items, body=b) | ast.AsyncWith(
-                    items=items, body=b
-                ):
-                    for item in items:
-                        _eval_expr(item.context_expr, da)
-                        if item.optional_vars is not None:
-                            _eval_target_loads(item.optional_vars, da)
-                            da.update(_target_store_names(item.optional_vars))
-                    if _eval_block(b, da):
-                        return True
-                case ast.Try(
-                    body=b, handlers=handlers, orelse=o, finalbody=finalbody
-                ) | ast.TryStar(
-                    body=b, handlers=handlers, orelse=o, finalbody=finalbody
-                ):
-                    da_before = set(da)
-                    da_try = set(da)
-                    term_try = _eval_block(b, da_try)
-                    da_else = set(da_try)
-                    term_else = term_try or (
-                        _eval_block(o, da_else) if o else False
-                    )
-                    surviving: list[set[str]] = []
-                    if not term_else:
-                        surviving.append(da_else)
-                    for handler in handlers:
-                        if handler.type is not None:
-                            _eval_expr(handler.type, da_before)
-                        da_h = set(da_before)
-                        if handler.name:
-                            da_h.add(handler.name)
-                        if not _eval_block(handler.body, da_h):
-                            surviving.append(da_h)
-                    if surviving:
-                        merged = set(surviving[0])
-                        for other in surviving[1:]:
-                            merged &= other
-                        da.clear()
-                        da.update(merged)
-                    if finalbody:
-                        if _eval_block(finalbody, da):
-                            return True
-                    if not surviving:
-                        return True
-                case ast.Match(subject=subject, cases=cases):
-                    _eval_expr(subject, da)
-                    for case in cases:
-                        da_c = set(da) | _pattern_bound_names(case.pattern)
-                        if case.guard is not None:
-                            _eval_expr(case.guard, da_c)
-                        _eval_block(case.body, da_c)
-                case ast.FunctionDef() | ast.AsyncFunctionDef():
-                    for dec in stmt.decorator_list:
-                        _eval_expr(dec, da)
-                    for default in (
-                        *stmt.args.defaults,
-                        *(d for d in stmt.args.kw_defaults if d is not None),
-                    ):
-                        _eval_expr(default, da)
-                    da.add(stmt.name)
-                    inner_params = {
-                        arg.arg
-                        for arg in ast.walk(stmt.args)
-                        if isinstance(arg, ast.arg)
-                    }
-                    inner_bound = set(_body_bound_names(stmt.body)) | inner_params
-                    for inner_name in _live_in_names(stmt.body):
-                        if inner_name not in inner_bound and inner_name not in da:
-                            live_in.add(inner_name)
-                case ast.ClassDef():
-                    for dec in stmt.decorator_list:
-                        _eval_expr(dec, da)
-                    for base in stmt.bases:
-                        _eval_expr(base, da)
-                    for kw in stmt.keywords:
-                        _eval_expr(kw.value, da)
-                    da.add(stmt.name)
-                case ast.Import(names=aliases):
-                    for alias in aliases:
-                        da.add(alias.asname or alias.name.split(".", 1)[0])
-                case ast.ImportFrom(names=aliases):
-                    for alias in aliases:
-                        if alias.name != "*":
-                            da.add(alias.asname or alias.name)
-                case ast.Return() | ast.Raise() | ast.Break() | ast.Continue():
-                    for child in ast.iter_child_nodes(stmt):
-                        _eval_expr(child, da)
-                    return True
-                case _:
-                    for child in ast.iter_child_nodes(stmt):
-                        _eval_expr(child, da)
-        return False
-
-    _eval_block(body, set())
-    return frozenset(live_in)
-
-
-def _is_enclosed_in_loop(
-    function: FunctionNode, target_nodes: Sequence[ast.AST]
-) -> bool:
-    """True when any node in `target_nodes` executes inside a loop within `function`."""
-
-    target_ids = {id(node) for node in target_nodes}
-    if not target_ids:
-        return False
-
-    def _walk(node: ast.AST, in_loop: bool) -> bool:
-        if id(node) in target_ids:
-            return in_loop
-        match node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
-                return False
-            case ast.For() | ast.AsyncFor() | ast.While():
-                if any(_walk(stmt, True) for stmt in node.body):
-                    return True
-                if any(_walk(stmt, in_loop) for stmt in node.orelse):
-                    return True
-                return False
-        return any(_walk(child, in_loop) for child in ast.iter_child_nodes(node))
-
-    return any(_walk(stmt, False) for stmt in function.body)
-
-
-def _escaping_local_stores(
-    function: FunctionNode,
-    replaced_nodes: Sequence[ast.AST],
-    bodies: Sequence[tuple[ast.stmt, ...]],
-) -> list[str]:
-    """Variables assigned inside `bodies` that escape either after `replaced_nodes` or
-    across iterations of an enclosing loop (loop-carried state)."""
-
-    if not replaced_nodes:
-        return []
-    stored = _names_stored_in(tuple(stmt for body in bodies for stmt in body))
-    if not stored:
-        return []
-    used_outside = _names_referenced_outside(function, replaced_nodes)
-    escaping: set[str] = set(stored & used_outside)
-    if _is_enclosed_in_loop(function, replaced_nodes):
-        all_live_in = frozenset().union(*(_live_in_names(body) for body in bodies))
-        escaping.update(stored & all_live_in)
-    return sorted(escaping)
-
-
-def _names_referenced_outside(
-    function: FunctionNode, excluded_nodes: Sequence[ast.AST]
-) -> frozenset[str]:
-    """Enclosing-scope `Load` references outside `excluded_nodes`, respecting inner scopes."""
-
-    excluded_ids = {id(node) for node in excluded_nodes}
-    referenced: set[str] = set()
-
-    def walk(node: ast.AST, shadowed: frozenset[str]) -> None:
-        if id(node) in excluded_ids:
-            return
-        match node:
-            case ast.Name(id=name, ctx=ast.Load()):
-                if name not in shadowed:
-                    referenced.add(name)
-                return
-            case ast.Name():
-                return
-            case ast.ListComp(elt=elt, generators=generators) | ast.SetComp(
-                elt=elt, generators=generators
-            ) | ast.GeneratorExp(elt=elt, generators=generators):
-                comp_shadow = shadowed
-                for idx, gen in enumerate(generators):
-                    walk(gen.iter, shadowed if idx == 0 else comp_shadow)
-                    comp_shadow = comp_shadow | _target_store_names(gen.target)
-                    for cond in gen.ifs:
-                        # Any name bound by `:=` before its own read in `cond` shadows
-                        # outer bindings for `cond`'s trailing uses, later `ifs`, and `elt`.
-                        walrus = _walrus_bound_before_loads(cond)
-                        walk(cond, comp_shadow | walrus)
-                        comp_shadow = comp_shadow | walrus
-                walk(elt, comp_shadow)
-                return
-            case ast.DictComp(key=key, value=value, generators=generators):
-                comp_shadow = shadowed
-                for idx, gen in enumerate(generators):
-                    walk(gen.iter, shadowed if idx == 0 else comp_shadow)
-                    comp_shadow = comp_shadow | _target_store_names(gen.target)
-                    for cond in gen.ifs:
-                        walrus = _walrus_bound_before_loads(cond)
-                        walk(cond, comp_shadow | walrus)
-                        comp_shadow = comp_shadow | walrus
-                walk(key, comp_shadow)
-                walk(value, comp_shadow)
-                return
-            case ast.Lambda(args=args, body=body):
-                for expr in (*args.defaults, *(d for d in args.kw_defaults if d is not None)):
-                    walk(expr, shadowed)
-                param_names = frozenset(
-                    arg.arg
-                    for arg in (
-                        *args.posonlyargs,
-                        *args.args,
-                        *args.kwonlyargs,
-                        *variadic_parameters(args),
-                    )
-                )
-                walk(body, shadowed | param_names)
-                return
-            case ast.FunctionDef(
-                decorator_list=decorators, args=args, body=body
-            ) | ast.AsyncFunctionDef(
-                decorator_list=decorators, args=args, body=body
-            ):
-                for expr in (
-                    *decorators,
-                    *args.defaults,
-                    *(d for d in args.kw_defaults if d is not None),
-                    *declared_annotations(node),
-                ):
-                    walk(expr, shadowed)
-                param_names = frozenset(
-                    arg.arg
-                    for arg in (
-                        *args.posonlyargs,
-                        *args.args,
-                        *args.kwonlyargs,
-                        *variadic_parameters(args),
-                    )
-                )
-                nonlocals = frozenset(
-                    name
-                    for stmt in body
-                    for inner in ast.walk(stmt)
-                    if isinstance(inner, ast.Nonlocal)
-                    for name in inner.names
-                )
-                inner_shadow = shadowed | param_names | (_names_stored_in(body) - nonlocals)
-                for stmt in body:
-                    walk(stmt, inner_shadow)
-                return
-            case ast.ClassDef(
-                decorator_list=decorators, bases=bases, keywords=keywords, body=body
-            ):
-                for item in (*decorators, *bases, *keywords):
-                    walk(item, shadowed)
-                inner_shadow = shadowed | _names_stored_in(body)
-                for stmt in body:
-                    walk(stmt, inner_shadow)
-                return
-        for child in ast.iter_child_nodes(node):
-            walk(child, shadowed)
-
-    for stmt in function.body:
-        walk(stmt, frozenset())
-    return frozenset(referenced)
 
 
 def _ends_with_continue_only(statements: Sequence[ast.stmt]) -> bool:
@@ -3520,8 +2906,8 @@ def _extract_compound_if_site(
             and not _has_break_or_continue(tail)
         ):
             tail_tuple = tuple(tail)
-            if not first_test.negated and _names_stored_in(stmt.body).isdisjoint(
-                _names_loaded_in(tail_tuple)
+            if not first_test.negated and names_stored_in(stmt.body).isdisjoint(
+                names_loaded_in(tail_tuple)
             ):
                 arm_only: tuple[ast.stmt, ...] = (
                     ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),
@@ -4237,7 +3623,7 @@ def _build_statement_site(
             else (*default_body, *tail)
         )
         default_is_tail = extended_default == tail
-        tail_loads = _names_loaded_in(tail) if default_is_tail else frozenset()
+        tail_loads = names_loaded_in(tail) if default_is_tail else frozenset()
         extended_arms = tuple(
             arm
             if _always_terminates(arm.body)
@@ -4251,7 +3637,7 @@ def _build_statement_site(
                     falls_through_to_default=True,
                 )
                 if default_is_tail
-                and _names_stored_in(arm.body).isdisjoint(tail_loads)
+                and names_stored_in(arm.body).isdisjoint(tail_loads)
                 else TypeTestArm(
                     arm.tested_exprs,
                     (*arm.body, *tail),
@@ -5613,7 +4999,7 @@ def _analyze_arm_bodies(
                     f"{', '.join(rebound_outer)} inside a pushed arm",
                     NeededInput.SOURCE_CHANGE,
                 )
-        body_live_in = _live_in_names(body) | (reassigned & _names_loaded_in(body))
+        body_live_in = live_in_names(body) | (reassigned & names_loaded_in(body))
         for node, in_loop in _iter_arm_scope_nodes(body):
             if isinstance(node, (ast.Break, ast.Continue)) and not in_loop:
                 raise NeedsInput(
@@ -5686,7 +5072,7 @@ def _analyze_arm_bodies(
                             )
     if site.checks_local_store_escapes:
         replaced_nodes = site.replaced_ast_nodes()
-        escaping = _escaping_local_stores(function, replaced_nodes, rewritten_bodies)
+        escaping = escaping_local_stores(function, replaced_nodes, rewritten_bodies)
         if escaping:
             raise NeedsInput(
                 f"`{function.name}` assigns outer local(s) {', '.join(escaping)} inside a dispatch arm",
@@ -6193,28 +5579,6 @@ def _nearest_shared_ancestor(
     return max(scanned, key=lambda sym: (len(index.ancestor_symbols(sym)), sym))
 
 
-def _body_bound_names(body: Sequence[ast.stmt]) -> frozenset[str]:
-    """Every lexical name bound inside `body` (stores, comprehensions, lambdas, defs, handlers, aliases)."""
-
-    bound: set[str] = set()
-    for stmt in body:
-        for node in ast.walk(stmt):
-            match node:
-                case ast.Name(id=name, ctx=ast.Store()):
-                    bound.add(name)
-                case ast.arg(arg=name):
-                    bound.add(name)
-                case ast.ExceptHandler(name=str() as name):
-                    bound.add(name)
-                case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name):
-                    bound.add(name)
-                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
-                    bound.add(name)
-                case ast.alias(name=raw_name, asname=asname):
-                    bound.add(asname or raw_name.split(".", 1)[0])
-    return frozenset(bound)
-
-
 def _module_binds_top_level(module: ast.Module, attr_name: str) -> bool:
     """Whether `attr_name` is directly bound at top level of `module`."""
 
@@ -6339,7 +5703,7 @@ def _annotation_loaded_names(body: tuple[ast.stmt, ...]) -> frozenset[str]:
                 ):
                     annotation_nodes = (ret,)
             for ann_expr in annotation_nodes:
-                names.update(_names_loaded_in((ann_expr,)))
+                names.update(names_loaded_in((ann_expr,)))
     return frozenset(names)
 
 
@@ -6364,7 +5728,7 @@ def _strip_cyclic_local_annotations(
             value = node.value
             if not value:
                 return node
-            if _names_loaded_in((node.annotation,)) & cyclic_names:
+            if names_loaded_in((node.annotation,)) & cyclic_names:
                 return ast.copy_location(
                     ast.Assign(targets=[node.target], value=value),
                     node,
@@ -6401,13 +5765,13 @@ def _forward_unimportable_consumer_globals(
     scanned_module_names = frozenset(import_graph.source_files_by_module_name)
     existing_params = frozenset((receiver, *(arg.param_name for arg in captured_args)))
     all_body_bound = frozenset().union(
-        *(_body_bound_names(body) for _, body in targets_and_bodies)
+        *(body_bound_names(body) for _, body in targets_and_bodies)
     )
-    function_locals = enclosing_locals | _body_bound_names(tuple(function.body))
+    function_locals = enclosing_locals | body_bound_names(tuple(function.body))
     source_top_level = (
         frozenset(
             name
-            for name in _body_bound_names(tuple(source_module.module.body))
+            for name in body_bound_names(tuple(source_module.module.body))
             if name not in builtins.__dict__
         )
         if forward_unindexed_module_globals
@@ -6426,8 +5790,8 @@ def _forward_unimportable_consumer_globals(
             )
             + 1
         )
-        excluded = existing_params | _body_bound_names(body)
-        loaded_names = _names_loaded_in(body) - excluded
+        excluded = existing_params | body_bound_names(body)
+        loaded_names = names_loaded_in(body) - excluded
         for name in loaded_names:
             reference = ast.Name(id=name, ctx=ast.Load())
             expected = bindings.reference_or_builtin_witness_at(
@@ -6469,7 +5833,7 @@ def _forward_unimportable_consumer_globals(
         *(_annotation_loaded_names(body) for body in stripped_bodies)
     )
     remaining_loads = frozenset().union(
-        *(_names_loaded_in(body) for body in stripped_bodies)
+        *(names_loaded_in(body) for body in stripped_bodies)
     )
     extra_captures = tuple(
         CapturedArgument(call_expr=name, param_name=name)
@@ -6563,7 +5927,7 @@ def _cross_module_imports_for_body(
     import_graph = snapshot.module_import_graph
     scanned_module_names = frozenset(import_graph.source_files_by_module_name)
     dest_module = snapshot.parsed_module_for_source_path(destination.file_path)
-    excluded = local_exclusions | _body_bound_names(body)
+    excluded = local_exclusions | body_bound_names(body)
     imports: list[ModuleImportMutation] = []
     names = sorted(
         {
@@ -7639,7 +7003,7 @@ def _free_module_bindings_match(
     if source_module.file_path == dest_module.file_path:
         return True
     bindings = snapshot.module_binding_proof
-    excluded = local_exclusions | _body_bound_names(expected_body)
+    excluded = local_exclusions | body_bound_names(expected_body)
     names = {
         node.id
         for stmt in expected_body
@@ -8131,13 +7495,13 @@ class NewDispatchMethod(DispatchMethodTarget):
         retained_in_source: set[str] = set()
         if any(dest.file_path == proof.source_path for dest in all_destinations):
             retained_in_source.update(
-                _names_loaded_in(method_annotations.annotation_nodes())
+                names_loaded_in(method_annotations.annotation_nodes())
             )
         for po in proof.mro_plan.precedence_overrides:
             if po.target.file_path == proof.source_path:
                 retained_in_source.add(po.winner_target.qualname)
         if proof.base.file_path == proof.source_path:
-            retained_in_source.update(_names_loaded_in(base_body))
+            retained_in_source.update(names_loaded_in(base_body))
         for arm_idx, resolved_arm in enumerate(proof.arms):
             if any(
                 target_cls.file_path == proof.source_path
@@ -8145,12 +7509,12 @@ class NewDispatchMethod(DispatchMethodTarget):
                     arm_idx, resolved_arm, proof.base
                 )
             ):
-                retained_in_source.update(_names_loaded_in(resolved_arm.body))
+                retained_in_source.update(names_loaded_in(resolved_arm.body))
         if any(
             target_cls.file_path == proof.source_path
             for target_cls in proof.mro_plan.default_override_targets
         ):
-            retained_in_source.update(_names_loaded_in(proof.default_body))
+            retained_in_source.update(names_loaded_in(proof.default_body))
         return tuple(extra_edits), frozenset(retained_in_source)
 
     def rationale(self, proof: TypeTestDispatchProof) -> str:
@@ -8351,7 +7715,7 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
         retained_in_source: set[str] = set()
         if any(dest.file_path == proof.source_path for dest in override_destinations):
             retained_in_source.update(
-                _names_loaded_in(method_annotations.annotation_nodes())
+                names_loaded_in(method_annotations.annotation_nodes())
             )
         for po in proof.mro_plan.precedence_overrides:
             if po.target.file_path == proof.source_path:
@@ -8361,7 +7725,7 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
                 target_cls.file_path == proof.source_path
                 for target_cls in resolved_arm.targets
             ):
-                retained_in_source.update(_names_loaded_in(resolved_arm.body))
+                retained_in_source.update(names_loaded_in(resolved_arm.body))
         return tuple(extra_edits), frozenset(retained_in_source)
 
     def rationale(self, proof: TypeTestDispatchProof) -> str:
@@ -8399,7 +7763,7 @@ def _rewrite_body_for_assigning_targets(
             return None
         body = rewritten_returns
     if _always_terminates(body):
-        if not allow_target_store and bool(target_set & _names_stored_in(body)):
+        if not allow_target_store and bool(target_set & names_stored_in(body)):
             return None
         return body
     if (
@@ -8409,7 +7773,7 @@ def _rewrite_body_for_assigning_targets(
         and len(body[-1].targets) == 1
         and isinstance(body[-1].targets[0], ast.Name)
         and body[-1].targets[0].id == target_names[0]
-        and target_names[0] not in _names_stored_in(body[:-1])
+        and target_names[0] not in names_stored_in(body[:-1])
     ):
         return (*body[:-1], ast.Return(value=body[-1].value))
     if not allow_target_store:
@@ -8769,7 +8133,7 @@ class TypeTestDispatchProof:
         )
         if site.checks_local_store_escapes and not folds_onto_base:
             replaced_nodes = site.replaced_ast_nodes()
-            escaping = _escaping_local_stores(
+            escaping = escaping_local_stores(
                 function,
                 replaced_nodes,
                 (*(arm.body for arm in site.arms), site.default_body),
@@ -9754,7 +9118,7 @@ class TypeTestDispatchProof:
         target_edits, target_retained = self.method_target.member_and_import_edits(
             self, snapshot, geometry, param_names, rationale
         )
-        retained_in_source = set(_names_loaded_in_source(line_indent + replacement_text)) | set(
+        retained_in_source = set(names_loaded_in_source(line_indent + replacement_text)) | set(
             target_retained
         )
         obsolete_nodes = (
@@ -9970,7 +9334,7 @@ class TautologicalTypeTestProof:
             rationale=rationale,
         )
         retained = (
-            frozenset(_names_loaded_in_source(self.replacement_text))
+            frozenset(names_loaded_in_source(self.replacement_text))
             if self.replacement_text
             else frozenset()
         )

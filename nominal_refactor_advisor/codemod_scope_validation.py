@@ -12,6 +12,11 @@ import builtins
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.local_dataflow import (
+    pattern_bound_names,
+    target_binding_names,
+)
+
 _BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | frozenset(
     {
         "__annotations__",
@@ -44,51 +49,6 @@ class LexicalScopeIssue:
     @property
     def identity(self) -> tuple[str, str, str]:
         return (self.scope, self.kind, self.name)
-
-
-def _target_names(node: ast.AST) -> tuple[str, ...]:
-    match node:
-        case ast.Name(id=name):
-            return (name,)
-        case ast.Tuple(elts=elts) | ast.List(elts=elts):
-            out: list[str] = []
-            for elt in elts:
-                out.extend(_target_names(elt))
-            return tuple(out)
-        case ast.Starred(value=inner):
-            return _target_names(inner)
-    return ()
-
-
-def _pattern_names(pattern: ast.pattern) -> tuple[str, ...]:
-    names: list[str] = []
-
-    def _visit(pat: ast.pattern) -> None:
-        match pat:
-            case ast.MatchAs(pattern=inner, name=name):
-                if inner is not None:
-                    _visit(inner)
-                if name:
-                    names.append(name)
-            case ast.MatchStar(name=name):
-                if name:
-                    names.append(name)
-            case ast.MatchMapping(patterns=pats, rest=rest):
-                for p in pats:
-                    _visit(p)
-                if rest:
-                    names.append(rest)
-            case ast.MatchSequence(patterns=pats) | ast.MatchOr(patterns=pats):
-                for p in pats:
-                    _visit(p)
-            case ast.MatchClass(patterns=pats, kwd_patterns=kw_pats):
-                for p in pats:
-                    _visit(p)
-                for p in kw_pats:
-                    _visit(p)
-
-    _visit(pattern)
-    return tuple(names)
 
 
 def _param_names(args: ast.arguments) -> frozenset[str]:
@@ -188,12 +148,12 @@ def _collect_scope_bindings(
                 return
             case ast.Assign(targets=targets, value=val):
                 for target in targets:
-                    bound.update(_target_names(target))
+                    bound.update(target_binding_names(target))
                 _walk_expr(val)
                 return
             case ast.AnnAssign(target=target, value=val):
                 if val is not None:
-                    bound.update(_target_names(target))
+                    bound.update(target_binding_names(target))
                     _walk_expr(val)
                 elif isinstance(target, ast.Name):
                     # Bare annotation `x: T` in class/module scope declares the name;
@@ -201,12 +161,12 @@ def _collect_scope_bindings(
                     pass
                 return
             case ast.AugAssign(target=target, value=val):
-                bound.update(_target_names(target))
+                bound.update(target_binding_names(target))
                 _walk_expr(val)
                 return
             case ast.Delete(targets=targets):
                 for target in targets:
-                    bound.update(_target_names(target))
+                    bound.update(target_binding_names(target))
                 return
             case ast.TypeAlias(name=ast.Name(id=name)):
                 bound.add(name)
@@ -222,7 +182,7 @@ def _collect_scope_bindings(
             case ast.For(target=target, iter=it, body=body, orelse=orelse) | ast.AsyncFor(
                 target=target, iter=it, body=body, orelse=orelse
             ):
-                bound.update(_target_names(target))
+                bound.update(target_binding_names(target))
                 _walk_expr(it)
                 for s in (*body, *orelse):
                     _walk_stmt(s)
@@ -236,7 +196,7 @@ def _collect_scope_bindings(
                 for item in items:
                     _walk_expr(item.context_expr)
                     if item.optional_vars is not None:
-                        bound.update(_target_names(item.optional_vars))
+                        bound.update(target_binding_names(item.optional_vars))
                 for s in body:
                     _walk_stmt(s)
                 return
@@ -256,7 +216,7 @@ def _collect_scope_bindings(
             case ast.Match(subject=subject, cases=cases):
                 _walk_expr(subject)
                 for case in cases:
-                    bound.update(_pattern_names(case.pattern))
+                    bound.update(pattern_bound_names(case.pattern))
                     if case.guard is not None:
                         _walk_expr(case.guard)
                     for s in case.body:
@@ -419,7 +379,7 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
                             in_annotation=in_annotation,
                             check_undefined=check_undefined,
                         )
-                    comp_bound.update(_target_names(gen.target))
+                    comp_bound.update(target_binding_names(gen.target))
                     for cond in gen.ifs:
                         _check_expr(
                             cond,
@@ -458,7 +418,7 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
                         in_annotation=in_annotation,
                         check_undefined=check_undefined,
                     )
-                    comp_bound.update(_target_names(gen.target))
+                    comp_bound.update(target_binding_names(gen.target))
                     for cond in gen.ifs:
                         _check_expr(
                             cond,
@@ -606,7 +566,7 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
                                 in_annotation=False,
                                 check_undefined=check_undefined,
                             )
-                        for name in _target_names(target):
+                        for name in target_binding_names(target):
                             definitely_assigned.add(name)
                             deleted_vars.discard(name)
                 case ast.AnnAssign(target=target, annotation=ann, value=val):
@@ -646,7 +606,7 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
                                 in_annotation=False,
                                 check_undefined=check_undefined,
                             )
-                        for name in _target_names(target):
+                        for name in target_binding_names(target):
                             definitely_assigned.add(name)
                             deleted_vars.discard(name)
                 case ast.AugAssign(target=target, value=val):
@@ -685,7 +645,7 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
                         in_annotation=False,
                         check_undefined=check_undefined,
                     )
-                    for name in _target_names(target):
+                    for name in target_binding_names(target):
                         definitely_assigned.add(name)
                         deleted_vars.discard(name)
                 case ast.Delete(targets=targets):
@@ -777,8 +737,8 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
                         in_annotation=False,
                         check_undefined=check_undefined,
                     )
-                    da_loop = set(definitely_assigned) | set(_target_names(target))
-                    del_loop = set(deleted_vars) - set(_target_names(target))
+                    da_loop = set(definitely_assigned) | set(target_binding_names(target))
+                    del_loop = set(deleted_vars) - set(target_binding_names(target))
                     _check_block(
                         body,
                         scope_name=scope_name,
@@ -861,7 +821,7 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
                             check_undefined=check_undefined,
                         )
                         if item.optional_vars is not None:
-                            for name in _target_names(item.optional_vars):
+                            for name in target_binding_names(item.optional_vars):
                                 definitely_assigned.add(name)
                                 deleted_vars.discard(name)
                     _check_block(
@@ -957,7 +917,7 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
                     )
                     da_union = set(definitely_assigned)
                     for case in cases:
-                        pat_names = set(_pattern_names(case.pattern))
+                        pat_names = set(pattern_bound_names(case.pattern))
                         da_c = set(definitely_assigned) | pat_names
                         del_c = set(deleted_vars) - pat_names
                         if case.guard is not None:
