@@ -353,6 +353,12 @@ class CompactDataclassFacet(ABC):
             return self
         return replace(self, fields=settled)
 
+    def unsettled_declaration_callees(self) -> tuple[str, ...]:
+        callees: list[str] = []
+        for member in self.fields:
+            member.record_declaration_callee(callees)
+        return tuple(callees)
+
     @abstractmethod
     def require_standard(self, reason: str) -> CompactDataclassDeclaration:
         """This standard dataclass declaration, or NotStandardDataclass."""
@@ -1215,6 +1221,10 @@ class CompactDataclassFieldDeclaration(NamedTuple):
             )
         return takes_parameter and self.binding is DataclassInitBinding.POSITIONAL
 
+    def record_declaration_callee(self, out: list[str]) -> None:
+        if self.declaration_call is not None:
+            out.append(self.declaration_call.callee)
+
     def settled(self, index: FieldDeclarationIndex) -> CompactDataclassFieldDeclaration:
         """The member once the repository says whether its call declares a field."""
 
@@ -1560,6 +1570,9 @@ class CompactIndexedClass(CompactClassHeader):
     enum_declaration: PythonEnumDeclarationFacet = NoEnumDeclaration()
     body_declarations: tuple[ClassBodyDeclarationDigest, ...] = ()
 
+    def line_span(self) -> tuple[int, int] | None:
+        return None if self.end_line is None else (self.line, self.end_line)
+
     @property
     def implicit_base_names(self) -> tuple[str, ...]:
         """What creation appends to the bases the statement names: `class C[T]:`
@@ -1790,6 +1803,10 @@ class CompactModuleStarImportOrigin(ABC):
             return UnresolvedStarImportOrigin()
         return ResolvedStarImportOrigin(module_name)
 
+    @property
+    def resolved_module_name(self) -> str | None:
+        return None
+
     @abstractmethod
     def exposure_in(
         self, authority: RepositoryPublicExposureAuthority, binding_name: str
@@ -1818,6 +1835,10 @@ class CompactModuleStarImportOrigin(ABC):
 @dataclass(frozen=True)
 class ResolvedStarImportOrigin(CompactModuleStarImportOrigin):
     module_name: str
+
+    @property
+    def resolved_module_name(self) -> str:
+        return self.module_name
 
     def exposure_in(
         self, authority: RepositoryPublicExposureAuthority, binding_name: str
@@ -1919,9 +1940,8 @@ class CompactModuleClassHeader(CompactModuleIdentity):
     @cached_property
     def has_unsettled_field_declarations(self) -> bool:
         return any(
-            member.declaration_call is not None
+            indexed_class.dataclass_declaration.unsettled_declaration_callees()
             for indexed_class in self.classes
-            for member in indexed_class.dataclass_declaration.fields
         )
 
     @staticmethod
@@ -4139,14 +4159,13 @@ class ModuleNominalBindingAuthority:
                 else CompactNominalBindingKind.NAME_IMPORT
             )
             return {
-                origin.bound_name: CompactNominalBinding(
-                    qualified_name=origin.qualified_name,
+                bound_name: CompactNominalBinding(
+                    qualified_name=qualified_name,
                     kind=kind,
                 )
-                for origin in ImportBoundNameProjection(statement).origins(
-                    self.parsed_module.module_path_identity
-                )
-                if origin.qualified_name is not None
+                for bound_name, qualified_name in ImportBoundNameProjection(
+                    statement
+                ).qualified_origins(self.parsed_module.module_path_identity)
             }
         if isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
             return {
@@ -4751,14 +4770,9 @@ class ClassBodyNormalForm:
             )
             or (
                 isinstance(stmt, ast.Return)
-                and (
-                    all(
-                        (
-                            isinstance(optional_value, ast.Constant)
-                            and optional_value.value is None
-                            for optional_value in optional_values(stmt)
-                        )
-                    )
+                and all(
+                    _is_none_constant_node(optional_value)
+                    for optional_value in optional_values(stmt)
                 )
             )
             for stmt in normalized.body
@@ -4998,12 +5012,13 @@ class ClassBodyNormalForm:
         args.kwonlyargs = [copy.copy(arg) for arg in args.kwonlyargs]
         for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
             arg.annotation = None
-        if args.vararg is not None:
-            args.vararg = copy.copy(args.vararg)
-            args.vararg.annotation = None
-        if args.kwarg is not None:
-            args.kwarg = copy.copy(args.kwarg)
-            args.kwarg.annotation = None
+        for var_arg in variadic_parameters(args):
+            stripped = copy.copy(var_arg)
+            stripped.annotation = None
+            if var_arg is args.vararg:
+                args.vararg = stripped
+            else:
+                args.kwarg = stripped
         method.args = args
         method.returns = None
         return method
@@ -5703,20 +5718,23 @@ def _seed_class_body_digests_from_baseline(
     if not items:
         return
     base_proj = items[0]
-    if not isinstance(base_proj, CompactModuleClassProjection) or not base_proj.classes:
+    if not base_proj.classes:
         return
     source_lines = base_module.source_segments.lines
-    lines = tuple(c.line for c in base_proj.classes if c.end_line is not None)
-    if not lines:
+    spans = tuple(
+        (cls_rec, span)
+        for cls_rec in base_proj.classes
+        if (span := cls_rec.line_span()) is not None
+    )
+    if not spans:
         return
+    lines = tuple(start for _cls_rec, (start, _end) in spans)
     scopes = ClassBodyModuleScope.for_lines(base_module, lines)
-    for cls_rec in base_proj.classes:
-        if cls_rec.end_line is None:
-            continue
-        scope = scopes.get(cls_rec.line)
+    for cls_rec, (start_line, end_line) in spans:
+        scope = scopes.get(start_line)
         if scope is None:
             continue
-        class_src = "".join(source_lines[cls_rec.line - 1 : cls_rec.end_line])
+        class_src = "".join(source_lines[start_line - 1 : end_line])
         names = tuple(sorted(set(_CLASS_BODY_IDENT_RE.findall(class_src))))
         scope_key = scope.digest_scope_key(names)
         key = (scope.module_name, class_src, scope_key)
@@ -6267,12 +6285,11 @@ def field_declaration_settled_projections(
         slot = _base_field_decl_settlement_slot()
         if slot[0] is None:
             queried_callees = {
-                member.declaration_call.callee
+                callee
                 for projection in projections
                 if projection.has_unsettled_field_declarations
                 for indexed_class in projection.classes
-                for member in indexed_class.dataclass_declaration.fields
-                if member.declaration_call is not None
+                for callee in indexed_class.dataclass_declaration.unsettled_declaration_callees()
             }
             touched_symbols: set[str] = (
                 queried_callees
@@ -7022,15 +7039,18 @@ def _compact_script_scope(source: EmbeddedSource) -> CompactScriptScope:
     )
 
 
+def _is_none_constant_node(node: ast.AST) -> bool:
+    match node:
+        case ast.Constant(value=None):
+            return True
+    return False
+
+
 def _is_abstract_class(
     node: ast.ClassDef, module_binding_snapshot: ModuleNominalBindingSnapshot
 ) -> bool:
-    if any(
-        kw.arg == "declared_name"
-        and isinstance(kw.value, ast.Constant)
-        and kw.value.value is None
-        for kw in node.keywords
-    ):
+    declared_name_value = CallKeywords.of(node.keywords).by_name.get("declared_name")
+    if declared_name_value is not None and _is_none_constant_node(declared_name_value):
         return True
     if {"ABC", "ABCMeta"} & {
         terminal_name
@@ -7741,10 +7761,13 @@ def _constant_expr_references(
                 )
                 if not (is_math_call or is_builtin_type):
                     return False
-                return all(
-                    not isinstance(arg, ast.Starred) and walk(arg) for arg in args
-                ) and all(
-                    kw.arg is not None and walk(kw.value) for kw in keywords
+                parsed_keywords = CallKeywords.of(keywords)
+                return (
+                    not parsed_keywords.splats
+                    and all(
+                        not isinstance(arg, ast.Starred) and walk(arg) for arg in args
+                    )
+                    and all(walk(kw.value) for kw in parsed_keywords.named)
                 )
             case ast.Name() | ast.Attribute():
                 qualified = _class_scope_qualified_reference_or_local_name(
@@ -8179,14 +8202,18 @@ class FieldDeclarationIndex:
                 callee = self._resolve_module_expr_ref(module_name, func)
                 if callee is None or not callee.startswith("math."):
                     return False
-                return all(
-                    not isinstance(arg, ast.Starred)
-                    and self._expr_is_non_field_in_module(module_name, arg, pending)
-                    for arg in args
-                ) and all(
-                    kw.arg is not None
-                    and self._expr_is_non_field_in_module(module_name, kw.value, pending)
-                    for kw in keywords
+                parsed_keywords = CallKeywords.of(keywords)
+                return (
+                    not parsed_keywords.splats
+                    and all(
+                        not isinstance(arg, ast.Starred)
+                        and self._expr_is_non_field_in_module(module_name, arg, pending)
+                        for arg in args
+                    )
+                    and all(
+                        self._expr_is_non_field_in_module(module_name, kw.value, pending)
+                        for kw in parsed_keywords.named
+                    )
                 )
             case ast.Name() | ast.Attribute():
                 ref = self._resolve_module_expr_ref(module_name, expr)
@@ -8848,12 +8875,8 @@ def _compact_init_attribute_calls(
     self_name = positional[0].arg
     init_locals: set[str] = {
         arg.arg
-        for arg in (*positional, *init_def.args.kwonlyargs)
+        for arg in (*positional, *init_def.args.kwonlyargs, *variadic_parameters(init_def.args))
     }
-    if init_def.args.vararg is not None:
-        init_locals.add(init_def.args.vararg.arg)
-    if init_def.args.kwarg is not None:
-        init_locals.add(init_def.args.kwarg.arg)
 
     def collect_locals(statements: Sequence[ast.stmt]) -> None:
         for stmt in statements:
@@ -9300,17 +9323,18 @@ class InstalledClassDeclarations:
                 if next_hops > 0:
                     frozen_seen = frozenset(seen)
                     for origin in reversed(star_origins):
-                        if not isinstance(origin, ResolvedStarImportOrigin):
+                        origin_module = origin.resolved_module_name
+                        if origin_module is None:
                             continue
                         if (
-                            scan.module_declaration_lookup(origin.module_name) is None
+                            scan.module_declaration_lookup(origin_module) is None
                             and not cls._installed_source_may_provide(
-                                origin.module_name, name, repo_root
+                                origin_module, name, repo_root
                             )
                         ):
                             continue
                         found = cls._declaration(
-                            f"{origin.module_name}.{name}",
+                            f"{origin_module}.{name}",
                             scan,
                             remaining_hops=next_hops,
                             visited=frozen_seen,
@@ -9647,7 +9671,7 @@ class ClassCreationOrderProof:
         for indexed in ancestry:
             hooks |= indexed.registry_facts.subclass_hook_bindings
             if any(
-                member.expression is not None and member.name in CLASS_METHOD_OWNERSHIP_HOOK_NAMES
+                member.is_assigned_hook_in(CLASS_METHOD_OWNERSHIP_HOOK_NAMES)
                 for member in indexed.direct_member_declarations
             ):
                 # A hook bound by assignment runs code NRA does not read.

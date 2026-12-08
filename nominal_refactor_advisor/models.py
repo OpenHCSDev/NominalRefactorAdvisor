@@ -2178,6 +2178,18 @@ class RefactorFinding(FindingSemantics):
                 f"{self.detector_id!r} must also occur in evidence."
             )
 
+    def semantic_description_length_line(self) -> str | None:
+        certificate = self.compression_certificate
+        if certificate is None:
+            return None
+        return (
+            "   - Semantic description length: "
+            f"{certificate.before_description_length} -> "
+            f"{certificate.description_cost.description_length}; "
+            "certified savings "
+            f"{certificate.certified_description_length_savings}"
+        )
+
     def required_projection_evidence(self) -> SourceLocation:
         """Return the declared projection witness or fail the proof boundary."""
 

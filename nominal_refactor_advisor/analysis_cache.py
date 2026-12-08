@@ -200,6 +200,14 @@ class AnalysisCacheStatus(Case):
         if payload is not None:
             raise ValueError("A summary cache hit requires its validated payload")
 
+    @classmethod
+    def cached_execution_plan(
+        cls,
+        plan: RefactorExecutionPlanReport | None,
+    ) -> RefactorExecutionPlanReport | None:
+        del plan
+        return None
+
 
 class Disabled(AnalysisCacheStatus):
     value = "disabled"
@@ -227,6 +235,13 @@ class Hit(AnalysisCacheStatus):
     ) -> None:
         if payload is None:
             raise ValueError("A summary cache hit requires its validated payload")
+
+    @classmethod
+    def cached_execution_plan(
+        cls,
+        plan: RefactorExecutionPlanReport | None,
+    ) -> RefactorExecutionPlanReport | None:
+        return plan
 
 
 class Partial(AnalysisCacheStatus):
@@ -391,13 +406,12 @@ class AnalysisExecutionPlanLookup:
 
     def cached_or_build_plan(self, root, identity, owner, cache):
         """Return the cached execution plan on hit or build and store a fresh one."""
-        match (self.status, self.plan):
-            case [status, RefactorExecutionPlanReport() as plan] if status.is_hit:
-                return plan
-            case _:
-                execution_plan = build_refactor_execution_plan(owner.findings, root)
-                cache.store_execution_plan(identity, execution_plan)
-                return execution_plan
+        cached = self.status.cached_execution_plan(self.plan)
+        if cached is not None:
+            return cached
+        execution_plan = build_refactor_execution_plan(owner.findings, root)
+        cache.store_execution_plan(identity, execution_plan)
+        return execution_plan
 
 
 @dataclass(frozen=True)
