@@ -423,12 +423,18 @@ class SubjectReading:
 
 
 @dataclass(frozen=True)
-class AssertedSubject(SubjectReading):
-    """A type test inside an `assert`: it observes what a value is to check a
-    contract, and selects no behaviour, so no method on the family could replace it."""
+class _NonRestatingSubject(SubjectReading):
+    """A type-test subject that selects no own-family behaviour and restates nothing."""
 
     def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
+        del names, scope
         return ()
+
+
+@dataclass(frozen=True)
+class AssertedSubject(_NonRestatingSubject):
+    """A type test inside an `assert`: it observes what a value is to check a
+    contract, and selects no behaviour, so no method on the family could replace it."""
 
     @staticmethod
     def asserts(ancestors: Sequence[ast.AST]) -> bool:
@@ -500,7 +506,7 @@ class NoBranchSubject(AssertedSubject):
 
 
 @dataclass(frozen=True)
-class ForeignSubject(SubjectReading):
+class ForeignSubject(_NonRestatingSubject):
     """A parameter annotated `object`, or the operand of a comparison method: the
     value is foreign until this test decodes it (`__eq__(self, other)`, a codec's
     input). Nothing in the language derives its membership, so the test is the
@@ -528,9 +534,6 @@ class ForeignSubject(SubjectReading):
         for name in names
     )
     """Annotations whose one type argument is the type of each element a `for` reads."""
-
-    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        return ()
 
     def or_imported_alias(self, alias_name: str | None) -> SubjectReading:
         del alias_name

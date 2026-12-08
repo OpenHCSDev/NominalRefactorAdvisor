@@ -996,13 +996,8 @@ class ParsedModule(SourceFileIdentity):
 
         index = self.syntax_index
         return tuple(
-            ScopedAstObservation(
-                node=node,
-                class_name=(scope.class_names[-1] if scope.class_names else None),
-                function_name=(scope.function_names[-1] if scope.function_names else None),
-            )
+            ScopedAstObservation.from_node_scope(node, index.scopes[scope_id])
             for node, scope_id in zip(index.depth_first_nodes, index.scope_ids, strict=True)
-            for scope in (index.scopes[scope_id],)
             if "lineno" in node._attributes
         )
 
@@ -2089,11 +2084,85 @@ class ScopedAstObservationRole(StrEnum):
     GUARDED_DELEGATE = "guarded_delegate"
 
 
+_ScopedEmissionT = TypeVar("_ScopedEmissionT", covariant=True)
+
+
+class _ScopedFunctionBuilder(Protocol[_ScopedEmissionT]):
+    def build_scoped_function(
+        self,
+        parsed_module: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+        observation: ScopedAstObservation,
+    ) -> _ScopedEmissionT | None: ...
+
+
+class _ScopedAssignBuilder(Protocol[_ScopedEmissionT]):
+    def build_scoped_assign(
+        self,
+        parsed_module: ParsedModule,
+        node: ast.Assign,
+        observation: ScopedAstObservation,
+    ) -> _ScopedEmissionT | None: ...
+
+
 @dataclass(frozen=True)
 class ScopedAstObservation:
     node: AstScopedNode
     class_name: str | None
     function_name: str | None
+
+    @classmethod
+    def from_node_scope(
+        cls,
+        node: AstScopedNode,
+        scope: LexicalSyntaxScope,
+    ) -> ScopedAstObservation:
+        if scope.class_names:
+            return ClassScopedAstObservation(
+                node=node,
+                class_name=scope.class_names[-1],
+                function_name=(
+                    scope.function_names[-1] if scope.function_names else None
+                ),
+            )
+        if scope.function_names:
+            return FunctionScopedAstObservation(
+                node=node,
+                class_name=None,
+                function_name=scope.function_names[-1],
+            )
+        return ModuleScopedAstObservation(
+            node=node,
+            class_name=None,
+            function_name=None,
+        )
+
+    def emit_module_function(
+        self,
+        spec: _ScopedFunctionBuilder[_ScopedEmissionT],
+        parsed_module: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> _ScopedEmissionT | None:
+        del spec, parsed_module, function
+        return None
+
+    def emit_class_function(
+        self,
+        spec: _ScopedFunctionBuilder[_ScopedEmissionT],
+        parsed_module: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> _ScopedEmissionT | None:
+        del spec, parsed_module, function
+        return None
+
+    def emit_module_assign(
+        self,
+        spec: _ScopedAssignBuilder[_ScopedEmissionT],
+        parsed_module: ParsedModule,
+        node: ast.Assign,
+    ) -> _ScopedEmissionT | None:
+        del spec, parsed_module, node
+        return None
 
     @classmethod
     def class_scope_field_name(cls) -> str:
@@ -2144,6 +2213,50 @@ class ScopedAstObservation:
         if BuiltinCallName.mentions_isinstance(text):
             return ScopedAstObservationRole.NODE_TYPE_GUARD.value
         return ScopedAstObservationRole.GUARDED_DELEGATE.value
+
+
+@dataclass(frozen=True)
+class _NonClassScopedAstObservation(ScopedAstObservation):
+    """Observation outside any class scope."""
+
+    def emit_module_function(
+        self,
+        spec: _ScopedFunctionBuilder[_ScopedEmissionT],
+        parsed_module: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> _ScopedEmissionT | None:
+        return spec.build_scoped_function(parsed_module, function, self)
+
+
+@dataclass(frozen=True)
+class ModuleScopedAstObservation(_NonClassScopedAstObservation):
+    """Observation at module top level (outside any class or function)."""
+
+    def emit_module_assign(
+        self,
+        spec: _ScopedAssignBuilder[_ScopedEmissionT],
+        parsed_module: ParsedModule,
+        node: ast.Assign,
+    ) -> _ScopedEmissionT | None:
+        return spec.build_scoped_assign(parsed_module, node, self)
+
+
+@dataclass(frozen=True)
+class FunctionScopedAstObservation(_NonClassScopedAstObservation):
+    """Observation inside a module-level function (outside any class)."""
+
+
+@dataclass(frozen=True)
+class ClassScopedAstObservation(ScopedAstObservation):
+    """Observation inside a class scope."""
+
+    def emit_class_function(
+        self,
+        spec: _ScopedFunctionBuilder[_ScopedEmissionT],
+        parsed_module: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> _ScopedEmissionT | None:
+        return spec.build_scoped_function(parsed_module, function, self)
 
 
 @dataclass(frozen=True)
@@ -3780,23 +3893,26 @@ class PythonModuleRootParser(PythonModuleParseContext):
         paths = PythonSourcePathDiscovery(self.root, self.source_policy).paths()
         return self.source_path_identities_for_paths(paths)
 
+    def _admitted_source_paths(self, paths: tuple[Path, ...]) -> tuple[Path, ...]:
+        admitted: list[Path] = []
+        for path in paths:
+            if not path.is_file():
+                raise FileNotFoundError(f"Python source path is not a file: {path}")
+            if self.source_policy.allows_file_path(path):
+                admitted.append(path)
+        return tuple(admitted)
+
     def source_path_identities_for_paths(
         self,
         paths: tuple[Path, ...],
     ) -> tuple[PythonModulePathIdentity, ...]:
         return tuple(
             PythonModulePathIdentity.from_path(path, self.analysis_root)
-            for path in paths
-            if path.is_file() and self.source_policy.allows_file_path(path)
+            for path in self._admitted_source_paths(paths)
         )
 
     def parsed_source_paths(self, paths: tuple[Path, ...]) -> list[ParsedModule]:
-        allowed_paths = tuple(
-            path
-            for path in paths
-            if path.is_file() and self.source_policy.allows_file_path(path)
-        )
-        return _parse_module_roots(self, allowed_paths)
+        return _parse_module_roots(self, self._admitted_source_paths(paths))
 
 
 def parse_python_modules(

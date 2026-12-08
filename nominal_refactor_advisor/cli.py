@@ -1122,21 +1122,17 @@ class JsonSummaryPreparseCachePolicy:
     focused_report_filter: bool = False
 
     @property
-    def cache_lookup_enabled(self) -> bool:
-        return (
-            self.json_enabled
-            and not self.structural_overlap_enabled
-            and not self.parsed_modules_required
-            and self.analysis_cache_dir is not None
-        )
-
-    @property
     def enabled(self) -> bool:
         return self.mode.enabled
 
     @property
     def mode(self) -> JsonPreparseCachePayloadMode:
-        if not self.cache_lookup_enabled:
+        if not (
+            self.json_enabled
+            and not self.structural_overlap_enabled
+            and not self.parsed_modules_required
+            and self.analysis_cache_dir is not None
+        ):
             return JsonPreparseCachePayloadMode.DISABLED
         sections = self.payload_profile.sections
         if sections.lightweight_status_payload:
@@ -4947,8 +4943,8 @@ def _scan_main(
             semantic_descent_analysis_source=semantic_descent_analysis_source,
         )
         cache_lookup_enabled = (
-            preparse_cache_policy.cache_lookup_enabled and preparse_cache_mode.enabled
-        ) or source_context_cache_lookup_enabled
+            preparse_cache_mode.enabled or source_context_cache_lookup_enabled
+        )
         if scan_analysis_required and cache_lookup_enabled:
             started = perf_counter()
             fast_semantic_descent_context = FastPreparseSemanticDescentSourceAuthority(
