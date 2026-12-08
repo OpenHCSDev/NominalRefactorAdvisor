@@ -986,6 +986,35 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    CHURCH_ENCODED_DISPATCH = _pattern(
+        stable_id=81,
+        display_name="Church-Encoded Branch Selector or One-Arm Callback Hook",
+        required_relation=(
+            "A class family's overrides only select or invoke caller-supplied branch "
+            "parameters or no-op without reading receiver state, encoding `isinstance` "
+            "dispatch as a Church boolean (`select_*(a, b)`) or subtype-named hook "
+            "(`when_<Subclass>(action)`) while keeping the branch bodies at the caller "
+            "(Paper1 Theorem 4.6 / IMPL-3)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.AUTHORITATIVE_DISPATCH,
+        ),
+    )
+    OPTIONAL_FIELD_TRAMPOLINE = _pattern(
+        stable_id=82,
+        display_name="Flat Optional-Field Callback Trampoline",
+        required_relation=(
+            "A method on a class with flat `T | None` attributes tests `self.<attr> is "
+            "[not] None` solely to forward the attribute to a caller-supplied callback "
+            "parameter instead of splitting the class into nominal state subtypes "
+            "(Paper1 Theorem 4.6 / IMPL-9 / IDEN-3)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
 
     def __new__(
         cls,

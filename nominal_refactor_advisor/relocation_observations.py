@@ -11,27 +11,45 @@ stays.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import ast
 import builtins
 import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
-from typing import cast
+from dataclasses import dataclass, field
+from typing import ClassVar, cast
 
-from nominal_refactor_advisor.annotation_semantics import TypeWrapper
-from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
+from metaclass_registry import AutoRegisterMeta
+
+from nominal_refactor_advisor.annotation_semantics import (
+    NominalAnnotationSourceAuthority,
+    TypeWrapper,
+)
+from nominal_refactor_advisor.ast_field_decoders import (
+    TYPE_PARAMETERS,
+    declared_annotations,
+    optional_values,
+    variadic_parameters,
+)
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import (
     ABSTRACT_METHOD_DECORATOR,
+    CLASS_METHOD_DECORATOR,
+    OVERLOAD_DECORATOR,
     PROPERTY_DECORATORS,
+    STATIC_METHOD_DECORATOR,
     ModuleNominalBindingAuthority,
     ModuleNominalBindingSnapshot,
 )
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.observation_families import ShapeFamily, TypeArgumentResolver
+from nominal_refactor_advisor.observation_families import (
+    ShallowAstNodeProbe,
+    ShapeFamily,
+    TypeArgumentResolver,
+)
 from nominal_refactor_advisor.probe_owner import (
     ProbeOwner,
     ProbeOwnerResolver,
@@ -117,6 +135,99 @@ def statements_after_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
         case [ast.Expr(value=ast.Constant(value=str())), *rest]:
             return rest
     return body
+
+
+class _NameIdProbe(ShallowAstNodeProbe):
+    """Read `node.id` when `node` is an `ast.Name`."""
+
+    def __init__(self) -> None:
+        self.name: str | None = None
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.name = node.id
+
+
+def _name_id_or_none(node: ast.AST) -> str | None:
+    probe = _NameIdProbe()
+    probe.visit(node)
+    return probe.name
+
+
+class _DeleteOnlyParamsProbe(ShallowAstNodeProbe):
+    """Whether a statement is `del p1, ...` targeting only method parameter names."""
+
+    def __init__(self, parameters: frozenset[str]) -> None:
+        self._parameters = parameters
+        self.matches = False
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        self.matches = bool(node.targets) and all(
+            (name := _name_id_or_none(target)) is not None and name in self._parameters
+            for target in node.targets
+        )
+
+
+def _deletes_only_parameters(statement: ast.stmt, parameters: frozenset[str]) -> bool:
+    probe = _DeleteOnlyParamsProbe(parameters)
+    probe.visit(statement)
+    return probe.matches
+
+
+def effective_method_statements(
+    body: list[ast.stmt], parameters: frozenset[str]
+) -> list[ast.stmt]:
+    """Body statements after any docstring and unused-parameter `del` statements."""
+
+    return [
+        statement
+        for statement in statements_after_docstring(body)
+        if not _deletes_only_parameters(statement, parameters)
+    ]
+
+
+class _EllipsisOrNotImplementedProbe(ShallowAstNodeProbe):
+    """Whether a single body statement is `...` or `raise NotImplementedError(...)`."""
+
+    def __init__(self) -> None:
+        self.is_stub = False
+        self._in_raise = False
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self.visit(node.value)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if not self._in_raise and node.value is builtins.Ellipsis:
+            self.is_stub = True
+
+    def visit_Raise(self, node: ast.Raise) -> None:
+        if node.exc is not None:
+            self._in_raise = True
+            self.visit(node.exc)
+            self._in_raise = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if self._in_raise and node.id == "NotImplementedError":
+            self.is_stub = True
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._in_raise and _name_id_or_none(node.func) == "NotImplementedError":
+            self.is_stub = True
+
+
+def declares_abstract_stub(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, bindings: ModuleNominalBindingSnapshot
+) -> bool:
+    """Whether `node` is an uncallable abstract stub (`@abstractmethod`, `@overload`,
+    `...`, or `raise NotImplementedError`), as distinct from a concrete `pass`/`return` no-op."""
+
+    if bindings.decorated_by(node, (ABSTRACT_METHOD_DECORATOR, OVERLOAD_DECORATOR)):
+        return True
+    statements = statements_after_docstring(node.body)
+    if len(statements) != 1:
+        return False
+    probe = _EllipsisOrNotImplementedProbe()
+    probe.visit(statements[0])
+    return probe.is_stub
 
 
 def takes_only_receiver(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -218,6 +329,303 @@ class FoldDeclaration:
     lineno: int
 
 
+@dataclass
+class ChurchFamilySummary:
+    """Accumulated override actions for one `(family, method_name)` Church-dispatch group."""
+
+    behaviors: set[tuple[str, str]] = field(default_factory=set)
+    callback_invocations: int = 0
+    parametric_returns: set[str] = field(default_factory=set)
+
+    def is_church_encoded(self) -> bool:
+        return (
+            (self.callback_invocations > 0 and len(self.behaviors) >= 2)
+            or len(self.parametric_returns) >= 2
+        )
+
+
+class ChurchDispatchRole(ABC, metaclass=AutoRegisterMeta):
+    """How one family member overrides a Church-encoded dispatch method."""
+
+    __registry_key__ = "tag"
+    tag: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def describe(cls, class_name: str, parameter: str) -> str:
+        raise NotImplementedError
+
+    @classmethod
+    @abstractmethod
+    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
+        raise NotImplementedError
+
+
+class NoOpChurchRole(ChurchDispatchRole):
+    tag = "noop"
+
+    @classmethod
+    def describe(cls, class_name: str, parameter: str) -> str:
+        del parameter
+        return f"{class_name} is a no-op"
+
+    @classmethod
+    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
+        del parameter
+        summary.behaviors.add((cls.tag, ""))
+
+
+class CallParamChurchRole(ChurchDispatchRole):
+    tag = "call_param"
+
+    @classmethod
+    def describe(cls, class_name: str, parameter: str) -> str:
+        return f"{class_name} calls `{parameter}`"
+
+    @classmethod
+    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
+        summary.behaviors.add((cls.tag, parameter))
+        summary.callback_invocations += 1
+
+
+class ReturnParamChurchRole(ChurchDispatchRole):
+    """Shared rendering for roles whose override returns one caller parameter."""
+
+    @classmethod
+    def describe(cls, class_name: str, parameter: str) -> str:
+        return f"{class_name} returns `{parameter}`"
+
+
+class ParametricReturnChurchRole(ReturnParamChurchRole):
+    tag = "parametric_return"
+
+    @classmethod
+    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
+        summary.behaviors.add((cls.tag, parameter))
+        summary.parametric_returns.add(parameter)
+
+
+class TypedReturnChurchRole(ReturnParamChurchRole):
+    tag = "typed_return"
+
+    @classmethod
+    def record_in(cls, summary: ChurchFamilySummary, parameter: str) -> None:
+        summary.behaviors.add((cls.tag, parameter))
+
+
+@dataclass(frozen=True)
+class ChurchDispatchDeclaration:
+    """A concrete family override that only picks/calls a caller parameter or no-ops."""
+
+    member: str
+    role: type[ChurchDispatchRole]
+    parameter: str
+    lineno: int
+
+
+_PARAMETRIC_QUALIFIED_ANNOTATIONS = frozenset(
+    {
+        "typing.Any",
+        "typing_extensions.Any",
+        "builtins.object",
+        "typing.Callable",
+        "collections.abc.Callable",
+    }
+)
+
+
+class _CallCalleeProbe(ShallowAstNodeProbe):
+    """Read `node.func` when `node` is an `ast.Call`."""
+
+    def __init__(self) -> None:
+        self.call: ast.Call | None = None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.call = node
+
+
+def _call_or_none(node: ast.AST) -> ast.Call | None:
+    probe = _CallCalleeProbe()
+    probe.visit(node)
+    return probe.call
+
+
+class _TypeVarModuleVisitor(ShallowAstNodeProbe):
+    """Collect module-level `T = TypeVar(...)` / `P = ParamSpec(...)` bindings."""
+
+    def __init__(self) -> None:
+        self.names: set[str] = set()
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) != 1:
+            return
+        name = _name_id_or_none(node.targets[0])
+        call = _call_or_none(node.value)
+        if (
+            name is not None
+            and call is not None
+            and ExpressionReference.decoded(call.func).terminal_name
+            in ("TypeVar", "ParamSpec")
+        ):
+            self.names.add(name)
+
+
+def _module_type_var_names(parsed_module: ParsedModule) -> frozenset[str]:
+    visitor = _TypeVarModuleVisitor()
+    for statement in parsed_module.module.body:
+        visitor.visit(statement)
+    return frozenset(visitor.names)
+
+
+class _SubscriptBaseProbe(ShallowAstNodeProbe):
+    """Unwrap `X[...]` to `X`, returning any other expression unchanged."""
+
+    def __init__(self, node: ast.AST) -> None:
+        self.base: ast.AST = node
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self.base = node.value
+
+
+def _is_parametric_parameter(
+    parameter: ast.arg,
+    bindings: ModuleNominalBindingSnapshot,
+    type_vars: frozenset[str],
+) -> bool:
+    """Whether `parameter` is unannotated, a TypeVar, `Any`/`object`, or `Callable`."""
+
+    annotations = declared_annotations(parameter)
+    if not annotations:
+        return True
+    parsed = NominalAnnotationSourceAuthority.expression_or_none(annotations[0])
+    if parsed is None:
+        return False
+    base_probe = _SubscriptBaseProbe(parsed)
+    base_probe.visit(parsed)
+    base = base_probe.base
+    name = _name_id_or_none(base)
+    if name is not None and name in type_vars:
+        return True
+    parts = ExpressionReference.decoded(base).attribute_chain
+    if parts is None:
+        return False
+    reference = bindings.reference_for(parts)
+    return any(
+        reference.has_bound_name(qualified)
+        for qualified in _PARAMETRIC_QUALIFIED_ANNOTATIONS
+    )
+
+
+class _NoneConstantProbe(ShallowAstNodeProbe):
+    """Whether an AST expression is literally `None`."""
+
+    def __init__(self) -> None:
+        self.is_none_constant = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_none_constant = node.value is None
+
+
+def _is_none_constant(node: ast.AST) -> bool:
+    probe = _NoneConstantProbe()
+    probe.visit(node)
+    return probe.is_none_constant
+
+
+def _call_uses_only_names(call: ast.Call, allowed_names: frozenset[str]) -> bool:
+    argument_nodes = (*call.args, *(keyword.value for keyword in call.keywords))
+    return all(
+        (name := _name_id_or_none(argument)) is not None and name in allowed_names
+        for argument in argument_nodes
+    )
+
+
+class _ChurchStatementProbe(ShallowAstNodeProbe):
+    """Classify one stripped method statement as no-op, parameter return, or parameter call."""
+
+    def __init__(
+        self,
+        parameter_args: Mapping[str, ast.arg],
+        allowed_call_args: frozenset[str],
+        bindings: ModuleNominalBindingSnapshot,
+        type_vars: frozenset[str],
+    ) -> None:
+        self._parameter_args = parameter_args
+        self._allowed_call_args = allowed_call_args
+        self._bindings = bindings
+        self._type_vars = type_vars
+        self.role: type[ChurchDispatchRole] | None = None
+        self.parameter = ""
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        del node
+        self.role = NoOpChurchRole
+
+    def visit_Return(self, node: ast.Return) -> None:
+        returned = optional_values(node)
+        if not returned or _is_none_constant(returned[0]):
+            self.role = NoOpChurchRole
+            return
+        value = returned[0]
+        selected = _name_id_or_none(value)
+        if selected is not None and selected in self._parameter_args:
+            self.role = (
+                ParametricReturnChurchRole
+                if _is_parametric_parameter(
+                    self._parameter_args[selected], self._bindings, self._type_vars
+                )
+                else TypedReturnChurchRole
+            )
+            self.parameter = selected
+            return
+        self._check_param_call(value)
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self._check_param_call(node.value)
+
+    def _check_param_call(self, expr: ast.expr) -> None:
+        call = _call_or_none(expr)
+        if call is None:
+            return
+        called = _name_id_or_none(call.func)
+        if (
+            called is not None
+            and called in self._parameter_args
+            and _call_uses_only_names(call, self._allowed_call_args)
+        ):
+            self.role = CallParamChurchRole
+            self.parameter = called
+
+    def declaration(self, name: str, lineno: int) -> ChurchDispatchDeclaration | None:
+        if self.role is None:
+            return None
+        return ChurchDispatchDeclaration(name, self.role, self.parameter, lineno)
+
+
+def _classify_church_dispatch(
+    name: str,
+    statement: ast.FunctionDef | ast.AsyncFunctionDef,
+    effective: list[ast.stmt],
+    parameter_args: Mapping[str, ast.arg],
+    allowed_call_args: frozenset[str],
+    bindings: ModuleNominalBindingSnapshot,
+    type_vars: frozenset[str],
+) -> ChurchDispatchDeclaration | None:
+    if name.startswith("__") and name.endswith("__"):
+        return None
+    if not parameter_args:
+        return None
+    if not effective:
+        return ChurchDispatchDeclaration(name, NoOpChurchRole, "", statement.lineno)
+    if len(effective) != 1:
+        return None
+    probe = _ChurchStatementProbe(
+        parameter_args, allowed_call_args, bindings, type_vars
+    )
+    probe.visit(effective[0])
+    return probe.declaration(name, statement.lineno)
+
+
 def absence_tuple_arities(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[int]:
     """The arities a function returns when every return is `()` or `(x,)`
     (absence spelled as a collection); empty when any return is something else."""
@@ -259,12 +667,18 @@ class ClassBodyReading:
     declared: set[str]
     folds: list[FoldDeclaration]
     arities: list[TupleArity]
+    church_dispatches: list[ChurchDispatchDeclaration]
+    type_vars: frozenset[str] = frozenset()
 
     @classmethod
     def of(
-        cls, node: ast.ClassDef, bindings: ModuleNominalBindingSnapshot
+        cls,
+        node: ast.ClassDef,
+        bindings: ModuleNominalBindingSnapshot,
+        module_type_vars: frozenset[str] = frozenset(),
     ) -> ClassBodyReading:
-        reading = cls(bindings, [], set(), set(), [], [])
+        class_type_vars = module_type_vars | frozenset(TYPE_PARAMETERS.names(node))
+        reading = cls(bindings, [], set(), set(), [], [], [], class_type_vars)
         for statement in node.body:
             reading.read(statement)
         return reading
@@ -299,24 +713,47 @@ class ClassBodyReading:
         arities = absence_tuple_arities(statement)
         if arities:
             self.arities.append(TupleArity(name, arities, statement.lineno))
+        is_staticmethod = self.bindings.decorated_by(
+            statement, (STATIC_METHOD_DECORATOR,)
+        )
+        positional = [*statement.args.posonlyargs, *statement.args.args]
+        value_args = (
+            [*positional, *statement.args.kwonlyargs]
+            if is_staticmethod
+            else [*positional[1:], *statement.args.kwonlyargs]
+        )
+        parameter_args = {argument.arg: argument for argument in value_args}
+        parameter_names = frozenset(parameter_args)
+        allowed_call_args = parameter_names | (
+            frozenset() if is_staticmethod or not positional else frozenset((positional[0].arg,))
+        )
+        effective = effective_method_statements(statement.body, parameter_names)
+        if not declares_abstract_stub(statement, self.bindings):
+            method_type_vars = self.type_vars | frozenset(
+                TYPE_PARAMETERS.names(statement)
+            )
+            church = _classify_church_dispatch(
+                name,
+                statement,
+                effective,
+                parameter_args,
+                allowed_call_args,
+                self.bindings,
+                method_type_vars,
+            )
+            if church is not None:
+                self.church_dispatches.append(church)
         if declares_abstract(statement, self.bindings):
             return
-        parameters = [
-            argument.arg
-            for argument in [
-                *statement.args.posonlyargs,
-                *statement.args.args,
-                *statement.args.kwonlyargs,
-            ]
-        ][1:]
         match statements_after_docstring(statement.body):
             case [ast.Return(value=ast.Constant(value=bool() | str() as value))] if (
                 not name.startswith("__") and takes_only_receiver(statement)
             ):
                 self.answers.append(ConstantAnswer(name, repr(value), statement.lineno))
                 return
+        match effective:
             case [ast.Return(value=ast.Call(func=ast.Name(id=called)))] if (
-                called in parameters and len(parameters) >= 2
+                called in parameter_names and len(parameter_names) >= 2
             ):
                 self.folds.append(FoldDeclaration(name, called, statement.lineno))
         self.computed.add(name)
@@ -334,6 +771,7 @@ class ClassShape:
     declared: frozenset[str]
     computed: frozenset[str]
     zero_one_methods: frozenset[str] = frozenset()
+    church_methods: frozenset[str] = frozenset()
 
     @classmethod
     def of(
@@ -342,13 +780,15 @@ class ClassShape:
         qualname: str,
         node: ast.ClassDef,
         bindings: ModuleNominalBindingSnapshot,
+        module_type_vars: frozenset[str] = frozenset(),
     ) -> ClassShape:
-        reading = ClassBodyReading.of(node, bindings)
+        reading = ClassBodyReading.of(node, bindings, module_type_vars)
         return cls(
             symbol=f"{parsed_module.module_name}.{qualname}",
             declared=frozenset(reading.declared),
             computed=frozenset(reading.computed),
             zero_one_methods=frozenset(arity.member for arity in reading.arities),
+            church_methods=frozenset(item.member for item in reading.church_dispatches),
         )
 
 
@@ -365,11 +805,12 @@ class ClassShapeFamily(ShapeFamily[ClassShapesModule]):
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ClassShapesModule]:
+        module_type_vars = _module_type_var_names(parsed_module)
         return [
             ClassShapesModule(
                 parsed_module.module_name,
                 tuple(
-                    ClassShape.of(parsed_module, qualname, node, bindings)
+                    ClassShape.of(parsed_module, qualname, node, bindings, module_type_vars)
                     for qualname, node, bindings in bound_classes(parsed_module)
                 ),
             )
@@ -540,9 +981,10 @@ class ModuleClassBodyReadings(ParsedModuleFact):
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> ModuleClassBodyReadings:
+        module_type_vars = _module_type_var_names(parsed_module)
         return cls(
             tuple(
-                (qualname, ClassBodyReading.of(node, bindings))
+                (qualname, ClassBodyReading.of(node, bindings, module_type_vars))
                 for qualname, node, bindings in bound_classes(parsed_module)
             )
         )
@@ -802,6 +1244,241 @@ class LambdaFoldSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                     f"{qualname}.{fold.member}",
                     fold.member,
                     (f"{parsed_module.module_name}.{qualname}", fold.called_parameter),
+                )
+
+
+class ChurchDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
+    """A concrete class-family override that only picks/calls a parameter or no-ops."""
+
+    item_type = RestatingSiteModule
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        for qualname, reading in parsed_module.fact(ModuleClassBodyReadings).entries:
+            for item in reading.church_dispatches:
+                yield RestatingSite(
+                    parsed_module.file_path,
+                    item.lineno,
+                    f"{qualname}.{item.member}",
+                    item.member,
+                    (
+                        f"{parsed_module.module_name}.{qualname}",
+                        item.role.tag,
+                        item.parameter,
+                    ),
+                )
+
+
+class _ReceiverAttrProbe(ShallowAstNodeProbe):
+    """Read `<attr>` from `<receiver>.<attr>`."""
+
+    def __init__(self, receiver: str) -> None:
+        self._receiver = receiver
+        self.attr: str | None = None
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _name_id_or_none(node.value) == self._receiver:
+            self.attr = node.attr
+
+
+def _receiver_attr_or_none(node: ast.AST, receiver: str) -> str | None:
+    probe = _ReceiverAttrProbe(receiver)
+    probe.visit(node)
+    return probe.attr
+
+
+class _IdentityCompareOpProbe(ShallowAstNodeProbe):
+    """Whether a comparison operator is `is` or `is not`."""
+
+    def __init__(self) -> None:
+        self.is_identity = False
+
+    def visit_Is(self, node: ast.Is) -> None:
+        del node
+        self.is_identity = True
+
+    def visit_IsNot(self, node: ast.IsNot) -> None:
+        del node
+        self.is_identity = True
+
+
+class _OptionalTrampolineBodyVisitor(ShallowAstNodeProbe):
+    """Collect `self.<attr> is [not] None` probes and parameter callback calls in one body."""
+
+    def __init__(
+        self, receiver: str, class_name: str, parameters: frozenset[str]
+    ) -> None:
+        self._receiver = receiver
+        self._class_name = class_name
+        self._parameters = parameters
+        self.probed_attrs: set[str] = set()
+        self.callback_calls: list[tuple[ast.Call, str]] = []
+        self.wrapped_by_owner: set[int] = set()
+        self.has_other_calls = False
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        if len(node.ops) == 1 and len(node.comparators) == 1:
+            op_probe = _IdentityCompareOpProbe()
+            op_probe.visit(node.ops[0])
+            if op_probe.is_identity:
+                if _is_none_constant(node.comparators[0]):
+                    attr = _receiver_attr_or_none(node.left, self._receiver)
+                    if attr is not None:
+                        self.probed_attrs.add(attr)
+                elif _is_none_constant(node.left):
+                    attr = _receiver_attr_or_none(node.comparators[0], self._receiver)
+                    if attr is not None:
+                        self.probed_attrs.add(attr)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee = _name_id_or_none(node.func)
+        if callee is not None and callee in self._parameters:
+            self.callback_calls.append((node, callee))
+            return
+        self.has_other_calls = True
+        if self._is_owner_constructor(node):
+            for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
+                if _call_or_none(argument) is not None:
+                    self.wrapped_by_owner.add(id(argument))
+
+    def _is_owner_constructor(self, call: ast.Call) -> bool:
+        if _name_id_or_none(call.func) == self._class_name:
+            return True
+        func_call = _call_or_none(call.func)
+        return (
+            func_call is not None
+            and _name_id_or_none(func_call.func) == "type"
+            and len(func_call.args) == 1
+            and not func_call.keywords
+            and _name_id_or_none(func_call.args[0]) == self._receiver
+        )
+
+
+class _SimpleTrampolineStatementProbe(ShallowAstNodeProbe):
+    """Whether every statement in a block is `return`, `if`, or a parameter callback call."""
+
+    def __init__(self, parameters: frozenset[str]) -> None:
+        self._parameters = parameters
+        self.is_simple = False
+
+    def visit_Return(self, node: ast.Return) -> None:
+        del node
+        self.is_simple = True
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        call = _call_or_none(node.value)
+        self.is_simple = (
+            call is not None
+            and (callee := _name_id_or_none(call.func)) is not None
+            and callee in self._parameters
+        )
+
+    def visit_If(self, node: ast.If) -> None:
+        self.is_simple = all(
+            _is_simple_trampoline_statement(child, self._parameters)
+            for child in (*node.body, *node.orelse)
+        )
+
+
+def _is_simple_trampoline_statement(
+    statement: ast.stmt, parameters: frozenset[str]
+) -> bool:
+    probe = _SimpleTrampolineStatementProbe(parameters)
+    probe.visit(statement)
+    return probe.is_simple
+
+
+def _callback_passes_probed_attr(
+    call: ast.Call, receiver: str, probed_attrs: frozenset[str]
+) -> bool:
+    return any(
+        (attr := _receiver_attr_or_none(argument, receiver)) is not None
+        and attr in probed_attrs
+        for argument in (*call.args, *(keyword.value for keyword in call.keywords))
+    )
+
+
+class _ClassMethodCollector(ShallowAstNodeProbe):
+    """Collect direct `def` / `async def` statements from a class body."""
+
+    def __init__(self) -> None:
+        self.methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.methods.append(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.methods.append(node)
+
+
+class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
+    """An instance method that probes `self.<attr> is [not] None` solely to forward
+    to caller-supplied callback parameters instead of splitting into state subtypes."""
+
+    item_type = RestatingSiteModule
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        for qualname, node, bindings in bound_classes(parsed_module):
+            method_collector = _ClassMethodCollector()
+            for member in node.body:
+                method_collector.visit(member)
+            for statement in method_collector.methods:
+                name = statement.name
+                if name.startswith("__") and name.endswith("__"):
+                    continue
+                if declares_abstract_stub(statement, bindings):
+                    continue
+                if bindings.decorated_by(
+                    statement, (CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR)
+                ):
+                    continue
+                positional = [*statement.args.posonlyargs, *statement.args.args]
+                if not positional:
+                    continue
+                receiver = positional[0].arg
+                parameters = frozenset(
+                    argument.arg
+                    for argument in (*positional[1:], *statement.args.kwonlyargs)
+                )
+                if not parameters:
+                    continue
+                body_visitor = _OptionalTrampolineBodyVisitor(
+                    receiver, node.name, parameters
+                )
+                for child in function_nodes(statement):
+                    body_visitor.visit(child)
+                if not body_visitor.probed_attrs or not body_visitor.callback_calls:
+                    continue
+                probed_attrs = frozenset(body_visitor.probed_attrs)
+                effective = effective_method_statements(statement.body, parameters)
+                is_pure_trampoline = (
+                    not body_visitor.has_other_calls
+                    and bool(effective)
+                    and all(
+                        _is_simple_trampoline_statement(child, parameters)
+                        for child in effective
+                    )
+                )
+                forwards_probed_attr = any(
+                    id(call) not in body_visitor.wrapped_by_owner
+                    and _callback_passes_probed_attr(call, receiver, probed_attrs)
+                    for call, _callee in body_visitor.callback_calls
+                )
+                if not (is_pure_trampoline or forwards_probed_attr):
+                    continue
+                yield RestatingSite(
+                    parsed_module.file_path,
+                    statement.lineno,
+                    f"{qualname}.{name}",
+                    name,
+                    (
+                        f"{parsed_module.module_name}.{qualname}",
+                        ", ".join(sorted(probed_attrs)),
+                        ", ".join(
+                            sorted({callee for _call, callee in body_visitor.callback_calls})
+                        ),
+                    ),
                 )
 
 

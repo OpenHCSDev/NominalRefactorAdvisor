@@ -45,6 +45,7 @@ from nominal_refactor_advisor.observation_shapes import (
     BinaryOperandSubject,
     ForeignUnionSubject,
     NoBranchSubject,
+    OwnClassBoundaryCoercerSubject,
     SubjectReading,
     TypeTestModule,
     TypeTestShape,
@@ -55,6 +56,13 @@ from nominal_refactor_advisor.observation_shapes import (
     SentinelTypeObservation,
 )
 
+from nominal_refactor_advisor.annotation_semantics import (
+    NominalAnnotationSourceAuthority,
+)
+from nominal_refactor_advisor.class_index import (
+    CLASS_METHOD_DECORATOR,
+    STATIC_METHOD_DECORATOR,
+)
 from nominal_refactor_advisor.ast_tools import (
     BuiltinCallName,
     AstNameFamily,
@@ -1445,7 +1453,9 @@ def _subject_reading(
     members = _union_members(annotation, resolver, outside)
     if members is not None:
         return ForeignUnionSubject(members)
-    return _binary_operand_reading(function, subject, outside, resolver)
+    return _own_class_boundary_coercer_reading(
+        function, subject, outside, ancestors[-1], resolver
+    )
 
 
 def _element_reading(
@@ -1513,6 +1523,121 @@ def _iterated_element(
                     return None
             return argument
     return None
+
+
+_BOUNDARY_ANY_ANNOTATIONS = frozenset({"typing.Any", "typing_extensions.Any"})
+_COERCER_DECORATOR_VALUE_STARTS = {
+    CLASS_METHOD_DECORATOR: 1,
+    STATIC_METHOD_DECORATOR: 0,
+}
+
+
+class ShallowAstNodeProbe(ast.NodeVisitor):
+    """Single-node AST visitor that never descends into child nodes."""
+
+    def generic_visit(self, node: ast.AST) -> None:
+        del node
+
+
+class _CoercerBoundaryProbe(ShallowAstNodeProbe):
+    """Extract `isinstance` test, enclosing def, and enclosing class without AST switches."""
+
+    def __init__(self) -> None:
+        self.is_isinstance_call = False
+        self.function_node: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        self.owner_class: ast.ClassDef | None = None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.is_isinstance_call = BuiltinCallName.ISINSTANCE.is_callee(node.func)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.function_node = node
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.function_node = node
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.owner_class = node
+
+    def boundary_coercer_reading(
+        self,
+        function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+        subject: ast.Name,
+        outside: Sequence[ast.AST],
+        resolver: TypeArgumentResolver,
+    ) -> SubjectReading:
+        if (
+            not self.is_isinstance_call
+            or self.function_node is None
+            or self.owner_class is None
+        ):
+            return _binary_operand_reading(function, subject, outside, resolver)
+        scope = resolver.scope_at(outside)
+        value_start = next(
+            (
+                _COERCER_DECORATOR_VALUE_STARTS[qualified]
+                for decorator in self.function_node.decorator_list
+                if (qualified := resolver.qualified_name(decorator, scope))
+                in _COERCER_DECORATOR_VALUE_STARTS
+            ),
+            None,
+        )
+        if value_start is None:
+            return _binary_operand_reading(function, subject, outside, resolver)
+        positional = [
+            argument.arg
+            for argument in (
+                *self.function_node.args.posonlyargs,
+                *self.function_node.args.args,
+            )
+        ]
+        value_parameters = {
+            *positional[value_start:],
+            *(argument.arg for argument in self.function_node.args.kwonlyargs),
+        }
+        if subject.id not in value_parameters:
+            return _binary_operand_reading(function, subject, outside, resolver)
+        annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(
+            self.function_node, subject.id
+        )
+        if annotation is not None:
+            parsed_annotation = NominalAnnotationSourceAuthority.expression_or_none(
+                annotation
+            )
+            if parsed_annotation is None:
+                return _binary_operand_reading(function, subject, outside, resolver)
+            if (
+                resolver.qualified_name(parsed_annotation, scope)
+                not in _BOUNDARY_ANY_ANNOTATIONS
+            ):
+                return _binary_operand_reading(function, subject, outside, resolver)
+        own = resolver.qualified_name(
+            ast.Name(id=self.owner_class.name), resolver.scope_at(outside[:-1])
+        )
+        if own is None:
+            return _binary_operand_reading(function, subject, outside, resolver)
+        return OwnClassBoundaryCoercerSubject((own,))
+
+
+def _own_class_boundary_coercer_reading(
+    function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+    subject: ast.Name,
+    outside: Sequence[ast.AST],
+    test_node: ast.AST,
+    resolver: TypeArgumentResolver,
+) -> SubjectReading:
+    """`OwnClassBoundaryCoercerSubject` for an `isinstance(value, OwnClass)` guard on
+    an unannotated or `Any`-typed parameter of `OwnClass`'s own `@classmethod` or
+    `@staticmethod` (semantically identical to `isinstance(value, cls)`); falls back
+    to `_binary_operand_reading` otherwise."""
+
+    if not outside:
+        return _binary_operand_reading(function, subject, outside, resolver)
+    probe = _CoercerBoundaryProbe()
+    probe.visit(test_node)
+    probe.visit(function)
+    probe.visit(outside[-1])
+    return probe.boundary_coercer_reading(function, subject, outside, resolver)
 
 
 def _binary_operand_reading(
