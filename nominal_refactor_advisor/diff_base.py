@@ -460,13 +460,71 @@ class _TypeCheckCalleeProbe(_AstPredicateProbe):
         self.matched = node.id in self._NAMES
 
 
+def _cross_subpackage_edge(
+    source_module: str,
+    target_module: str,
+) -> str | None:
+    root_package = source_module.partition(".")[0]
+    if not target_module or target_module.partition(".")[0] != root_package:
+        return None
+    source_subpackage = top_subpackage(source_module)
+    target_subpackage = top_subpackage(target_module)
+    if (
+        source_subpackage == root_package
+        or target_subpackage == root_package
+        or target_subpackage == source_subpackage
+    ):
+        return None
+    return f"{source_subpackage} -> {target_subpackage}"
+
+
+def _cross_subpackage_edges_in_module(module: ParsedModule) -> frozenset[str]:
+    edges: set[str] = set()
+    index = module.syntax_index
+    for _, import_node in index.indexed_nodes_of_type(ast.Import):
+        for alias in import_node.names:
+            edge = _cross_subpackage_edge(module.module_name, alias.name)
+            if edge is not None:
+                edges.add(edge)
+    for _, import_from_node in index.indexed_nodes_of_type(ast.ImportFrom):
+        if import_from_node.level == 0:
+            edge = _cross_subpackage_edge(
+                module.module_name, import_from_node.module or ""
+            )
+            if edge is not None:
+                edges.add(edge)
+    return frozenset(edges)
+
+
+def _edges_absent_from_untouched_subpackages(
+    candidate_edges: frozenset[str],
+    modules: ParsedModuleSet,
+    target_paths: frozenset[str],
+) -> tuple[str, ...]:
+    """Filter candidate `src -> dst` edges to those absent from every untouched module in `src`."""
+
+    if not candidate_edges:
+        return ()
+    source_subpackages = frozenset(
+        edge.partition(" -> ")[0] for edge in candidate_edges
+    )
+    remaining = set(candidate_edges)
+    for module in modules:
+        if module.resolved_file_path in target_paths:
+            continue
+        if top_subpackage(module.module_name) not in source_subpackages:
+            continue
+        remaining.difference_update(_cross_subpackage_edges_in_module(module))
+        if not remaining:
+            return ()
+    return tuple(sorted(remaining))
+
+
 class _ChangedModuleStructureVisitor(ast.NodeVisitor):
     """Count real structural-coupling signals on one changed Python module."""
 
     def __init__(self, module_name: str) -> None:
         self._module_name = module_name
-        self._root_package = module_name.partition(".")[0]
-        self._source_subpackage = top_subpackage(module_name)
         self._identity_op = _IdentityOpProbe()
         self._none_literal = _NoneLiteralProbe()
         self._type_callee = _TypeCheckCalleeProbe()
@@ -476,18 +534,9 @@ class _ChangedModuleStructureVisitor(ast.NodeVisitor):
         self.cross_subpackage_edges: set[str] = set()
 
     def _record_import_target(self, target_module: str) -> None:
-        if not target_module or target_module.partition(".")[0] != self._root_package:
-            return
-        target_subpackage = top_subpackage(target_module)
-        if (
-            self._source_subpackage == self._root_package
-            or target_subpackage == self._root_package
-            or target_subpackage == self._source_subpackage
-        ):
-            return
-        self.cross_subpackage_edges.add(
-            f"{self._source_subpackage} -> {target_subpackage}"
-        )
+        edge = _cross_subpackage_edge(self._module_name, target_module)
+        if edge is not None:
+            self.cross_subpackage_edges.add(edge)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.class_defs += 1
@@ -567,12 +616,22 @@ class StructuralCouplingDelta(DataclassJsonReport):
         base_classes, base_none, base_type, base_edges = _measure_changed_modules(
             base_modules, target_paths
         )
+        new_edges = _edges_absent_from_untouched_subpackages(
+            head_edges - base_edges,
+            base_modules,
+            target_paths,
+        )
+        removed_edges = _edges_absent_from_untouched_subpackages(
+            base_edges - head_edges,
+            head_modules,
+            target_paths,
+        )
         return cls(
             class_delta=head_classes - base_classes,
             none_check_delta=head_none - base_none,
             type_check_delta=head_type - base_type,
-            new_cross_package_edges=tuple(sorted(head_edges - base_edges)),
-            removed_cross_package_edges=tuple(sorted(base_edges - head_edges)),
+            new_cross_package_edges=new_edges,
+            removed_cross_package_edges=removed_edges,
         )
 
     def shows_class_inflation(self, *, gone_count: int) -> bool:
