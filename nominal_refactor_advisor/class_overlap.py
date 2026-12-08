@@ -2500,9 +2500,11 @@ class ClassOverlapVerdicts(DeclaredC3):
 
         return self.resolved_declarations(symbol)[name].declaration
 
-    def block_fields(self, symbol: str, block: Iterable[str]) -> frozenset[str]:
-        """The names of the block that the class declares as dataclass fields, own or
-        inherited: only a block with one needs a dataclass to hold it."""
+    def copyable_block_fields(
+        self, symbol: str, block: Iterable[str]
+    ) -> frozenset[str]:
+        """The names of the block that the class declares as copyable fields, own or
+        inherited, across dataclass and non-dataclass classes alike."""
 
         resolved = self.resolved_declarations(symbol)
         field_names: set[str] = set()
@@ -2511,8 +2513,6 @@ class ClassOverlapVerdicts(DeclaredC3):
             if found is None or not found.declaration.kind.is_field:
                 continue
             owner_dc = found.owner.dataclass_declaration
-            if not owner_dc.generates_construction:
-                continue
             field_decl = next(
                 (item for item in owner_dc.fields if item.name == name),
                 None,
@@ -2525,6 +2525,17 @@ class ClassOverlapVerdicts(DeclaredC3):
                 continue
             field_names.add(name)
         return frozenset(field_names)
+
+    def block_fields(self, symbol: str, block: Iterable[str]) -> frozenset[str]:
+        """The names of the block that the class declares as dataclass fields, own or
+        inherited: only a block with one needs a dataclass to hold it."""
+
+        resolved = self.resolved_declarations(symbol)
+        return frozenset(
+            name
+            for name in self.copyable_block_fields(symbol, block)
+            if resolved[name].owner.dataclass_declaration.generates_construction
+        )
 
     def _inheriting_pairs_of(self, symbols: Iterable[str]) -> frozenset[tuple[str, str]]:
         """Pairs where one of `symbols` inherits a declaration another class makes itself.
@@ -3016,6 +3027,10 @@ class ClassOverlapVerdicts(DeclaredC3):
             block_fields=(
                 self.block_fields(first.symbol, block)
                 | self.block_fields(second.symbol, block)
+            ),
+            copyable_block_fields=(
+                self.copyable_block_fields(first.symbol, block)
+                | self.copyable_block_fields(second.symbol, block)
             ),
             constructions_of=constructions_of,
             positional_constructions_of=lambda symbol: constructions_of(
