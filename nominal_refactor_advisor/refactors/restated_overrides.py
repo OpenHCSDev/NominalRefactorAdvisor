@@ -572,7 +572,13 @@ class NamespaceReaders(ClassAttributeReaders):
     """Every read of a class namespace in the repository, judged against the
     members a deletion takes from one class."""
 
-    def require_unread(self, indexed: CompactIndexedClass, deleted: frozenset[str]) -> None:
+    def require_unread(
+        self,
+        indexed: CompactIndexedClass,
+        deleted: frozenset[str],
+        *,
+        preserved_on_ancestor: frozenset[str] = frozenset(),
+    ) -> None:
         """Every namespace read the syntax does not settle is asked of the type
         checker, in one batch: a receiver whose every value is an instance that is
         not a class reads that instance's own `__dict__`, and one typed `type[C]`
@@ -583,7 +589,15 @@ class NamespaceReaders(ClassAttributeReaders):
             for module, read, parent, around in self.snapshot.module_set.fact(NamespaceReads).reads
             if self.reaches(module, read, indexed)
             and not self.asks_another_key(module, read, parent, around, indexed, deleted)
-            and not self.checks_mro_membership_only(module, read, parent, around, indexed, deleted)
+            and not self.checks_mro_membership_only(
+                module,
+                read,
+                parent,
+                around,
+                indexed,
+                deleted,
+                preserved_on_ancestor=preserved_on_ancestor,
+            )
             and not self.resolves_annotations_only(module, read, deleted)
             and not self.values_filtered_to_types(module, read, parent, around, indexed, deleted)
             and not self.asserts_type_hints_only(module, read, parent, around)
@@ -2391,6 +2405,8 @@ class NamespaceReaders(ClassAttributeReaders):
         around: ast.AST | None,
         indexed: CompactIndexedClass,
         deleted: frozenset[str],
+        *,
+        preserved_on_ancestor: frozenset[str] = frozenset(),
     ) -> bool:
         """`any(k in base.__dict__ for base in X.__mro__)` tests membership across the
         whole MRO. When every deleted member is already bound by a strict ancestor of
@@ -2443,7 +2459,8 @@ class NamespaceReaders(ClassAttributeReaders):
         classes = class_index.classes_by_symbol
         ancestors = class_index.ancestor_symbols(indexed.symbol)
         return all(
-            any(
+            name in preserved_on_ancestor
+            or any(
                 name in classes[anc].member_binding_names
                 for anc in ancestors
                 if anc in classes

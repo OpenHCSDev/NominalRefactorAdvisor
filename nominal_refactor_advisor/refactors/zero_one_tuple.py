@@ -283,6 +283,26 @@ class _ResolvedZeroOneHierarchy:
     owner_qualnames_by_file: Mapping[str, frozenset[str]]
 
 
+class _QuotedAnnotationUnwrapper(ast.NodeVisitor):
+    """Unwrap a quoted forward-reference string literal into its parsed type expression."""
+
+    def __init__(self) -> None:
+        self.unwrapped: ast.expr | None = None
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        try:
+            text = node.value + ""
+            self.unwrapped = ast.parse(text, mode="eval").body
+        except (SyntaxError, TypeError):
+            self.unwrapped = None
+
+    @classmethod
+    def unwrap(cls, expr: ast.expr) -> ast.expr:
+        unwrapper = cls()
+        unwrapper.visit(expr)
+        return expr if unwrapper.unwrapped is None else unwrapper.unwrapped
+
+
 def _element_type_assignable(
     snapshot: CodemodSourceSnapshot,
     sub_mod: ParsedModule,
@@ -294,11 +314,13 @@ def _element_type_assignable(
 ) -> bool:
     """Whether `sub_elem` matches or is a scanned subclass of `root_elem`."""
 
-    if ast.unparse(sub_elem) == ast.unparse(root_elem):
+    sub_expr = _QuotedAnnotationUnwrapper.unwrap(sub_elem)
+    root_expr = _QuotedAnnotationUnwrapper.unwrap(root_elem)
+    if ast.unparse(sub_expr) == ast.unparse(root_expr):
         return True
     bindings = snapshot.module_binding_proof
-    sub_w = bindings.reference_or_builtin_witness_at(sub_mod, sub_elem, line=sub_line)
-    root_w = bindings.reference_or_builtin_witness_at(root_mod, root_elem, line=root_line)
+    sub_w = bindings.reference_or_builtin_witness_at(sub_mod, sub_expr, line=sub_line)
+    root_w = bindings.reference_or_builtin_witness_at(root_mod, root_expr, line=root_line)
     if sub_w is None or root_w is None:
         return False
     if sub_w.qualified_name == root_w.qualified_name:

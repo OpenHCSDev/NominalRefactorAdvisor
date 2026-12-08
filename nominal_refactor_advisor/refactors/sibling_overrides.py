@@ -224,7 +224,9 @@ class SiblingOverrideCandidate:
                 RestatedOverrideDeletion.require_once_per_class(proof, child, statement)
             RestatedOverrideDeletion.require_plain_decorators(proof, child)
             proof.require_unchanged()
-            NamespaceReaders(snapshot).require_unread(child.facts, names)
+            NamespaceReaders(snapshot).require_unread(
+                child.facts, names, preserved_on_ancestor=names
+            )
         _require_intermediate_init_subclass_safe(snapshot, rebase.parent, creation_keywords)
         return cls(candidate=self, rebase=rebase, placement=placement, parent_spelling=parent_spelling, base_name=base_name, docstring=docstring.strip(), creation_keywords=creation_keywords, children=children, restated=restated, lifted_index=lifted_index, annotation_plan=annotation_plan)
 
@@ -1593,7 +1595,9 @@ class SiblingOverrideLift(SiblingOverrideMove):
                 RestatedOverrideDeletion.require_once_per_class(proof, child, statement)
             RestatedOverrideDeletion.require_plain_decorators(proof, child)
             proof.require_unchanged()
-            NamespaceReaders(snapshot).require_unread(child.facts, names)
+            NamespaceReaders(snapshot).require_unread(
+                child.facts, names, preserved_on_ancestor=names
+            )
         home_order = verdicts.linearized(home.symbol)
         home_proof = MemberDeletionCreationProof(
             snapshot,

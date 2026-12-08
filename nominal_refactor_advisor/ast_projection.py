@@ -23,6 +23,23 @@ class ShallowAstNodeProbe(ast.NodeVisitor):
         del node
 
 
+class LoadContextProbe(ShallowAstNodeProbe):
+    """Whether an `ast.expr_context` node is `ast.Load`."""
+
+    def __init__(self) -> None:
+        self.is_load = False
+
+    def visit_Load(self, node: ast.Load) -> None:
+        del node
+        self.is_load = True
+
+    @classmethod
+    def is_load_context(cls, ctx: ast.expr_context) -> bool:
+        probe = cls()
+        probe.visit(ctx)
+        return probe.is_load
+
+
 class ExpressionReference(ForeignAdapter):
     """An expression read as a source-level name reference."""
 
