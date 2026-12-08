@@ -72,7 +72,6 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     EVIDENCED_CONSUMERS,
     JoinedRestatedFactDetector,
     RestatedFact,
-    SingleFamilyRestatedFactDetector,
     _listed,
     family_class_symbols,
 )
@@ -590,13 +589,81 @@ class LambdaFoldDetector(FamilyMemberRelocationDetector):
         )
 
 
+@dataclass(frozen=True)
+class _ZeroOneOverrideContext:
+    """Overriding-hierarchy lookup for suppressing plural-contract leaf overrides."""
+
+    index: CompactClassFamilyIndex
+    shapes_by_symbol: dict[str, ClassShape]
+    module_name_by_file_path: dict[str, str]
+
+    @classmethod
+    def from_projection_groups(
+        cls, projections_by_family: CompactProjectionGroups
+    ) -> _ZeroOneOverrideContext:
+        projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
+        index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+        shapes_by_symbol = {
+            shape.symbol: shape
+            for module in ClassShapeFamily.modules_in(projections_by_family)
+            for shape in module.classes
+        }
+        module_name_by_file_path = {
+            projection.file_path: projection.module_name
+            for projection in projections
+        }
+        return cls(
+            index=index,
+            shapes_by_symbol=shapes_by_symbol,
+            module_name_by_file_path=module_name_by_file_path,
+        )
+
+    def overrides_plural_contract(self, site: RestatingSite) -> bool:
+        """Whether ``site`` overrides a base method whose family has plural returns."""
+
+        if "." not in site.symbol:
+            return False
+        module_name = self.module_name_by_file_path.get(site.file_path)
+        if module_name is None:
+            return False
+        class_qualname, method_name = site.symbol.rsplit(".", 1)
+        class_symbol = f"{module_name}.{class_qualname}"
+        declaring_ancestors = tuple(
+            ancestor
+            for ancestor in self.index.ancestor_symbols(class_symbol)
+            if (shape := self.shapes_by_symbol.get(ancestor)) is not None
+            and method_name in shape.declared
+        )
+        if not declaring_ancestors:
+            return False
+        family_symbols = set(declaring_ancestors)
+        for ancestor in declaring_ancestors:
+            family_symbols.update(self.index.descendant_symbols(ancestor))
+        for member_symbol in family_symbols:
+            shape = self.shapes_by_symbol.get(member_symbol)
+            if (
+                shape is not None
+                and method_name in shape.computed
+                and method_name not in shape.zero_one_methods
+            ):
+                return True
+        return False
+
+
 class ZeroOneTupleDetector(
-    SingleFamilyRestatedFactDetector,
+    JoinedRestatedFactDetector[_ZeroOneOverrideContext, RestatingSite],
     ZeroOneTupleFindingRecipeSynthesizer,
 ):
     """A function whose returns are all `()` or `(x,)`, with both."""
 
-    module_projection_family = ZeroOneTupleSiteFamily
+    module_projection_families = (
+        ZeroOneTupleSiteFamily,
+        ClassShapeFamily,
+        CompactModuleClassProjectionFamily,
+    )
+    compact_shared_group_context_builder = staticmethod(
+        _ZeroOneOverrideContext.from_projection_groups
+    )
     restated = RestatedFact(
         fact="Returning `()` or a one-element tuple spells present and absent as a collection, so each caller that iterates it branches on absence without naming it.",
         owner="The owner is a family with a present member and an absent member (or a null member) that the function returns instead.",
@@ -612,13 +679,23 @@ class ZeroOneTupleDetector(
         (ObservationTag.BRANCH_DISPATCH,),
     )
 
+    def restates(
+        self, site: RestatingSite, context: _ZeroOneOverrideContext
+    ) -> bool:
+        """Suppress leaf overrides fulfilling a plural base contract (paper1 Thm 6.1)."""
+
+        return not context.overrides_plural_contract(site)
+
     def finding_context(
-        self, sites: Sequence[RestatingSite], context: None
+        self, sites: Sequence[RestatingSite], context: _ZeroOneOverrideContext
     ) -> dict[str, object]:
         del context
         return {"metrics": ZeroOneTupleMetrics(function_symbol=sites[0].symbol)}
 
-    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
+    def describe(
+        self, sites: Sequence[RestatingSite], context: _ZeroOneOverrideContext
+    ) -> str:
+        del context
         return f"`{sites[0].symbol}` encodes absence as a 0/1 tuple: it returns `()` on one path and `(x,)` on another."
 
 

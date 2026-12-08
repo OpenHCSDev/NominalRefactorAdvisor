@@ -26,6 +26,7 @@ from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAutho
 from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.captured_reference import (
     CapturedReferenceResolution,
     NamespaceContentsABC,
@@ -563,7 +564,10 @@ class DirectManualRegistryComponent(RegistryEntries):
         if not common_names:
             return None
         if len(common_names) != 1:
-            raise ValueError("Registered classes have multiple shared local bases")
+            raise NeedsInput(
+                "Registered classes have multiple shared local bases",
+                NeededInput.PROOF,
+            )
         authority_name = next(iter(common_names))
         authority_node = class_nodes[authority_name]
         descendants = self.class_graph.descendants_of(authority_name)
@@ -584,9 +588,10 @@ class DirectManualRegistryComponent(RegistryEntries):
             )
         )
         if unsafe_descendants:
-            raise ValueError(
+            raise NeedsInput(
                 f"Shared registry base {authority_name!r} has implicitly registered "
-                f"descendants {unsafe_descendants!r} outside the registry component"
+                f"descendants {unsafe_descendants!r} outside the registry component",
+                NeededInput.PROOF,
             )
         return authority_node
 
@@ -611,31 +616,39 @@ class DirectManualRegistryComponent(RegistryEntries):
 
     def require_complete(self) -> None:
         if len(self.entries) < 2:
-            raise ValueError("Manual registry conversion requires at least two classes")
+            raise NeedsInput(
+                "Manual registry conversion requires at least two classes",
+                NeededInput.OPERATION,
+            )
         self.require_ordered_unique_entries()
         if not isinstance(self.registry_value, ast.Dict):
-            raise ValueError(
-                f"Registry {self.registry_name!r} is not initialized as a dict"
+            raise NeedsInput(
+                f"Registry {self.registry_name!r} is not initialized as a dict",
+                NeededInput.OPERATION,
             )
         if self.unsupported_registration_nodes:
-            raise ValueError(
+            raise NeedsInput(
                 f"Registry {self.registry_name!r} includes behavior-bearing "
-                "registration calls or decorators"
+                "registration calls or decorators",
+                NeededInput.SOURCE_CHANGE,
             )
         if self.eager_observation_before_registration:
-            raise ValueError(
+            raise NeedsInput(
                 f"Registry {self.registry_name!r} is observed while its manual "
-                "population is still in progress"
+                "population is still in progress",
+                NeededInput.PROOF,
             )
         if not self.declares_registry_entries and not self.initializes_empty_registry:
-            raise ValueError(
-                f"Registry {self.registry_name!r} is neither empty nor a direct class map"
+            raise NeedsInput(
+                f"Registry {self.registry_name!r} is neither empty nor a direct class map",
+                NeededInput.OPERATION,
             )
         if self.existing_authority_node is None and any(
             class_node.keywords for class_node in self.class_nodes
         ):
-            raise ValueError(
-                "Generated registry authority cannot cross class keyword boundaries"
+            raise NeedsInput(
+                "Generated registry authority cannot cross class keyword boundaries",
+                NeededInput.OPERATION,
             )
         if self.existing_authority_node is None:
             unsupported_bases = tuple(
@@ -645,14 +658,16 @@ class DirectManualRegistryComponent(RegistryEntries):
                 if not (isinstance(base, ast.Name) and base.id in {"ABC", "object"})
             )
             if unsupported_bases:
-                raise ValueError(
+                raise NeedsInput(
                     "Generated registry authority requires empty, object, or ABC "
-                    "leaf bases"
+                    "leaf bases",
+                    NeededInput.OPERATION,
                 )
             bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.module.body)
             if self.generated_authority_name in bound_names:
-                raise ValueError(
-                    f"Generated authority name {self.generated_authority_name!r} is bound"
+                raise NeedsInput(
+                    f"Generated authority name {self.generated_authority_name!r} is bound",
+                    NeededInput.OWNER_PICK,
                 )
 
     @cached_property
@@ -729,8 +744,9 @@ class AutoRegisterInstanceViewComponent(RegistryEntries):
         class_graph = DirectModuleClassGraph(module)
         authority_node = class_graph.classes_by_name.get(authority_name)
         if authority_node is None:
-            raise ValueError(
-                f"AutoRegister authority {authority_name!r} is not a top-level class"
+            raise NeedsInput(
+                f"AutoRegister authority {authority_name!r} is not a top-level class",
+                NeededInput.OPERATION,
             )
         authority = AutoRegisterClassAuthority.decoded(authority_node).keyed_family()
         candidates = tuple(
@@ -747,9 +763,10 @@ class AutoRegisterInstanceViewComponent(RegistryEntries):
             is not None
         )
         if len(candidates) != 1:
-            raise ValueError(
+            raise NeedsInput(
                 f"AutoRegister authority {authority_name!r} must identify exactly "
-                "one constructor-valued instance view"
+                "one constructor-valued instance view",
+                NeededInput.OPERATION,
             )
         component = candidates[0]
         component.require_complete(class_graph)

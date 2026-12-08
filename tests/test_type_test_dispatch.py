@@ -1054,8 +1054,7 @@ def test_pushes_multi_continue_loop_and_refuses_escaping_loop_local(tmp_path: Pa
     det = OwnTypeTestDetector()
     esc_ev = det.evaluate_recipe_for_finding(by_sym["escaping_local"], _snapshot(tmp_path))
     assert esc_ev.recipe is None
-    assert "assigns outer local(s) last" in esc_ev.rejection_reason
-    assert NeededInput.OWNER_PICK not in esc_ev.needs
+    assert esc_ev.needs == (NeededInput.OWNER_PICK,)
 
     picks = OwnerPicks(
         "picks.json",
@@ -1068,11 +1067,20 @@ def test_pushes_multi_continue_loop_and_refuses_escaping_loop_local(tmp_path: Pa
                 name="append_non_empty",
                 judgement="Append name to out when named and non-empty.",
             ),
+            OwnerPick(
+                finding=by_sym["escaping_local"].stable_id,
+                owner="escaping_local",
+                because="Item owns updating the last seen name",
+                name="resolve_last",
+                judgement="Return item name when named, else keep last.",
+            ),
         ),
     )
-    picked, _ = picks.applied((by_sym["collect"],))
-    ev = det.evaluate_recipe_for_finding(picked[0], _snapshot(tmp_path))
-    _apply(tmp_path, ev.executable_recipe)
+    picked, _ = picks.applied((by_sym["collect"], by_sym["escaping_local"]))
+    plan = codemod_plan_from_findings(picked, selector_context=_snapshot(tmp_path))
+    sim = plan.document.simulate(_snapshot(tmp_path))
+    assert sim.is_clean
+    sim.apply()
 
     after = (tmp_path / "pkg" / "items.py").read_text()
     ns: dict[str, object] = {}
@@ -1080,7 +1088,9 @@ def test_pushes_multi_continue_loop_and_refuses_escaping_loop_local(tmp_path: Pa
     Item = ns["Item"]
     Named = ns["Named"]
     assert ns["collect"]([Item(), Named(""), Named("ok")]) == ["ok"]  # type: ignore[operator]
-    assert [f.primary_evidence.symbol for f in _findings(tmp_path)] == ["escaping_local"]
+    assert ns["escaping_local"]([Item(), Named("a"), Item(), Named("b"), Item()]) == "b"  # type: ignore[operator]
+    assert ns["escaping_local"]([Item()]) is None  # type: ignore[operator]
+    assert _findings(tmp_path) == []
 
 
 def test_except_handler_variable_is_not_captured_as_outer_param(tmp_path: Path):
@@ -2529,7 +2539,7 @@ def test_push_type_test_dispatch_assigning_statement_and_prefix_guarded(
     snap = _snapshot(tmp_path)
     ev_two = OwnTypeTestDetector().evaluate_recipe_for_finding(by_sym["two_escapes"], snap)
     assert ev_two.recipe is None
-    assert "assigns outer local(s) a, b" in (ev_two.rejection_reason or "")
+    assert ev_two.needs == (NeededInput.OWNER_PICK,)
 
     picks = OwnerPicks(
         "picks.json",
@@ -2570,6 +2580,13 @@ def test_push_type_test_dispatch_assigning_statement_and_prefix_guarded(
                 name="add_bonus",
                 judgement="Accumulate kind bonus into total.",
             ),
+            OwnerPick(
+                finding=by_sym["two_escapes"].stable_id,
+                owner="two_escapes",
+                because="Kind owns resolving label and bonus pair",
+                name="label_and_bonus",
+                judgement="Return updated (label, bonus) pair for this kind.",
+            ),
         ),
     )
     pushable = [
@@ -2580,11 +2597,12 @@ def test_push_type_test_dispatch_assigning_statement_and_prefix_guarded(
             "subject_rebind",
             "prefix_assign",
             "aug_assign",
+            "two_escapes",
         )
     ]
     picked, _ = picks.applied(pushable)
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 5
+    assert plan.candidate_count == 6
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -2595,6 +2613,7 @@ def test_push_type_test_dispatch_assigning_statement_and_prefix_guarded(
     assert "kind = kind.normalized_kind()" in after
     assert "if enabled:\n        tag = kind.override_tag(tag)" in after
     assert "total = kind.add_bonus(total)" in after
+    assert "a, b = kind.label_and_bonus(a, b)" in after
     ns: dict[str, object] = {}
     exec(after, ns)
     sp = ns["SpecialKind"]("hi", 5)  # type: ignore[operator]
@@ -2611,8 +2630,9 @@ def test_push_type_test_dispatch_assigning_statement_and_prefix_guarded(
     assert ns["prefix_assign"](pl, True) == "init"  # type: ignore[operator]
     assert ns["aug_assign"](sp, 10) == 15  # type: ignore[operator]
     assert ns["aug_assign"](pl, 10) == 10  # type: ignore[operator]
-    remaining = _findings(tmp_path)
-    assert [f.primary_evidence.symbol for f in remaining] == ["two_escapes"]
+    assert ns["two_escapes"](sp) == ("hi", 5)  # type: ignore[operator]
+    assert ns["two_escapes"](pl) == ("base", 0)  # type: ignore[operator]
+    assert _findings(tmp_path) == []
 
 
 def test_push_type_test_dispatch_multi_test_boolop(tmp_path: Path) -> None:

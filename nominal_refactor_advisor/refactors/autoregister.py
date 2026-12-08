@@ -777,7 +777,10 @@ class AutoRegisterMroOrderingDerivation:
     ) -> AutoRegisterMroOrderingDerivation:
         root = ResolvedClassTarget.from_rewrite_target(context, root_reference)
         if "." in root.qualname:
-            raise ValueError("MRO ordering derivation requires a top-level authority")
+            raise NeedsInput(
+                "MRO ordering derivation requires a top-level authority",
+                NeededInput.OPERATION,
+            )
         root_registry_authority = AutoRegisterClassAuthority(root.node)
         registry_key_name = root_registry_authority.registry_key_attribute
         if (
@@ -786,19 +789,22 @@ class AutoRegisterMroOrderingDerivation:
             or root_registry_authority.declares_key_extractor
             or not cls.has_plain_root_bases(root.node)
         ):
-            raise ValueError(
+            raise NeedsInput(
                 "MRO ordering derivation requires a plain enum-keyed root without "
-                "a custom key extractor"
+                "a custom key extractor",
+                NeededInput.OPERATION,
             )
         ordering_projection = cls.ordering_projection(root.node)
         if ordering_projection is None:
-            raise ValueError(
-                "MRO ordering derivation requires one registry ordering projection"
+            raise NeedsInput(
+                "MRO ordering derivation requires one registry ordering projection",
+                NeededInput.OPERATION,
             )
         ordering_node, sorted_call, ordering_field_name = ordering_projection
         if not cls.direct_assignment_declared(root.node, ordering_field_name):
-            raise ValueError(
-                "MRO ordering derivation requires the root to declare its ordering axis"
+            raise NeedsInput(
+                "MRO ordering derivation requires the root to declare its ordering axis",
+                NeededInput.OPERATION,
             )
         ordering_method = ResolvedFunctionProjectionTarget.from_function_identity(
             context,
@@ -806,7 +812,10 @@ class AutoRegisterMroOrderingDerivation:
             function_qualname=f"{root.qualname}.{ordering_node.name}",
         )
         if ordering_method is None:
-            raise ValueError("MRO ordering derivation cannot resolve its consumer")
+            raise NeedsInput(
+                "MRO ordering derivation cannot resolve its consumer",
+                NeededInput.PROOF,
+            )
         class_targets = cls.top_level_class_targets(context, root.file_path)
         class_nodes_by_name = {target.node.name: target for target in class_targets}
         descendant_names = cls.descendant_names(
@@ -821,9 +830,10 @@ class AutoRegisterMroOrderingDerivation:
             ordering_field_name,
         )
         if registered_leaves is None or len(registered_leaves) < 2:
-            raise ValueError(
+            raise NeedsInput(
                 "MRO ordering derivation requires incomparable single-inheritance "
-                "leaves with unique integer ordering values"
+                "leaves with unique integer ordering values",
+                NeededInput.OPERATION,
             )
         if not cls.registered_leaves_exhaust_enum_key(
             root.node,
@@ -831,17 +841,19 @@ class AutoRegisterMroOrderingDerivation:
             registered_leaves,
             registry_key_name,
         ):
-            raise ValueError(
+            raise NeedsInput(
                 "MRO ordering derivation requires registered leaves to exhaust one "
-                "local enum key"
+                "local enum key",
+                NeededInput.PROOF,
             )
         resolution_class_name = cls.resolution_class_name_for(root.node.name)
         module = context.module_nodes_by_file_path[root.file_path]
         if resolution_class_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
             module.body
         ):
-            raise ValueError(
-                "MRO ordering derivation will not overwrite its resolution authority"
+            raise NeedsInput(
+                "MRO ordering derivation will not overwrite its resolution authority",
+                NeededInput.OWNER_PICK,
             )
         return cls(
             context=context,
@@ -1352,16 +1364,17 @@ class ManualClassRegistrationFindingRecipeSynthesizer(
         registry_name = finding.metrics.plan_registry_name
         expected_class_names = frozenset(finding.metrics.plan_class_names)
         if registry_name is None:
-            raise ValueError("the finding exposes no registry name")
+            raise NeedsInput("the finding exposes no registry name", NeededInput.PROOF)
         if not expected_class_names:
-            raise ValueError("the finding exposes no registered classes")
+            raise NeedsInput("the finding exposes no registered classes", NeededInput.PROOF)
         evidence = finding.primary_evidence
         if evidence is None:
-            raise ValueError("the finding has no primary evidence")
+            raise NeedsInput("the finding has no primary evidence", NeededInput.PROOF)
         source_paths = context.resolve_source_paths((evidence.file_path,))
         if len(source_paths) != 1:
-            raise ValueError(
-                f"`{evidence.file_path}` resolves to {len(source_paths)} source files, not one"
+            raise NeedsInput(
+                f"`{evidence.file_path}` resolves to {len(source_paths)} source files, not one",
+                NeededInput.PROOF,
             )
         source_path = next(iter(source_paths))
         targets = {
@@ -1375,16 +1388,18 @@ class ManualClassRegistrationFindingRecipeSynthesizer(
         }
         missing = sorted(name for name, target in targets.items() if target is None)
         if missing:
-            raise ValueError(
+            raise NeedsInput(
                 f"registered class(es) {', '.join(f'`{name}`' for name in missing)} "
-                f"are not declared in `{source_path}`"
+                f"are not declared in `{source_path}`",
+                NeededInput.OPERATION,
             )
         resolved_targets = tuple(target for target in targets.values() if target is not None)
         nested = sorted(target.qualname for target in resolved_targets if "." in target.qualname)
         if nested:
-            raise ValueError(
+            raise NeedsInput(
                 f"registered class(es) {', '.join(f'`{name}`' for name in nested)} "
-                "are nested, not module-level"
+                "are nested, not module-level",
+                NeededInput.OPERATION,
             )
         anchor_target = min(resolved_targets, key=lambda target: target.line)
         component = DirectManualRegistryComponent.from_module_anchor(
@@ -1392,15 +1407,17 @@ class ManualClassRegistrationFindingRecipeSynthesizer(
             anchor_target.node.name,
         )
         if component.registry_name != registry_name:
-            raise ValueError(
+            raise NeedsInput(
                 f"the registry at `{anchor_target.node.name}` is "
-                f"`{component.registry_name}`, not the finding's `{registry_name}`"
+                f"`{component.registry_name}`, not the finding's `{registry_name}`",
+                NeededInput.PROOF,
             )
         if frozenset(component.class_names) != expected_class_names:
-            raise ValueError(
+            raise NeedsInput(
                 "the registry's classes "
                 f"({', '.join(sorted(component.class_names))}) differ from the finding's "
-                f"({', '.join(sorted(expected_class_names))})"
+                f"({', '.join(sorted(expected_class_names))})",
+                NeededInput.PROOF,
             )
         return ManualRegistryRecipeParts(anchor_target=anchor_target.target)
 

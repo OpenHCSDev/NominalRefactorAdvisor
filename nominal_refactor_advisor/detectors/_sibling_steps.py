@@ -9,7 +9,7 @@ from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     finding_spec_template,
 )
-from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.models import RefactorFinding, SiblingOverrideStepMetrics
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.sibling_override_steps import (
     OmittedStep,
@@ -104,6 +104,12 @@ class SiblingOverrideStepDetector(
         return self.build_finding(
             f"{classes} each override `{declaring}.{candidate.name}` differently: {owner}{restated}{omitted}.",
             candidate.evidence,
+            metrics=SiblingOverrideStepMetrics(
+                declaring_symbol=candidate.declaring.symbol,
+                method_name=candidate.name,
+                overrider_count=len(candidate.overriding),
+                step_count=len(candidate.restated) + len(candidate.omitted),
+            ),
         )
 
 

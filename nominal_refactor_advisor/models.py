@@ -466,6 +466,49 @@ class FindingMetrics(SemanticRecord, ABC):
         del head_site_count
         return False
 
+    def has_fewer_sibling_steps_than(
+        self, head_overrider_count: int, head_step_count: int
+    ) -> bool:
+        """Whether this base sibling-override finding had strictly fewer overriders or steps."""
+
+        del head_overrider_count, head_step_count
+        return False
+
+
+@dataclass(frozen=True)
+class SiblingOverrideStepMetrics(FindingMetrics):
+    """One ancestor method whose sibling overrides share or omit receiver steps."""
+
+    declaring_symbol: str
+    method_name: str
+    overrider_count: int
+    step_count: int
+
+    def finding_identity(
+        self, summary: str, evidence: tuple[SourceLocation, ...]
+    ) -> tuple[str, ...]:
+        del summary, evidence
+        return (f"declaring={self.declaring_symbol}.{self.method_name}",)
+
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
+        return (
+            finding.detector_id,
+            str(finding.pattern_id.value),
+            finding.title,
+            f"declaring={self.declaring_symbol}.{self.method_name}",
+        )
+
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        return base.has_fewer_sibling_steps_than(self.overrider_count, self.step_count)
+
+    def has_fewer_sibling_steps_than(
+        self, head_overrider_count: int, head_step_count: int
+    ) -> bool:
+        return (
+            self.overrider_count < head_overrider_count
+            or self.step_count < head_step_count
+        )
+
 
 @dataclass(frozen=True)
 class AggregateSiteCountMetrics(FindingMetrics):

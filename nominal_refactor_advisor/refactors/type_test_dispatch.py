@@ -9452,17 +9452,36 @@ class OwnTypeTestFindingRecipeSynthesizer(
             required_tested_symbols if len(candidate_lines) == 1 else ()
         )
         stopped_evaluations: list[FindingRecipeEvaluation] = []
+        covered_lines: set[int] = set()
         for test_line in candidate_lines:
+            if test_line in covered_lines:
+                continue
+            site = find_dispatch_site(
+                function, test_line, preferred_tested_names=preferred_tested_names
+            )
+            if site is None:
+                stopped_evaluations.append(
+                    self.stopped_evaluation(
+                        NeedsInput(
+                            f"type test at {primary.file_path}:{test_line} is not a pushable dispatch shape",
+                            NeededInput.SOURCE_CHANGE,
+                        )
+                    )
+                )
+                continue
+            for test_node in site.test_nodes:
+                start_line = test_node.lineno
+                end_line = test_node.end_lineno or start_line
+                covered_lines.update(range(start_line, end_line + 1))
             evaluation = self._evaluate_line(
                 finding=finding,
                 context=context,
                 snapshot=snapshot,
-                primary_file_path=primary.file_path,
                 primary_symbol=primary.symbol,
                 target=target,
                 function=function,
                 test_line=test_line,
-                preferred_tested_names=preferred_tested_names,
+                site=site,
                 required_tested_symbols=line_required_symbols,
             )
             if evaluation.candidate_recipes:
@@ -9479,25 +9498,14 @@ class OwnTypeTestFindingRecipeSynthesizer(
         finding: RefactorFinding,
         context: CodemodSelectorContext,
         snapshot: CodemodSourceSnapshot,
-        primary_file_path: str,
         primary_symbol: str,
         target: SourceRewriteTarget,
         function: FunctionNode,
         test_line: int,
-        preferred_tested_names: frozenset[str],
+        site: DispatchSite,
         required_tested_symbols: tuple[str, ...],
     ) -> FindingRecipeEvaluation:
         pick = finding.metrics.picked_base
-        site = find_dispatch_site(
-            function, test_line, preferred_tested_names=preferred_tested_names
-        )
-        if site is None:
-            return self.stopped_evaluation(
-                NeedsInput(
-                    f"type test at {primary_file_path}:{test_line} is not a pushable dispatch shape",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            )
         tautological = TautologicalTypeTestProof.try_proved(
             snapshot,
             target,

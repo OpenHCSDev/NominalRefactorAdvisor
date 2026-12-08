@@ -574,13 +574,19 @@ class _ForwarderBody(_Forwarder):
             or len(body) != len(imports) + 1
             or tuple(body[: len(imports)]) != imports
         ):
-            raise ValueError(f"{qualname!r} is not a plain one-call forwarder")
+            raise NeedsInput(
+                f"{qualname!r} is not a plain one-call forwarder",
+                NeededInput.OPERATION,
+            )
         statement = body[-1]
         value = statement.value if isinstance(statement, (ast.Return, ast.Expr)) else None
         if isinstance(method, ast.AsyncFunctionDef):
             value = value.value if isinstance(value, ast.Await) else None
         if not isinstance(value, ast.Call):
-            raise ValueError(f"{qualname!r} is not a plain one-call forwarder")
+            raise NeedsInput(
+                f"{qualname!r} is not a plain one-call forwarder",
+                NeededInput.OPERATION,
+            )
         return cls(method, value, isinstance(statement, ast.Return), imports)
 
     @property
@@ -610,10 +616,16 @@ class _ForwarderBody(_Forwarder):
         site's receiver and arguments."""
 
         if any(isinstance(argument, ast.Starred) for argument in call_site.args) or CallKeywords.of(call_site.keywords).splats:
-            raise ValueError(f"{file_path!r}:{call_site.lineno} passes unpacked arguments")
+            raise NeedsInput(
+                f"{file_path!r}:{call_site.lineno} passes unpacked arguments",
+                NeededInput.OPERATION,
+            )
         positional = self.method.args.args[1:]
         if len(call_site.args) > len(positional):
-            raise ValueError(f"{file_path!r}:{call_site.lineno} passes too many arguments")
+            raise NeedsInput(
+                f"{file_path!r}:{call_site.lineno} passes too many arguments",
+                NeededInput.PROOF,
+            )
         bound: dict[str, ast.expr] = {self.method.args.args[0].arg: receiver}
         bound.update(
             (parameter.arg, argument) for parameter, argument in zip(positional, call_site.args)
@@ -621,8 +633,9 @@ class _ForwarderBody(_Forwarder):
         bound.update((keyword.arg, keyword.value) for keyword in call_site.keywords)
         missing = tuple(name for name in self.parameter_names if name not in bound)
         if missing:
-            raise ValueError(
-                f"{file_path!r}:{call_site.lineno} relies on defaults for {missing!r}"
+            raise NeedsInput(
+                f"{file_path!r}:{call_site.lineno} relies on defaults for {missing!r}",
+                NeededInput.OPERATION,
             )
         uses = [
             node.id
@@ -631,9 +644,10 @@ class _ForwarderBody(_Forwarder):
         ]
         unbalanced = tuple(name for name in self.parameter_names if uses.count(name) != 1)
         if unbalanced:
-            raise ValueError(
+            raise NeedsInput(
                 f"Inlining would not evaluate {unbalanced!r} exactly once at "
-                f"{file_path!r}:{call_site.lineno}"
+                f"{file_path!r}:{call_site.lineno}",
+                NeededInput.PROOF,
             )
         site_order = [self.method.args.args[0].arg, *(
             parameter.arg for parameter in positional[: len(call_site.args)]
@@ -642,9 +656,10 @@ class _ForwarderBody(_Forwarder):
         if inlined_order != site_order and not all(
             _plain_read(bound[name]) for name in bound
         ):
-            raise ValueError(
+            raise NeedsInput(
                 f"Inlining reorders the evaluation of arguments with effects at "
-                f"{file_path!r}:{call_site.lineno}"
+                f"{file_path!r}:{call_site.lineno}",
+                NeededInput.PROOF,
             )
 
         class Substitute(ast.NodeTransformer):
@@ -695,7 +710,10 @@ class _PropertyForwarderBody(_Forwarder):
                 isinstance(method, ast.FunctionDef) and cls.chain_root(value) == self_name
             ):
                 return cls(method, value)
-        raise ValueError(f"{qualname!r} is not a property returning an attribute of self")
+        raise NeedsInput(
+            f"{qualname!r} is not a property returning an attribute of self",
+            NeededInput.OPERATION,
+        )
 
     @staticmethod
     def chain_root(value: ast.expr) -> str | None:
@@ -753,7 +771,10 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         source_path = self.required_source_path(snapshot, self.operation_key())
         qualname = self.target.qualname
         if qualname is None or "." not in qualname:
-            raise ValueError("inline_forwarder requires a Class.method target_qualname")
+            raise NeedsInput(
+                "inline_forwarder requires a Class.method target_qualname",
+                NeededInput.OPERATION,
+            )
         class_name, method_name = qualname.rsplit(".", 1)
         source_class = ResolvedClassTarget.from_rewrite_target(
             snapshot, SourceRewriteTarget(file_path=source_path, qualname=class_name),
@@ -766,7 +787,10 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             None,
         )
         if method is None:
-            raise ValueError(f"{qualname!r} is not declared in {source_path!r}")
+            raise NeedsInput(
+                f"{qualname!r} is not declared in {source_path!r}",
+                NeededInput.PROOF,
+            )
         prop = _PropertyForwarderBody.of(method, qualname)
         forwarder = prop or _ForwarderBody.of(method, qualname)
         answered = (AnsweredMethod if prop is None else AnsweredProperty)(snapshot, source_class, method)
@@ -776,7 +800,10 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         for call in answered.answering_calls():
             parents = snapshot.parsed_module_for_source_path(call.file_path).fact(ModuleNodeIndex).parents
             if not forwarder.returns and forwarder.value_used(call.node, parents):
-                raise ValueError(f"{call.where} uses the value of {method_name!r}, which returns None")
+                raise NeedsInput(
+                    f"{call.where} uses the value of {method_name!r}, which returns None",
+                    NeededInput.PROOF,
+                )
             replacements.setdefault(call.file_path, []).append(
                 (call.node, forwarder.inlined(call.node, call.attribute.value, call.file_path))
             )
@@ -903,17 +930,26 @@ class _ForwardedNames:
             ) or consumer.satisfies_import_binding(name, identity, binding.scope, import_graph=graph):
                 return
             if consumer.conflicts_with_import_binding(name, identity, import_graph=graph):
-                raise ValueError(f"{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object")
+                raise NeedsInput(
+                    f"{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object",
+                    NeededInput.SOURCE_CHANGE,
+                )
             yield identity.source_for(
                 graph, importing_file_path=consumer.file_path, scope=binding.scope, bound_name=name,
             )
             return
         if name not in self.tables[1].declared_names:
-            raise ValueError(f"The forwarded call reads {name!r}, which {self.source_path!r} does not bind")
+            raise NeedsInput(
+                f"The forwarded call reads {name!r}, which {self.source_path!r} does not bind",
+                NeededInput.PROOF,
+            )
         if consumer.file_path == self.source_path:
             return
         if name in consumer.top_level_names:
-            raise ValueError(f"{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object")
+            raise NeedsInput(
+                f"{consumer.file_path!r} binds {name!r}, which the inlined call reads, to another object",
+                NeededInput.SOURCE_CHANGE,
+            )
         yield graph.required_import_source(
             importing_file_path=consumer.file_path, imported_file_path=self.source_path, imported_name=name,
         )

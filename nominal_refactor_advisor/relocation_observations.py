@@ -333,6 +333,7 @@ class ClassShape:
     symbol: str
     declared: frozenset[str]
     computed: frozenset[str]
+    zero_one_methods: frozenset[str] = frozenset()
 
     @classmethod
     def of(
@@ -347,6 +348,7 @@ class ClassShape:
             symbol=f"{parsed_module.module_name}.{qualname}",
             declared=frozenset(reading.declared),
             computed=frozenset(reading.computed),
+            zero_one_methods=frozenset(arity.member for arity in reading.arities),
         )
 
 
