@@ -41,7 +41,7 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot, ForbiddenImport
 from nominal_refactor_advisor.import_cycle_cuts import (
     CycleCutEdge,
     TopLevelImportEdge,
-    collect_module_type_aliases,
+    collect_module_lightweight_declarations,
     collect_top_level_import_edges,
     rank_backpath_cut_edges,
 )
@@ -956,12 +956,28 @@ class HiddenImportModuleFacts:
     hidden: tuple[CompactHiddenImport, ...]
     top_level_imported_modules: tuple[str, ...] = ()
     type_aliases: tuple[str, ...] = ()
+    marker_classes: tuple[str, ...] = ()
     top_level_import_edges: tuple[TopLevelImportEdge, ...] = ()
 
     def runtime_bindings(self) -> RuntimeBindings:
         return RuntimeBindings(
             frozenset(self.imported_bindings),
             frozenset(self.other_bindings),
+        )
+
+    def structural_plan_key(
+        self,
+    ) -> tuple[
+        tuple[CompactHiddenImport, ...],
+        tuple[str, ...],
+        tuple[str, ...],
+        tuple[TopLevelImportEdge, ...],
+    ]:
+        return (
+            self.hidden,
+            self.type_aliases,
+            self.marker_classes,
+            self.top_level_import_edges,
         )
 
 
@@ -996,6 +1012,7 @@ class HiddenImportModuleFamily(ShapeFamily[HiddenImportModuleFacts]):
                     static_unpromotable=static_unpromotable,
                 )
             )
+        lightweight = collect_module_lightweight_declarations(parsed_module.module)
         return [
             HiddenImportModuleFacts(
                 file_path=parsed_module.file_path,
@@ -1010,7 +1027,8 @@ class HiddenImportModuleFamily(ShapeFamily[HiddenImportModuleFacts]):
                 other_bindings=tuple(sorted(scope.other)),
                 hidden=tuple(compact_hidden),
                 top_level_imported_modules=top_level_imported_modules(parsed_module),
-                type_aliases=collect_module_type_aliases(parsed_module.module),
+                type_aliases=lightweight.type_aliases,
+                marker_classes=lightweight.marker_classes,
                 top_level_import_edges=collect_top_level_import_edges(
                     parsed_module.module,
                     lambda imported_module, level: parsed_module.module_path_identity.resolve_import_from_module(
@@ -1149,11 +1167,7 @@ class CompactHiddenImportPlan:
                 old_scope = base.exports_by_module[mod]
                 exports_by_module[mod] = new_scope
                 if not any_structural_change:
-                    if (
-                        p.hidden != old_p.hidden
-                        or p.type_aliases != old_p.type_aliases
-                        or p.top_level_import_edges != old_p.top_level_import_edges
-                    ):
+                    if p.structural_plan_key() != old_p.structural_plan_key():
                         any_structural_change = True
                     elif p.hidden and new_scope != old_scope:
                         any_structural_change = True
@@ -1466,10 +1480,15 @@ class CompactHiddenImportPlan:
                 adj_by_mod[mod_name] = frozenset(targets_for_mod)
             edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
             type_aliases_by_mod: dict[str, frozenset[str]] = {}
+            marker_classes_by_mod: dict[str, frozenset[str]] = {}
             for projection in projections:
                 mod_name = projection.module_name
                 if projection.type_aliases:
                     type_aliases_by_mod[mod_name] = frozenset(projection.type_aliases)
+                if projection.marker_classes:
+                    marker_classes_by_mod[mod_name] = frozenset(
+                        projection.marker_classes
+                    )
                 for edge in projection.top_level_import_edges:
                     if edge.target in known and edge.target != mod_name:
                         edge_imports_mut[(mod_name, edge.target)].append(edge)
@@ -1481,6 +1500,7 @@ class CompactHiddenImportPlan:
                     adj=adj_by_mod,
                     edge_imports=edge_imports,
                     type_aliases_by_module=type_aliases_by_mod,
+                    marker_classes_by_module=marker_classes_by_mod,
                     limit=3,
                 )
 

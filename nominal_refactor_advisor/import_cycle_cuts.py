@@ -1,10 +1,11 @@
-"""Rank cycle-cutting import edges, prioritizing type-alias-only edges first.
+"""Rank cycle-cutting import edges, prioritizing type-alias and marker-class edges first.
 
 Importing a single 1-line type alias (`TypeAlias` or `X = str` / `X = Hashable`)
-from a heavy module can drag dozens of transitive modules into a cycle SCC.
-This leaf module identifies top-level type-alias declarations and ranks direct
-import edges inside cycle subgraphs so type-alias-only edges and single-edge
-bridges surface at the top of cut prescriptions across detectors and `nra query deps`.
+or a 2-line empty marker class (`class Authority: ...`) from a heavy module can
+drag dozens of transitive modules into a cycle SCC. This leaf module identifies
+top-level type-alias and marker-class declarations and ranks direct import edges
+inside cycle subgraphs so those lightweight edges and single-edge bridges
+surface at the top of cut prescriptions across detectors and `nra query deps`.
 """
 
 from __future__ import annotations
@@ -110,7 +111,19 @@ _STDLIB_TYPE_MODULE_ROOTS: frozenset[str] = frozenset(
     {"abc", "builtins", "collections", "pathlib", "types", "typing", "typing_extensions"}
 )
 
+_MARKER_BASE_NAMES: frozenset[str] = frozenset({"ABC", "object"})
+
+_EMPTY_NAME_MAP: Mapping[str, frozenset[str]] = {}
+
 _BARE_OR_STAR_PENALTY = 999
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleLightweightDeclarations:
+    """Top-level type aliases and standalone empty marker classes of one module."""
+
+    type_aliases: tuple[str, ...]
+    marker_classes: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +151,8 @@ class CycleCutEdge(ImportEdgeRecord):
     cuts_all_paths: bool
     disconnected_count: int
     is_bare_or_star: bool
+    is_marker_only: bool = False
+    is_lightweight_only: bool = False
 
     def format_prescription(self) -> str:
         """Render a concise `src:line -> dst [reason: symbols]` cut prescription."""
@@ -145,6 +160,10 @@ class CycleCutEdge(ImportEdgeRecord):
         cut_note = ", breaks cycle" if self.cuts_all_paths else ""
         if self.is_alias_only:
             tag = f"type-alias only{cut_note}"
+        elif self.is_marker_only:
+            tag = f"marker-class only{cut_note}"
+        elif self.is_lightweight_only:
+            tag = f"type-alias/marker only{cut_note}"
         elif self.is_bare_or_star:
             tag = f"module import{cut_note}"
         else:
@@ -167,6 +186,8 @@ class CycleCutEdge(ImportEdgeRecord):
             "line": self.lineno,
             "members": list(self.members),
             "is_alias_only": self.is_alias_only,
+            "is_marker_only": self.is_marker_only,
+            "is_lightweight_only": self.is_lightweight_only,
             "cuts_all_paths": self.cuts_all_paths,
             "is_bare_or_star": self.is_bare_or_star,
         }
@@ -180,7 +201,41 @@ class _BitOrOpProbe(ShallowAstNodeProbe):
         return True
 
 
+class _EllipsisConstantProbe(ShallowAstNodeProbe):
+    """Check whether an expression node is the literal `...` (`Ellipsis`)."""
+
+    def visit_Constant(self, node: ast.Constant) -> bool:
+        return node.value is Ellipsis
+
+
+class _MarkerBodyStmtProbe(ShallowAstNodeProbe):
+    """Check whether a class body statement is `pass` or `...`."""
+
+    def visit_Pass(self, node: ast.Pass) -> bool:
+        del node
+        return True
+
+    def visit_Expr(self, node: ast.Expr) -> bool:
+        return bool(_ELLIPSIS_CONSTANT_PROBE.visit(node.value))
+
+
 _BIT_OR_OP_PROBE = _BitOrOpProbe()
+_ELLIPSIS_CONSTANT_PROBE = _EllipsisConstantProbe()
+_MARKER_BODY_STMT_PROBE = _MarkerBodyStmtProbe()
+
+
+def _is_standalone_marker_class(node: ast.ClassDef) -> bool:
+    if node.decorator_list or node.keywords:
+        return False
+    for base in node.bases:
+        chain = ExpressionReference.decoded(base).attribute_chain
+        if not chain or chain[-1] not in _MARKER_BASE_NAMES:
+            return False
+        if len(chain) > 1 and chain[0] not in _STDLIB_TYPE_MODULE_ROOTS:
+            return False
+    has_doc = ast.get_docstring(node, clean=False) is not None
+    remaining = node.body[1:] if has_doc else node.body
+    return all(_MARKER_BODY_STMT_PROBE.visit(stmt) for stmt in remaining)
 
 
 def _is_explicit_type_alias_annotation(annotation: ast.expr) -> bool:
@@ -240,23 +295,24 @@ class _TypeAliasExprProbe(ShallowAstNodeProbe):
         return _is_type_param_callee(node.func)
 
 
-class _ModuleTypeAliasCollector(ShallowAstNodeProbe):
-    """Collect top-level type-alias and type-parameter names from module statements."""
+class _ModuleLightweightDeclarationCollector(ShallowAstNodeProbe):
+    """Collect top-level type aliases, type parameters, and standalone marker classes."""
 
     def __init__(self) -> None:
-        self.aliases: set[str] = set()
+        self.type_aliases: set[str] = set()
+        self.marker_classes: set[str] = set()
 
     def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
         name = ExpressionReference.decoded(node.name).identifier
         if name:
-            self.aliases.add(name)
+            self.type_aliases.add(name)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if not optional_values(node):
             return
         name = ExpressionReference.decoded(node.target).identifier
         if name and _is_explicit_type_alias_annotation(node.annotation):
-            self.aliases.add(name)
+            self.type_aliases.add(name)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) != 1:
@@ -264,8 +320,12 @@ class _ModuleTypeAliasCollector(ShallowAstNodeProbe):
         name = ExpressionReference.decoded(node.targets[0]).identifier
         if not name:
             return
-        if _TypeAliasExprProbe(self.aliases, allow_none=False).visit(node.value):
-            self.aliases.add(name)
+        if _TypeAliasExprProbe(self.type_aliases, allow_none=False).visit(node.value):
+            self.type_aliases.add(name)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if _is_standalone_marker_class(node):
+            self.marker_classes.add(node.name)
 
 
 class _TopLevelImportEdgeCollector(ShallowAstNodeProbe):
@@ -303,13 +363,24 @@ class _TopLevelImportEdgeCollector(ShallowAstNodeProbe):
         )
 
 
+def collect_module_lightweight_declarations(
+    module: ast.Module,
+) -> ModuleLightweightDeclarations:
+    """Collect top-level type aliases and standalone empty marker classes in one pass."""
+
+    collector = _ModuleLightweightDeclarationCollector()
+    for stmt in module.body:
+        collector.visit(stmt)
+    return ModuleLightweightDeclarations(
+        type_aliases=tuple(sorted(collector.type_aliases)),
+        marker_classes=tuple(sorted(collector.marker_classes)),
+    )
+
+
 def collect_module_type_aliases(module: ast.Module) -> tuple[str, ...]:
     """Return sorted top-level names declared as type aliases or type parameters."""
 
-    collector = _ModuleTypeAliasCollector()
-    for stmt in module.body:
-        collector.visit(stmt)
-    return tuple(sorted(collector.aliases))
+    return collect_module_lightweight_declarations(module).type_aliases
 
 
 def collect_top_level_import_edges(
@@ -327,7 +398,8 @@ def collect_top_level_import_edges(
 def _summarize_edge(
     statements: tuple[TopLevelImportEdge, ...],
     dst_aliases: frozenset[str],
-) -> tuple[int, tuple[str, ...], bool, bool]:
+    dst_markers: frozenset[str],
+) -> tuple[int, tuple[str, ...], bool, bool, bool, bool]:
     first_line = min(stmt.lineno for stmt in statements)
     is_bare_or_star = any(
         (not stmt.is_import_from) or ("*" in stmt.members) for stmt in statements
@@ -340,12 +412,23 @@ def _summarize_edge(
             if member != "*"
         )
     )
-    is_alias_only = (
-        not is_bare_or_star
-        and bool(members)
-        and all(member in dst_aliases for member in members)
+    if is_bare_or_star or not members:
+        return first_line, members, is_bare_or_star, False, False, False
+    is_alias_only = all(member in dst_aliases for member in members)
+    is_marker_only = all(member in dst_markers for member in members)
+    is_lightweight_only = (
+        is_alias_only
+        or is_marker_only
+        or all(member in dst_aliases or member in dst_markers for member in members)
     )
-    return first_line, members, is_bare_or_star, is_alias_only
+    return (
+        first_line,
+        members,
+        is_bare_or_star,
+        is_alias_only,
+        is_marker_only,
+        is_lightweight_only,
+    )
 
 
 def _bfs_distances(
@@ -400,6 +483,7 @@ def rank_backpath_cut_edges(
     adj: Mapping[str, frozenset[str]],
     edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]],
     type_aliases_by_module: Mapping[str, frozenset[str]],
+    marker_classes_by_module: Mapping[str, frozenset[str]] = _EMPTY_NAME_MAP,
     limit: int = 3,
 ) -> tuple[CycleCutEdge, ...]:
     """Rank top-level import edges on paths from `source_modules` to `target_modules`."""
@@ -437,9 +521,17 @@ def rank_backpath_cut_edges(
             statements = edge_imports.get((u, v), ())
             if not statements:
                 continue
-            first_line, members, is_bare_or_star, is_alias_only = _summarize_edge(
+            (
+                first_line,
+                members,
+                is_bare_or_star,
+                is_alias_only,
+                is_marker_only,
+                is_lightweight_only,
+            ) = _summarize_edge(
                 statements,
                 type_aliases_by_module.get(v, frozenset()),
+                marker_classes_by_module.get(v, frozenset()),
             )
             remaining = _reachable_without_edge(sources, adj, between, u, v)
             disconnected = len(targets - remaining)
@@ -455,12 +547,14 @@ def rank_backpath_cut_edges(
                 lineno=first_line,
                 members=members,
                 is_alias_only=is_alias_only,
+                is_marker_only=is_marker_only,
+                is_lightweight_only=is_lightweight_only,
                 cuts_all_paths=cuts_all,
                 disconnected_count=disconnected,
                 is_bare_or_star=is_bare_or_star,
             )
             rank_key = (
-                0 if is_alias_only else 1,
+                0 if is_lightweight_only else 1,
                 0 if cuts_all else 1,
                 -disconnected,
                 _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members),
@@ -481,9 +575,10 @@ def rank_scc_cut_edges(
     adj: Mapping[str, frozenset[str]],
     edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]],
     type_aliases_by_module: Mapping[str, frozenset[str]],
+    marker_classes_by_module: Mapping[str, frozenset[str]] = _EMPTY_NAME_MAP,
     limit: int = 5,
 ) -> tuple[CycleCutEdge, ...]:
-    """Rank direct edges inside a cycle SCC, placing type-alias-only edges first."""
+    """Rank direct edges inside a cycle SCC, placing lightweight edges first."""
 
     between = frozenset(scc_modules)
     if len(between) < 2:
@@ -495,9 +590,17 @@ def rank_scc_cut_edges(
             statements = edge_imports.get((u, v), ())
             if not statements:
                 continue
-            first_line, members, is_bare_or_star, is_alias_only = _summarize_edge(
+            (
+                first_line,
+                members,
+                is_bare_or_star,
+                is_alias_only,
+                is_marker_only,
+                is_lightweight_only,
+            ) = _summarize_edge(
                 statements,
                 type_aliases_by_module.get(v, frozenset()),
+                marker_classes_by_module.get(v, frozenset()),
             )
             splits_scc = v not in _reachable_without_edge((u,), adj, between, u, v)
             edge = CycleCutEdge(
@@ -506,12 +609,14 @@ def rank_scc_cut_edges(
                 lineno=first_line,
                 members=members,
                 is_alias_only=is_alias_only,
+                is_marker_only=is_marker_only,
+                is_lightweight_only=is_lightweight_only,
                 cuts_all_paths=splits_scc,
                 disconnected_count=1 if splits_scc else 0,
                 is_bare_or_star=is_bare_or_star,
             )
             rank_key = (
-                0 if is_alias_only else 1,
+                0 if is_lightweight_only else 1,
                 0 if splits_scc else 1,
                 _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members),
                 u,
@@ -529,6 +634,7 @@ def rank_cycle_ring_cut_edges(
     cycle: tuple[str, ...],
     edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]],
     type_aliases_by_module: Mapping[str, frozenset[str]],
+    marker_classes_by_module: Mapping[str, frozenset[str]] = _EMPTY_NAME_MAP,
     limit: int = 3,
 ) -> tuple[CycleCutEdge, ...]:
     """Rank direct edges along a concrete cycle ring `m0 -> m1 -> ... -> m0`."""
@@ -546,9 +652,17 @@ def rank_cycle_ring_cut_edges(
         statements = edge_imports.get(pair, ())
         if not statements:
             continue
-        first_line, members, is_bare_or_star, is_alias_only = _summarize_edge(
+        (
+            first_line,
+            members,
+            is_bare_or_star,
+            is_alias_only,
+            is_marker_only,
+            is_lightweight_only,
+        ) = _summarize_edge(
             statements,
             type_aliases_by_module.get(v, frozenset()),
+            marker_classes_by_module.get(v, frozenset()),
         )
         edge = CycleCutEdge(
             source=u,
@@ -556,12 +670,14 @@ def rank_cycle_ring_cut_edges(
             lineno=first_line,
             members=members,
             is_alias_only=is_alias_only,
+            is_marker_only=is_marker_only,
+            is_lightweight_only=is_lightweight_only,
             cuts_all_paths=True,
             disconnected_count=1,
             is_bare_or_star=is_bare_or_star,
         )
         rank_key = (
-            0 if is_alias_only else 1,
+            0 if is_lightweight_only else 1,
             _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members),
             u,
             first_line,
@@ -575,7 +691,9 @@ def rank_cycle_ring_cut_edges(
 __all__ = (
     "CycleCutEdge",
     "ImportEdgeRecord",
+    "ModuleLightweightDeclarations",
     "TopLevelImportEdge",
+    "collect_module_lightweight_declarations",
     "collect_module_type_aliases",
     "collect_top_level_import_edges",
     "rank_backpath_cut_edges",

@@ -35,7 +35,7 @@ from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGrap
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.import_cycle_cuts import (
     TopLevelImportEdge,
-    collect_module_type_aliases,
+    collect_module_lightweight_declarations,
     collect_top_level_import_edges,
     rank_cycle_ring_cut_edges,
 )
@@ -843,12 +843,19 @@ def _newly_introduced_top_level_cycle_findings(
     )
     edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
     type_aliases_by_mod: dict[str, frozenset[str]] = {}
+    marker_classes_by_mod: dict[str, frozenset[str]] = {}
     for parsed in head_modules:
         if parsed.module_name not in cycle_module_names:
             continue
-        aliases = collect_module_type_aliases(parsed.module)
-        if aliases:
-            type_aliases_by_mod[parsed.module_name] = frozenset(aliases)
+        lightweight = collect_module_lightweight_declarations(parsed.module)
+        if lightweight.type_aliases:
+            type_aliases_by_mod[parsed.module_name] = frozenset(
+                lightweight.type_aliases
+            )
+        if lightweight.marker_classes:
+            marker_classes_by_mod[parsed.module_name] = frozenset(
+                lightweight.marker_classes
+            )
         for edge in collect_top_level_import_edges(
             parsed.module,
             lambda imported_module, level, identity=parsed.module_path_identity: identity.resolve_import_from_module(
@@ -867,6 +874,7 @@ def _newly_introduced_top_level_cycle_findings(
             cycle=cycle,
             edge_imports=edge_imports,
             type_aliases_by_module=type_aliases_by_mod,
+            marker_classes_by_module=marker_classes_by_mod,
             limit=3,
         )
         cut_note = (
