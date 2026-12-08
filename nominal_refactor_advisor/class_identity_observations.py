@@ -32,8 +32,12 @@ from nominal_refactor_advisor.lexical_bindings import (
     ImportBoundNameProjection,
 )
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
-from nominal_refactor_advisor.ast_projection import StatementValues
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    LoadContextProbe,
+    ShallowAstNodeProbe,
+    StatementValues,
+)
 from nominal_refactor_advisor.ast_tools import (
     BuiltinCall,
     ModuleSyntaxIndex,
@@ -109,6 +113,160 @@ class DeclaredClass:
     stored_keywords: tuple[str, ...] = ()
 
 
+class _NameBindingsNodeProbe(ShallowAstNodeProbe):
+    """Single-pass AST collector for `NameBindings.derive` without type switches."""
+
+    def __init__(self, qualified_names: QualifiedNames) -> None:
+        self._qualified_names = qualified_names
+        self.counts: Counter[str] = Counter()
+        self.from_targets: dict[str, set[str]] = defaultdict(set)
+        self.non_from_bound: set[str] = set()
+        self.named: set[str] = set()
+        self.typed: set[str] = set()
+        self.starred = False
+
+    def _record_non_from_bound(self, bound_name: str) -> None:
+        self.counts[bound_name] += 1
+        self.named.add(bound_name)
+        self.non_from_bound.add(bound_name)
+
+    def _record_annotation(self, annotation: ast.expr | None) -> None:
+        declared = self._qualified_names.declared_name(annotation)
+        if declared:
+            self.typed.add(declared)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        projection = ImportBoundNameProjection(node)
+        is_direct_module = bool(node.level == 0 and node.module)
+        for alias in node.names:
+            is_star = alias.name == DeclaredIdentityFamily.STAR
+            if is_star:
+                self.starred = True
+            bound_name = projection.alias_bound_name(alias)
+            self.counts[bound_name] += 1
+            self.named.add(bound_name)
+            if is_direct_module and not alias.asname:
+                if not is_star:
+                    self.from_targets[bound_name].add(f"{node.module}.{alias.name}")
+                else:
+                    self.non_from_bound.add(bound_name)
+            else:
+                self.non_from_bound.add(bound_name)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for bound_name in ModuleReferenceScope.bound_names(node):
+            self._record_non_from_bound(bound_name)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.named.add(node.id)
+        if not LoadContextProbe.is_load_context(node.ctx):
+            self.counts[node.id] += 1
+            self.non_from_bound.add(node.id)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._record_non_from_bound(node.name)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._record_non_from_bound(node.name)
+        self._record_annotation(node.returns)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._record_non_from_bound(node.name)
+        self._record_annotation(node.returns)
+
+    def visit_arg(self, node: ast.arg) -> None:
+        self._record_non_from_bound(node.arg)
+        self._record_annotation(node.annotation)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self._record_annotation(node.annotation)
+
+
+class _TopLevelUniformImportProbe(ShallowAstNodeProbe):
+    """Classify one top-level statement for `NameBindings` uniform-from-import tracking."""
+
+    def __init__(
+        self,
+        index: int,
+        uniform_map: dict[str, str],
+        uniform_names: frozenset[str],
+        top_from: dict[str, tuple[int, str]],
+        bound_in_stmt: list[tuple[int, frozenset[str]]],
+    ) -> None:
+        self._index = index
+        self._uniform_map = uniform_map
+        self._uniform_names = uniform_names
+        self._top_from = top_from
+        self._bound_in_stmt = bound_in_stmt
+        self.handled = False
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self.handled = True
+        if node.level == 0 and node.module:
+            for alias in node.names:
+                if alias.asname:
+                    continue
+                if alias.name in self._uniform_map and alias.name not in self._top_from:
+                    self._top_from[alias.name] = (
+                        self._index,
+                        f"{node.module}.{alias.name}",
+                    )
+        stmt_bound = frozenset(
+            b
+            for b in ImportBoundNameProjection(node).names()
+            if b in self._uniform_names
+        )
+        if stmt_bound:
+            self._bound_in_stmt.append((self._index, stmt_bound))
+
+    def visit_Import(self, node: ast.Import) -> None:
+        self.handled = True
+        stmt_bound = frozenset(
+            b
+            for b in ModuleReferenceScope.bound_names(node)
+            if b in self._uniform_names
+        )
+        if stmt_bound:
+            self._bound_in_stmt.append((self._index, stmt_bound))
+
+
+class _InstalledTopLevelClassCollector(ShallowAstNodeProbe):
+    """Build top-level `DeclaredClass` summaries for an installed module."""
+
+    def __init__(self, names: QualifiedNames, *, has_name_attr: bool) -> None:
+        self._names = names
+        self._has_name_attr = has_name_attr
+        self.declared: list[DeclaredClass] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        methods = [member for member in FunctionDefinition.within(node.body)]
+        self.declared.append(
+            DeclaredClass(
+                name=node.name,
+                line=node.lineno,
+                base_names=(),
+                keywords=DeclaredIdentityFamily._class_keywords(node),
+                consumed_keywords=(),
+                slots=(),
+                constants=tuple(DeclaredIdentityFamily.constants(node)),
+                instance_attributes=(),
+                lookups=(),
+                defines=DeclaredIdentityFamily._class_defines(node, methods),
+                top_level=True,
+                decorators=tuple(
+                    self._names.qualified(decorator)
+                    for decorator in node.decorator_list
+                ),
+                origins=DeclaredIdentityFamily._class_origins(node, self._names),
+                writes_name=(
+                    DeclaredIdentityFamily.writes_name(node)
+                    if self._has_name_attr
+                    else False
+                ),
+            )
+        )
+
+
 @dataclass(frozen=True)
 class NameBindings(ParsedModuleFact):
     """What a name means where a top-level statement of one module runs.
@@ -136,11 +294,10 @@ class NameBindings(ParsedModuleFact):
     def derive(cls, parsed_module: ParsedModule) -> NameBindings:
         qualified_names = parsed_module.fact(QualifiedNames)
         nodes = parsed_module.syntax_index.breadth_first_nodes
-        counts = Counter(
-            bound
-            for node in nodes
-            for bound in ModuleReferenceScope.bound_names(node)
-        )
+        probe = _NameBindingsNodeProbe(qualified_names)
+        for node in nodes:
+            probe.visit(node)
+        counts = probe.counts
         imports = module_import_aliases(parsed_module)
         found: dict[str, tuple[int, str]] = {}
         for index, statement in enumerate(parsed_module.module.body):
@@ -148,31 +305,15 @@ class NameBindings(ParsedModuleFact):
                 case ast.ClassDef(name=name):
                     found[name] = (index, f"{parsed_module.module_name}.{name}")
                 case ast.ImportFrom(names=aliases):
+                    projection = ImportBoundNameProjection(statement)
                     for alias in aliases:
-                        bound = ImportBoundNameProjection(statement).alias_bound_name(alias)
+                        bound = projection.alias_bound_name(alias)
                         if bound in imports:
                             found[bound] = (index, imports[bound])
-        from_targets: dict[str, set[str]] = defaultdict(set)
-        non_from_bound: set[str] = set()
-        for node in nodes:
-            if isinstance(node, ast.ImportFrom):
-                for alias in node.names:
-                    bound_name = ImportBoundNameProjection(node).alias_bound_name(alias)
-                    if (
-                        node.level == 0
-                        and node.module
-                        and alias.asname is None
-                        and alias.name != DeclaredIdentityFamily.STAR
-                    ):
-                        from_targets[bound_name].add(f"{node.module}.{alias.name}")
-                    else:
-                        non_from_bound.add(bound_name)
-            else:
-                non_from_bound.update(ModuleReferenceScope.bound_names(node))
         uniform_map = {
             name: next(iter(targets))
-            for name, targets in from_targets.items()
-            if name not in non_from_bound
+            for name, targets in probe.from_targets.items()
+            if name not in probe.non_from_bound
             and len(targets) == 1
             and not hasattr(builtins, name)
         }
@@ -182,21 +323,12 @@ class NameBindings(ParsedModuleFact):
         if uniform_map:
             uniform_names = frozenset(uniform_map)
             for index, statement in enumerate(parsed_module.module.body):
-                if (
-                    isinstance(statement, ast.ImportFrom)
-                    and statement.level == 0
-                    and statement.module
-                ):
-                    for alias in statement.names:
-                        if (
-                            alias.asname is None
-                            and alias.name in uniform_map
-                            and alias.name not in top_from
-                        ):
-                            top_from[alias.name] = (
-                                index,
-                                f"{statement.module}.{alias.name}",
-                            )
+                stmt_probe = _TopLevelUniformImportProbe(
+                    index, uniform_map, uniform_names, top_from, bound_in_stmt
+                )
+                stmt_probe.visit(statement)
+                if stmt_probe.handled:
+                    continue
                 stmt_counts = Counter(
                     b
                     for sub in ast.walk(statement)
@@ -232,30 +364,9 @@ class NameBindings(ParsedModuleFact):
                 for name, (index, qualified) in sorted(found.items())
                 if counts[name] == 1
             ),
-            named=frozenset(
-                name
-                for node in nodes
-                for name in (
-                    *ModuleReferenceScope.bound_names(node),
-                    *((node.id,) if isinstance(node, ast.Name) else ()),
-                )
-            ),
-            starred=any(
-                alias.name == DeclaredIdentityFamily.STAR
-                for node in nodes
-                if isinstance(node, ast.ImportFrom)
-                for alias in node.names
-            ),
-            typed=frozenset(
-                filter(
-                    None,
-                    (
-                        qualified_names.declared_name(annotation)
-                        for node in nodes
-                        for annotation in cls.typed_annotations(node)
-                    ),
-                )
-            ),
+            named=frozenset(probe.named),
+            starred=probe.starred,
+            typed=frozenset(probe.typed),
             uniform_from_imports=tuple(sorted(uniform_map.items())),
             top_from_imports=tuple(
                 (name, idx, qual) for name, (idx, qual) in sorted(top_from.items())
@@ -382,7 +493,9 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     def _installed(
         cls, module_name: str, repo_root: Path | None
     ) -> ModuleDeclarations | None:
-        found = InstalledModule.family_items(module_name, cls, repo_root=repo_root)
+        found = InstalledModule.family_items(
+            module_name, InstalledDeclaredIdentityFamily, repo_root=repo_root
+        )
         if found is None:
             return None
         (declared,) = found
@@ -403,6 +516,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
         index = parsed_module.syntax_index
         names = parsed_module.fact(QualifiedNames)
+        has_name_attr = cls.NAME in parsed_module.source
         top_level = {
             id(statement)
             for statement in parsed_module.module.body
@@ -413,7 +527,12 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                 module_name=parsed_module.module_name,
                 file_path=parsed_module.file_path,
                 classes=tuple(
-                    cls.declared_class(node, names, id(node) in top_level)
+                    cls.declared_class(
+                        node,
+                        names,
+                        id(node) in top_level,
+                        check_writes_name=has_name_attr,
+                    )
                     for _node_index, node in index.indexed_nodes_of_type(ast.ClassDef)
                 ),
                 imports=tuple(sorted(names.imports.items())),
@@ -433,15 +552,19 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                         if count > 1
                     )
                 ),
-                renamed=tuple(
-                    sorted(
-                        {
-                            qualified
-                            for node in index.breadth_first_nodes
-                            for receiver in cls.renamed_receivers(node)
-                            if (qualified := names.qualified(receiver))
-                        }
+                renamed=(
+                    tuple(
+                        sorted(
+                            {
+                                qualified
+                                for node in index.breadth_first_nodes
+                                for receiver in cls.renamed_receivers(node)
+                                if (qualified := names.qualified(receiver))
+                            }
+                        )
                     )
+                    if has_name_attr
+                    else ()
                 ),
                 imported=tuple(sorted(set(cls.imported(parsed_module)))),
                 last_import=max(
@@ -573,8 +696,61 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
         return False
 
     @classmethod
+    def _class_keywords(cls, node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            (keyword.name, keyword.value.value)
+            for keyword in CallKeywords.of(node.keywords).named
+            if isinstance(keyword.value, ast.Constant)
+            and isinstance(keyword.value.value, str)
+        )
+
+    @classmethod
+    def _class_defines(
+        cls,
+        node: ast.ClassDef,
+        methods: Sequence[ast.FunctionDef | ast.AsyncFunctionDef],
+    ) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {method.name for method in methods}
+                | {
+                    target.id
+                    for statement in node.body
+                    if isinstance(statement, (ast.Assign, ast.AnnAssign))
+                    for target in (
+                        statement.targets
+                        if isinstance(statement, ast.Assign)
+                        else (statement.target,)
+                    )
+                    if isinstance(target, ast.Name)
+                }
+            )
+        )
+
+    @classmethod
+    def _class_origins(
+        cls, node: ast.ClassDef, names: QualifiedNames
+    ) -> tuple[str, ...]:
+        return tuple(
+            names.qualified(origin)
+            for origin in (
+                *node.bases,
+                *(
+                    keyword.value
+                    for keyword in node.keywords
+                    if keyword.arg == "metaclass"
+                ),
+            )
+        )
+
+    @classmethod
     def declared_class(
-        cls, node: ast.ClassDef, names: QualifiedNames, top_level: bool
+        cls,
+        node: ast.ClassDef,
+        names: QualifiedNames,
+        top_level: bool,
+        *,
+        check_writes_name: bool = True,
     ) -> DeclaredClass:
         methods = [
             statement
@@ -586,12 +762,7 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
             base_names=tuple(
                 name for base in node.bases if (name := cls.base_name(base))
             ),
-            keywords=tuple(
-                (keyword.name, keyword.value.value)
-                for keyword in CallKeywords.of(node.keywords).named
-                if isinstance(keyword.value, ast.Constant)
-                and isinstance(keyword.value.value, str)
-            ),
+            keywords=cls._class_keywords(node),
             consumed_keywords=tuple(
                 argument.arg
                 for method in methods
@@ -629,38 +800,13 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                 for keyword in CallKeywords.of(node.keywords).named
                 if isinstance(keyword.value, ast.Constant) and keyword.value.value is None
             ),
-            defines=tuple(
-                sorted(
-                    {method.name for method in methods}
-                    | {
-                        target.id
-                        for statement in node.body
-                        if isinstance(statement, (ast.Assign, ast.AnnAssign))
-                        for target in (
-                            statement.targets
-                            if isinstance(statement, ast.Assign)
-                            else (statement.target,)
-                        )
-                        if isinstance(target, ast.Name)
-                    }
-                )
-            ),
+            defines=cls._class_defines(node, methods),
             top_level=top_level,
             decorators=tuple(
                 names.qualified(decorator) for decorator in node.decorator_list
             ),
-            origins=tuple(
-                names.qualified(origin)
-                for origin in (
-                    *node.bases,
-                    *(
-                        keyword.value
-                        for keyword in node.keywords
-                        if keyword.arg == "metaclass"
-                    ),
-                )
-            ),
-            writes_name=cls.writes_name(node),
+            origins=cls._class_origins(node, names),
+            writes_name=cls.writes_name(node) if check_writes_name else False,
             class_constants=tuple(cls.class_constants(node)),
             stored_keywords=tuple(cls.stored_keywords(methods)),
         )
@@ -812,6 +958,63 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
                     decorated and len(parameters) >= 2 and returned in ("Self", owner)
                 )
         return False
+
+
+class InstalledDeclaredIdentityFamily(DeclaredIdentityFamily):
+    """Lightweight top-level identity collector for installed external modules.
+
+    `ClassNameOwners` only reads top-level classes, imports, star imports,
+    `bound_after`, `rebound`, and `renamed` on non-scanned installed modules;
+    skipping `ModuleSyntaxIndex`, `NameBindings`, and scanned-only class facets
+    avoids burning seconds per large `.pyi` stub (e.g. `PyQt6`/`PySide6`).
+    """
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
+        names = parsed_module.fact(QualifiedNames)
+        has_name_attr = cls.NAME in parsed_module.source
+        class_collector = _InstalledTopLevelClassCollector(
+            names, has_name_attr=has_name_attr
+        )
+        for statement in parsed_module.module.body:
+            class_collector.visit(statement)
+        classes = class_collector.declared
+        renamed: tuple[str, ...] = ()
+        if has_name_attr:
+            renamed = tuple(
+                sorted(
+                    {
+                        qualified
+                        for node in ast.walk(parsed_module.module)
+                        for receiver in cls.renamed_receivers(node)
+                        if (qualified := names.qualified(receiver))
+                    }
+                )
+            )
+        return [
+            ModuleDeclarations(
+                module_name=parsed_module.module_name,
+                file_path=parsed_module.file_path,
+                classes=tuple(classes),
+                imports=tuple(sorted(names.imports.items())),
+                star_imports=tuple(dict.fromkeys(cls.star_imports(parsed_module))),
+                bound_after=tuple(
+                    sorted(
+                        ModuleReferenceScope(parsed_module.module).bound_after.items()
+                    )
+                ),
+                rebound=tuple(
+                    sorted(
+                        name
+                        for name, count in cls.module_scope_bindings(
+                            parsed_module.module
+                        ).items()
+                        if count > 1
+                    )
+                ),
+                renamed=renamed,
+            )
+        ]
 
 
 @dataclass(frozen=True)

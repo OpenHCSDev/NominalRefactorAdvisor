@@ -44,6 +44,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     variadic_parameters,
 )
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.import_cycle_cuts import (
     CycleCutEdge,
@@ -63,7 +64,7 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
 )
 
-_QUERY_CACHE_SCHEMA_VERSION = 9
+_QUERY_CACHE_SCHEMA_VERSION = 10
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -1106,6 +1107,142 @@ def _classify_import_roots(
     )
 
 
+class _BareNameIdProbe(ShallowAstNodeProbe):
+    """Capture `node.id` for an `ast.Name` node without an `isinstance` test."""
+
+    def __init__(self) -> None:
+        self.name = ""
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.name = node.id
+
+    @classmethod
+    def name_of(cls, node: ast.AST) -> str:
+        probe = cls()
+        probe.visit(node)
+        return probe.name
+
+
+class _GuardTestProbe(ShallowAstNodeProbe):
+    """Detect `TYPE_CHECKING` and `__name__ == '__main__'` branch guards."""
+
+    _MAIN_COMPARE_TEXTS: ClassVar[frozenset[str]] = frozenset(
+        ("__name__ == '__main__'", "'__main__' == __name__")
+    )
+
+    def __init__(self) -> None:
+        self.is_guard = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.is_guard = node.id == "TYPE_CHECKING"
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.is_guard = node.attr == "TYPE_CHECKING"
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        self.is_guard = ast.unparse(node) in self._MAIN_COMPARE_TEXTS
+
+    @classmethod
+    def matches(cls, test: ast.expr) -> bool:
+        probe = cls()
+        probe.visit(test)
+        return probe.is_guard
+
+
+class _PureDeclarationStmtProbe(ShallowAstNodeProbe):
+    """Whether a statement inside a top-level `if` is a pure declaration."""
+
+    def __init__(self) -> None:
+        self.is_pure = False
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        del node
+        self.is_pure = True
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        del node
+        self.is_pure = True
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        del node
+        self.is_pure = True
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        del node
+        self.is_pure = True
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        del node
+        self.is_pure = True
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.is_pure = bool(_BareNameIdProbe.name_of(node.target))
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.is_pure = bool(node.targets) and all(
+            bool(name := _BareNameIdProbe.name_of(target)) and name != "__all__"
+            for target in node.targets
+        )
+
+    def visit_If(self, node: ast.If) -> None:
+        self.is_pure = _is_pure_declaration_if(node)
+
+    @classmethod
+    def matches(cls, stmt: ast.stmt) -> bool:
+        probe = cls()
+        probe.visit(stmt)
+        return probe.is_pure
+
+
+def _is_pure_declaration_if(stmt: ast.If) -> bool:
+    if _GuardTestProbe.matches(stmt.test):
+        return False
+    branch_stmts = (*stmt.body, *stmt.orelse)
+    return bool(branch_stmts) and all(
+        _PureDeclarationStmtProbe.matches(child) for child in branch_stmts
+    )
+
+
+class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
+    """Flatten pure-declaration top-level `if` blocks while preserving guard refs."""
+
+    def __init__(self) -> None:
+        self.declarations: list[tuple[ast.stmt, tuple[str, ...]]] = []
+        self._guard_free_names: tuple[str, ...] = ()
+
+    def flatten(
+        self, stmts: Sequence[ast.stmt], guard_free_names: tuple[str, ...] = ()
+    ) -> None:
+        previous = self._guard_free_names
+        self._guard_free_names = guard_free_names
+        try:
+            for stmt in stmts:
+                self.visit(stmt)
+        finally:
+            self._guard_free_names = previous
+
+    def visit_If(self, node: ast.If) -> None:
+        if _is_pure_declaration_if(node):
+            next_guard = tuple(
+                sorted({*self._guard_free_names, *_collect_free_names(node.test)})
+            )
+            self.flatten(node.body, next_guard)
+            self.flatten(node.orelse, next_guard)
+            return
+        self.declarations.append((node, self._guard_free_names))
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self.declarations.append((node, self._guard_free_names))  # type: ignore[arg-type]
+
+
+def _iter_top_level_declaration_statements(
+    stmts: Sequence[ast.stmt],
+) -> tuple[tuple[ast.stmt, tuple[str, ...]], ...]:
+    flattener = _TopLevelDeclarationFlattener()
+    flattener.flatten(stmts)
+    return tuple(flattener.declarations)
+
+
 def _summarize_module(
     identity: PythonModulePathIdentity,
     *,
@@ -1128,8 +1265,9 @@ def _summarize_module(
         import_edges, repo_roots
     )
 
+    top_level_decls = tuple(_iter_top_level_declaration_statements(tree.body))
     local_top_level_names: set[str] = set()
-    for stmt in tree.body:
+    for stmt, _guard_names in top_level_decls:
         match stmt:
             case ast.ClassDef(name=name) | ast.FunctionDef(
                 name=name
@@ -1198,13 +1336,17 @@ def _summarize_module(
                     )
                     _collect_classes(stmt.body, qual)
 
-    _collect_classes(tree.body, "")
+    _collect_classes(tuple(stmt for stmt, _guard in top_level_decls), "")
 
     symbols: list[QuerySymbolRecord] = []
     seen_symbol_names: set[str] = set()
     handler_ordinals: dict[str, int] = defaultdict(int)
 
-    def _collect_class_symbols(cls_stmt: ast.ClassDef, prefix: str) -> None:
+    def _collect_class_symbols(
+        cls_stmt: ast.ClassDef,
+        prefix: str,
+        guard_free_names: tuple[str, ...] = (),
+    ) -> None:
         qual = f"{prefix}.{cls_stmt.name}" if prefix else cls_stmt.name
         if qual not in seen_symbol_names:
             seen_symbol_names.add(qual)
@@ -1214,6 +1356,9 @@ def _summarize_module(
                 if bases_str
                 else f"class {cls_stmt.name}"
             )
+            cls_free = _collect_free_names(cls_stmt)
+            if guard_free_names:
+                cls_free = tuple(sorted({*cls_free, *guard_free_names}))
             symbols.append(
                 QuerySymbolRecord(
                     fqn=f"{module_name}.{qual}",
@@ -1224,7 +1369,7 @@ def _summarize_module(
                     decorator_names=tuple(
                         _decorator_label(d) for d in cls_stmt.decorator_list
                     ),
-                    free_names=_collect_free_names(cls_stmt),
+                    free_names=cls_free,
                     decl_kind="class",
                     call_sig=sig,
                     registered_owner="",
@@ -1234,11 +1379,13 @@ def _summarize_module(
             if isinstance(child, ast.ClassDef):
                 _collect_class_symbols(child, qual)
 
-    for stmt in tree.body:
+    for stmt, guard_free_names in top_level_decls:
         free_names = _collect_free_names(stmt)
+        if guard_free_names:
+            free_names = tuple(sorted({*free_names, *guard_free_names}))
         match stmt:
             case ast.ClassDef():
-                _collect_class_symbols(stmt, "")
+                _collect_class_symbols(stmt, "", guard_free_names)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 reg_owner = ""
                 for dec in stmt.decorator_list:
@@ -1250,6 +1397,8 @@ def _summarize_module(
                 if reg_owner and stmt.name == "_":
                     handler_ordinals[reg_owner] += 1
                     qual = f"{reg_owner}.__register_{handler_ordinals[reg_owner]}"
+                if qual in seen_symbol_names:
+                    continue
                 seen_symbol_names.add(qual)
                 kind = (
                     "async_function"

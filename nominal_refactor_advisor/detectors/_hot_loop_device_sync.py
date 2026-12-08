@@ -67,11 +67,20 @@ class _AttributeCallProbe(ShallowAstNodeProbe):
             self.public_calls.append((node, attr_probe.attr))
 
 
-class _BackwardCallDetector(ast.NodeVisitor):
-    """True when any call inside a loop invokes `.backward(...)`."""
+class _BackwardCallDetector(NonNestedScopeVisitor):
+    """True when any call in the current loop's own body (not nested loops) invokes `.backward(...)`."""
 
     def __init__(self) -> None:
         self.found = False
+
+    def visit_For(self, node: ast.For) -> None:
+        del node
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        del node
+
+    def visit_While(self, node: ast.While) -> None:
+        del node
 
     def visit_Call(self, node: ast.Call) -> None:
         if self.found:
@@ -152,7 +161,10 @@ class _LoopVisitor(ast.NodeVisitor):
 
     def _scan_loop(self, loop: ast.For | ast.AsyncFor | ast.While) -> None:
         backward = _BackwardCallDetector()
-        backward.visit(loop)
+        for stmt in loop.body:
+            backward.visit(stmt)
+            if backward.found:
+                break
         collector = _UnconditionalCallCollector(backward.found)
         for stmt in loop.body:
             collector.visit(stmt)

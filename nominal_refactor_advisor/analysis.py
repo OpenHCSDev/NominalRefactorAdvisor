@@ -320,13 +320,6 @@ class AnalysisContextRootResolver:
         )
 
 
-def _initialize_projection_worker(
-    family_schemas: dict[type[CollectedFamily[object]], CollectedFamilySchemaIdentity],
-) -> None:
-    ScanCache.initialize_worker()
-    CollectedFamilySchemaIdentity.install_worker_schemas(family_schemas)
-
-
 @dataclass(frozen=True)
 class DetectorWorkerContext:
     """Immutable parsed source and configuration shared by detector workers."""
@@ -3170,12 +3163,11 @@ def analyze_compact_roots_with_cache(
         family: CollectedFamilySchemaIdentity.from_family(family)
         for family in projection_manifest.projection_families
     }
-    build_results = worker_plan.map(
-        build_compact_projection_shard,
-        ordered_build_requests,
-        initializer=_initialize_projection_worker,
-        initargs=(precomputed_schemas,),
-    )
+    with CollectedFamilySchemaIdentity.with_worker_schemas(precomputed_schemas):
+        build_results = worker_plan.map(
+            build_compact_projection_shard,
+            ordered_build_requests,
+        )
     build_wall_seconds = perf_counter() - build_started
     worker_total_seconds = sum(result.total_seconds for result in build_results)
     worker_local_seconds = sum(
@@ -3343,18 +3335,23 @@ def analyze_compact_roots_with_cache(
             analysis_cache.store(detector_identity, retained_findings)
             extend_report_findings(retained_findings)
 
-        projection_manifest.findings_by_detector(
-            config,
-            finding_consumer=consume_global_detector_findings,
-            stream_consumer=consume_global_detector_stream,
-            detector_type_filter=(
-                filter_projection_cached_detector_types
-                if aggregate_lookup.status.can_reuse_findings
-                else None
-            ),
-            retain_findings=False,
-            worker_count=parse_workers,
-        )
+        with InstalledModule.cached_for_parse_cache(
+            parse_cache_dir=cache_dir,
+            use_parse_cache=use_parse_cache,
+            repo_root=DeclaredRoot.enclosing_repo_root(roots[0]) if roots else None,
+        ):
+            projection_manifest.findings_by_detector(
+                config,
+                finding_consumer=consume_global_detector_findings,
+                stream_consumer=consume_global_detector_stream,
+                detector_type_filter=(
+                    filter_projection_cached_detector_types
+                    if aggregate_lookup.status.can_reuse_findings
+                    else None
+                ),
+                retain_findings=False,
+                worker_count=parse_workers,
+            )
     findings = (
         list(aggregate_lookup.findings)
         if aggregate_lookup.status.is_hit
@@ -5328,12 +5325,10 @@ def analyze_path(
         source_policy=source_policy,
         semantic_descent_source=semantic_descent_source,
     )
-    family_cache_dir = ParseCacheDirectory(
+    with InstalledModule.cached_for_parse_cache(
         parse_cache_dir=cache_dir,
         use_parse_cache=use_parse_cache,
-    ).collected_family_cache_dir
-    with InstalledModule.cached_if_unset(
-        family_cache_dir, repo_root=DeclaredRoot.enclosing_repo_root(root)
+        repo_root=DeclaredRoot.enclosing_repo_root(root),
     ):
         return (
             FastCachedPathAnalysisAuthority(request)
@@ -5369,12 +5364,9 @@ def analyze_paths(
         source_policy=source_policy,
         semantic_descent_source=semantic_descent_source,
     )
-    family_cache_dir = ParseCacheDirectory(
+    with InstalledModule.cached_for_parse_cache(
         parse_cache_dir=cache_dir,
         use_parse_cache=use_parse_cache,
-    ).collected_family_cache_dir
-    with InstalledModule.cached_if_unset(
-        family_cache_dir,
         repo_root=DeclaredRoot.enclosing_repo_root(roots[0]) if roots else None,
     ):
         return (
