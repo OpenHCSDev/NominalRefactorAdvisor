@@ -1547,7 +1547,17 @@ class ForwardingFacadeSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
 
 _LEGACY_WORD_RE = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
 _LEGACY_PROSE_WORD_RE = re.compile(r"[a-z]+")
-_LEGACY_BACKCOMPAT_RE = re.compile(r"backwards?[ -]compatib")
+_LEGACY_BACKCOMPAT_RE = re.compile(
+    r"backwards?[ -]compatib|(?:kept|retained)\s+for\s+compatib"
+)
+_LEGACY_SELF_DECLARATION_RE = re.compile(
+    r"\blegacy\s+(?:[\w-]+\s+){0,2}"
+    r"(?:function|method|class|wrapper|adapter|alias|shim|fallback|"
+    r"entry\s*point|entrypoint|implementation|api|helper|handler|store)\b"
+    r"|\blegacy\s+(?:code\s+)?path\b"
+    r"|\b(?:for|kept\s+for|retained\s+for)\s+legacy\s+"
+    r"(?:callers?|clients?|code|users?|usage|compat(?:ibility)?)\b"
+)
 
 
 class LegacyWord(StrEnum):
@@ -1591,17 +1601,32 @@ class LegacyWord(StrEnum):
 
     @classmethod
     def in_prose(cls, text: str) -> bool:
-        """Whether prose says the path is old: one of these as a whole word, or an old-caller phrase."""
+        """Whether summary prose marks the declared path itself as an old fallback.
+
+        Unambiguous markers (`deprecated`, `compat`, `backcompat`, `shim`) always
+        count as whole words, along with backward-compatibility phrases. The word
+        `legacy` alone counts only when it characterizes the code construct/path
+        itself (e.g. `legacy function`, `legacy path`, `for legacy callers`), not
+        when prose merely names an upstream algorithm or old input format."""
 
         lowered = text.lower()
         if not any(word in lowered for word in _LEGACY_SOURCE_MARKERS):
             return False
-        return any(
-            word in _LEGACY_WORD_SPELLINGS for word in _LEGACY_PROSE_WORD_RE.findall(lowered)
-        ) or bool(_LEGACY_BACKCOMPAT_RE.search(lowered))
+        if any(
+            word in _LEGACY_PROSE_UNAMBIGUOUS_WORDS
+            for word in _LEGACY_PROSE_WORD_RE.findall(lowered)
+        ):
+            return True
+        return bool(
+            _LEGACY_BACKCOMPAT_RE.search(lowered)
+            or _LEGACY_SELF_DECLARATION_RE.search(lowered)
+        )
 
 
 _LEGACY_WORD_SPELLINGS: frozenset[str] = frozenset(member.value for member in LegacyWord)
+_LEGACY_PROSE_UNAMBIGUOUS_WORDS: frozenset[str] = _LEGACY_WORD_SPELLINGS - frozenset(
+    (LegacyWord.LEGACY.value,)
+)
 _LEGACY_SOURCE_MARKERS: frozenset[str] = _LEGACY_WORD_SPELLINGS | frozenset(("compatib",))
 
 

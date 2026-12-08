@@ -272,6 +272,21 @@ class RestatedIdentityDetector(
                     # modules whose enum-value literals exist in old or new enum_values.
                     for lit in base_id.enum_values.keys() | context.enum_values.keys():
                         dirty_site_mods.update(base.mods_by_enum_lit.get(lit, ()))
+                    imports_changed = len(decl_modules) != len(base_decl_by_path) or any(
+                        (old_dm := base_decl_by_path.get(dm.file_path)) is None
+                        or old_dm.imported != dm.imported
+                        for dm in changed_decl_mods
+                    )
+                    if imports_changed:
+                        for mods in base.mods_by_module_lit.values():
+                            dirty_site_mods.update(mods)
+                        for sm in site_modules:
+                            if not base_id.class_names.transitive_external(
+                                sm.module_name
+                            ) or not context.class_names.transitive_external(
+                                sm.module_name
+                            ):
+                                dirty_site_mods.add(sm.module_name)
                 resolved = []
                 for sm in site_modules:
                     if sm.module_name not in dirty_site_mods:

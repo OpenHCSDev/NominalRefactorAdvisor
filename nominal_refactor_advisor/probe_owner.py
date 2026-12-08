@@ -17,6 +17,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import (
@@ -74,6 +75,51 @@ class ScannedClasses:
     """The scan's classes by qualified symbol."""
 
     by_symbol: Mapping[str, CompactIndexedClass]
+
+    @cached_property
+    def _by_file_qualname(self) -> dict[tuple[str, str], str]:
+        return {
+            (indexed.file_path, indexed.qualname): symbol
+            for symbol, indexed in self.by_symbol.items()
+        }
+
+    def enclosing_class_symbol(self, file_path: str, symbol: str) -> str | None:
+        """The innermost scanned class enclosing a method or nested function `symbol`."""
+
+        by_file_qualname = self._by_file_qualname
+        if (file_path, symbol) in by_file_qualname:
+            return None
+        candidate = symbol.rpartition(".")[0]
+        while candidate:
+            found = by_file_qualname.get((file_path, candidate))
+            if found is not None:
+                return found
+            candidate = candidate.rpartition(".")[0]
+        return None
+
+    def is_ancestor_or_self(
+        self, ancestor_symbol: str, descendant_symbol: str
+    ) -> bool:
+        """Whether `ancestor_symbol` equals `descendant_symbol` or is a resolved base of it."""
+
+        if ancestor_symbol == descendant_symbol:
+            return True
+        pending = [descendant_symbol]
+        seen: set[str] = set()
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            indexed = self.by_symbol.get(current)
+            if indexed is None:
+                continue
+            for base_symbol in indexed.resolved_base_symbols:
+                if base_symbol == ancestor_symbol:
+                    return True
+                if base_symbol not in seen:
+                    pending.append(base_symbol)
+        return False
 
     def describe_field(self, qualified_name: str, field_name: str) -> str:
         if qualified_name not in self.by_symbol:
