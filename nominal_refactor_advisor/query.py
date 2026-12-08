@@ -3259,8 +3259,8 @@ class SliceQueryVerb(QueryVerb):
                     "id": idx,
                     "symbols": list(scc),
                     "lines": scc_lines,
-                    "external_ref_count": ext_refs,
-                    "depends_on_sccs": dep_sccs,
+                    "external_refs": ext_refs,
+                    "deps": dep_sccs,
                     "is_leaf": not dep_sccs,
                 }
             )

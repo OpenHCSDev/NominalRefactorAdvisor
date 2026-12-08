@@ -18,7 +18,10 @@ from nominal_refactor_advisor.assignment_projection import (
     AssignmentStatementNameProjection,
     SingleAssignmentAndValueNameProjection,
 )
-from nominal_refactor_advisor.ast_field_decoders import optional_values
+from nominal_refactor_advisor.ast_field_decoders import (
+    exception_types,
+    optional_values,
+)
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     REGISTERED_TYPE_LINEAGE,
@@ -665,10 +668,61 @@ class ModuleSymbolTable:
         )
 
     @cached_property
+    def optional_import_blocks(self) -> tuple[ModuleOptionalImportBlock, ...]:
+        """Top-level `try: import ... except ImportError: ...` optional dependency blocks."""
+
+        return tuple(
+            block
+            for statement in self.module.body
+            if (
+                block := ModuleOptionalImportBlock.from_statement(
+                    self.source,
+                    statement,
+                )
+            )
+            is not None
+        )
+
+    @cached_property
+    def optional_import_blocks_by_name(
+        self,
+    ) -> dict[str, tuple[ModuleOptionalImportBlock, ...]]:
+        blocks_by_name: dict[str, list[ModuleOptionalImportBlock]] = defaultdict(list)
+        for block in self.optional_import_blocks:
+            for name in block.bound_names:
+                blocks_by_name[name].append(block)
+        return {name: tuple(items) for name, items in blocks_by_name.items()}
+
+    def optional_import_block_for_name(
+        self, name: str
+    ) -> ModuleOptionalImportBlock | None:
+        """Return the sole unambiguous optional-import block binding `name`, if any."""
+
+        if name in self.top_level_names or name in self.import_bindings_by_name:
+            return None
+        blocks = self.optional_import_blocks_by_name.get(name, ())
+        return blocks[0] if len(blocks) == 1 else None
+
+    def has_equivalent_optional_import_block(
+        self, candidate: ModuleOptionalImportBlock
+    ) -> bool:
+        """Whether this module already declares the same optional-import block."""
+
+        target_dump = candidate.normalized_ast_dump
+        return any(
+            existing.normalized_ast_dump == target_dump
+            for existing in self.optional_import_blocks
+        )
+
+    @cached_property
     def explicit_names(self) -> frozenset[str]:
         """Names whose meaning is declared by this module."""
 
-        return self.top_level_names | frozenset(self.import_bindings_by_name)
+        return (
+            self.top_level_names
+            | frozenset(self.import_bindings_by_name)
+            | frozenset(self.optional_import_blocks_by_name)
+        )
 
     @cached_property
     def unshadowed_builtin_names(self) -> frozenset[str]:
@@ -694,36 +748,25 @@ class ModuleSymbolTable:
             if ImportAlias.from_alias(alias).declares_reexport
         )
 
-    def referenced_names_excluding(
+    def referenced_names_excluding_statements(
         self,
-        excluded_symbol_names: Iterable[str],
+        excluded_indices: frozenset[int],
         candidate_names: Iterable[str],
     ) -> frozenset[str]:
-        """Conservatively retain import bindings referenced outside moved nodes."""
+        """Conservatively retain names referenced outside `excluded_indices`."""
 
-        excluded_names = frozenset(excluded_symbol_names)
         candidates = frozenset(candidate_names)
         if not candidates:
             return frozenset()
-        excluded_indices: list[int] = []
-        retained_statements: list[ast.stmt] = []
-        top_level_functions = _top_level_function_names(self.module)
-        for stmt_idx, statement in enumerate(self.module.body):
-            register_owner = _singledispatch_register_owner(statement)
-            if (
-                register_owner is not None
-                and register_owner in top_level_functions
-                and register_owner in excluded_names
-            ) or excluded_names.intersection(
-                self.bound_names_for_statement(statement)
-            ):
-                excluded_indices.append(stmt_idx)
-            else:
-                retained_statements.append(statement)
+        retained_statements = [
+            statement
+            for stmt_idx, statement in enumerate(self.module.body)
+            if stmt_idx not in excluded_indices
+        ]
         lexical_names = ModuleLexicalDependencyProjection.from_module(
             self.module
         ).referenced_names_excluding_statements(
-            frozenset(excluded_indices),
+            excluded_indices,
             candidates,
         )
         retained_module = ast.Module(body=retained_statements, type_ignores=[])
@@ -735,6 +778,40 @@ class ModuleSymbolTable:
             and public_export.name_references(name)
         )
         return lexical_names | public_export_names
+
+    def referenced_names_excluding(
+        self,
+        excluded_symbol_names: Iterable[str],
+        candidate_names: Iterable[str],
+        *,
+        extra_excluded_statement_ids: frozenset[int] = frozenset(),
+    ) -> frozenset[str]:
+        """Conservatively retain import bindings referenced outside moved nodes."""
+
+        excluded_names = frozenset(excluded_symbol_names)
+        candidates = frozenset(candidate_names)
+        if not candidates:
+            return frozenset()
+        excluded_indices: list[int] = []
+        top_level_functions = _top_level_function_names(self.module)
+        for stmt_idx, statement in enumerate(self.module.body):
+            register_owner = _singledispatch_register_owner(statement)
+            if (
+                id(statement) in extra_excluded_statement_ids
+                or (
+                    register_owner is not None
+                    and register_owner in top_level_functions
+                    and register_owner in excluded_names
+                )
+                or excluded_names.intersection(
+                    self.bound_names_for_statement(statement)
+                )
+            ):
+                excluded_indices.append(stmt_idx)
+        return self.referenced_names_excluding_statements(
+            frozenset(excluded_indices),
+            candidates,
+        )
 
 
 @dataclass(frozen=True)
@@ -1273,10 +1350,12 @@ def stays_in_shell(statement: ast.stmt, *, first: bool) -> bool:
         for target in statement.targets
     ):
         return True
+    if ModuleOptionalImportBlock.is_optional_import_statement(statement):
+        return True
     return (
         isinstance(statement, ast.If)
         and not statement.orelse
-        and all(isinstance(inner, (ast.Import, ast.ImportFrom)) for inner in statement.body)
+        and all(isinstance(inner, ast.Import | ast.ImportFrom) for inner in statement.body)
     )
 
 
@@ -1443,6 +1522,192 @@ class SourceTopLevelDeclarationIndex:
             )
         return tuple(
             dict.fromkeys(self.required_declaration(name) for name in requested_names)
+        )
+
+
+_OPTIONAL_IMPORT_ERROR_NAMES = frozenset(("ImportError", "ModuleNotFoundError"))
+
+
+class _OptionalImportErrorNameVisitor(ast.NodeVisitor):
+    """Accept a single `ImportError` / `ModuleNotFoundError` name expression."""
+
+    def __init__(self) -> None:
+        self.valid = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.valid = node.id in _OPTIONAL_IMPORT_ERROR_NAMES
+
+
+class _OptionalImportHandlerTypeVisitor(_OptionalImportErrorNameVisitor):
+    """Accept `ImportError`, `ModuleNotFoundError`, or a non-empty tuple of them."""
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        for handler_type in exception_types(node):
+            self.visit(handler_type)
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        if not node.elts:
+            return
+        for element in node.elts:
+            check = _OptionalImportErrorNameVisitor()
+            check.visit(element)
+            if not check.valid:
+                return
+        self.valid = True
+
+
+class _OptionalImportBranchStmtVisitor(ast.NodeVisitor):
+    """Classify one statement inside an optional `try: import ...` block."""
+
+    def __init__(self) -> None:
+        self.permitted = False
+        self.is_import = False
+
+    def visit_Import(self, node: ast.Import) -> None:
+        self.is_import = True
+        self.permitted = all(alias.name != "*" for alias in node.names)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self.is_import = True
+        self.permitted = node.level == 0 and all(
+            alias.name != "*" for alias in node.names
+        )
+
+    def _permit(self, node: ast.stmt) -> None:
+        del node
+        self.permitted = True
+
+    visit_Assign = _permit
+    visit_AnnAssign = _permit
+    visit_FunctionDef = _permit
+    visit_AsyncFunctionDef = _permit
+    visit_ClassDef = _permit
+    visit_Pass = _permit
+
+
+class _OptionalImportTryVisitor(ast.NodeVisitor):
+    """Capture a top-level `ast.Try` statement without descending into children."""
+
+    def __init__(self) -> None:
+        self.try_stmt: ast.Try | None = None
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self.try_stmt = node
+
+
+def _catches_import_error_only(handler: ast.ExceptHandler) -> bool:
+    """Whether an `except` clause catches only `ImportError` / `ModuleNotFoundError`."""
+
+    visitor = _OptionalImportHandlerTypeVisitor()
+    visitor.visit(handler)
+    return visitor.valid
+
+
+def _inspect_optional_import_branch_stmt(statement: ast.stmt) -> tuple[bool, bool]:
+    """Return `(permitted, is_import)` for one statement in a `try`/`except`/`else` branch."""
+
+    visitor = _OptionalImportBranchStmtVisitor()
+    visitor.visit(statement)
+    return visitor.permitted, visitor.is_import
+
+
+@dataclass(frozen=True)
+class ModuleOptionalImportBlock:
+    """One self-contained top-level `try: import ... except ImportError: ...` block."""
+
+    statement: ast.Try
+    bound_names: tuple[str, ...]
+    source_text: str
+    start_line: int
+    end_line: int
+
+    @cached_property
+    def normalized_ast_dump(self) -> str:
+        return ast.dump(self.statement, include_attributes=False)
+
+    def deletion_replacement(self, file_path: str, *, rationale: str) -> SourceSpanDeletion:
+        return SourceSpanDeletion(
+            file_path=file_path,
+            span=SourceLineSpan(self.start_line, self.end_line),
+            rationale=rationale
+            or f"Remove optional import block for {self.bound_names!r}.",
+        )
+
+    @classmethod
+    def _matching_try_and_names(
+        cls,
+        statement: ast.stmt,
+    ) -> tuple[ast.Try, tuple[str, ...]] | None:
+        matcher = _OptionalImportTryVisitor()
+        matcher.visit(statement)
+        try_stmt = matcher.try_stmt
+        if try_stmt is None or not try_stmt.handlers or try_stmt.finalbody:
+            return None
+        body_checks = tuple(
+            _inspect_optional_import_branch_stmt(inner) for inner in try_stmt.body
+        )
+        if not any(is_import for _, is_import in body_checks) or not all(
+            permitted for permitted, _ in body_checks
+        ):
+            return None
+        if not all(
+            _catches_import_error_only(handler) for handler in try_stmt.handlers
+        ):
+            return None
+        other_statements = (
+            *(inner for handler in try_stmt.handlers for inner in handler.body),
+            *try_stmt.orelse,
+        )
+        if not all(
+            _inspect_optional_import_branch_stmt(inner)[0]
+            for inner in other_statements
+        ):
+            return None
+        branch_statements = (*try_stmt.body, *other_statements)
+        bound_names = tuple(
+            dict.fromkeys(
+                LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(branch_statements)
+            )
+        )
+        if not bound_names:
+            return None
+        dependency_names = DeclarationDependencyProjection.from_declarations(
+            (try_stmt,)
+        ).names
+        unresolved = (
+            dependency_names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT
+        )
+        if unresolved:
+            return None
+        return try_stmt, bound_names
+
+    @classmethod
+    def is_optional_import_statement(cls, statement: ast.stmt) -> bool:
+        return cls._matching_try_and_names(statement) is not None
+
+    @classmethod
+    def from_statement(
+        cls,
+        source: str,
+        statement: ast.stmt,
+    ) -> ModuleOptionalImportBlock | None:
+        matched = cls._matching_try_and_names(statement)
+        if matched is None:
+            return None
+        try_stmt, bound_names = matched
+        node_span = SourceNodeSpan(try_stmt)
+        if source:
+            geometry = SourceTextGeometry(source=source)
+            start_offset, end_offset = geometry.node_span_offsets(node_span)
+            block_source = source[start_offset:end_offset].strip("\n")
+        else:
+            block_source = ast.unparse(try_stmt)
+        return cls(
+            statement=try_stmt,
+            bound_names=bound_names,
+            source_text=block_source,
+            start_line=node_span.start_line,
+            end_line=node_span.end_line,
         )
 
 

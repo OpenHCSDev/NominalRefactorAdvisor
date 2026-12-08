@@ -306,7 +306,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         )
         snapshot = type(self)._from_modules_with_indexes(
             self.parsed_modules,
-            self.required_class_family_index,
+            self._existing_class_family_index(),
             SourceIndexBuildArtifacts(
                 source_index=self.source_index.with_findings(findings),
                 node_index=self._source_index_build_artifacts.node_index,
@@ -338,7 +338,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             return self
         return type(self)._from_modules_with_indexes(
             self.parsed_modules,
-            self.required_class_family_index,
+            self._existing_class_family_index(),
             self._source_index_build_artifacts,
             retained_product_flow_repository=self._retained_product_flow_repository,
             text_files=text_files,
@@ -576,6 +576,21 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             digest_size=16,
         ).hexdigest()
 
+    @cached_property
+    def _derived_class_family_index(self) -> ClassFamilyIndex:
+        return self.module_set.fact(ClassFamilyIndex)
+
+    def _existing_class_family_index(self) -> ClassFamilyIndex | None:
+        if self.class_family_index is not None:
+            return self.class_family_index
+        return self.__dict__.get("_derived_class_family_index")
+
+    @property
+    def required_class_family_index(self) -> ClassFamilyIndex:
+        if self.class_family_index is not None:
+            return self.class_family_index
+        return self._derived_class_family_index
+
     def execution_snapshot(self) -> CodemodSourceSnapshot:
         return self
 
@@ -613,11 +628,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         )
         return cls._from_modules_with_indexes(
             modules,
-            (
-                ParsedModuleSet(modules).fact(ClassFamilyIndex)
-                if class_family_index is None
-                else class_family_index
-            ),
+            class_family_index,
             SourceIndexBuildArtifacts(
                 source_index,
                 (
@@ -634,11 +645,11 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         modules: ParsedModuleSet,
         findings: Iterable[RefactorFinding] = (),
     ) -> CodemodSourceSnapshot:
-        """A snapshot of one module set; the set owns its class-family index."""
+        """A snapshot of one module set; `ClassFamilyIndex` is reused if already derived or built lazily on demand."""
 
         return cls._from_modules_with_indexes(
             modules.modules,
-            modules.fact(ClassFamilyIndex),
+            modules.existing_fact(ClassFamilyIndex),
             build_source_index_artifacts(modules.modules, tuple(findings)),
         )
 
@@ -646,7 +657,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def _from_modules_with_indexes(
         cls,
         modules: tuple[ParsedModule, ...],
-        class_family_index: ClassFamilyIndex,
+        class_family_index: ClassFamilyIndex | None,
         source_index_artifacts: SourceIndexBuildArtifacts,
         retained_product_flow_repository: SourceProductFlowRepository | None = None,
         text_files: Mapping[str, FileText] | None = None,
@@ -703,10 +714,15 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             self.__dict__.get("product_flow_repository")
             or self._retained_product_flow_repository
         )
+        existing_class_index = self._existing_class_family_index()
         return type(self)._from_modules_with_indexes(
             projection.projected_modules,
-            self.required_class_family_index.projected(
-                self.parsed_modules, projection.projected_modules
+            (
+                None
+                if existing_class_index is None
+                else existing_class_index.projected(
+                    self.parsed_modules, projection.projected_modules
+                )
             ),
             self._source_index_build_artifacts.projected_with_module_overlay(
                 projection.projected_modules,
@@ -783,9 +799,14 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         remaining = tuple(
             module for module in self.parsed_modules if module.file_path not in removed
         )
+        existing_class_index = self._existing_class_family_index()
         return type(self)._from_modules_with_indexes(
             remaining,
-            self.required_class_family_index.projected(self.parsed_modules, remaining),
+            (
+                None
+                if existing_class_index is None
+                else existing_class_index.projected(self.parsed_modules, remaining)
+            ),
             self._source_index_build_artifacts.projected_with_module_overlay(
                 remaining, ()
             ),
@@ -822,7 +843,9 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         the one this snapshot was proved with, so a state projected from its
         parent hands its projected index on rather than deriving it again."""
         modules = ParsedModuleSet(self.parsed_modules)
-        modules.with_fact(self.required_class_family_index)
+        existing_class_index = self._existing_class_family_index()
+        if existing_class_index is not None:
+            modules.with_fact(existing_class_index)
         return modules
 
     @cached_property

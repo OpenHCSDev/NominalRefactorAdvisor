@@ -61,6 +61,7 @@ from nominal_refactor_advisor.codemod_imports import (
 from nominal_refactor_advisor.codemod_module_declarations import (
     is_script_guard,
     ModuleLoggerDeclaration,
+    ModuleOptionalImportBlock,
     stays_in_shell,
     ModuleSymbolTable,
     MovedTopLevelDeclarationSource,
@@ -124,7 +125,11 @@ from nominal_refactor_advisor.lexical_bindings import (
     ImportBoundNameProjection,
     ImportFromModuleName,
 )
-from nominal_refactor_advisor.package_walks import family_walk_roots
+from nominal_refactor_advisor.package_walks import (
+    any_walk_root_may_leave,
+    family_walk_roots,
+)
+from nominal_refactor_advisor.registration_facets import FamilyWalkRoot
 from nominal_refactor_advisor.public_exports import (
     CompactModulePublicExportContract,
     module_public_export_contract,
@@ -3352,13 +3357,80 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             destination_table=destination_table,
             names=source_local_names,
         )
+        remaining_external_names = (
+            external_names
+            - moved_names
+            - resolved_import_names
+            - ambiguous_import_name_set
+            - source_table.top_level_names
+        )
+        carried_optional_blocks_by_id: dict[int, ModuleOptionalImportBlock] = {}
+        used_optional_blocks_by_id: dict[int, ModuleOptionalImportBlock] = {}
+        satisfied_optional_import_names: set[str] = set()
+        optional_import_conflict_names: list[str] = []
+        for name in sorted(remaining_external_names):
+            optional_block = source_table.optional_import_block_for_name(name)
+            if optional_block is None:
+                continue
+            if destination_table.has_equivalent_optional_import_block(optional_block):
+                satisfied_optional_import_names.update(optional_block.bound_names)
+                used_optional_blocks_by_id[id(optional_block)] = optional_block
+                continue
+            conflicting_names = tuple(
+                bound_name
+                for bound_name in optional_block.bound_names
+                if bound_name in destination_table.explicit_names
+            )
+            if conflicting_names:
+                optional_import_conflict_names.extend(conflicting_names)
+                continue
+            carried_optional_blocks_by_id[id(optional_block)] = optional_block
+            used_optional_blocks_by_id[id(optional_block)] = optional_block
+            satisfied_optional_import_names.update(optional_block.bound_names)
+        carried_optional_import_blocks = tuple(
+            sorted(
+                carried_optional_blocks_by_id.values(),
+                key=lambda block: block.start_line,
+            )
+        )
+        all_used_optional_names = frozenset(
+            bound_name
+            for block in used_optional_blocks_by_id.values()
+            for bound_name in block.bound_names
+        )
+        remaining_optional_references = source_table.referenced_names_excluding(
+            moved_names,
+            all_used_optional_names,
+            extra_excluded_statement_ids=frozenset(
+                id(block.statement) for block in source_table.optional_import_blocks
+            ),
+        )
+        protected_optional_names = (
+            remaining_optional_references
+            | source_table.explicit_reexport_bound_names
+            | kept_reexports
+        )
+        removed_source_optional_import_blocks = tuple(
+            block
+            for block in sorted(
+                used_optional_blocks_by_id.values(),
+                key=lambda item: item.start_line,
+            )
+            if not (protected_optional_names & frozenset(block.bound_names))
+        )
+        unbound_deferred_annotation_names = frozenset(
+            name
+            for name in remaining_external_names
+            if permits_guarded_import_by_name[name]
+            and source_annotation_mode is destination_annotation_mode
+            and name not in source_table.explicit_names
+        )
         unresolved_names = tuple(
             sorted(
-                external_names
-                - moved_names
-                - resolved_import_names
-                - ambiguous_import_name_set
-                - source_table.top_level_names
+                remaining_external_names
+                - satisfied_optional_import_names
+                - frozenset(optional_import_conflict_names)
+                - unbound_deferred_annotation_names
             )
         )
         remaining_references = source_table.referenced_names_excluding(
@@ -3464,6 +3536,8 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             synthesized_logger_import_sources=tuple(
                 synthesized_logger_import_sources_list
             ),
+            carried_optional_import_blocks=carried_optional_import_blocks,
+            removed_source_optional_import_blocks=removed_source_optional_import_blocks,
             obstacles=(
                 ModuleMoveObstacle(
                     ModuleMoveObstacleKind.SOURCE_LOCAL_DEPENDENCY,
@@ -3500,6 +3574,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                                 *destination_import_conflict_names,
                                 *source_local_resolution.destination_conflict_names,
                                 *logger_conflict_names,
+                                *optional_import_conflict_names,
                             }
                         )
                     ),
@@ -3584,6 +3659,13 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 for deletion in block.deletion_replacements(
                     rationale=self.rationale,
                 )
+            ),
+            *(
+                block.deletion_replacement(
+                    self.source_path,
+                    rationale=self.rationale,
+                )
+                for block in self.dependency_report.removed_source_optional_import_blocks
             ),
         ]
         edits.extend(
@@ -3676,6 +3758,12 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 for logger_decl in self.dependency_report.synthesized_module_loggers
             )
             moved_source = f"{logger_prefix}\n\n\n{moved_source}"
+        if self.dependency_report.carried_optional_import_blocks:
+            optional_prefix = "\n\n".join(
+                block.source_text
+                for block in self.dependency_report.carried_optional_import_blocks
+            )
+            moved_source = f"{optional_prefix}\n\n\n{moved_source}"
         spacing = DestinationInsertionSpacing.from_source(
             destination_source,
             insertion_line,
@@ -3965,35 +4053,50 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
             source_path=source_path, destination_path=self.indexed_destination_path(context)
         )
         source, destination = row.source_module(graph), row.destination_module(graph)
-        index = context.required_class_family_index
         modules = tuple(
             context.parsed_module_for_source_path(source_file.file_path)
             for source_file in context.source_index.files
         )
+        if not any_walk_root_may_leave(modules, source, destination):
+            return
+        index = context.required_class_family_index
+        families_by_bound: list[tuple[str, tuple[str, ...]]] = []
+        all_families: set[str] = set()
         for declaration in self.move_selection(context, source_path).declarations:
             for bound_name in declaration.bound_names:
                 symbol = index.symbol_for(file_path=source_path, qualname=bound_name)
                 if symbol is None:
                     continue
                 families = (symbol, *index.ancestor_symbols(symbol))
-                roots = (
-                    *(
-                        (declared.qualname, declared.registry_facts.walk_root)
-                        for family in families
-                        if (declared := index.class_for(family)) is not None
-                    ),
-                    *(
-                        (receiver.rpartition(".")[2], root)
-                        for receiver, root in family_walk_roots(modules, frozenset(families))
-                    ),
-                )
-                for family_name, root in roots:
-                    reason = root.leaving_reason(source, destination)
-                    if reason is not None:
-                        raise ValueError(
-                            f"{bound_name} is a member of the {family_name} family, "
-                            f"and moving it to {destination} would stop it registering: {reason}"
-                        )
+                families_by_bound.append((bound_name, families))
+                all_families.update(families)
+        if not families_by_bound:
+            return
+        walk_roots_by_family: dict[str, list[tuple[str, FamilyWalkRoot]]] = {}
+        for receiver, root in family_walk_roots(modules, frozenset(all_families)):
+            walk_roots_by_family.setdefault(receiver, []).append(
+                (receiver.rpartition(".")[2], root)
+            )
+        for bound_name, families in families_by_bound:
+            roots = (
+                *(
+                    (declared.qualname, declared.registry_facts.walk_root)
+                    for family in families
+                    if (declared := index.class_for(family)) is not None
+                ),
+                *(
+                    pair
+                    for family in families
+                    for pair in walk_roots_by_family.get(family, ())
+                ),
+            )
+            for family_name, root in roots:
+                reason = root.leaving_reason(source, destination)
+                if reason is not None:
+                    raise ValueError(
+                        f"{bound_name} is a member of the {family_name} family, "
+                        f"and moving it to {destination} would stop it registering: {reason}"
+                    )
 
     def preflight_reports(
         self,
