@@ -105,13 +105,15 @@ def test_implementation_changes_and_transport_do_not_reuse_stale_schema_text(tmp
     ).identity(BuilderCallShapeFamily)
     schema = identity.family_schema
     original_token = identity.cache_token
-    first, *remaining = schema.implementation.sources
+    implementation = BuilderCallShapeFamily.implementation_identity()
+    first, *remaining = implementation.sources
+    changed_implementation = replace(
+        implementation,
+        sources=(replace(first, source_signature="new-implementation"), *remaining),
+    )
     changed = replace(
         schema,
-        implementation=replace(
-            schema.implementation,
-            sources=(replace(first, source_signature="new-implementation"), *remaining),
-        ),
+        implementation_signature=changed_implementation.signature,
     )
     assert "_representation" not in vars(changed)
     assert repr(changed) == native_repr(changed) != repr(schema)

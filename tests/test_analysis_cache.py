@@ -4061,7 +4061,10 @@ def test_compact_family_cache_identity_derives_projection_implementation(
     identity = family_cache.identity(
         runtime_detectors.RepeatedBuilderCallShapeProjectionFamily
     )
-    implementation = identity.family_schema.implementation
+    implementation = (
+        runtime_detectors.RepeatedBuilderCallShapeProjectionFamily.implementation_identity()
+    )
+    assert identity.family_schema.implementation_signature == implementation.signature
     sources_by_module = {
         source.module_name: source for source in implementation.sources
     }
@@ -4082,11 +4085,13 @@ def test_compact_family_cache_identity_derives_projection_implementation(
         )
         for source in implementation.sources
     )
+    changed_implementation = replace(implementation, sources=changed_sources)
+    assert changed_implementation.signature != implementation.signature
     changed_identity = replace(
         identity,
         family_schema=replace(
             identity.family_schema,
-            implementation=replace(implementation, sources=changed_sources),
+            implementation_signature=changed_implementation.signature,
         ),
     )
 

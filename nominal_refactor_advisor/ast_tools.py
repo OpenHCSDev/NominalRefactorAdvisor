@@ -140,6 +140,7 @@ from nominal_refactor_advisor.semantic_match import (
 )
 from nominal_refactor_advisor.value_graph import (
     CachedDataclassRepresentation,
+    DeclaredPickleState,
     StoredDataclassState,
 )
 
@@ -199,7 +200,7 @@ semantic_hash_payload_unavailable = SemanticHashCachePayloadUnavailable()
 class CollectedFamilyCacheSchema:
     """Schema identity for persisted collected-family item projections."""
 
-    version: int = 37
+    version: int = 38
     max_payload_bytes: int = 100_000
 
 
@@ -220,6 +221,18 @@ class CollectedFamilyImplementationIdentity:
     """All implementation modules capable of changing one family projection."""
 
     sources: tuple[CollectedFamilyImplementationSource, ...]
+
+    @cached_property
+    def signature(self) -> str:
+        """Compact digest of every implementation module's content signature."""
+
+        digest = hashlib.blake2s(b"family-impl-v1:", digest_size=16)
+        for source in self.sources:
+            digest.update(source.module_name.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(source.source_signature.encode("utf-8"))
+            digest.update(b"\n")
+        return digest.hexdigest()
 
     @classmethod
     def from_family(
@@ -243,7 +256,7 @@ class CollectedFamilySchemaIdentity(CachedDataclassRepresentation):
     item_type_module: str
     item_type_qualname: str
     item_schema_signature: str
-    implementation: CollectedFamilyImplementationIdentity
+    implementation_signature: str
 
     @property
     def family(self) -> tuple[str, str]:
@@ -320,7 +333,7 @@ class CollectedFamilySchemaIdentity(CachedDataclassRepresentation):
             item_type_module=item_type.__module__,
             item_type_qualname=item_type.__qualname__,
             item_schema_signature=cls.schema_signature_of(item_type),
-            implementation=family.implementation_identity(),
+            implementation_signature=family.implementation_identity().signature,
         )
 
 
@@ -2883,7 +2896,15 @@ class _StableDigestPickler(pickle.Pickler):
         self.has_unordered = False
         self.has_str_subclass_root = False
         self._known_dataclass_field_tuples: set[tuple[str, ...]] = set()
-        self._checked_dataclass_types: set[type] = set()
+        self._fast_opaque_types: set[type] = {
+            int,
+            tuple,
+            type(None),
+            bool,
+            float,
+            bytes,
+        }
+        self._dict_dataclass_fields: dict[type, tuple[str, ...]] = {}
 
     def persistent_id(self, obj: object) -> tuple[object, ...] | None:
         obj_type = type(obj)
@@ -2901,14 +2922,7 @@ class _StableDigestPickler(pickle.Pickler):
                         ):
                             return ("checkout", None, obj[len(root) :])
             return None
-        if (
-            obj_type is int
-            or obj_type is tuple
-            or obj is None
-            or obj_type is bool
-            or obj_type is float
-            or obj_type is bytes
-        ):
+        if obj_type in self._fast_opaque_types:
             return None
         if obj_type is dict:
             if (
@@ -2938,34 +2952,37 @@ class _StableDigestPickler(pickle.Pickler):
             self.has_unordered = True
             return None
         if not isinstance(obj, type):
-            if obj_type not in self._checked_dataclass_types:
-                field_names = dataclass_field_names(obj_type)
-                if field_names:
-                    if isinstance(obj, StoredDataclassState):
-                        self._known_dataclass_field_tuples.add(field_names)
-                        self._checked_dataclass_types.add(obj_type)
-                    else:
-                        obj_dict = getattr(obj, "__dict__", None)
-                        if obj_dict is None:
-                            self._known_dataclass_field_tuples.add(field_names)
-                            self._checked_dataclass_types.add(obj_type)
-                        elif (
-                            type(obj_dict) is dict
-                            and len(obj_dict) == len(field_names)
-                            and tuple(obj_dict) == field_names
-                        ):
-                            self._known_dataclass_field_tuples.add(field_names)
-                else:
-                    self._checked_dataclass_types.add(obj_type)
-            elif not isinstance(obj, StoredDataclassState):
+            cached_fields = self._dict_dataclass_fields.get(obj_type)
+            if cached_fields is not None:
                 obj_dict = getattr(obj, "__dict__", None)
-                if type(obj_dict) is dict:
-                    field_names = dataclass_field_names(obj_type)
-                    if field_names is not None and (
-                        len(obj_dict) != len(field_names)
-                        or tuple(obj_dict) != field_names
-                    ):
-                        self.has_unordered = True
+                if type(obj_dict) is dict and (
+                    len(obj_dict) != len(cached_fields)
+                    or tuple(obj_dict) != cached_fields
+                ):
+                    self.has_unordered = True
+                return None
+            field_names = dataclass_field_names(obj_type)
+            if not field_names:
+                self._fast_opaque_types.add(obj_type)
+                return None
+            if isinstance(obj, DeclaredPickleState):
+                self._known_dataclass_field_tuples.add(field_names)
+                self._fast_opaque_types.add(obj_type)
+                return None
+            obj_dict = getattr(obj, "__dict__", None)
+            if obj_dict is None:
+                self._known_dataclass_field_tuples.add(field_names)
+                self._fast_opaque_types.add(obj_type)
+                return None
+            self._dict_dataclass_fields[obj_type] = field_names
+            if type(obj_dict) is dict:
+                if (
+                    len(obj_dict) == len(field_names)
+                    and tuple(obj_dict) == field_names
+                ):
+                    self._known_dataclass_field_tuples.add(field_names)
+                else:
+                    self.has_unordered = True
         return None
 
 
