@@ -208,6 +208,7 @@ def extract_symbol_closure_operation(
     destination_docstring: str | None = None,
     wire_package_init: bool = False,
     import_destination_from_source: bool = False,
+    existing_destination_owner: bool = False,
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
     rationale: str = "",
 ) -> DependencyClosureModuleSymbolSelectionOperationABC:
@@ -215,8 +216,9 @@ def extract_symbol_closure_operation(
 
     Defaults to relocating bindings with zero compatibility re-exports (`TIME-3`).
     Pass `preserve_exports=True` only when external callers require source re-exports.
-    Pass `wire_package_init=True` and/or `import_destination_from_source=True` (or a
-    `DestinationRegistrationWiring` case) to wire runtime registration imports atomically.
+    Pass `wire_package_init=True`, `import_destination_from_source=True`, or
+    `existing_destination_owner=True` (or a `DestinationRegistrationWiring` case)
+    to declare runtime registration import wiring atomically.
     """
 
     root_names = tuple(dict.fromkeys(roots))
@@ -229,6 +231,7 @@ def extract_symbol_closure_operation(
         else DestinationRegistrationWiring.from_options(
             wire_package_init=wire_package_init,
             import_destination_from_source=import_destination_from_source,
+            existing_destination_owner=existing_destination_owner,
         )
     )
     resolved_source = _resolved_posix(source_path)
@@ -289,6 +292,7 @@ def extract_symbol_closure(
     destination_docstring: str | None = None,
     wire_package_init: bool = False,
     import_destination_from_source: bool = False,
+    existing_destination_owner: bool = False,
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
@@ -309,6 +313,7 @@ def extract_symbol_closure(
         destination_docstring=destination_docstring,
         wire_package_init=wire_package_init,
         import_destination_from_source=import_destination_from_source,
+        existing_destination_owner=existing_destination_owner,
         registration_wiring=registration_wiring,
     )
     return run_codemod(
@@ -555,6 +560,15 @@ class ExtractCodemodVerb(CodemodCliVerb):
                 "so importing the source continues executing destination import-time registrations"
             ),
         )
+        parser.add_argument(
+            "--existing-destination-owner",
+            action="store_true",
+            help=(
+                "Allow moving registered declarations into an existing runtime-imported "
+                "destination owner (or a destination that already runtime-imports the source) "
+                "without adding a reverse import in the source"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -568,6 +582,7 @@ class ExtractCodemodVerb(CodemodCliVerb):
             destination_docstring=args.docstring,
             wire_package_init=bool(args.wire_package_init),
             import_destination_from_source=bool(args.import_destination_from_source),
+            existing_destination_owner=bool(args.existing_destination_owner),
         )
 
 

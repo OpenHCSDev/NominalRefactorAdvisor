@@ -213,6 +213,14 @@ from nominal_refactor_advisor.codemod_runtime import (
 from nominal_refactor_advisor.refactors.class_base import (
     HoistSharedBaseOperation as HoistSharedBaseOperation,
 )
+from nominal_refactor_advisor.refactors.module_move import (
+    DestinationRegistrationWiring as DestinationRegistrationWiring,
+    ExistingDestinationOwnerWiring as ExistingDestinationOwnerWiring,
+    NoDestinationRegistrationWiring as NoDestinationRegistrationWiring,
+    PackageInitAndSourceImportWiring as PackageInitAndSourceImportWiring,
+    PackageInitRegistrationWiring as PackageInitRegistrationWiring,
+    SourceImportRegistrationWiring as SourceImportRegistrationWiring,
+)
 from nominal_refactor_advisor.codemod_cli import (
     CodemodExecutionResult as CodemodExecutionResult,
     dissolve_module as dissolve_module,
