@@ -15,6 +15,7 @@ import os
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import Field, dataclass, field, fields, replace
 from enum import Enum, StrEnum
 from functools import cached_property
@@ -2554,6 +2555,14 @@ class CliArguments:
             use_parse_cache=self.args.use_parse_cache,
         ).collected_family_cache_dir
 
+    def installed_module_cache(self) -> AbstractContextManager[None]:
+        """Scope installed-module family caching to this command's cache root."""
+
+        return InstalledModule.cached_in(
+            self.installed_family_cache_dir,
+            repo_root=DeclaredRoot.enclosing_repo_root(self.cache_root),
+        )
+
     @property
     def scan_deadline_request(self) -> CliScanDeadlineRequest | None:
         owner = self.selected_command_type or self.execution_mode.strategy
@@ -2718,12 +2727,13 @@ class CliReportCommand(CliEarlyExitCommand, ABC):
         return 0
 
     def run(self) -> int:
-        print(
-            json.dumps(json_report_object(self.report), indent=2)
-            if self.args.json
-            else self.markdown
-        )
-        return self.exit_code
+        with self.installed_module_cache():
+            print(
+                json.dumps(json_report_object(self.report), indent=2)
+                if self.args.json
+                else self.markdown
+            )
+            return self.exit_code
 
 
 class CalibrationCliCommand(CliReportCommand):
@@ -4812,19 +4822,16 @@ def _main_without_deadline(invocation: CliArguments) -> int:
         parser,
         projection_requested=args.codemod_project_findings,
     )
-    with InstalledModule.cached_in(
-        invocation.installed_family_cache_dir,
-        repo_root=DeclaredRoot.enclosing_repo_root(invocation.cache_root),
-    ):
-        if selected_command_type is not None:
-            selected_command_type.require_execution_mode(
-                parser,
-                codemod_execution_mode,
-            )
-            selected_command_type.require_plan_input(parser, args)
-            early_exit_code = selected_command_type.run_before_scan(parser, args)
-            if early_exit_code is not None:
-                return early_exit_code
+    if selected_command_type is not None:
+        selected_command_type.require_execution_mode(
+            parser,
+            codemod_execution_mode,
+        )
+        selected_command_type.require_plan_input(parser, args)
+        early_exit_code = selected_command_type.run_before_scan(parser, args)
+        if early_exit_code is not None:
+            return early_exit_code
+    with invocation.installed_module_cache():
         return _scan_main(invocation, selected_command_type, codemod_execution_mode)
 
 
