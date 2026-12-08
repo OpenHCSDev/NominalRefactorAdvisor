@@ -29,6 +29,9 @@ from nominal_refactor_advisor.detectors._restated_facts import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.restated_fact_recipes import (
+    AttributeAliasMethodFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.relocation_escape_observations import (
     AttributeAliasSiteFamily,
     ClassMethods,
@@ -273,6 +276,7 @@ class MethodDeclarations:
 
 class AttributeAliasMethodDetector(
     ScanJoinedEscapeDetector[RestatingSite, tuple[ClassMethods, ...], MethodDeclarations],
+    AttributeAliasMethodFindingRecipeSynthesizer,
 ):
     """A method that only returns one attribute of its receiver under another name,
     either spelled the same way by several classes or declared no other way
