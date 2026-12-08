@@ -432,7 +432,10 @@ class UnmodeledRecordShapeDetector(
             if authority.kind is SemanticAuthorityKind.DATACLASS_SCHEMA
         ]
         class_index = repository.class_index
-        for symbol in class_index.classes_by_symbol:
+        unscanned_base_dataclass_schemas: dict[
+            str, list[tuple[int, int, set[str]]]
+        ] = defaultdict(list)
+        for symbol, indexed_cls in class_index.classes_by_symbol.items():
             inherited_names = class_index.standard_dataclass_field_names(symbol)
             if not inherited_names or len(inherited_names) < 2:
                 continue
@@ -442,6 +445,10 @@ class UnmodeledRecordShapeDetector(
                 if name.endswith("_") and keyword.iskeyword(name[:-1]):
                     inherited_schema.add(name[:-1])
             schemas_list.append(inherited_schema)
+            if len(indexed_cls.resolved_base_symbols) < len(indexed_cls.base_references):
+                unscanned_base_dataclass_schemas[indexed_cls.file_path].append(
+                    (indexed_cls.line, indexed_cls.end_line, inherited_schema)
+                )
         schemas = tuple(schemas_list)
         schemas_by_field: dict[str, list[set[str]]] = defaultdict(list)
         for schema_fields in schemas:
@@ -468,6 +475,15 @@ class UnmodeledRecordShapeDetector(
                         key_set = set(keys)
                         modeled = any(key_set <= fields for fields in candidates)
                     key_modeled_cache[keys] = modeled
+                if not modeled and unscanned_base_dataclass_schemas:
+                    loc = projection.location
+                    key_set = set(keys)
+                    for start_line, end_line, partial_fields in (
+                        unscanned_base_dataclass_schemas.get(loc.file_path, ())
+                    ):
+                        if start_line <= loc.line <= end_line and partial_fields <= key_set:
+                            modeled = True
+                            break
                 if not modeled:
                     groups[keys].append(projection.location)
         return [
