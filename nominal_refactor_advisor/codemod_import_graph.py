@@ -235,30 +235,7 @@ class SourceModuleImportGraph:
         source_file: SourceFileDigest,
         statement: ast.stmt,
     ) -> frozenset[str]:
-        if isinstance(statement, ast.Import):
-            return frozenset(
-                edge
-                for alias in statement.names
-                for edge in self.known_import_targets(alias.name)
-            )
-        if isinstance(statement, ast.ImportFrom):
-            resolved_module = (
-                source_file.module_path_identity.resolve_import_from_module(
-                    imported_module=statement.module,
-                    level=statement.level,
-                )
-            )
-            if resolved_module is None:
-                return frozenset()
-            edges = set(self.known_import_targets(resolved_module))
-            for alias in statement.names:
-                if alias.name == "*":
-                    continue
-                edges.update(
-                    self.known_import_targets(f"{resolved_module}.{alias.name}")
-                )
-            return frozenset(edges)
-        return frozenset()
+        return self.runtime_statement_edges(source_file, statement)
 
     def known_import_targets(self, module_name: str) -> frozenset[str]:
         """Every known module on the path to `module_name`: importing `a.b.c`
@@ -298,18 +275,29 @@ class SourceModuleImportGraph:
         return self.reaching_back(importing_module, imported_module) is not None
 
     def reaching_back(self, importing_module: str, imported_module: str) -> str | None:
-        """The module an import of `imported_module` would run that already
+        """The module an import of `imported_module` would newly run that already
         imports `importing_module` at load, directly or not; None when the
-        import closes no cycle. The import triggers the imported module and
-        every ancestor init. The importing module itself is excluded: a package
-        init importing from its own submodules is normal Python (partial
-        initialization)."""
+        import closes no new cycle. Ancestor packages of `importing_module` are
+        already executing on Python's import stack, and ancestor packages that
+        `importing_module` already imports are pre-existing package-parent edges
+        rather than cycles introduced by importing a sibling submodule."""
 
         if importing_module == imported_module:
             return None
-        triggered = self.known_import_targets(imported_module) - {importing_module}
+        importer_ancestors = _strict_ancestor_packages(importing_module)
+        triggered = self._runtime_targets_for_reference(
+            importer_module=importing_module,
+            importer_ancestors=importer_ancestors,
+            target_module=imported_module,
+        )
+        existing_edges = self.import_edges_by_module.get(importing_module, frozenset())
+        newly_triggered = triggered - (existing_edges - {imported_module})
         return next(
-            (target for target in sorted(triggered) if self.module_reaches(target, importing_module)),
+            (
+                target
+                for target in sorted(newly_triggered)
+                if self.module_reaches(target, importing_module)
+            ),
             None,
         )
 
@@ -717,26 +705,23 @@ class SourceModuleImportGraph:
                 combined_edges.pop(deleted_file.module_name, None)
         combined_edges.update(updated_edges)
         for importer, imported in new_directed_edges:
-            triggered = self.known_import_targets(imported) - {importer}
+            importer_ancestors = _strict_ancestor_packages(importer)
+            triggered = self._runtime_targets_for_reference(
+                importer_module=importer,
+                importer_ancestors=importer_ancestors,
+                target_module=imported,
+            )
+            existing_edges = old_edges.get(importer, frozenset())
             for start in sorted(triggered):
-                parent: dict[str, str | None] = {start: None}
-                queue = [start]
-                idx = 0
-                while idx < len(queue):
-                    current = queue[idx]
-                    idx += 1
-                    if current == importer:
-                        path: list[str] = []
-                        cursor: str | None = current
-                        while cursor is not None:
-                            path.append(cursor)
-                            cursor = parent[cursor]
-                        path.reverse()
-                        return (importer, *path)
-                    for nxt in combined_edges.get(current, ()):
-                        if nxt not in parent:
-                            parent[nxt] = current
-                            queue.append(nxt)
+                if (
+                    start != imported
+                    and start in existing_edges
+                    and _shortest_directed_path(old_edges, start, importer) is not None
+                ):
+                    continue
+                path = _shortest_directed_path(combined_edges, start, importer)
+                if path is not None:
+                    return (importer, *path)
         return None
 
     def _runtime_targets_for_reference(
@@ -854,9 +839,10 @@ class SourceModuleImportGraph:
         `target_module` (with planned runtime imports added to moved modules) closes
         a cycle through Python's package-init execution order."""
 
-        runtime_edges, _ = self._runtime_edges_and_lines()
+        base_runtime_edges, _ = self._runtime_edges_and_lines()
+        runtime_edges = base_runtime_edges
         if added_runtime_import_sources:
-            runtime_edges = dict(runtime_edges)
+            runtime_edges = dict(base_runtime_edges)
             for mod_name, import_sources in added_runtime_import_sources:
                 if not import_sources:
                     continue
@@ -881,7 +867,15 @@ class SourceModuleImportGraph:
             importer_ancestors=importer_ancestors,
             target_module=target_module,
         )
+        existing_edges = base_runtime_edges.get(importer_module, frozenset())
         for start in sorted(triggered):
+            if (
+                start != target_module
+                and start in existing_edges
+                and _shortest_directed_path(base_runtime_edges, start, importer_module)
+                is not None
+            ):
+                continue
             path = _shortest_directed_path(runtime_edges, start, importer_module)
             if path is not None:
                 return (importer_module, *path)

@@ -80,16 +80,35 @@ from nominal_refactor_advisor.relocation_observations import (
 )
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AnalysisDispatchSiteAdapter,
+    AssigningCallSiteMixin,
     CompOffsetsMixin,
     ComprehensionFlatteningRenderMixin,
     CapturedArgument,
     ClassDispatchKind,
     DispatchKind,
     DispatchSite,
+    ElifSiteMixin,
     FunctionEnclosure,
+    GeneratorComprehensionRenderMixin,
+    InlineCallReplacementMixin,
     InstanceDispatchKind,
+    LocalEscapeCheckedNonPropagatingSiteMixin,
     ModuleEnclosure,
     NestedFunctionEnclosure,
+    OrElseGuardedRenderMixin,
+    PrefixGuardedAndAssigningRenderMixin,
+    PrefixGuardedAndReturningSiteMixin,
+    PrefixGuardedAndStatementSiteMixin,
+    PrefixGuardedAndTernaryRenderMixin,
+    PrefixGuardedOrSiteMixin,
+    PrefixGuardedOrTernaryRenderMixin,
+    PrefixGuardedTernarySiteMixin,
+    PushableCallSiteMixin,
+    ReturningCallSiteMixin,
+    SingleExprSpanSiteMixin,
+    StatementSpanSiteMixin,
+    VoidSiteMixin,
+    VoidStatementSiteMixin,
     _expr_call,
     _expr_name_id,
     _is_none_const_expr,
@@ -335,7 +354,7 @@ def _line_is_elif(source_text: str, lineno: int) -> bool:
 
 
 @dataclass(frozen=True)
-class AbsenceBranchSite(ABC):
+class AbsenceBranchSite(PushableCallSiteMixin):
     """One consumer-side absence-probe branch normalized for pushing onto the owner class."""
 
     subject: ast.expr
@@ -343,39 +362,11 @@ class AbsenceBranchSite(ABC):
     method_body: tuple[ast.stmt, ...]
     is_whole_function: bool
 
-    @abstractmethod
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        raise NotImplementedError
-
-    @abstractmethod
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        raise NotImplementedError
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return False
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.is_whole_function
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
-
     @property
     def returns_bool(self) -> bool:
         return False
 
     yields_items: ClassVar[bool] = False
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return frozenset()
 
     def with_assigning_targets(
         self,
@@ -422,58 +413,35 @@ class AbsenceBranchSite(ABC):
         )
 
 
+class _SingleGuardExprMixin:
+    """Shared single-prefix-guard capability for absence sites carrying `guard_expr`."""
+
+    guard_expr: ast.expr
+
+    def guard_exprs(self) -> tuple[ast.expr, ...]:
+        return (self.guard_expr,)
+
+
 @dataclass(frozen=True)
-class ReturningAbsenceBranchSite(AbsenceBranchSite):
+class _StatementAbsenceBranchSite(StatementSpanSiteMixin, AbsenceBranchSite):
+    """Shared base for absence sites replacing a contiguous tuple of statements."""
+
+
+@dataclass(frozen=True)
+class _SingleExprAbsenceBranchSite(
+    InlineCallReplacementMixin, SingleExprSpanSiteMixin, AbsenceBranchSite
+):
+    """Shared base for absence sites replacing one expression node inline."""
+
+
+@dataclass(frozen=True)
+class ReturningAbsenceBranchSite(ReturningCallSiteMixin, _StatementAbsenceBranchSite):
     """Returning `if` / `if-else` / early-return tail replaced by `return subject.method(...)`."""
 
-    replaced_nodes: tuple[ast.stmt, ...]
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"return {call_expr}"
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return True
-
 
 @dataclass(frozen=True)
-class VoidAbsenceBranchSite(AbsenceBranchSite):
+class VoidAbsenceBranchSite(VoidStatementSiteMixin, _StatementAbsenceBranchSite):
     """Void or raising `if` / void early-return tail / loop-continue tail replaced by `subject.method(...)`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return call_expr
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return not self.is_whole_function
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
-    @property
-    def is_void_method(self) -> bool:
-        return True
 
     def with_assigning_targets(
         self,
@@ -494,104 +462,42 @@ class VoidAbsenceBranchSite(AbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class AssigningAbsenceBranchSite(AbsenceBranchSite):
+class AssigningAbsenceBranchSite(AssigningCallSiteMixin, _StatementAbsenceBranchSite):
     """Absence branch computing or updating local(s), replaced by `t1, ... = subject.method(...)`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-    target_names: tuple[str, ...]
-    _reassigned_targets: frozenset[str] = frozenset()
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"{', '.join(self.target_names)} = {call_expr}"
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return self._reassigned_targets
 
 
 @dataclass(frozen=True)
-class PrefixGuardedAndAssigningAbsenceBranchSite(AssigningAbsenceBranchSite):
+class PrefixGuardedAndAssigningAbsenceBranchSite(
+    _SingleGuardExprMixin,
+    PrefixGuardedAndAssigningRenderMixin,
+    AssigningAbsenceBranchSite,
+):
     """`if PREFIX and subject.attr is [not] None: target = ...` replaced by
     `if PREFIX:\\n    target = subject.method(...)`."""
 
     guard_expr: ast.expr = ast.Constant(value=True)
 
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    {', '.join(self.target_names)} = {call_expr}"
-        )
-
 
 @dataclass(frozen=True)
-class ContinuingAbsenceBranchSite(VoidAbsenceBranchSite):
+class ContinuingAbsenceBranchSite(VoidStatementSiteMixin, _StatementAbsenceBranchSite):
     """Nested-block loop-`continue` tail replaced by `subject.method(...)\\ncontinue`."""
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"{call_expr}\n{line_indent}continue"
 
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        method_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> AbsenceBranchSite | None:
-        del target_names, method_body, reassigned_targets
-        return None
-
 
 @dataclass(frozen=True)
-class ElifAbsenceBranchSite(AbsenceBranchSite):
+class ElifAbsenceBranchSite(ElifSiteMixin, AbsenceBranchSite):
     """`elif` branch rewritten to `else:\\n    <inner replacement>`."""
 
     inner: AbsenceBranchSite
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return self.inner.replaced_offsets(geometry)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        body_indent = f"{line_indent}    "
-        inner_rendered = self.inner.render_call_replacement(call_expr, body_indent)
-        return f"else:\n{body_indent}{inner_rendered}"
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.inner.replaced_ast_nodes()
 
     def subject_allowed(self) -> bool:
         return self.inner.subject_allowed()
 
     @property
-    def checks_local_store_escapes(self) -> bool:
-        return self.inner.checks_local_store_escapes
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.inner.propagates_function_return_type
-
-    @property
-    def is_void_method(self) -> bool:
-        return self.inner.is_void_method
-
-    @property
     def returns_bool(self) -> bool:
         return self.inner.returns_bool
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return self.inner.reassigned_targets
 
     def guard_exprs(self) -> tuple[ast.expr, ...]:
         return self.inner.guard_exprs()
@@ -618,101 +524,31 @@ class ElifAbsenceBranchSite(AbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class PrefixGuardedOrAbsenceBranchSite(AbsenceBranchSite):
+class PrefixGuardedOrAbsenceBranchSite(
+    _SingleGuardExprMixin, PrefixGuardedOrSiteMixin, _StatementAbsenceBranchSite
+):
     """`if PREFIX or subject.attr is [not] None: early_exit` replaced by
     `if PREFIX:\\n    <early_exit>\\n[return ]subject.method(...)`."""
 
-    replaced_nodes: tuple[ast.stmt, ...]
-    guard_expr: ast.expr
-    guard_body: tuple[ast.stmt, ...]
-    returns_value: bool
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        body_lines = _render_indented_statements(self.guard_body, f"{line_indent}    ")
-        call_line = (
-            f"{line_indent}return {call_expr}"
-            if self.returns_value
-            else f"{line_indent}{call_expr}"
-        )
-        return "\n".join(
-            (f"if {ast.unparse(self.guard_expr)}:", *body_lines, call_line)
-        )
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return not self.returns_value
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.returns_value
-
-    @property
-    def is_void_method(self) -> bool:
-        return not self.returns_value
-
 
 @dataclass(frozen=True)
-class OrElseGuardedAbsenceBranchSite(PrefixGuardedOrAbsenceBranchSite):
+class OrElseGuardedAbsenceBranchSite(
+    OrElseGuardedRenderMixin, PrefixGuardedOrAbsenceBranchSite
+):
     """Void `if PREFIX or subject.attr is [not] None: body` replaced by
     `if PREFIX:\\n    body\\nelse:\\n    subject.method(...)`."""
 
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        body_indent = f"{line_indent}    "
-        body_lines = _render_indented_statements(self.guard_body, body_indent)
-        return "\n".join(
-            (
-                f"if {ast.unparse(self.guard_expr)}:",
-                *body_lines,
-                f"{line_indent}else:",
-                f"{body_indent}{call_expr}",
-            )
-        )
-
 
 @dataclass(frozen=True)
-class PrefixGuardedAndAbsenceBranchSite(AbsenceBranchSite):
+class PrefixGuardedAndAbsenceBranchSite(
+    _SingleGuardExprMixin,
+    PrefixGuardedAndStatementSiteMixin,
+    LocalEscapeCheckedNonPropagatingSiteMixin,
+    VoidSiteMixin,
+    _StatementAbsenceBranchSite,
+):
     """Void `if PREFIX and subject.attr is [not] None: body` replaced by
     `if PREFIX:\\n    subject.method(...)`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-    guard_expr: ast.expr
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}"
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return True
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
-    @property
-    def is_void_method(self) -> bool:
-        return True
 
     def with_assigning_targets(
         self,
@@ -734,140 +570,76 @@ class PrefixGuardedAndAbsenceBranchSite(AbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class PrefixGuardedAndReturningAbsenceBranchSite(AbsenceBranchSite):
+class PrefixGuardedAndReturningAbsenceBranchSite(
+    _SingleGuardExprMixin,
+    PrefixGuardedAndReturningSiteMixin,
+    _StatementAbsenceBranchSite,
+):
     """Returning `if PREFIX and subject.attr is [not] None: return ...` with a trivial pure
     fallback return replaced by `if PREFIX:\\n    return subject.method(...)\\n<fallback>`."""
 
-    replaced_nodes: tuple[ast.stmt, ...]
-    guard_expr: ast.expr
-    fallback_return: ast.Return
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    return {call_expr}\n"
-            f"{line_indent}{ast.unparse(self.fallback_return)}"
-        )
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return True
-
 
 @dataclass(frozen=True)
-class CompositeTernaryAbsenceBranchSite(AbsenceBranchSite):
+class CompositeTernaryAbsenceBranchSite(_SingleExprAbsenceBranchSite):
     """Composite expression containing multiple non-boolean `IfExp`s on one subject replaced by `subject.method(...)`."""
-
-    node: ast.expr
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.node)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return call_expr
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.node,)
 
     def subject_allowed(self) -> bool:
         return _is_pure_subject(self.subject) or _is_pure_subscript(self.subject)
 
 
 @dataclass(frozen=True)
-class TernaryAbsenceBranchSite(AbsenceBranchSite):
+class TernaryAbsenceBranchSite(_SingleExprAbsenceBranchSite):
     """Non-boolean `a if subject.attr is [not] None else b` replaced inline by `subject.method(...)`."""
 
     node: ast.IfExp
 
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.node)
 
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return call_expr
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.node,)
+@dataclass(frozen=True)
+class _PrefixGuardedTernaryAbsenceBranchSite(
+    _SingleGuardExprMixin, PrefixGuardedTernarySiteMixin, TernaryAbsenceBranchSite
+):
+    """Shared base for prefix-guarded ternary absence sites."""
 
 
 @dataclass(frozen=True)
-class PrefixGuardedOrTernaryAbsenceBranchSite(TernaryAbsenceBranchSite):
+class PrefixGuardedOrTernaryAbsenceBranchSite(
+    PrefixGuardedOrTernaryRenderMixin, _PrefixGuardedTernaryAbsenceBranchSite
+):
     """`A if PREFIX or subject.attr is [not] None else B` replaced by `A if PREFIX else subject.method(...)`."""
 
-    guard_expr: ast.expr
-    short_circuit_expr: ast.expr
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"{ast.unparse(self.short_circuit_expr)} if {ast.unparse(self.guard_expr)} else {call_expr}"
-
 
 @dataclass(frozen=True)
-class PrefixGuardedAndTernaryAbsenceBranchSite(TernaryAbsenceBranchSite):
+class PrefixGuardedAndTernaryAbsenceBranchSite(
+    PrefixGuardedAndTernaryRenderMixin, _PrefixGuardedTernaryAbsenceBranchSite
+):
     """`A if PREFIX and subject.attr is [not] None else B` replaced by `subject.method(...) if PREFIX else B`."""
 
-    guard_expr: ast.expr
-    short_circuit_expr: ast.expr
 
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"{call_expr} if {ast.unparse(self.guard_expr)} else {ast.unparse(self.short_circuit_expr)}"
+@dataclass(frozen=True)
+class ReturnAbsenceBranchSite(
+    LocalEscapeCheckedNonPropagatingSiteMixin,
+    _StatementAbsenceBranchSite,
+):
+    """Shared base for early-return absence sites checked for local store escapes."""
 
 
 @dataclass(frozen=True)
-class NonNoneReturnAbsenceBranchSite(AbsenceBranchSite):
+class NonNoneReturnAbsenceBranchSite(ReturnAbsenceBranchSite):
     """Absence branch returning a proved non-`None` value (or falling through as `None`),
     replaced by `if (_found := subject.method(...)) is not None:\\n    return _found`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"if (_found := {call_expr}) is not None:\n{line_indent}    return _found"
 
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return True
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
 
 @dataclass(frozen=True)
-class PrefixGuardedAndNonNoneReturnAbsenceBranchSite(NonNoneReturnAbsenceBranchSite):
+class PrefixGuardedAndNonNoneReturnAbsenceBranchSite(
+    _SingleGuardExprMixin, NonNoneReturnAbsenceBranchSite
+):
     """`if PREFIX and subject.attr is [not] None: return <non-None>` replaced by
     `if PREFIX and (_found := subject.method(...)) is not None:\\n    return _found`."""
 
     guard_expr: ast.expr = ast.Constant(value=True)
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return (
@@ -893,74 +665,37 @@ class _BoolReturningAbsenceSiteMixin:
 
 
 @dataclass(frozen=True)
-class VoidReturnAbsenceBranchSite(_BoolReturningAbsenceSiteMixin, AbsenceBranchSite):
+class VoidReturnAbsenceBranchSite(
+    _BoolReturningAbsenceSiteMixin, ReturnAbsenceBranchSite
+):
     """Nested-block bare-`return` early-exit tail replaced by `if subject.method(...):\\n    return`."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"if {call_expr}:\n{line_indent}    return"
 
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return True
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
 
 @dataclass(frozen=True)
 class PrefixGuardedAndLoopContinueAbsenceBranchSite(
-    _BoolReturningAbsenceSiteMixin, AbsenceBranchSite
+    _BoolReturningAbsenceSiteMixin,
+    _SingleGuardExprMixin,
+    LocalEscapeCheckedNonPropagatingSiteMixin,
+    _StatementAbsenceBranchSite,
 ):
     """Loop `if PREFIX and subject.attr is [not] None: ... continue` replaced by
     `if PREFIX and subject.method(...):\\n    continue`."""
 
-    replaced_nodes: tuple[ast.stmt, ...]
     guard_expr: ast.expr
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"if {ast.unparse(self.guard_expr)} and {call_expr}:\n{line_indent}    continue"
 
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return True
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
 
 @dataclass(frozen=True)
-class PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(TernaryAbsenceBranchSite):
+class PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(
+    _PrefixGuardedTernaryAbsenceBranchSite
+):
     """`A if PREFIX and subject.attr is [not] None else B` (proved non-`None` `A`) replaced by
     `(_found if PREFIX and (_found := subject.method(...)) is not None else B)`."""
-
-    guard_expr: ast.expr
-    short_circuit_expr: ast.expr
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
@@ -985,17 +720,12 @@ class _ComprehensionAbsenceBranchSite(CompOffsetsMixin, AbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class GeneratorComprehensionAbsenceBranchSite(_ComprehensionAbsenceBranchSite):
+class GeneratorComprehensionAbsenceBranchSite(
+    GeneratorComprehensionRenderMixin, _ComprehensionAbsenceBranchSite
+):
     """Comprehension absence check pushed onto the comprehension target."""
 
     comp: ast.GeneratorExp
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        new_comp = copy.deepcopy(self.comp)
-        new_comp.elt = ast.parse(call_expr, mode="eval").body
-        new_comp.generators[-1].ifs = [copy.deepcopy(expr) for expr in self.remaining_last_ifs]
-        return ast.unparse(ast.fix_missing_locations(new_comp))
 
 
 @dataclass(frozen=True)
@@ -1470,21 +1200,11 @@ def _non_none_callee_names(
 
 
 @dataclass(frozen=True)
-class BoolOpAbsenceBranchSite(AbsenceBranchSite):
+class BoolOpAbsenceBranchSite(_SingleExprAbsenceBranchSite):
     """Compound `subject.attr is [not] None and/or <domain>` expression replaced inline by `subject.method(...)`."""
 
     node: ast.BoolOp
     is_bool_expr: bool = False
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.node)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return call_expr
-
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.node,)
 
     @property
     def returns_bool(self) -> bool:
@@ -1492,14 +1212,13 @@ class BoolOpAbsenceBranchSite(AbsenceBranchSite):
 
 
 @dataclass(frozen=True)
-class PrefixGuardedBoolOpAbsenceBranchSite(BoolOpAbsenceBranchSite):
+class PrefixGuardedBoolOpAbsenceBranchSite(
+    _SingleGuardExprMixin, BoolOpAbsenceBranchSite
+):
     """`PREFIX and/or subject.attr is [not] None and/or <domain>` replaced by `PREFIX and/or subject.method(...)`."""
 
     guard_expr: ast.expr = ast.Constant(value=True)
     op_keyword: str = "and"
-
-    def guard_exprs(self) -> tuple[ast.expr, ...]:
-        return (self.guard_expr,)
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent

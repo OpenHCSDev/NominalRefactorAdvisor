@@ -29,7 +29,7 @@ import ast
 import builtins
 from dataclasses import dataclass
 from functools import cached_property
-from typing import cast
+from typing import Self, cast
 
 from nominal_refactor_advisor.assignment_projection import (
     SingleAssignmentAndValueNameProjection,
@@ -43,6 +43,7 @@ from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
@@ -555,8 +556,15 @@ class DeclareSubsetFamilyBaseOperation(SourceDerivedAuthorityProjectionOperation
 class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBuilder):
     """Build the declared-base recipe for a roster whose finding carries a picked base."""
 
-    def is_applicable(self) -> bool:
-        return self.base_pick is not None
+    @classmethod
+    def for_finding(
+        cls,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> Self | None:
+        if cls._base_pick_for(finding) is None:
+            return None
+        return cls._from_context(finding, context)
 
     @cached_property
     def base_operation(self) -> DeclareSubsetFamilyBaseOperation | None:

@@ -102,8 +102,14 @@ from nominal_refactor_advisor.codemod_preflight import (
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourcePathPayloadValueCodec
+from nominal_refactor_advisor.codemod_selection_context import (
+    CodemodSelectorContext,
+    ResolvedClassTarget,
+)
+from nominal_refactor_advisor.codemod_selector_models import (
+    SourcePathPayloadValueCodec,
+    SourceRewriteTarget,
+)
 from nominal_refactor_advisor.codemod_semantics import (
     CodemodPreflightStatus,
     CodemodSourceDependencyScope,
@@ -331,6 +337,7 @@ class ModuleNameRedirect:
             sorted_block = self._sorted_block_import_ids(
                 context.sources_by_file_path[consumer_path], consumer_path, module
             )
+            sorted_moved_statements: list[tuple[ModuleImportScope, ast.ImportFrom]] = []
             for scope in ModuleImportScope:
                 for statement in scope.import_statements(module):
                     if not isinstance(statement, ast.ImportFrom) or (
@@ -355,9 +362,27 @@ class ModuleNameRedirect:
                         )
                     )
                     if id(statement) in sorted_block:
-                        edits.extend(
-                            self._sorted_owner_imports(import_graph, consumer_path, scope, statement)
+                        sorted_moved_statements.append((scope, statement))
+            if sorted_moved_statements:
+                moved_bound_names = frozenset(
+                    alias.asname or alias.name
+                    for _scope, statement in sorted_moved_statements
+                    for alias in statement.names
+                    if alias.name != "*" and alias.name in self.destinations
+                )
+                prunable_bound_names = self._prunable_unused_consumer_names(
+                    context, parsed, consumer_path, moved_bound_names
+                )
+                for scope, statement in sorted_moved_statements:
+                    edits.extend(
+                        self._sorted_owner_imports(
+                            import_graph,
+                            consumer_path,
+                            scope,
+                            statement,
+                            prunable_bound_names=prunable_bound_names,
                         )
+                    )
             retargets = _SourceModuleAliasRetargets.of(
                 parsed,
                 source_module_name=source_module_name,
@@ -475,15 +500,70 @@ class ModuleNameRedirect:
             )
         )
 
+    @staticmethod
+    def _prunable_unused_consumer_names(
+        context: CodemodSelectorContext,
+        parsed: ParsedModule,
+        consumer_path: str,
+        moved_bound_names: frozenset[str],
+    ) -> frozenset[str]:
+        """Unused top-level consumer bindings of moved symbols safe to prune instead of
+        migrating: excludes `__init__.py`, explicit re-exports, `__all__`, `# noqa: F401`,
+        externally imported names, re-declared names, multi-bound names, and side-effect
+        imports."""
+
+        if (
+            not moved_bound_names
+            or PurePosixPath(consumer_path).name == PACKAGE_INIT_FILE_NAME
+        ):
+            return frozenset()
+        import_graph = context.module_import_graph
+        consumer_module_name = import_graph.module_name_for_file_path(consumer_path)
+        if consumer_module_name is None:
+            return frozenset()
+        consumer_table = ModuleSymbolTable(
+            file_path=consumer_path,
+            source=parsed.source,
+            module=parsed.module,
+        )
+        external_imported_names = frozenset(
+            context.execution_snapshot().names_imported_from_module(
+                consumer_path, consumer_module_name
+            )
+        )
+        protected_names = (
+            consumer_table.explicit_reexport_bound_names
+            | consumer_table.declared_names
+            | external_imported_names
+            | _noqa_f401_bound_names(consumer_table)
+        )
+        candidate_names = moved_bound_names - protected_names
+        if not candidate_names:
+            return frozenset()
+        referenced_names = consumer_table.referenced_names_excluding((), candidate_names)
+        prunable: set[str] = set()
+        for name in candidate_names - referenced_names:
+            bindings = consumer_table.import_bindings_by_name.get(name, ())
+            if len(bindings) == 1 and bindings[0].can_prune_unused_binding(
+                import_graph,
+                file_path=consumer_path,
+                bound_name=name,
+                binding_count=1,
+            ):
+                prunable.add(name)
+        return frozenset(prunable)
+
     def _sorted_owner_imports(
         self,
         import_graph: SourceModuleImportGraph,
         consumer_path: str,
         scope: ModuleImportScope,
         statement: ast.ImportFrom,
+        *,
+        prunable_bound_names: frozenset[str] = frozenset(),
     ) -> tuple[ModuleImportMutation, ...]:
         """A module-level or `TYPE_CHECKING` `from source import ...` naming moved
-        names: the moved names leave it, and each owner's import is inserted
+        names: the moved names leave it, and each still-used owner's import is inserted
         where the block's order puts its module, in the statement's own layout.
         Rewriting it where it stood would keep the old module's sort position."""
 
@@ -492,6 +572,11 @@ class ModuleNameRedirect:
         )
         if not moved:
             return ()
+        kept_moved = tuple(
+            alias
+            for alias in moved
+            if (alias.asname or alias.name) not in prunable_bound_names
+        )
         return (
             ModuleImportMutation.remove_names(
                 file_path=consumer_path,
@@ -499,12 +584,16 @@ class ModuleNameRedirect:
                 names=(alias.name for alias in moved),
                 scope=scope,
             ),
-            *self._owner_imports(
-                import_graph,
-                consumer_path,
-                scope,
-                moved,
-                layout=ImportLayout.of(statement, consumer_path),
+            *(
+                self._owner_imports(
+                    import_graph,
+                    consumer_path,
+                    scope,
+                    kept_moved,
+                    layout=ImportLayout.of(statement, consumer_path),
+                )
+                if kept_moved
+                else ()
             ),
         )
 
@@ -2053,6 +2142,7 @@ _INERT_MOVE_DECORATOR_SHORT_NAMES = frozenset(
     name.rpartition(".")[2] for name in _INERT_MOVE_DECORATORS
 )
 _REGISTERING_METACLASS_OR_BASE_NAMES = frozenset(("AutoRegisterMeta", DeclaredFamily.__name__))
+_REGISTERING_EXTERNAL_PACKAGE_PREFIXES = ("metaclass_registry.",)
 _SELF_OWNED_METACLASS_NAMES = frozenset(("AutoRegisterMeta",))
 _INERT_REGISTRATION_BASE_NAMES = frozenset(
     (
@@ -2237,7 +2327,7 @@ def _decorator_is_inert_for_move(
     decorator: ast.expr,
 ) -> bool:
     callee = decorator.func if isinstance(decorator, ast.Call) else decorator
-    witness = context.module_binding_proof.reference_or_builtin_witness_at(
+    witness = context.execution_snapshot().module_binding_proof.reference_or_builtin_witness_at(
         source_module, callee, line=decorator.lineno
     )
     if witness is not None:
@@ -2274,40 +2364,116 @@ def _class_declares_external_registry_target(class_node: ast.ClassDef) -> bool:
     return _ExternalRegistryAttrProbe.body_declares_external(class_node.body)
 
 
+def _qualified_name_is_registering(qualified_name: str) -> bool:
+    if qualified_name.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES:
+        return True
+    return qualified_name == "metaclass_registry" or any(
+        qualified_name.startswith(prefix)
+        for prefix in _REGISTERING_EXTERNAL_PACKAGE_PREFIXES
+    )
+
+
+def _unwrap_generic_base(expr: ast.expr) -> ast.expr:
+    while isinstance(expr, ast.Subscript):
+        expr = expr.value
+    return expr
+
+
+def _class_def_for_indexed(
+    context: CodemodSelectorContext,
+    anc_file_path: str,
+    anc_qualname: str,
+) -> tuple[ParsedModule, ast.ClassDef] | None:
+    if anc_file_path not in context.sources_by_file_path:
+        return None
+    try:
+        resolved = ResolvedClassTarget.from_rewrite_target(
+            context,
+            SourceRewriteTarget(file_path=anc_file_path, qualname=anc_qualname),
+        )
+    except (ValueError, NeedsInput):
+        return None
+    return context.parsed_module_for_source_path(anc_file_path), resolved.node
+
+
 def _linearized_or_direct_bases(
     context: CodemodSelectorContext,
     symbol: str,
 ) -> tuple[tuple[str, ...], bool]:
-    class_index = context.class_overlap_verdicts.class_index
+    verdicts = context.execution_snapshot().class_overlap_verdicts
+    class_index = verdicts.class_index
     indexed = class_index.class_for(symbol)
     if indexed is None:
         return (), False
     try:
-        return context.class_overlap_verdicts.linearized(symbol), True
+        return verdicts.linearized(symbol), True
     except (ValueError, NeedsInput):
-        return (symbol, *indexed.resolved_base_symbols), False
+        ordered: list[str] = []
+        seen: set[str] = set()
+        queue: list[str] = [symbol]
+        while queue:
+            current = queue.pop(0)
+            if current in seen:
+                continue
+            seen.add(current)
+            ordered.append(current)
+            current_class = class_index.class_for(current)
+            if current_class is not None:
+                queue.extend(current_class.resolved_base_symbols)
+        return tuple(ordered), False
 
 
 def _symbol_declares_registration(
     context: CodemodSelectorContext,
     symbol: str,
+    *,
+    visited: frozenset[str] = frozenset(),
 ) -> bool:
-    class_index = context.class_overlap_verdicts.class_index
+    if symbol in visited:
+        return False
+    next_visited = visited | {symbol}
+    snapshot = context.execution_snapshot()
+    class_index = snapshot.class_overlap_verdicts.class_index
     order, _ = _linearized_or_direct_bases(context, symbol)
     for anc_symbol in order:
-        if anc_symbol.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES:
+        if _qualified_name_is_registering(anc_symbol):
             return True
         anc = class_index.class_for(anc_symbol)
         if anc is None:
             continue
+        if (
+            anc.declares_autoregister_meta
+            or anc.is_registration_authority
+            or "__init_subclass__" in anc.method_names
+        ):
+            return True
         if any(
-            meta.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES
+            _qualified_name_is_registering(meta)
             for meta in anc.metaclass_names
         ) or any(
-            base.rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES
+            _qualified_name_is_registering(base)
             for base in anc.declared_base_names
         ):
             return True
+        located = _class_def_for_indexed(
+            context, anc.file_path, anc.qualname
+        )
+        if located is None:
+            continue
+        anc_module, anc_node = located
+        if _metaclass_declares_registration(
+            context, anc_module, anc_node, visited=next_visited
+        ):
+            return True
+        for base in anc_node.bases:
+            base_expr = _unwrap_generic_base(base)
+            witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
+                anc_module, base_expr, line=base_expr.lineno
+            )
+            if witness is not None and _qualified_name_is_registering(
+                witness.qualified_name
+            ):
+                return True
     return False
 
 
@@ -2316,7 +2482,7 @@ def _has_unknown_external_base(
     symbol: str,
     order: tuple[str, ...],
 ) -> bool:
-    indexed = context.class_overlap_verdicts.class_index.class_for(symbol)
+    indexed = context.execution_snapshot().class_overlap_verdicts.class_index.class_for(symbol)
     if indexed is None:
         return True
     resolved_short_names = {entry.rpartition(".")[2] for entry in order}
@@ -2335,17 +2501,23 @@ def _metaclass_declares_registration(
     context: CodemodSelectorContext,
     source_module: ParsedModule,
     class_node: ast.ClassDef,
+    *,
+    visited: frozenset[str] = frozenset(),
 ) -> bool:
+    binding_proof = context.execution_snapshot().module_binding_proof
     for kw in class_node.keywords:
         if kw.arg != "metaclass":
             continue
-        if ast.unparse(kw.value).rpartition(".")[2] in _REGISTERING_METACLASS_OR_BASE_NAMES:
+        if _qualified_name_is_registering(ast.unparse(kw.value)):
             return True
-        witness = context.module_binding_proof.reference_or_builtin_witness_at(
+        witness = binding_proof.reference_or_builtin_witness_at(
             source_module, kw.value, line=kw.value.lineno
         )
-        if witness is not None and _symbol_declares_registration(
-            context, witness.qualified_name
+        if witness is not None and (
+            _qualified_name_is_registering(witness.qualified_name)
+            or _symbol_declares_registration(
+                context, witness.qualified_name, visited=visited
+            )
         ):
             return True
     return False
@@ -2370,7 +2542,7 @@ def _class_has_import_time_registration(
     order, linearized_ok = _linearized_or_direct_bases(context, symbol)
     if not order:
         return True
-    class_index = context.class_overlap_verdicts.class_index
+    class_index = context.execution_snapshot().class_overlap_verdicts.class_index
     for anc_symbol in order:
         moved_anc = moved_class_defs_by_symbol.get(anc_symbol)
         if moved_anc is not None:
@@ -5749,15 +5921,9 @@ class NewModuleSymbolMoveOperationABC(
         if not self.moves_whole_module(context):
             return frozenset()
         following = frozenset(("__name__",)) | self.sibling_data(context).following
-        if self.carries_source_docstring:
+        if self.destination_source is None and self.destination_docstring is None:
             return following | {"__doc__"}
         return following
-
-    @property
-    def carries_source_docstring(self) -> bool:
-        """The created module opens with the source's docstring unless the caller
-        writes its source or docstring."""
-        return self.destination_source is None and self.destination_docstring is None
 
     def moves_whole_module(self, context: CodemodSelectorContext) -> bool:
         source_path = self.required_source_path(context, self.operation_key())
@@ -5809,8 +5975,7 @@ class NewModuleSymbolMoveOperationABC(
         if self.destination_docstring is not None:
             return f'"""{self.destination_docstring}"""\n\n{prelude}'
         if (
-            self.carries_source_docstring
-            and self.moves_whole_module(context)
+            self.moves_whole_module(context)
             and ast.get_docstring(source_module) is not None
         ):
             return (

@@ -162,7 +162,7 @@ def _is_deferred_annotation_surface(
 ) -> bool:
     """Whether a direct-source annotation surface is evaluated lazily."""
 
-    if not surface.is_direct_annotation:
+    if not surface.use.is_direct_annotation:
         return False
     if future_annotations:
         return True

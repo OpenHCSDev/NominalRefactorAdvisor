@@ -487,8 +487,293 @@ class TypeTestArm:
         return self.alias is None and len(self.tested_exprs) == 1
 
 
+class PushableCallSiteMixin(ABC):
+    """Shared default call-site capabilities for dispatch, absence, and threaded-absence sites."""
+
+    is_whole_function: bool
+
+    @abstractmethod
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        raise NotImplementedError
+
+    @abstractmethod
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        raise NotImplementedError
+
+    @property
+    def checks_local_store_escapes(self) -> bool:
+        return False
+
+    @property
+    def propagates_function_return_type(self) -> bool:
+        return self.is_whole_function
+
+    @property
+    def is_void_method(self) -> bool:
+        return False
+
+    @property
+    def reassigned_targets(self) -> frozenset[str]:
+        """Outer locals explicitly passed in, rebound/augmented, and returned by the pushed method."""
+        return frozenset()
+
+
+class ElifSiteMixin:
+    """Shared `elif -> else:` delegation for dispatch, absence, and threaded-absence sites."""
+
+    inner: PushableCallSiteMixin
+
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        return self.inner.replaced_offsets(geometry)
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        body_indent = f"{line_indent}    "
+        inner_rendered = self.inner.render_call_replacement(call_expr, body_indent)
+        return f"else:\n{body_indent}{inner_rendered}"
+
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return self.inner.replaced_ast_nodes()
+
+    @property
+    def checks_local_store_escapes(self) -> bool:
+        return self.inner.checks_local_store_escapes
+
+    @property
+    def propagates_function_return_type(self) -> bool:
+        return self.inner.propagates_function_return_type
+
+    @property
+    def is_void_method(self) -> bool:
+        return self.inner.is_void_method
+
+    @property
+    def reassigned_targets(self) -> frozenset[str]:
+        return self.inner.reassigned_targets
+
+
+class InlineCallReplacementMixin:
+    """Shared inline `call_expr` replacement rendering."""
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        return call_expr
+
+
+class VoidSiteMixin:
+    """Shared `is_void_method = True` capability for void statement sites."""
+
+    @property
+    def is_void_method(self) -> bool:
+        return True
+
+
+class NonPropagatingReturnTypeMixin:
+    """Shared `propagates_function_return_type = False` capability."""
+
+    @property
+    def propagates_function_return_type(self) -> bool:
+        return False
+
+
+class PropagatingReturnTypeMixin:
+    """Shared `propagates_function_return_type = True` capability."""
+
+    @property
+    def propagates_function_return_type(self) -> bool:
+        return True
+
+
+class VoidStatementSiteMixin(
+    VoidSiteMixin, NonPropagatingReturnTypeMixin, InlineCallReplacementMixin
+):
+    """Shared void statement-site capabilities for dispatch, absence, and threaded sites."""
+
+    @property
+    def checks_local_store_escapes(self) -> bool:
+        return not self.is_whole_function  # type: ignore[attr-defined]
+
+
+class LocalEscapeCheckedNonPropagatingSiteMixin(NonPropagatingReturnTypeMixin):
+    """Shared local-escape-checked, non-return-propagating capability for statement sites."""
+
+    @property
+    def checks_local_store_escapes(self) -> bool:
+        return True
+
+
+class ReturningCallSiteMixin(PropagatingReturnTypeMixin):
+    """Shared returning call-replacement and return-type propagation capability."""
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        return f"return {call_expr}"
+
+
 @dataclass(frozen=True)
-class DispatchSite(ABC):
+class StatementSpanSiteMixin:
+    """Shared span/node capability for sites replacing a contiguous tuple of statements."""
+
+    replaced_nodes: tuple[ast.stmt, ...]
+
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
+        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
+        return start, end
+
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return self.replaced_nodes
+
+
+class NodeOffsetsMixin:
+    """Shared offset calculation for single-expression sites."""
+
+    node: ast.expr
+
+    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
+        return geometry.required_node_offsets(self.node)
+
+
+@dataclass(frozen=True)
+class SingleExprSpanSiteMixin(NodeOffsetsMixin):
+    """Shared span/node capability for sites replacing one expression node inline."""
+
+    node: ast.expr
+
+    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
+        return (self.node,)
+
+
+@dataclass(frozen=True)
+class PrefixGuardedTernarySiteMixin:
+    """Shared prefix-guard and short-circuit expression fields for guarded ternary sites."""
+
+    guard_expr: ast.expr
+    short_circuit_expr: ast.expr
+
+
+class PrefixGuardedAndTernaryRenderMixin:
+    """Shared `call_expr if PREFIX else B` rendering for guarded `and` ternary sites."""
+
+    guard_expr: ast.expr
+    short_circuit_expr: ast.expr
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        return (
+            f"{call_expr} if {ast.unparse(self.guard_expr)} "
+            f"else {ast.unparse(self.short_circuit_expr)}"
+        )
+
+
+class PrefixGuardedOrTernaryRenderMixin:
+    """Shared `A if PREFIX else call_expr` rendering for guarded `or` ternary sites."""
+
+    guard_expr: ast.expr
+    short_circuit_expr: ast.expr
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        return (
+            f"{ast.unparse(self.short_circuit_expr)} if {ast.unparse(self.guard_expr)} "
+            f"else {call_expr}"
+        )
+
+
+@dataclass(frozen=True)
+class PrefixGuardedAndStatementSiteMixin:
+    """Shared `if PREFIX:\\n    call_expr` capability for guarded `and` statement sites."""
+
+    guard_expr: ast.expr
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        return f"if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}"
+
+
+@dataclass(frozen=True)
+class PrefixGuardedAndReturningSiteMixin(PropagatingReturnTypeMixin):
+    """Shared `if PREFIX:\\n    return call_expr\\n<fallback>` capability."""
+
+    guard_expr: ast.expr
+    fallback_return: ast.Return
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        return (
+            f"if {ast.unparse(self.guard_expr)}:\n"
+            f"{line_indent}    return {call_expr}\n"
+            f"{line_indent}{ast.unparse(self.fallback_return)}"
+        )
+
+
+@dataclass(frozen=True)
+class PrefixGuardedOrSiteMixin:
+    """Shared `if PREFIX:\\n    <early_exit>\\n[return ]call_expr` capability."""
+
+    guard_expr: ast.expr
+    guard_body: tuple[ast.stmt, ...]
+    returns_value: bool
+
+    @property
+    def checks_local_store_escapes(self) -> bool:
+        return not self.returns_value
+
+    @property
+    def propagates_function_return_type(self) -> bool:
+        return self.returns_value
+
+    @property
+    def is_void_method(self) -> bool:
+        return not self.returns_value
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        body_lines = _render_indented_statements(self.guard_body, f"{line_indent}    ")
+        call_line = (
+            f"{line_indent}return {call_expr}"
+            if self.returns_value
+            else f"{line_indent}{call_expr}"
+        )
+        return "\n".join(
+            (f"if {ast.unparse(self.guard_expr)}:", *body_lines, call_line)
+        )
+
+
+class OrElseGuardedRenderMixin:
+    """Shared `if PREFIX:\\n    body\\nelse:\\n    call_expr` rendering."""
+
+    guard_expr: ast.expr
+    guard_body: tuple[ast.stmt, ...]
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        body_indent = f"{line_indent}    "
+        body_lines = _render_indented_statements(self.guard_body, body_indent)
+        return "\n".join(
+            (
+                f"if {ast.unparse(self.guard_expr)}:",
+                *body_lines,
+                f"{line_indent}else:",
+                f"{body_indent}{call_expr}",
+            )
+        )
+
+
+class PrefixGuardedAndAssigningRenderMixin:
+    """Shared `if PREFIX:\\n    t1, ... = call_expr` rendering."""
+
+    guard_expr: ast.expr
+    target_names: tuple[str, ...]
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        return (
+            f"if {ast.unparse(self.guard_expr)}:\n"
+            f"{line_indent}    {', '.join(self.target_names)} = {call_expr}"
+        )
+
+
+@dataclass(frozen=True)
+class DispatchSite(InlineCallReplacementMixin, PushableCallSiteMixin):
     """One consumer-side type-test site normalized into arms plus a base default."""
 
     subject: ast.expr
@@ -498,24 +783,12 @@ class DispatchSite(ABC):
     is_whole_function: bool
     test_nodes: tuple[ast.AST, ...]
 
-    @abstractmethod
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        raise NotImplementedError
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return call_expr
-
     def render_in_place_default(
         self, default_body: tuple[ast.stmt, ...], line_indent: str = ""
     ) -> str | None:
         """Render the replacement text for `default_body` when splitting a base method in place."""
         del default_body, line_indent
         return None
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return False
 
     def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
         return ()
@@ -524,14 +797,6 @@ class DispatchSite(ABC):
         return tuple(
             expr for arm in self.arms for expr in arm.tested_exprs
         )
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.is_whole_function
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
 
     @property
     def is_yielding(self) -> bool:
@@ -557,11 +822,6 @@ class DispatchSite(ABC):
         if ast.dump(self.subject) != subject_dump or type(self.kind) is not type(kind):
             return None
         return (self.arms, self.default_body, self.test_nodes)
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        """Outer locals explicitly passed in, rebound/augmented, and returned by the pushed method."""
-        return frozenset()
 
     def has_single_evaluation_subject(self) -> bool:
         """Whether evaluating `self.subject` once at the dispatch call preserves side effects."""
@@ -617,13 +877,10 @@ class _GuardedNoTautologicalUnwrap:
 
 
 @dataclass(frozen=True)
-class TernaryDispatchSite(DispatchSite):
+class TernaryDispatchSite(NodeOffsetsMixin, DispatchSite):
     """`a if isinstance(x, Sub) else b` replaced inline by `x.method(...)`."""
 
     node: ast.IfExp
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return geometry.required_node_offsets(self.node)
 
     def tautological_unwrap_edit(
         self, geometry: SourceTextGeometry
@@ -666,38 +923,26 @@ class _PartialExpressionDispatchSiteMixin:
 
 @dataclass(frozen=True)
 class PrefixGuardedTernaryDispatchSite(
+    PrefixGuardedTernarySiteMixin,
     _PartialExpressionDispatchSiteMixin,
     _GuardedNoTautologicalUnwrap,
     TernaryDispatchSite,
 ):
     """Ternary type test preceded by a short-circuiting boolean prefix guard."""
 
-    guard_expr: ast.expr
-    short_circuit_expr: ast.expr
-
 
 @dataclass(frozen=True)
-class PrefixGuardedAndTernaryDispatchSite(PrefixGuardedTernaryDispatchSite):
+class PrefixGuardedAndTernaryDispatchSite(
+    PrefixGuardedAndTernaryRenderMixin, PrefixGuardedTernaryDispatchSite
+):
     """`A if PREFIX and [not] TEST else B` replaced by `x.method(...) if PREFIX else B`."""
 
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return (
-            f"{call_expr} if {ast.unparse(self.guard_expr)} "
-            f"else {ast.unparse(self.short_circuit_expr)}"
-        )
-
 
 @dataclass(frozen=True)
-class PrefixGuardedOrTernaryDispatchSite(PrefixGuardedTernaryDispatchSite):
+class PrefixGuardedOrTernaryDispatchSite(
+    PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernaryDispatchSite
+):
     """`A if PREFIX or [not] TEST else B` replaced by `A if PREFIX else x.method(...)`."""
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return (
-            f"{ast.unparse(self.short_circuit_expr)} if {ast.unparse(self.guard_expr)} "
-            f"else {call_expr}"
-        )
 
 
 @dataclass(frozen=True)
@@ -873,18 +1118,10 @@ class BoolOpSuffixDispatchSite(
 
 
 @dataclass(frozen=True)
-class ElifDispatchSite(_GuardedNoTautologicalUnwrap, DispatchSite):
+class ElifDispatchSite(ElifSiteMixin, _GuardedNoTautologicalUnwrap, DispatchSite):
     """`elif` branch rewritten to `else:\\n    <inner replacement>` so mutual exclusion holds."""
 
     inner: DispatchSite
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        return self.inner.replaced_offsets(geometry)
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        body_indent = f"{line_indent}    "
-        inner_rendered = self.inner.render_call_replacement(call_expr, body_indent)
-        return f"else:\n{body_indent}{inner_rendered}"
 
     def render_in_place_default(
         self, default_body: tuple[ast.stmt, ...], line_indent: str = ""
@@ -895,31 +1132,12 @@ class ElifDispatchSite(_GuardedNoTautologicalUnwrap, DispatchSite):
             return None
         return f"else:\n{body_indent}{inner_rendered}"
 
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.inner.replaced_ast_nodes()
-
     def has_single_evaluation_subject(self) -> bool:
         return self.inner.has_single_evaluation_subject()
 
     @property
-    def checks_local_store_escapes(self) -> bool:
-        return self.inner.checks_local_store_escapes
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.inner.propagates_function_return_type
-
-    @property
-    def is_void_method(self) -> bool:
-        return self.inner.is_void_method
-
-    @property
     def returns_constant_bool(self) -> bool:
         return self.inner.returns_constant_bool
-
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return self.inner.reassigned_targets
 
     @classmethod
     def wrapping(cls, inner: DispatchSite) -> ElifDispatchSite:
@@ -953,15 +1171,8 @@ class ElifDispatchSite(_GuardedNoTautologicalUnwrap, DispatchSite):
 
 
 @dataclass(frozen=True)
-class StatementDispatchSite(DispatchSite):
-    """`if/elif/else`, early-return `if`, or `match` replaced by a statement call."""
-
-    replaced_nodes: tuple[ast.stmt, ...]
-
-    def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
-        start, _ = geometry.required_node_offsets(self.replaced_nodes[0])
-        _, end = geometry.required_node_offsets(self.replaced_nodes[-1])
-        return start, end
+class _StatementSpanDispatchSite(StatementSpanSiteMixin, DispatchSite):
+    """Shared base for statement-span dispatch sites with tautological unwrapping."""
 
     def tautological_unwrap_edit(
         self, geometry: SourceTextGeometry
@@ -1021,20 +1232,10 @@ class StatementDispatchSite(DispatchSite):
         first = lines[0][len(line_indent) :] if lines[0].startswith(line_indent) else lines[0]
         return "\n".join((first, *lines[1:]))
 
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return not self.is_whole_function
 
-    def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
-        return self.replaced_nodes
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
-    @property
-    def is_void_method(self) -> bool:
-        return True
+@dataclass(frozen=True)
+class StatementDispatchSite(VoidStatementSiteMixin, _StatementSpanDispatchSite):
+    """Void `if/elif/else`, early-return `if`, or `match` replaced by a statement call."""
 
     def with_assigning_targets(
         self,
@@ -1056,7 +1257,6 @@ class StatementDispatchSite(DispatchSite):
             _reassigned_targets=reassigned_targets,
         )
 
-
     def with_yielding_arms(
         self,
         arms: tuple[TypeTestArm, ...],
@@ -1074,43 +1274,16 @@ class StatementDispatchSite(DispatchSite):
 
 
 @dataclass(frozen=True)
-class YieldingStatementDispatchSite(StatementDispatchSite):
+class YieldingStatementDispatchSite(_StatementSpanDispatchSite):
     """Synchronous generator type-test branch replaced by `yield from x.method(...)`."""
 
     @property
     def is_yielding(self) -> bool:
         return True
 
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.is_whole_function
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
-
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
         return f"yield from {call_expr}"
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        del target_names, arms, default_body, reassigned_targets
-        return None
-
-    def with_yielding_arms(
-        self,
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-    ) -> DispatchSite | None:
-        del arms, default_body
-        return None
 
 
 class _ReassignedTargetsMixin:
@@ -1130,6 +1303,20 @@ class CompOffsetsMixin:
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         return geometry.required_node_offsets(self.comp)
+
+
+class GeneratorComprehensionRenderMixin(CompOffsetsMixin):
+    """Shared element-replacement render for generator comprehensions."""
+
+    comp: ast.GeneratorExp
+    remaining_last_ifs: tuple[ast.expr, ...]
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        del line_indent
+        new_comp = copy.deepcopy(self.comp)
+        new_comp.elt = ast.parse(call_expr, mode="eval").body
+        new_comp.generators[-1].ifs = [copy.deepcopy(expr) for expr in self.remaining_last_ifs]
+        return ast.unparse(ast.fix_missing_locations(new_comp))
 
 
 class ComprehensionFlatteningRenderMixin(CompOffsetsMixin):
@@ -1173,116 +1360,47 @@ class AnalysisDispatchSiteAdapter(
 
 
 @dataclass(frozen=True)
-class AssigningStatementDispatchSite(
-    _ReassignedTargetsMixin, _GuardedNoTautologicalUnwrap, StatementDispatchSite
-):
-    """Type-test branch computing or updating one or more locals, replaced by `a, b = x.method(...)`."""
+class AssigningCallSiteMixin(_ReassignedTargetsMixin):
+    """Shared assigning-target capability for sites replaced by `t1, ... = subject.method(...)`."""
 
     target_names: tuple[str, ...]
     _reassigned_targets: frozenset[str] = frozenset()
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return False
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
         return f"{', '.join(self.target_names)} = {call_expr}"
 
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        del target_names, arms, default_body, reassigned_targets
-        return None
 
-    def with_yielding_arms(
-        self,
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-    ) -> DispatchSite | None:
-        del arms, default_body
-        return None
+@dataclass(frozen=True)
+class AssigningStatementDispatchSite(
+    AssigningCallSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite
+):
+    """Type-test branch computing or updating one or more locals, replaced by `a, b = x.method(...)`."""
 
 
 @dataclass(frozen=True)
-class PrefixGuardedAndAssigningDispatchSite(AssigningStatementDispatchSite):
+class PrefixGuardedAndAssigningDispatchSite(
+    PrefixGuardedAndAssigningRenderMixin, AssigningStatementDispatchSite
+):
     """`if PREFIX and [not] TEST: target = ...` replaced by
     `if PREFIX:\\n    target = x.method(...)`."""
 
     guard_expr: ast.expr = ast.Constant(value=True)
 
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    {', '.join(self.target_names)} = {call_expr}"
-        )
-
 
 @dataclass(frozen=True)
-class ReturningStatementDispatchSite(StatementDispatchSite):
+class ReturningStatementDispatchSite(ReturningCallSiteMixin, _StatementSpanDispatchSite):
     """Returning `if/elif/else`, early-return `if`, or `match` replaced by `return x.method(...)`."""
 
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return False
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return True
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        return f"return {call_expr}"
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        del target_names, arms, default_body, reassigned_targets
-        return None
-
-    def with_yielding_arms(
-        self,
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-    ) -> DispatchSite | None:
-        del arms, default_body
-        return None
-
 
 @dataclass(frozen=True)
-class PrefixGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
+class PrefixGuardedStatementDispatchSite(
+    PrefixGuardedAndStatementSiteMixin,
+    VoidStatementSiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    _StatementSpanDispatchSite,
+):
     """Void `if PREFIX and isinstance(x, Sub): body` replaced by `if PREFIX:\\n    x.method(...)`."""
-
-    guard_expr: ast.expr
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return f"if {ast.unparse(self.guard_expr)}:\n{line_indent}    {call_expr}"
-
-    def with_yielding_arms(
-        self,
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-    ) -> DispatchSite | None:
-        del arms, default_body
-        return None
 
     def with_assigning_targets(
         self,
@@ -1307,42 +1425,13 @@ class PrefixGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, Statement
 
 
 @dataclass(frozen=True)
-class PrefixGuardedAndReturningDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
+class PrefixGuardedAndReturningDispatchSite(
+    PrefixGuardedAndReturningSiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    _StatementSpanDispatchSite,
+):
     """Returning `if PREFIX and [not] TEST [and SUFFIX]: return ...` with a trivial pure
     fallback return replaced by `if PREFIX:\\n    return x.method(...)\\n<fallback>`."""
-
-    guard_expr: ast.expr
-    fallback_return: ast.Return
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return False
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return True
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    return {call_expr}\n"
-            f"{line_indent}{ast.unparse(self.fallback_return)}"
-        )
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        del target_names, arms, default_body, reassigned_targets
-        return None
 
 
 def _render_indented_statements(
@@ -1356,94 +1445,36 @@ def _render_indented_statements(
 
 
 @dataclass(frozen=True)
-class PrefixGuardedOrDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
+class PrefixGuardedOrDispatchSite(
+    PrefixGuardedOrSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite
+):
     """`if PREFIX or not isinstance(x, Sub): early_exit` + tail/else replaced by
     `if PREFIX:\\n    <early_exit>\\n[return ]x.method(...)`."""
 
-    guard_expr: ast.expr
-    guard_body: tuple[ast.stmt, ...]
-    returns_value: bool
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return not self.returns_value
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.returns_value
-
-    @property
-    def is_void_method(self) -> bool:
-        return not self.returns_value
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        body_lines = _render_indented_statements(self.guard_body, f"{line_indent}    ")
-        call_line = (
-            f"{line_indent}return {call_expr}"
-            if self.returns_value
-            else f"{line_indent}{call_expr}"
-        )
-        return "\n".join(
-            (f"if {ast.unparse(self.guard_expr)}:", *body_lines, call_line)
-        )
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        del target_names, arms, default_body, reassigned_targets
-        return None
-
 
 @dataclass(frozen=True)
-class OrElseGuardedStatementDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
+class OrElseGuardedStatementDispatchSite(
+    OrElseGuardedRenderMixin,
+    VoidStatementSiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    _StatementSpanDispatchSite,
+):
     """Void `if PREFIX or TEST: body` replaced by `if PREFIX:\\n    body\\nelse:\\n    x.method(...)`."""
 
     guard_expr: ast.expr
     guard_body: tuple[ast.stmt, ...]
 
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        body_indent = f"{line_indent}    "
-        body_lines = _render_indented_statements(self.guard_body, body_indent)
-        return "\n".join(
-            (
-                f"if {ast.unparse(self.guard_expr)}:",
-                *body_lines,
-                f"{line_indent}else:",
-                f"{body_indent}{call_expr}",
-            )
-        )
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        del target_names, arms, default_body, reassigned_targets
-        return None
-
 
 @dataclass(frozen=True)
-class LoopBoolReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
+class LoopBoolReturnDispatchSite(
+    LocalEscapeCheckedNonPropagatingSiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    _StatementSpanDispatchSite,
+):
     """Type-test or answer dispatch whose every early return yields one pure expression,
     replaced by `if x.method(...):\\n    return <expr>` (default `True`)."""
 
     return_expr: ast.expr = field(default_factory=lambda: ast.Constant(value=True))
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return True
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
 
     @property
     def returns_constant_bool(self) -> bool:
@@ -1452,49 +1483,23 @@ class LoopBoolReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatch
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"if {call_expr}:\n{line_indent}    return {ast.unparse(self.return_expr)}"
 
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        del target_names, arms, default_body, reassigned_targets
-        return None
-
 
 @dataclass(frozen=True)
-class LoopNonNoneReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatchSite):
+class LoopNonNoneReturnDispatchSite(
+    LocalEscapeCheckedNonPropagatingSiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    _StatementSpanDispatchSite,
+):
     """Loop body type-test dispatch whose every early return is proved non-`None`,
     replaced by `if (_found := x.method(...)) is not None:\\n    return _found`."""
 
     result_binding: str = "_found"
-
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return True
-
-    @property
-    def is_void_method(self) -> bool:
-        return False
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return (
             f"if ({self.result_binding} := {call_expr}) is not None:\n"
             f"{line_indent}    return {self.result_binding}"
         )
-
-    def with_assigning_targets(
-        self,
-        target_names: tuple[str, ...],
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-        *,
-        reassigned_targets: frozenset[str] = frozenset(),
-    ) -> DispatchSite | None:
-        del target_names, arms, default_body, reassigned_targets
-        return None
 
 
 def _is_sibling_attribute(expr: ast.Attribute, subject: ast.expr) -> bool:

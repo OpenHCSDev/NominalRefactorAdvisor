@@ -5,7 +5,7 @@ import keyword as keyword_module
 import re
 from dataclasses import dataclass
 from functools import cached_property
-from typing import cast
+from typing import Self, cast
 
 from nominal_refactor_advisor.refactors.class_family_collection import (
     ClassFamilyCollectionFactory,
@@ -377,8 +377,16 @@ class EnumSubsetSemanticMirrorRecipeBuilder(
             ),
         )
 
-    def is_applicable(self) -> bool:
-        return self.candidate_operation is not None
+    @classmethod
+    def for_finding(
+        cls,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+    ) -> Self | None:
+        builder = super().for_finding(finding, context)
+        if builder is None or builder.candidate_operation is None:
+            return None
+        return builder
 
     @cached_property
     def proven_operation(self) -> DeriveEnumSubsetOperation | None:

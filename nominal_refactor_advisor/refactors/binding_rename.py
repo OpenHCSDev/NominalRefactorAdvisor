@@ -47,7 +47,6 @@ class RenameTopLevelBindingAuthorityOperationABC(RepositorySourceReprovedOperati
         return tuple(
             edit
             for module in proof.modules
-            if module.has_replacements
             for edit in SourceTextGeometry(module.module.source).physical_edits(
                 file_path=module.module.file_path,
                 replacements=module.source_replacements(

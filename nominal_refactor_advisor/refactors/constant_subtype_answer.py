@@ -12,7 +12,6 @@ declaration itself is deleted in the same recipe.
 from __future__ import annotations
 
 import ast
-import copy
 import keyword as keyword_module
 from collections import Counter
 from collections.abc import Sequence
@@ -73,12 +72,12 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     BoolOpSuffixDispatchSite,
     CapturedArgument,
     ClassEnclosure,
-    CompOffsetsMixin,
     ComprehensionFlatteningRenderMixin,
     DispatchKind,
     DispatchSite,
     ElifDispatchSite,
     FunctionEnclosure,
+    GeneratorComprehensionRenderMixin,
     _GuardedNoTautologicalUnwrap,
     InstanceDispatchKind,
     LoopBoolReturnDispatchSite,
@@ -174,19 +173,12 @@ def _fresh_comp_item_name(function: FunctionNode, comp: ComprehensionNode) -> st
 
 @dataclass(frozen=True)
 class SumComprehensionDispatchSite(
-    CompOffsetsMixin, _GuardedNoTautologicalUnwrap, DispatchSite
+    GeneratorComprehensionRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite
 ):
     """`sum(elt for ... if [PREFIX and] [not] subject.flag)` replaced by `sum(subject.method(...) for ... [if PREFIX])`."""
 
     comp: ast.GeneratorExp
     remaining_last_ifs: tuple[ast.expr, ...]
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        del line_indent
-        new_comp = copy.deepcopy(self.comp)
-        new_comp.elt = ast.parse(call_expr, mode="eval").body
-        new_comp.generators[-1].ifs = [copy.deepcopy(expr) for expr in self.remaining_last_ifs]
-        return ast.unparse(ast.fix_missing_locations(new_comp))
 
 
 @dataclass(frozen=True)

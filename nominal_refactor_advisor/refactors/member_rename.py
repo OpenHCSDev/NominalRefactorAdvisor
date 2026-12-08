@@ -264,10 +264,12 @@ class RenamedMember(AnsweredMethod):
         return frozenset(found)
 
     @property
-    def is_field(self) -> bool:
-        """Whether the member is a dataclass field: only `name: T` declares one."""
-
-        return isinstance(self.method, ast.AnnAssign) and bool(self.dataclass_classes)
+    def _annotated_dataclass_field(self) -> ast.AnnAssign | None:
+        return (
+            self.method
+            if isinstance(self.method, ast.AnnAssign) and self.dataclass_classes
+            else None
+        )
 
     def require_field_constructions(self) -> None:
         """For a dataclass field: the rows that store it migrate first, every family class
@@ -278,9 +280,10 @@ class RenamedMember(AnsweredMethod):
                 f"{self.where} needs the member's value given: `auto()` derives it from the name",
                 NeededInput.SOURCE_CHANGE,
             )
-        if not self.is_field:
+        field = self._annotated_dataclass_field
+        if field is None:
             return
-        if isinstance(self.method, ast.AnnAssign) and "InitVar" in ast.unparse(self.method.annotation):
+        if "InitVar" in ast.unparse(field.annotation):
             raise NeedsInput(f"{self.where} needs `__post_init__`'s parameter for the InitVar renamed with it", NeededInput.OPERATION)
         stored = sorted(self.family & frozenset(StoredRecords.of(self.snapshot, self.source_class.file_path).records))
         if stored:
@@ -302,6 +305,8 @@ class RenamedMember(AnsweredMethod):
     def field_keywords(self) -> tuple[tuple[ReadSource, ast.keyword], ...]:
         """Each `field=` keyword a proved construction of a family class passes."""
 
+        if self._annotated_dataclass_field is None:
+            return ()
         found: list[tuple[ReadSource, ast.keyword]] = []
         for site in ClassReferenceSites(self.snapshot, self.family).sites:
             if site.role.binds_fields:
@@ -429,7 +434,7 @@ class RenamedMember(AnsweredMethod):
         for file_path, body in self.renamed_bodies:
             for start in _declaration_offsets(geometry(file_path), body, self.member_name):
                 renamed(file_path, start, len(self.member_name))
-        for source, keyword in self.field_keywords if self.is_field else ():
+        for source, keyword in self.field_keywords:
             renamed(source.file_path, source.node_offsets(keyword)[0], len(self.member_name))
         return {
             file_path: [

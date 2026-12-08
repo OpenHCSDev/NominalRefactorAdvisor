@@ -394,7 +394,7 @@ class DeclarationAuthorityModuleReferenceProof:
 
     def proves_direct_reference(self, surface: ModuleNameReferenceSurface) -> bool:
         proved = self.proves_direct_surface_binding(surface) or (
-            surface.is_direct_annotation
+            surface.use.is_direct_annotation
             and not self.annotation_mode.annotations_execute_at_declaration
             and self.final_binding_is_renamed
             and surface.resolves_module_name(
@@ -680,16 +680,6 @@ class DeclarationAuthorityModuleRenameProof:
                 f"Imported declaration binding {target.name!r} has unresolved "
                 "export policy"
             )
-
-    @property
-    def has_replacements(self) -> bool:
-        return self.declaration is not None or bool(
-            self.imports
-            or self.public_exports
-            or self.direct_references
-            or self.qualified_references
-            or self.annotation_references
-        )
 
     def source_replacements(
         self,
