@@ -3773,11 +3773,33 @@ class CodemodSynthesisExecutionCliCommand(
         snapshot = self.required_source_snapshot()
         return self.synthesis_execution(snapshot, self.picked_findings()).run()
 
-    @abstractmethod
     def synthesis_execution(
         self,
         snapshot: CodemodSourceSnapshot,
         findings: tuple[RefactorFinding, ...],
+    ) -> CodemodSynthesisExecution:
+        workflow_scan = CodemodWorkflowScan(modules=self.modules, findings=findings)
+        execution = self.build_synthesis_execution(
+            snapshot=snapshot,
+            findings=findings,
+            detector_ids=tuple(self.args.codemod_goal_detectors),
+            workflow_scan=workflow_scan,
+        )
+        return replace(
+            execution,
+            execution_request=self.execution_request.for_sequence(
+                CodemodPlanSequence.from_document(execution.finding_plan.document)
+            ),
+        )
+
+    @abstractmethod
+    def build_synthesis_execution(
+        self,
+        *,
+        snapshot: CodemodSourceSnapshot,
+        findings: tuple[RefactorFinding, ...],
+        detector_ids: tuple[str, ...],
+        workflow_scan: CodemodWorkflowScan,
     ) -> CodemodSynthesisExecution:
         raise NotImplementedError
 
@@ -3791,23 +3813,23 @@ class CodemodSynthesizePlanCliCommand(CodemodSynthesisExecutionCliCommand):
     def requested(cls, args: argparse.Namespace) -> bool:
         return args.codemod_synthesize_plan
 
-    def synthesis_execution(
+    def build_synthesis_execution(
         self,
+        *,
         snapshot: CodemodSourceSnapshot,
         findings: tuple[RefactorFinding, ...],
+        detector_ids: tuple[str, ...],
+        workflow_scan: CodemodWorkflowScan,
     ) -> FindingRecipePlanSynthesisExecution:
-        plan = snapshot.plan_from_findings(
-            findings,
-            detector_ids=tuple(self.args.codemod_goal_detectors),
-        )
         return FindingRecipePlanSynthesisExecution(
             snapshot=snapshot,
-            execution_request=self.execution_request.for_sequence(
-                CodemodPlanSequence.from_document(plan.document)
-            ),
+            execution_request=self.execution_request,
             plan_out=self.args.codemod_plan_out,
-            workflow_scan=CodemodWorkflowScan(modules=self.modules, findings=findings),
-            plan=plan,
+            workflow_scan=workflow_scan,
+            plan=snapshot.plan_from_findings(
+                findings,
+                detector_ids=detector_ids,
+            ),
             owner_picks_template_out=self.args.emit_owner_picks_template,
         )
 
@@ -3821,25 +3843,25 @@ class CodemodSynthesizeClassPlanCliCommand(CodemodSynthesisExecutionCliCommand):
     def requested(cls, args: argparse.Namespace) -> bool:
         return args.codemod_synthesize_class_plan
 
-    def synthesis_execution(
+    def build_synthesis_execution(
         self,
+        *,
         snapshot: CodemodSourceSnapshot,
         findings: tuple[RefactorFinding, ...],
+        detector_ids: tuple[str, ...],
+        workflow_scan: CodemodWorkflowScan,
     ) -> FindingRecipeClassPlanSynthesisExecution:
-        report = codemod_class_plan_from_findings(
-            findings,
-            root=self.roots[0],
-            selector_context=snapshot,
-            detector_ids=tuple(self.args.codemod_goal_detectors),
-        )
         return FindingRecipeClassPlanSynthesisExecution(
             snapshot=snapshot,
-            execution_request=self.execution_request.for_sequence(
-                CodemodPlanSequence.from_document(report.finding_plan.document)
-            ),
+            execution_request=self.execution_request,
             plan_out=self.args.codemod_plan_out,
-            workflow_scan=CodemodWorkflowScan(modules=self.modules, findings=findings),
-            report=report,
+            workflow_scan=workflow_scan,
+            report=codemod_class_plan_from_findings(
+                findings,
+                root=self.roots[0],
+                selector_context=snapshot,
+                detector_ids=detector_ids,
+            ),
             owner_picks_template_out=self.args.emit_owner_picks_template,
         )
 
@@ -4691,23 +4713,22 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
             return replace(
                 served, analysis_seconds=round(perf_counter() - self.started, 3)
             )
-        match CodemodSourceContextCache(self.cold.analysis_cache_dir).load(
+        lookup = CodemodSourceContextCache(self.cold.analysis_cache_dir).load(
             result.cache_identity
-        ):
-            case CodemodSourceContextCacheLookup(
-                status=status, context=CodemodSourceContext() as source_context
-            ) if status.is_hit:
-                return ServedScanWithSourceContext(
-                    modules=served.modules,
-                    findings=served.findings,
-                    parse_seconds=0.0,
-                    analysis_seconds=round(perf_counter() - self.started, 3),
-                    semantic_descent_graph=served.semantic_descent_graph,
-                    analysis_cache_status=served.analysis_cache_status,
-                    cache_identity=served.cache_identity,
-                    scan_status=scan_status,
-                    source_context=source_context,
-                )
+        )
+        source_context = lookup.status.cached_execution_plan(lookup.context)
+        if source_context is not None:
+            return ServedScanWithSourceContext(
+                modules=served.modules,
+                findings=served.findings,
+                parse_seconds=0.0,
+                analysis_seconds=round(perf_counter() - self.started, 3),
+                semantic_descent_graph=served.semantic_descent_graph,
+                analysis_cache_status=served.analysis_cache_status,
+                cache_identity=served.cache_identity,
+                scan_status=scan_status,
+                source_context=source_context,
+            )
         return self.cold.outcome()
 
 

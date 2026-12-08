@@ -2208,6 +2208,13 @@ class RefactorFinding(FindingSemantics):
             )
         return self.projection_evidence
 
+    def resolved_authority_evidence(self) -> tuple[SourceLocation, bool]:
+        """Return `(location, is_detector_source)` for this finding's authority."""
+
+        if self.authority_evidence is not None:
+            return self.authority_evidence, True
+        return self.required_projection_evidence(), False
+
     def map_evidence(
         self,
         transform: Callable[[SourceLocation], SourceLocation],

@@ -38,13 +38,11 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     NumberedDefinitionSiteFamily,
     ScanFactsT,
     ScanModule,
+    ScanSiteFamily,
     ScanSiteT,
     SingleSiteFamilySite,
     SingleSiteFamilySiteFamily,
     SingleSiteModuleUses,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -57,7 +55,7 @@ class ScanJoinedEscapeDetector(
     """An escape whose sites come from one family and whose join is what that
     family's module records say across the whole scan."""
 
-    module_projection_family: ClassVar[type[RestatingSiteFamily]]
+    module_projection_family: ClassVar[type[ScanSiteFamily]]
 
     @abstractmethod
     def joined(self, modules: Sequence[ScanModule[ScanSiteT, ScanFactsT]]) -> ContextT:

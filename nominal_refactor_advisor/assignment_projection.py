@@ -137,6 +137,10 @@ class SingleAssignmentAndValueNameProjection(AssignmentStatementNameProjection):
             return name, self.statement.value
         return None
 
+    @classmethod
+    def direct_name_for(cls, statement: ast.stmt) -> str | None:
+        return cls(statement).name
+
     @property
     def name(self) -> str | None:
         pair = self.pair

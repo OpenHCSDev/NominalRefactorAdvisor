@@ -26,8 +26,8 @@ from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex, ParsedModule
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
     RestatingSiteModule,
+    SiteModuleFamily,
 )
 
 MODULE_SYMBOL = "<module>"
@@ -71,7 +71,7 @@ class ScanModule(RestatingSiteModule, Generic[ScanSiteT, ScanFactsT]):
 
 
 class ScanSiteFamily(
-    RestatingSiteFamily[ScanModule[ScanSiteT, ScanFactsT]],
+    SiteModuleFamily[ScanModule[ScanSiteT, ScanFactsT]],
     Generic[ScanSiteT, ScanFactsT],
 ):
     """A family whose module record carries facts beside its sites."""

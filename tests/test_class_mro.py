@@ -208,7 +208,7 @@ def test_a_protocol_with_type_parameters_gains_no_generic() -> None:
 
     index = _index("from typing import Protocol\nclass Leaf[T](Protocol): pass\n")
     leaf = index.class_for("probe.Leaf")
-    assert leaf is not None and leaf.implicit_base_names == ()
+    assert leaf is not None and leaf.implicit_base_name is None
     assert type(index.mro_authority.resolve("probe.Leaf")) is UnresolvedBases
 
 
