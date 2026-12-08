@@ -343,10 +343,10 @@ class DefaultedStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[st
 
 
 @dataclass(frozen=True)
-class EmptyDefaultStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[str]):
-    """Accept empty strings and default an absent field to the empty string."""
-
-    missing_value: str = ""
+class _AllowEmptyDefaultStringPayloadValueCodec(
+    _MissingDefaultStringPayloadValueCodec[StringPayloadValueT]
+):
+    """Accept empty strings and supply a declared default when the field is absent."""
 
     def validate_present_value(
         self,
@@ -357,19 +357,21 @@ class EmptyDefaultStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec
 
 
 @dataclass(frozen=True)
+class EmptyDefaultStringPayloadValueCodec(
+    _AllowEmptyDefaultStringPayloadValueCodec[str]
+):
+    """Accept empty strings and default an absent field to the empty string."""
+
+    missing_value: str = ""
+
+
+@dataclass(frozen=True)
 class OptionalStringPayloadValueCodec(
-    _MissingDefaultStringPayloadValueCodec[str | None]
+    _AllowEmptyDefaultStringPayloadValueCodec[str | None]
 ):
     """Accept empty strings and optionally default an absent field."""
 
     missing_value: str | None = None
-
-    def validate_present_value(
-        self,
-        value: str,
-        field_name: str | None,
-    ) -> None:
-        del value, field_name
 
 
 class _StrEnumPayloadValueCodec(

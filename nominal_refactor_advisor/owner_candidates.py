@@ -158,11 +158,6 @@ def _snake_name(raw: str, fallback: str = "value") -> str:
     return cleaned
 
 
-def _clean_docstring(text: str) -> str:
-    cleaned = " ".join(text.replace('"', "").replace("'", "").split())
-    return cleaned or "Nominal shared owner."
-
-
 @dataclass(frozen=True)
 class OwnerCandidate(ScoredByReceipts, SemanticRecord):
     """One place the block could live, the facts for and against it, and its cost."""

@@ -31,14 +31,21 @@ import hashlib
 import json
 import re
 import weakref
+from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
+from metaclass_registry.core import AutoRegisterMeta
+
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
+)
+from nominal_refactor_advisor.ast_tools import (
+    REGISTERED_TYPE_LINEAGE,
+    SharedRegistryRootBase,
 )
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
@@ -89,7 +96,6 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 )
 
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
-_SUPPORTED_ROSTER_KINDS = frozenset({"Tuple", "Set", "List"})
 _READ_ONLY_SET_COMPARE_OPS = (
     ast.Eq,
     ast.NotEq,
@@ -433,7 +439,7 @@ def _choose_roster_constant_name(
     groups = _grouped_literal_containers(module_node)
     preferred_counts: dict[str, int] = defaultdict(int)
     for (other_kind, other_literals), other_nodes in groups.items():
-        if len(other_nodes) < 2 or other_kind not in _SUPPORTED_ROSTER_KINDS:
+        if len(other_nodes) < 2 or _LiteralRosterContainerKind.for_name(other_kind) is None:
             continue
         pref, _ = _base_roster_constant_name(other_kind, other_literals)
         preferred_counts[pref] += 1
@@ -635,6 +641,368 @@ class DeriveRepeatedLiteralRosterProof:
         return (value_edit, *self.import_edits)
 
 
+class _LiteralRosterContainerKind(
+    SharedRegistryRootBase, ABC, metaclass=AutoRegisterMeta
+):
+    """Nominal extraction policy for repeated Tuple, List, and Set string-literal rosters."""
+
+    __registry__: ClassVar[dict[str, type[_LiteralRosterContainerKind]]] = {}
+    _registry_root = True
+
+    @classmethod
+    @abstractmethod
+    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]:
+        raise NotImplementedError
+
+    @classmethod
+    def for_name(cls, container_kind: str) -> type[_LiteralRosterContainerKind] | None:
+        for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(
+            cls, registry_base=_LiteralRosterContainerKind
+        ):
+            if member.ast_node_type().__name__ == container_kind:
+                return member
+        return None
+
+    @classmethod
+    def require(cls, container_kind: str) -> type[_LiteralRosterContainerKind]:
+        resolved = cls.for_name(container_kind)
+        if resolved is None:
+            raise NeedsInput(
+                f"unsupported literal roster container kind {container_kind!r}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        return resolved
+
+    @classmethod
+    def canonicalize(cls, literals: tuple[str, ...]) -> tuple[str, ...]:
+        return literals
+
+    @classmethod
+    def declaration_source(
+        cls, constant_name: str, canonical_literals: tuple[str, ...]
+    ) -> str:
+        return f"{constant_name}: tuple[str, ...] = {canonical_literals!r}"
+
+    @classmethod
+    @abstractmethod
+    def existing_constant_name(
+        cls,
+        module_node: ast.Module,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        parents: dict[int, ast.AST],
+        literals: tuple[str, ...],
+    ) -> str | None:
+        raise NotImplementedError
+
+    @classmethod
+    @abstractmethod
+    def prepare_extraction(
+        cls,
+        site_file_path: str,
+        module_node: ast.Module,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        parents: dict[int, ast.AST],
+        groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]],
+        canonical_literals: tuple[str, ...],
+        constant_name: str,
+    ) -> tuple[
+        tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None,
+        list[ast.Tuple],
+    ]:
+        """Validate safety and return `(reuse_replacements, folded_tuples)`."""
+
+        raise NotImplementedError
+
+    @classmethod
+    @abstractmethod
+    def hoisted_replacements(
+        cls,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        folded_tuples: Sequence[ast.Tuple],
+        parents: dict[int, ast.AST],
+        constant_name: str,
+    ) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
+        raise NotImplementedError
+
+
+class _TupleLiteralRosterKind(_LiteralRosterContainerKind):
+    @classmethod
+    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]:
+        return ast.Tuple
+
+    @classmethod
+    def existing_constant_name(
+        cls,
+        module_node: ast.Module,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        parents: dict[int, ast.AST],
+        literals: tuple[str, ...],
+    ) -> str | None:
+        del literals
+        existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
+        return existing[0] if existing is not None else None
+
+    @classmethod
+    def prepare_extraction(
+        cls,
+        site_file_path: str,
+        module_node: ast.Module,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        parents: dict[int, ast.AST],
+        groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]],
+        canonical_literals: tuple[str, ...],
+        constant_name: str,
+    ) -> tuple[
+        tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None,
+        list[ast.Tuple],
+    ]:
+        del groups, canonical_literals
+        for occ in occurrences:
+            if not isinstance(occ, ast.Tuple) or not isinstance(occ.ctx, ast.Load):
+                raise NeedsInput(
+                    f"tuple occurrence at {site_file_path}:{occ.lineno} is not in Load context",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
+        if existing is not None:
+            existing_name, _owner_stmt, owner_node = existing
+            if existing_name != constant_name:
+                raise NeedsInput(
+                    f"existing top-level constant is `{existing_name}`, not `{constant_name}`",
+                    NeededInput.PROOF,
+                )
+            return (
+                tuple(
+                    (occ, existing_name) for occ in occurrences if occ is not owner_node
+                ),
+                [],
+            )
+        return None, []
+
+    @classmethod
+    def hoisted_replacements(
+        cls,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        folded_tuples: Sequence[ast.Tuple],
+        parents: dict[int, ast.AST],
+        constant_name: str,
+    ) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
+        del folded_tuples, parents
+        return [(occ, constant_name) for occ in occurrences]
+
+
+class _ListLiteralRosterKind(_LiteralRosterContainerKind):
+    @classmethod
+    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]:
+        return ast.List
+
+    @classmethod
+    def existing_constant_name(
+        cls,
+        module_node: ast.Module,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        parents: dict[int, ast.AST],
+        literals: tuple[str, ...],
+    ) -> str | None:
+        matching_tuples = [
+            node
+            for node in _grouped_literal_containers(module_node).get(
+                (ast.Tuple.__name__, literals), []
+            )
+            if isinstance(node, ast.Tuple)
+        ]
+        existing_tuple = _existing_top_level_constant_owner(
+            module_node, matching_tuples, parents, consumer_occurrences=occurrences
+        )
+        return existing_tuple[0] if existing_tuple is not None else None
+
+    @classmethod
+    def prepare_extraction(
+        cls,
+        site_file_path: str,
+        module_node: ast.Module,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        parents: dict[int, ast.AST],
+        groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]],
+        canonical_literals: tuple[str, ...],
+        constant_name: str,
+    ) -> tuple[
+        tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None,
+        list[ast.Tuple],
+    ]:
+        for occ in occurrences:
+            if not isinstance(occ, ast.List) or not isinstance(occ.ctx, ast.Load):
+                raise NeedsInput(
+                    f"list occurrence at {site_file_path}:{occ.lineno} is not in Load context",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        if _builtin_name_is_shadowed(module_node, occurrences, parents, "list"):
+            raise NeedsInput(
+                f"builtin `list` is shadowed in {site_file_path}; cannot safely construct fresh lists from a shared tuple constant",
+                NeededInput.SOURCE_CHANGE,
+            )
+        matching_tuples = [
+            node
+            for node in groups.get((ast.Tuple.__name__, canonical_literals), [])
+            if isinstance(node, ast.Tuple)
+        ]
+        existing_tuple = _existing_top_level_constant_owner(
+            module_node, matching_tuples, parents, consumer_occurrences=occurrences
+        )
+        if existing_tuple is not None:
+            existing_name, _owner_stmt, _owner_node = existing_tuple
+            if existing_name != constant_name:
+                raise NeedsInput(
+                    f"existing top-level tuple constant is `{existing_name}`, not `{constant_name}`",
+                    NeededInput.PROOF,
+                )
+            return tuple((occ, f"list({existing_name})") for occ in occurrences), []
+        if len(matching_tuples) >= 2:
+            raise NeedsInput(
+                f"repeated Tuple literal {canonical_literals!r} in {site_file_path} should be "
+                "extracted first so repeated List literals can reuse the single tuple constant",
+                NeededInput.SOURCE_CHANGE,
+            )
+        folded: list[ast.Tuple] = []
+        if len(matching_tuples) == 1:
+            single_tuple = matching_tuples[0]
+            if not isinstance(single_tuple.ctx, ast.Load):
+                raise NeedsInput(
+                    f"matching Tuple literal at {site_file_path}:{single_tuple.lineno} is not in Load context",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            folded.append(single_tuple)
+        return None, folded
+
+    @classmethod
+    def hoisted_replacements(
+        cls,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        folded_tuples: Sequence[ast.Tuple],
+        parents: dict[int, ast.AST],
+        constant_name: str,
+    ) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
+        del parents
+        return [
+            *((occ, f"list({constant_name})") for occ in occurrences),
+            *((tup, constant_name) for tup in folded_tuples),
+        ]
+
+
+class _SetLiteralRosterKind(_LiteralRosterContainerKind):
+    @classmethod
+    def ast_node_type(cls) -> type[ast.Tuple | ast.List | ast.Set]:
+        return ast.Set
+
+    @classmethod
+    def canonicalize(cls, literals: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(sorted(set(literals)))
+
+    @classmethod
+    def declaration_source(
+        cls, constant_name: str, canonical_literals: tuple[str, ...]
+    ) -> str:
+        return f"{constant_name}: frozenset[str] = frozenset({canonical_literals!r})"
+
+    @classmethod
+    def existing_constant_name(
+        cls,
+        module_node: ast.Module,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        parents: dict[int, ast.AST],
+        literals: tuple[str, ...],
+    ) -> str | None:
+        del literals
+        if not all(
+            isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents)
+            for occ in occurrences
+        ):
+            return None
+        existing = _existing_top_level_constant_owner(module_node, occurrences, parents)
+        return existing[0] if existing is not None else None
+
+    @classmethod
+    def prepare_extraction(
+        cls,
+        site_file_path: str,
+        module_node: ast.Module,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        parents: dict[int, ast.AST],
+        groups: Mapping[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]],
+        canonical_literals: tuple[str, ...],
+        constant_name: str,
+    ) -> tuple[
+        tuple[tuple[ast.Tuple | ast.Set | ast.List, str], ...] | None,
+        list[ast.Tuple],
+    ]:
+        del groups, canonical_literals
+        all_read_only_compare = all(
+            isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(occ, parents)
+            for occ in occurrences
+        )
+        if all_read_only_compare:
+            existing = _existing_top_level_constant_owner(
+                module_node, occurrences, parents
+            )
+            if existing is not None:
+                existing_name, _owner_stmt, owner_node = existing
+                if existing_name != constant_name:
+                    raise NeedsInput(
+                        f"existing top-level constant is `{existing_name}`, not `{constant_name}`",
+                        NeededInput.PROOF,
+                    )
+                return (
+                    tuple(
+                        (occ, existing_name)
+                        for occ in occurrences
+                        if occ is not owner_node
+                    ),
+                    [],
+                )
+        else:
+            non_compare_occs = [
+                occ
+                for occ in occurrences
+                if not (
+                    isinstance(occ, ast.Set)
+                    and _is_read_only_set_compare_operand(occ, parents)
+                )
+            ]
+            if _builtin_name_is_shadowed(
+                module_node, non_compare_occs, parents, "set"
+            ):
+                raise NeedsInput(
+                    f"builtin `set` is shadowed in {site_file_path}; cannot safely construct fresh sets from a shared frozenset constant",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        if _top_level_binding_count(module_node, "frozenset") > 0:
+            raise NeedsInput(
+                f"builtin `frozenset` is shadowed at module level in {site_file_path}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        return None, []
+
+    @classmethod
+    def hoisted_replacements(
+        cls,
+        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
+        folded_tuples: Sequence[ast.Tuple],
+        parents: dict[int, ast.AST],
+        constant_name: str,
+    ) -> list[tuple[ast.Tuple | ast.Set | ast.List, str]]:
+        del folded_tuples
+        return [
+            (
+                occ,
+                constant_name
+                if isinstance(occ, ast.Set)
+                and _is_read_only_set_compare_operand(occ, parents)
+                else f"set({constant_name})",
+            )
+            for occ in occurrences
+        ]
+
+
 @dataclass(frozen=True)
 class ExtractRepeatedLiteralRosterProof:
     """Source-reproved hoist or reuse of a module-level constant for a repeated string roster."""
@@ -656,11 +1024,7 @@ class ExtractRepeatedLiteralRosterProof:
         literals: tuple[str, ...],
         constant_name: str,
     ) -> ExtractRepeatedLiteralRosterProof:
-        if container_kind not in _SUPPORTED_ROSTER_KINDS:
-            raise NeedsInput(
-                f"unsupported literal roster container kind {container_kind!r}",
-                NeededInput.SOURCE_CHANGE,
-            )
+        kind = _LiteralRosterContainerKind.require(container_kind)
         module_node = snapshot.module_nodes_by_file_path.get(site_file_path)
         source = snapshot.sources_by_file_path.get(site_file_path)
         if module_node is None or source is None:
@@ -668,9 +1032,7 @@ class ExtractRepeatedLiteralRosterProof:
                 f"source for {site_file_path} is unavailable",
                 NeededInput.PROOF,
             )
-        canonical_literals = (
-            tuple(sorted(set(literals))) if container_kind == "Set" else literals
-        )
+        canonical_literals = kind.canonicalize(literals)
         groups = _grouped_literal_containers(module_node)
         raw_nodes = groups.get((container_kind, canonical_literals), [])
         occurrences: list[ast.Tuple | ast.Set | ast.List] = [
@@ -686,142 +1048,25 @@ class ExtractRepeatedLiteralRosterProof:
                 NeededInput.PROOF,
             )
         parents = _parent_map(module_node)
-        folded_tuples: list[ast.Tuple] = []
-
-        if container_kind == "Tuple":
-            for occ in occurrences:
-                if not isinstance(occ, ast.Tuple) or not isinstance(occ.ctx, ast.Load):
-                    raise NeedsInput(
-                        f"tuple occurrence at {site_file_path}:{occ.lineno} is not in Load context",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-            existing = _existing_top_level_constant_owner(
-                module_node, occurrences, parents
+        reuse_replacements, folded_tuples = kind.prepare_extraction(
+            site_file_path,
+            module_node,
+            occurrences,
+            parents,
+            groups,
+            canonical_literals,
+            constant_name,
+        )
+        if reuse_replacements is not None:
+            return cls(
+                file_path=site_file_path,
+                container_kind=container_kind,
+                literals=canonical_literals,
+                constant_name=constant_name,
+                node_replacements=reuse_replacements,
+                insertion_line=None,
+                declaration_source=None,
             )
-            if existing is not None:
-                existing_name, _owner_stmt, owner_node = existing
-                if existing_name != constant_name:
-                    raise NeedsInput(
-                        f"existing top-level constant is `{existing_name}`, not `{constant_name}`",
-                        NeededInput.PROOF,
-                    )
-                node_replacements = tuple(
-                    (occ, existing_name) for occ in occurrences if occ is not owner_node
-                )
-                return cls(
-                    file_path=site_file_path,
-                    container_kind=container_kind,
-                    literals=canonical_literals,
-                    constant_name=existing_name,
-                    node_replacements=node_replacements,
-                    insertion_line=None,
-                    declaration_source=None,
-                )
-        elif container_kind == "List":
-            for occ in occurrences:
-                if not isinstance(occ, ast.List) or not isinstance(occ.ctx, ast.Load):
-                    raise NeedsInput(
-                        f"list occurrence at {site_file_path}:{occ.lineno} is not in Load context",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-            if _builtin_name_is_shadowed(module_node, occurrences, parents, "list"):
-                raise NeedsInput(
-                    f"builtin `list` is shadowed in {site_file_path}; cannot safely construct fresh lists from a shared tuple constant",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            matching_tuples = [
-                node
-                for node in groups.get(("Tuple", canonical_literals), [])
-                if isinstance(node, ast.Tuple)
-            ]
-            existing_tuple = _existing_top_level_constant_owner(
-                module_node, matching_tuples, parents, consumer_occurrences=occurrences
-            )
-            if existing_tuple is not None:
-                existing_name, _owner_stmt, _owner_node = existing_tuple
-                if existing_name != constant_name:
-                    raise NeedsInput(
-                        f"existing top-level tuple constant is `{existing_name}`, not `{constant_name}`",
-                        NeededInput.PROOF,
-                    )
-                node_replacements = tuple(
-                    (occ, f"list({existing_name})") for occ in occurrences
-                )
-                return cls(
-                    file_path=site_file_path,
-                    container_kind=container_kind,
-                    literals=canonical_literals,
-                    constant_name=existing_name,
-                    node_replacements=node_replacements,
-                    insertion_line=None,
-                    declaration_source=None,
-                )
-            if len(matching_tuples) >= 2:
-                raise NeedsInput(
-                    f"repeated Tuple literal {canonical_literals!r} in {site_file_path} should be "
-                    "extracted first so repeated List literals can reuse the single tuple constant",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            if len(matching_tuples) == 1:
-                single_tuple = matching_tuples[0]
-                if not isinstance(single_tuple.ctx, ast.Load):
-                    raise NeedsInput(
-                        f"matching Tuple literal at {site_file_path}:{single_tuple.lineno} is not in Load context",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                folded_tuples.append(single_tuple)
-        else:
-            all_read_only_compare = all(
-                isinstance(occ, ast.Set)
-                and _is_read_only_set_compare_operand(occ, parents)
-                for occ in occurrences
-            )
-            if all_read_only_compare:
-                existing = _existing_top_level_constant_owner(
-                    module_node, occurrences, parents
-                )
-                if existing is not None:
-                    existing_name, _owner_stmt, owner_node = existing
-                    if existing_name != constant_name:
-                        raise NeedsInput(
-                            f"existing top-level constant is `{existing_name}`, not `{constant_name}`",
-                            NeededInput.PROOF,
-                        )
-                    node_replacements = tuple(
-                        (occ, existing_name)
-                        for occ in occurrences
-                        if occ is not owner_node
-                    )
-                    return cls(
-                        file_path=site_file_path,
-                        container_kind=container_kind,
-                        literals=canonical_literals,
-                        constant_name=existing_name,
-                        node_replacements=node_replacements,
-                        insertion_line=None,
-                        declaration_source=None,
-                    )
-            else:
-                non_compare_occs = [
-                    occ
-                    for occ in occurrences
-                    if not (
-                        isinstance(occ, ast.Set)
-                        and _is_read_only_set_compare_operand(occ, parents)
-                    )
-                ]
-                if _builtin_name_is_shadowed(
-                    module_node, non_compare_occs, parents, "set"
-                ):
-                    raise NeedsInput(
-                        f"builtin `set` is shadowed in {site_file_path}; cannot safely construct fresh sets from a shared frozenset constant",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-            if _top_level_binding_count(module_node, "frozenset") > 0:
-                raise NeedsInput(
-                    f"builtin `frozenset` is shadowed at module level in {site_file_path}",
-                    NeededInput.SOURCE_CHANGE,
-                )
 
         if not constant_name.isidentifier():
             raise NeedsInput(
@@ -855,28 +1100,10 @@ class ExtractRepeatedLiteralRosterProof:
                 NeededInput.SOURCE_CHANGE,
             )
 
-        tuple_repr = repr(canonical_literals)
-        if container_kind in {"Tuple", "List"}:
-            declaration_source = f"{constant_name}: tuple[str, ...] = {tuple_repr}"
-        else:
-            declaration_source = (
-                f"{constant_name}: frozenset[str] = frozenset({tuple_repr})"
-            )
-
-        replacement_pairs: list[tuple[ast.Tuple | ast.Set | ast.List, str]] = []
-        if container_kind == "Tuple":
-            replacement_pairs.extend((occ, constant_name) for occ in occurrences)
-        elif container_kind == "List":
-            replacement_pairs.extend((occ, f"list({constant_name})") for occ in occurrences)
-            replacement_pairs.extend((tup, constant_name) for tup in folded_tuples)
-        else:
-            for occ in occurrences:
-                if isinstance(occ, ast.Set) and _is_read_only_set_compare_operand(
-                    occ, parents
-                ):
-                    replacement_pairs.append((occ, constant_name))
-                else:
-                    replacement_pairs.append((occ, f"set({constant_name})"))
+        declaration_source = kind.declaration_source(constant_name, canonical_literals)
+        replacement_pairs = kind.hoisted_replacements(
+            occurrences, folded_tuples, parents, constant_name
+        )
         replacement_pairs.sort(key=lambda pair: (pair[0].lineno, pair[0].col_offset))
 
         return cls(
@@ -1064,37 +1291,10 @@ class RepeatedLiteralRosterFindingRecipeSynthesizer(
                 return self.executable_evaluation(recipe)
 
         parents = _parent_map(module_node)
-        existing_name: str | None = None
-        if container_kind == "Tuple":
-            existing = _existing_top_level_constant_owner(
-                module_node, occurrences, parents
-            )
-            if existing is not None:
-                existing_name = existing[0]
-        elif container_kind == "List":
-            matching_tuples = [
-                node
-                for node in _grouped_literal_containers(module_node).get(
-                    ("Tuple", literals), []
-                )
-                if isinstance(node, ast.Tuple)
-            ]
-            existing_tuple = _existing_top_level_constant_owner(
-                module_node, matching_tuples, parents, consumer_occurrences=occurrences
-            )
-            if existing_tuple is not None:
-                existing_name = existing_tuple[0]
-        else:
-            if all(
-                isinstance(occ, ast.Set)
-                and _is_read_only_set_compare_operand(occ, parents)
-                for occ in occurrences
-            ):
-                existing = _existing_top_level_constant_owner(
-                    module_node, occurrences, parents
-                )
-                if existing is not None:
-                    existing_name = existing[0]
+        kind = _LiteralRosterContainerKind.require(container_kind)
+        existing_name = kind.existing_constant_name(
+            module_node, occurrences, parents, literals
+        )
         constant_name = (
             existing_name
             if existing_name is not None

@@ -1843,18 +1843,16 @@ class CodemodWorkflowScan:
 
 
 @dataclass(frozen=True)
-class ProvedWorkflowScan(CodemodWorkflowScan):
-    """The scan of a state whose snapshot a stage already proved. Its parses,
-    text files and indexes are that snapshot's, never built again; only the
-    evidence rows follow this scan's own findings."""
+class ProvedWorkflowScanABC(CodemodWorkflowScan):
+    """Shared proved-snapshot scan state and warm class-index forwarding."""
 
-    proved: CodemodSourceSnapshot = field(kw_only=True, repr=False)
-    modules: ParsedModuleSet = field(init=False)
+    modules: ParsedModuleSet = field(init=False, repr=False)
     text_files: Mapping[str, FileText] = field(init=False, repr=False)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "modules", self.proved.module_set)
-        object.__setattr__(self, "text_files", self.proved.text_files)
+    @property
+    @abstractmethod
+    def proved(self) -> CodemodSourceSnapshot:
+        raise NotImplementedError
 
     @cached_property
     def source_snapshot(self) -> CodemodSourceSnapshot:
@@ -1872,7 +1870,20 @@ class ProvedWorkflowScan(CodemodWorkflowScan):
 
 
 @dataclass(frozen=True)
-class LazyProvedWorkflowScan(CodemodWorkflowScan):
+class ProvedWorkflowScan(ProvedWorkflowScanABC):
+    """The scan of a state whose snapshot a stage already proved. Its parses,
+    text files and indexes are that snapshot's, never built again; only the
+    evidence rows follow this scan's own findings."""
+
+    proved: CodemodSourceSnapshot = field(kw_only=True, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "modules", self.proved.module_set)
+        object.__setattr__(self, "text_files", self.proved.text_files)
+
+
+@dataclass(frozen=True)
+class LazyProvedWorkflowScan(ProvedWorkflowScanABC):
     """A proved branch scan whose ``CodemodAfterSnapshotProjection`` is
     materialized only if its parsed modules or snapshot are actually read."""
 
@@ -1880,8 +1891,6 @@ class LazyProvedWorkflowScan(CodemodWorkflowScan):
     changed_projections: Mapping[str, tuple[tuple[object, ...], str]] = field(
         default_factory=dict, kw_only=True, repr=False
     )
-    modules: ParsedModuleSet = field(init=False, repr=False)
-    text_files: Mapping[str, FileText] = field(init=False, repr=False)
 
     def __getattr__(self, name: str) -> object:
         if name == "modules":
@@ -1910,20 +1919,6 @@ class LazyProvedWorkflowScan(CodemodWorkflowScan):
     @property
     def source_state_id(self) -> str:
         return self.projection.source_state_id
-
-    @cached_property
-    def source_snapshot(self) -> CodemodSourceSnapshot:
-        return self.proved.with_findings(self.findings)
-
-    def warm_compact_class_index(self) -> CompactClassFamilyIndex:
-        index = self.proved.compact_class_index
-        if "source_snapshot" in self.__dict__:
-            snap_dict = self.__dict__["source_snapshot"].__dict__
-            snap_dict.setdefault(
-                "compact_class_projections", self.proved.compact_class_projections
-            )
-            snap_dict.setdefault("compact_class_index", index)
-        return index
 
 
 @dataclass(frozen=True)

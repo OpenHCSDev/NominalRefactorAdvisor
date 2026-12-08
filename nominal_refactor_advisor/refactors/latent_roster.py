@@ -11,10 +11,18 @@ and prune any now-unused imports of the listed subclasses.
 from __future__ import annotations
 
 import ast
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_tools import statements_without_docstring
+from metaclass_registry.core import AutoRegisterMeta
+
+from nominal_refactor_advisor.ast_tools import (
+    REGISTERED_TYPE_LINEAGE,
+    SharedRegistryRootBase,
+    statements_without_docstring,
+)
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -153,24 +161,115 @@ def _find_roster_assignment(
     return None
 
 
+class _LatentRosterContainer(
+    SharedRegistryRootBase, ABC, metaclass=AutoRegisterMeta
+):
+    """Nominal container kind for a manual concrete-subclass roster literal."""
+
+    __registry__: ClassVar[dict[str, type[_LatentRosterContainer]]] = {}
+    _registry_root = True
+
+    @classmethod
+    @abstractmethod
+    def builtin_type(cls) -> type[object]:
+        raise NotImplementedError
+
+    @classmethod
+    def for_call_name(cls, name: str) -> type[_LatentRosterContainer] | None:
+        for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(
+            cls, registry_base=_LatentRosterContainer
+        ):
+            if member.builtin_type().__name__ == name:
+                return member
+        return None
+
+    @classmethod
+    def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str:
+        del is_already_tuple
+        return f"{cls.builtin_type().__name__}({tuple_expr})"
+
+    @classmethod
+    def require_order_soundness(
+        cls,
+        roster_name: str,
+        base: ResolvedClassTarget,
+        concrete: Sequence[CompactIndexedClass],
+        element_symbols: Sequence[str],
+    ) -> None:
+        del roster_name, base, concrete, element_symbols
+
+
+class _OrderedRosterContainer(_LatentRosterContainer):
+    """Ordered roster container whose element order must match declaration order."""
+
+    @classmethod
+    def require_order_soundness(
+        cls,
+        roster_name: str,
+        base: ResolvedClassTarget,
+        concrete: Sequence[CompactIndexedClass],
+        element_symbols: Sequence[str],
+    ) -> None:
+        declaration_order = [
+            desc.symbol for desc in sorted(concrete, key=lambda item: item.line)
+        ]
+        if list(element_symbols) != declaration_order:
+            raise NeedsInput(
+                f"`{roster_name}` lists `{base.qualname}` subclasses in an order that differs "
+                "from their declaration order in "
+                f"{base.file_path}; reorder or use a set/frozenset",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+
+class _TupleRosterContainer(_OrderedRosterContainer):
+    @classmethod
+    def builtin_type(cls) -> type[object]:
+        return tuple
+
+    @classmethod
+    def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str:
+        return tuple_expr if is_already_tuple else f"tuple({tuple_expr})"
+
+
+class _ListRosterContainer(_OrderedRosterContainer):
+    @classmethod
+    def builtin_type(cls) -> type[object]:
+        return list
+
+
+class _SetRosterContainer(_LatentRosterContainer):
+    @classmethod
+    def builtin_type(cls) -> type[object]:
+        return set
+
+
+class _FrozensetRosterContainer(_LatentRosterContainer):
+    @classmethod
+    def builtin_type(cls) -> type[object]:
+        return frozenset
+
+
 def _extract_container_elements(
     value: ast.expr,
-) -> tuple[str, tuple[ast.expr, ...]] | None:
-    """Return `(container_kind, elements)` for a tuple/list/set/frozenset literal."""
+) -> tuple[type[_LatentRosterContainer], tuple[ast.expr, ...]] | None:
+    """Return `(container_type, elements)` for a tuple/list/set/frozenset literal."""
 
     match value:
         case ast.Tuple(elts=elts):
-            return "tuple", tuple(elts)
+            return _TupleRosterContainer, tuple(elts)
         case ast.List(elts=elts):
-            return "list", tuple(elts)
+            return _ListRosterContainer, tuple(elts)
         case ast.Set(elts=elts):
-            return "set", tuple(elts)
+            return _SetRosterContainer, tuple(elts)
         case ast.Call(
-            func=ast.Name(id="frozenset" | "set" | "tuple" | "list" as fn_name),
+            func=ast.Name(id=fn_name),
             args=[ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts)],
             keywords=[],
         ):
-            return fn_name, tuple(elts)
+            container = _LatentRosterContainer.for_call_name(fn_name)
+            if container is not None:
+                return container, tuple(elts)
     return None
 
 
@@ -201,12 +300,6 @@ def _has_own_autoregister_registry(
         if cls.declares_autoregister_meta or "AutoRegisterMeta" in cls.metaclass_names:
             return True
     return False
-
-
-def _wrap_for_container(tuple_expr: str, container_kind: str, *, is_already_tuple: bool) -> str:
-    if container_kind == "tuple":
-        return tuple_expr if is_already_tuple else f"tuple({tuple_expr})"
-    return f"{container_kind}({tuple_expr})"
 
 
 @dataclass(frozen=True)
@@ -266,7 +359,7 @@ class LatentRosterDerivationProof:
                 f"`{roster_name}` is not a plain tuple/list/set/frozenset literal",
                 NeededInput.OPERATION,
             )
-        container_kind, elements = extracted
+        container, elements = extracted
         if len(elements) < 2:
             raise NeedsInput(
                 f"`{roster_name}` has fewer than 2 entries",
@@ -353,17 +446,7 @@ class LatentRosterDerivationProof:
             )
 
         # Order soundness for ordered containers: verify roster order matches declaration order.
-        if container_kind in ("tuple", "list"):
-            declaration_order = [
-                desc.symbol for desc in sorted(concrete, key=lambda item: item.line)
-            ]
-            if element_symbols != declaration_order:
-                raise NeedsInput(
-                    f"`{roster_name}` lists `{base.qualname}` subclasses in an order that differs "
-                    "from their declaration order in "
-                    f"{base.file_path}; reorder or use a set/frozenset",
-                    NeededInput.SOURCE_CHANGE,
-                )
+        container.require_order_soundness(roster_name, base, concrete, element_symbols)
 
         # Determine native derivation call from `base`'s registration authority.
         base_ref = base.qualname
@@ -376,9 +459,8 @@ class LatentRosterDerivationProof:
                 NeededInput.SOURCE_CHANGE,
             )
         if _has_declared_family_authority(class_index, base_indexed):
-            replacement_expr = _wrap_for_container(
+            replacement_expr = container.wrap(
                 f"{base_ref}.members_with({base_ref})",
-                container_kind,
                 is_already_tuple=True,
             )
         elif _has_own_autoregister_registry(class_index, base, base_indexed):
@@ -392,9 +474,8 @@ class LatentRosterDerivationProof:
                     "on every concrete subclass",
                     NeededInput.PROOF,
                 )
-            replacement_expr = _wrap_for_container(
+            replacement_expr = container.wrap(
                 f"{base_ref}.__registry__.values()",
-                container_kind,
                 is_already_tuple=False,
             )
         else:

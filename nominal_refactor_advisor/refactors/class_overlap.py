@@ -310,6 +310,24 @@ def _composing_breaks_dataclass_default_order(
 
 
 @dataclass(frozen=True)
+class DeclaredIntermediateBaseMixin:
+    """Shared declaration identity for codemods introducing a new intermediate base class."""
+
+    base_name: str
+    docstring: str
+    creation_keywords: tuple[str, ...]
+
+    def class_header_lines(self, parent_spelling: str, indent: str) -> tuple[str, str]:
+        """Render the `class Name(Parent, kw=None):` header and docstring line."""
+
+        keywords = "".join(f", {keyword}=None" for keyword in self.creation_keywords)
+        return (
+            f"class {self.base_name}({parent_spelling}{keywords}):",
+            f'{indent}"""{self.docstring}"""',
+        )
+
+
+@dataclass(frozen=True)
 class OverlapClass(ABC):
     """One class of an overlap: its current source node and its compact facts."""
 

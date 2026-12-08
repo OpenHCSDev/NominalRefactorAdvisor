@@ -69,6 +69,9 @@ from nominal_refactor_advisor.refactors.class_family_collection import (
     ClassFamilyCollectionSite,
     PositionalCollectionReads,
 )
+from nominal_refactor_advisor.refactors.class_overlap import (
+    DeclaredIntermediateBaseMixin,
+)
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 
 
@@ -83,7 +86,7 @@ class HoistedAttribute:
 
 
 @dataclass(frozen=True)
-class SubsetFamilyBase:
+class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
     """The proved move declaring one roster's members as a base of their own."""
 
     site: ClassFamilyCollectionSite
@@ -95,9 +98,6 @@ class SubsetFamilyBase:
     """Each member's base naming the authority, in member order."""
     module_path: str
     source_lines: tuple[str, ...]
-    base_name: str
-    docstring: str
-    creation_keywords: tuple[str, ...]
     hoisted: tuple[HoistedAttribute, ...]
 
     @classmethod
@@ -426,11 +426,7 @@ class SubsetFamilyBase:
 
     def base_lines(self) -> tuple[str, ...]:
         indent = self.body_indent
-        keywords = "".join(f", {keyword}=None" for keyword in self.creation_keywords)
-        lines = [
-            f"class {self.base_name}({self.authority_spelling}{keywords}):",
-            f'{indent}"""{self.docstring}"""',
-        ]
+        lines = list(self.class_header_lines(self.authority_spelling, indent))
         for attribute in self.hoisted:
             statement = attribute.statements[0]
             lines.append("")
