@@ -23,6 +23,7 @@ Use this 4-step loop on **every** Python task (bug fix, feature edit, architectu
    nra query external-deps --pkg keystone /repo                # every module pulling in `keystone` and the exact shortest chain
    nra query slice train_offbox/compact_prune_stage.py         # intra-module declaration SCCs & extractable monolith closures
    nra query adoption-matrix train_offbox/ --consumers train_offbox/stages/ --capabilities "*Capability,*Policy,*Mixin,*Controller"  # 0-caller suitcase capabilities + Capability x Consumer adoption skew matrix
+   nra query producers LayerProgram /repo                      # every @classmethod/@staticmethod factory, external `-> LayerProgram` producer, and consumer-module breakdown
    ```
    Pass `--include-tests` to include `tests/` / `test_*.py`, `--json` for structured output, or `--no-cache` to bypass disk cache. Use `python -c` only when you need live runtime values, `__subclasses__()` of dynamic registrations, or real object dumps; reserve `git grep` strictly for string literals, comments, and non-Python files.
 
@@ -98,6 +99,7 @@ Two laws govern every nominal refactor (Paper 1 Theorem 4.6, Theorem 4.14, Corol
 1. **Collapse `m × n -> m + n` (eliminate consumer case awareness):** a consumer that knows which subclass it has is under-abstracting. Every `isinstance`, `match` class pattern, or member comparison outside the family's own decoder restates a case decision the family should answer once.
 2. **Hoist to `edit locations = 1` (eliminate leaf-level memory tests):** inheritance at the wrong hoisting level is still slop. If adding the next stage, sidecar, or subclass requires remembering to attach a capability mixin onto the leaf (`partial_sibling_capability_inheritance`), overriding a hook in `>1` sibling, or adding the new class to a `_ = (SubA, SubB, ...)` import suitcase (`subclass_import_suitcase`), then `edit locations > 1` — the first sibling that forgets silently drops the capability at runtime while `NRA` or tests stay green. Every proposed fix must answer: **"Does adding the next case/stage/sidecar take `edit locations = 1`?"**
    - Audit capability reach and 0-caller "suitcase" capabilities in ~0.2s with `nra query adoption-matrix ROOT --consumers PATH --capabilities "*Capability,*Policy,*Mixin,*Controller"`.
+   - Before writing any new function or method returning a domain type (`LayerProgram`, `StageContext`, etc.), run `nra query producers TypeName ROOT` to inspect every existing parametric factory and consumer adoption pattern (`--diff-base` gates new 0-caller capability methods, duplicate consumer factories, and `BOUND-4` `format_then_parse` string roundtrips directly).
    - Hoist shared capability mixins onto the owning base atomically (proving C3 MRO, cycle freedom, same-file declaration order, and stripping redundant leaf bases + imports) with `nra codemod hoist-base BASE_FILE BaseClass CAP_FILE CapabilityMixin --apply`.
    - When fixing `threaded_absence`, check first whether all callers already pass non-optional `T` (narrow `T | None` -> `T`) or pass literal `None` (split into two non-optional methods) before introducing a held/absent family.
 
