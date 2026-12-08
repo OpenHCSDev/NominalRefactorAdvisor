@@ -19,6 +19,7 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.analysis import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import (
+    ParsedModuleSet,
     PythonSourcePathPolicy,
     parse_python_module_roots,
 )
@@ -118,12 +119,58 @@ def _normalize_roots(paths: str | Path | Iterable[str | Path]) -> tuple[Path, ..
     return root_paths
 
 
+def _path_excluded(file_path: Path, excluded_roots: tuple[Path, ...]) -> bool:
+    resolved = file_path.resolve()
+    return any(
+        resolved == excluded or resolved.is_relative_to(excluded)
+        for excluded in excluded_roots
+    )
+
+
+def _respect_explicit_split_subtrees(
+    requested_roots: tuple[Path, ...],
+    analysis_roots: tuple[Path, ...],
+) -> tuple[Path, ...]:
+    """When a caller passes multiple explicit roots including directory trees AND
+    selects specific children of a sibling package (e.g. `benchmark/*` excluding
+    `benchmark/results/`), keep those explicit child roots instead of re-expanding
+    the unrequested parent directory and crawling excluded subdirectories."""
+
+    if len(requested_roots) <= 1:
+        return analysis_roots
+    resolved_requested = tuple(root.resolve() for root in requested_roots)
+    if not any(root.is_dir() for root in resolved_requested):
+        return analysis_roots
+    requested_set = frozenset(resolved_requested)
+    refined: list[Path] = []
+    seen: set[Path] = set()
+    for root in analysis_roots:
+        resolved = root.resolve()
+        if resolved not in requested_set and resolved.is_dir():
+            children = tuple(
+                req
+                for req in resolved_requested
+                if req != resolved and req.is_relative_to(resolved)
+            )
+            if children:
+                for child in children:
+                    if child not in seen:
+                        seen.add(child)
+                        refined.append(child)
+                continue
+        if resolved not in seen:
+            seen.add(resolved)
+            refined.append(root)
+    return tuple(refined)
+
+
 def snapshot_from_paths(
     paths: str | Path | Iterable[str | Path] = ".",
     *,
     include_tests: bool = True,
     auto_context: bool = True,
     context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
 ) -> CodemodSourceSnapshot:
     """Parse one or more repo paths into a `CodemodSourceSnapshot` using the disk cache."""
 
@@ -131,15 +178,30 @@ def snapshot_from_paths(
     missing = [str(root) for root in requested_roots if not root.exists()]
     if missing:
         raise FileNotFoundError(f"codemod root path(s) do not exist: {', '.join(missing)}")
+    explicit_context = tuple(Path(root) for root in context_roots)
     scope = AnalysisPathScope.from_requested_roots(
         requested_roots,
-        tuple(Path(root) for root in context_roots),
+        explicit_context,
         auto_context=auto_context,
     )
+    analysis_roots = (
+        scope.analysis_roots
+        if explicit_context or not auto_context
+        else _respect_explicit_split_subtrees(requested_roots, scope.analysis_roots)
+    )
     modules = parse_python_module_roots(
-        scope.analysis_roots,
+        analysis_roots,
         source_policy=PythonSourcePathPolicy(include_tests=include_tests),
     )
+    excluded_roots = tuple(Path(path).resolve() for path in exclude_paths)
+    if excluded_roots:
+        modules = ParsedModuleSet(
+            tuple(
+                module
+                for module in modules.modules
+                if not _path_excluded(Path(module.file_path), excluded_roots)
+            )
+        )
     return CodemodSourceSnapshot.from_modules(modules)
 
 
@@ -168,6 +230,7 @@ def run_codemod(
     include_tests: bool = True,
     auto_context: bool = True,
     context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
 ) -> CodemodExecutionResult:
     """Simulate (or apply) typed codemod operations directly in Python with zero JSON."""
@@ -181,6 +244,7 @@ def run_codemod(
             include_tests=include_tests,
             auto_context=auto_context,
             context_roots=context_roots,
+            exclude_paths=exclude_paths,
         )
     )
     simulation = sequence.simulate(resolved_snapshot)
@@ -304,6 +368,7 @@ def extract_symbol_closure(
     include_tests: bool = True,
     auto_context: bool = True,
     context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
 ) -> CodemodExecutionResult:
     """Extract a symbol closure to a new or existing module and rewrite repo callers."""
@@ -329,6 +394,7 @@ def extract_symbol_closure(
         include_tests=include_tests,
         auto_context=auto_context,
         context_roots=context_roots,
+        exclude_paths=exclude_paths,
         snapshot=snapshot,
     )
 
@@ -357,6 +423,7 @@ def relocate_module(
     include_tests: bool = True,
     auto_context: bool = True,
     context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
 ) -> CodemodExecutionResult:
     """Relocate a whole Python module into a new location and rewrite all callers."""
@@ -368,6 +435,7 @@ def relocate_module(
         include_tests=include_tests,
         auto_context=auto_context,
         context_roots=context_roots,
+        exclude_paths=exclude_paths,
         snapshot=snapshot,
     )
 
@@ -401,6 +469,7 @@ def dissolve_module(
     include_tests: bool = True,
     auto_context: bool = True,
     context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
 ) -> CodemodExecutionResult:
     """Dissolve a module and retarget callers directly to its successor/peers."""
@@ -416,6 +485,7 @@ def dissolve_module(
         include_tests=include_tests,
         auto_context=auto_context,
         context_roots=context_roots,
+        exclude_paths=exclude_paths,
         snapshot=snapshot,
     )
 
@@ -457,6 +527,7 @@ def hoist_shared_base(
     include_tests: bool = True,
     auto_context: bool = True,
     context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
 ) -> CodemodExecutionResult:
     """Hoist a capability base onto a common ancestor and prune redundant descendant bases."""
@@ -474,6 +545,7 @@ def hoist_shared_base(
         include_tests=include_tests,
         auto_context=auto_context,
         context_roots=context_roots,
+        exclude_paths=exclude_paths,
         snapshot=snapshot,
     )
 
@@ -504,6 +576,7 @@ def delete_unused_base(
     include_tests: bool = True,
     auto_context: bool = True,
     context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
 ) -> CodemodExecutionResult:
     """Delete an empty unread capability marker class, drop it from subclasses, and prune dead imports."""
@@ -515,6 +588,7 @@ def delete_unused_base(
         include_tests=include_tests,
         auto_context=auto_context,
         context_roots=context_roots,
+        exclude_paths=exclude_paths,
         snapshot=snapshot,
     )
 
@@ -761,6 +835,18 @@ def _add_shared_codemod_flags(
         default=_default(False),
         help="Skip test files when rewriting imports (default: include tests)",
     )
+    parser.add_argument(
+        "--exclude-path",
+        action="append",
+        default=_default([]),
+        help="Path(s) or directory subtrees to exclude from the codemod snapshot",
+    )
+    parser.add_argument(
+        "--no-auto-context",
+        action="store_true",
+        default=_default(False),
+        help="Keep exact --root paths without widening to enclosing package roots",
+    )
 
 
 def _build_codemod_parser() -> argparse.ArgumentParser:
@@ -821,6 +907,7 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
         return 2
 
     roots = tuple(args.root) if args.root else (".",)
+    excluded = tuple(args.exclude_path) if args.exclude_path else ()
     try:
         operation = verb_cls.build_operation(args)
         result = run_codemod(
@@ -828,6 +915,8 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
             paths=roots,
             apply=bool(args.apply),
             include_tests=not bool(args.exclude_tests),
+            auto_context=not bool(args.no_auto_context),
+            exclude_paths=excluded,
         )
     except (
         CodemodOperationPreflightError,

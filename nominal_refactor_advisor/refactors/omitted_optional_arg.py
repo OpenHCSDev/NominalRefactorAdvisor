@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, TypeAlias
 
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -104,8 +106,58 @@ def _is_class_or_static_method(function: FunctionNode) -> bool:
     )
 
 
-def _is_eligible_kwarg_name(name: str) -> bool:
-    return not name.startswith("_") and len(name) >= 4
+_SCALAR_ANNOTATION_TOKENS: frozenset[str] = frozenset(
+    {"int", "float", "bool", "str", "bytes", "None", "Optional", "Literal", "typing"}
+)
+_GENERIC_SCALAR_PARAM_NAMES: frozenset[str] = frozenset(
+    {
+        "limit",
+        "offset",
+        "count",
+        "size",
+        "index",
+        "timeout",
+        "depth",
+        "width",
+        "height",
+        "start",
+        "stop",
+        "step",
+        "value",
+        "name",
+        "text",
+        "label",
+        "title",
+        "where",
+        "order_by",
+        "parameters",
+        "default",
+        "reason",
+        "message",
+        "prefix",
+        "suffix",
+        "indent",
+        "encoding",
+    }
+)
+_STRING_LITERAL_RE = re.compile(r"""(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")""")
+_IDENT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _annotation_is_builtin_scalar(annotation: ast.expr) -> bool:
+    stripped = _STRING_LITERAL_RE.sub("", ast.unparse(annotation))
+    tokens = _IDENT_TOKEN_RE.findall(stripped)
+    return bool(tokens) and all(token in _SCALAR_ANNOTATION_TOKENS for token in tokens)
+
+
+def _is_eligible_kwarg(kwarg: ast.arg) -> bool:
+    name = kwarg.arg
+    if name.startswith("_") or len(name) < 4:
+        return False
+    annotations = declared_annotations(kwarg)
+    if annotations:
+        return not _annotation_is_builtin_scalar(annotations[0])
+    return name not in _GENERIC_SCALAR_PARAM_NAMES
 
 
 def _optional_none_kwonly_names(function: FunctionNode) -> tuple[str, ...]:
@@ -114,7 +166,7 @@ def _optional_none_kwonly_names(function: FunctionNode) -> tuple[str, ...]:
         function.args.kwonlyargs, function.args.kw_defaults, strict=True
     ):
         match default:
-            case ast.Constant(value=None) if _is_eligible_kwarg_name(kwarg.arg):
+            case ast.Constant(value=None) if _is_eligible_kwarg(kwarg):
                 names.append(kwarg.arg)
     return tuple(names)
 

@@ -26,6 +26,7 @@ from nominal_refactor_advisor.class_index import declared_nominal_base_count
 from nominal_refactor_advisor.class_mro import NativeMroBase
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
+from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
 from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
@@ -1454,11 +1455,86 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 default_rationale=f"Import hoisted base {hoisted_class.name!r}.",
             )
         )
-        new_target_header = (
-            target_header.with_prepended_base(hoisted_class.name)
+        new_target_base_items = (
+            (hoisted_class.name, *target_header.base_items)
             if self.prepend
-            else target_header.with_added_base(hoisted_class.name)
+            else (*target_header.base_items, hoisted_class.name)
         )
+        verdicts = snapshot.class_overlap_verdicts
+        class_index = verdicts.class_index
+        hoisted_lineage_symbols = (
+            hoisted_symbol,
+            *family_index.ancestor_symbols(hoisted_symbol),
+        )
+        target_lineage_symbols = (
+            target_symbol,
+            *family_index.ancestor_symbols(target_symbol),
+        )
+
+        declared_family_name = DeclaredFamily.__name__
+
+        def _lineage_uses_declared_family(symbols: tuple[str, ...]) -> bool:
+            for sym in symbols:
+                if sym.rpartition(".")[2] == declared_family_name:
+                    return True
+                cls_info = class_index.class_for(sym)
+                if cls_info is not None and any(
+                    base.rpartition(".")[2] == declared_family_name
+                    for base in cls_info.declared_base_names
+                ):
+                    return True
+            return False
+
+        def _lineage_auto_registers(symbols: tuple[str, ...]) -> bool:
+            for sym in symbols:
+                cls_info = class_index.class_for(sym)
+                if cls_info is not None and (
+                    cls_info.declares_autoregister_meta
+                    or cls_info.is_registration_authority
+                ):
+                    return True
+            return False
+
+        target_keyword_items = target_header.keyword_items
+        hoisted_is_declared_family = _lineage_uses_declared_family(
+            hoisted_lineage_symbols
+        )
+        target_is_declared_family = _lineage_uses_declared_family(
+            target_lineage_symbols
+        )
+        target_indexed = class_index.class_for(target_symbol)
+        target_is_intermediate = bool(all_descendants) or (
+            target_indexed is not None and target_indexed.is_abstract
+        )
+        if target_is_intermediate:
+            if hoisted_is_declared_family and not target_is_declared_family:
+                has_declared_name_kw = any(
+                    kw.arg == "declared_name" for kw in target_class.node.keywords
+                )
+                if not has_declared_name_kw:
+                    target_keyword_items = (*target_keyword_items, "declared_name=None")
+            elif not hoisted_is_declared_family:
+                hoisted_registers = _lineage_auto_registers(hoisted_lineage_symbols)
+                target_registers = _lineage_auto_registers(target_lineage_symbols)
+                if hoisted_registers and not target_registers:
+                    raise NeedsInput(
+                        f"Hoisting registering base {hoisted_symbol!r} onto intermediate "
+                        f"{target_symbol!r} would register {target_class.name!r} as a concrete "
+                        "registry member at import time",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+
+        if target_keyword_items != target_header.keyword_items:
+            new_target_header = target_header.with_items(
+                new_target_base_items,
+                target_keyword_items,
+            )
+        else:
+            new_target_header = (
+                target_header.with_prepended_base(hoisted_class.name)
+                if self.prepend
+                else target_header.with_added_base(hoisted_class.name)
+            )
         target_header_edits = (
             self._same_file_relocation_edits(
                 snapshot,
@@ -1498,10 +1574,10 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 if (
                     bound_name in collector.remaining
                     or bound_name in desc_table.explicit_reexport_bound_names
-                    or (
-                        public_export is not None
-                        and bool(public_export.name_references(bound_name))
-                    )
+                ):
+                    continue
+                if public_export is not None and bool(
+                    public_export.name_references(bound_name)
                 ):
                     continue
                 bindings = desc_table.import_bindings_by_name.get(bound_name, ())

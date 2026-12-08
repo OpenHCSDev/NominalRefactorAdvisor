@@ -559,67 +559,8 @@ class _PushedForLoopConsumer(_ZeroOneConsumer):
         return self
 
 
-class _PushedLoopPlan(ABC):
-    """Whether the generated family carries a pushed `for`-loop consumer method."""
-
-    @abstractmethod
-    def render_base_methods(
-        self,
-        method_name: str,
-        method_docstring: str | None,
-    ) -> tuple[str, ...]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def render_held_methods(
-        self,
-        method_name: str,
-    ) -> tuple[str, ...]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def call_site_replacements(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        method_name: str,
-    ) -> tuple[tuple[str, SourceTextSpanReplacement], ...]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def owner_pick_hint(self) -> str:
-        raise NotImplementedError
-
-
 @dataclass(frozen=True)
-class _NoPushedLoop(_PushedLoopPlan):
-    """No direct `for`-loop body was pushed; consumers iterate through `__iter__`."""
-
-    def render_base_methods(
-        self,
-        method_name: str,
-        method_docstring: str | None,
-    ) -> tuple[str, ...]:
-        del method_name, method_docstring
-        return ()
-
-    def render_held_methods(self, method_name: str) -> tuple[str, ...]:
-        del method_name
-        return ()
-
-    def call_site_replacements(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        method_name: str,
-    ) -> tuple[tuple[str, SourceTextSpanReplacement], ...]:
-        del snapshot, method_name
-        return ()
-
-    def owner_pick_hint(self) -> str:
-        return ""
-
-
-@dataclass(frozen=True)
-class _ActivePushedLoop(_PushedLoopPlan):
+class _ActivePushedLoop:
     """One pushed `for x in fn(...): <body>` consumer rewritten to `fn(...).<method>(...)`."""
 
     consumer: _PushedForLoopConsumer
@@ -1334,7 +1275,7 @@ class ZeroOneTupleProof:
     element_type: ast.expr
     members: tuple[_HierarchyOverrideMember, ...]
     cross_module_imports: tuple[tuple[str, str], ...]
-    pushed_loop_plan: _PushedLoopPlan
+    pushed_loop_plan: _ActivePushedLoop
     needs_iter: bool
     family_name: str
     family_docstring: str
@@ -1448,14 +1389,22 @@ class ZeroOneTupleProof:
             for consumer in consumers
             if (pushed := consumer.pushed_loop()) is not None
         ]
-        if len(pushed_candidates) == 1:
-            pushed_loop_plan: _PushedLoopPlan = _ActivePushedLoop(
-                consumer=pushed_candidates[0]
+        if len(pushed_candidates) != 1:
+            if not pushed_candidates:
+                raise NeedsInput(
+                    f"`{target.qualname}` has no pushable consumer `for`-loop; generating a "
+                    "bare `__iter__`-only 3-class wrapper owns no domain behavior and duplicates "
+                    "sibling presence wrappers (`duplicate_class`)",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            raise NeedsInput(
+                f"`{target.qualname}` has {len(pushed_candidates)} pushable consumer `for`-loops; "
+                "push one domain behavior onto the family explicitly instead of emitting a bare "
+                "`__iter__` wrapper",
+                NeededInput.SOURCE_CHANGE,
             )
-            needs_iter = any(consumer.requires_iter() for consumer in consumers)
-        else:
-            pushed_loop_plan = _NoPushedLoop()
-            needs_iter = True
+        pushed_loop_plan = _ActivePushedLoop(consumer=pushed_candidates[0])
+        needs_iter = any(consumer.requires_iter() for consumer in consumers)
 
         return cls(
             family_file_path=family_file_path,
