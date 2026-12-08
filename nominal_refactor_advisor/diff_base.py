@@ -1360,9 +1360,18 @@ def run_diff_base_analysis(
             total_seconds=round(time.perf_counter() - t_start, 3),
         )
 
+    requested_context_roots = (
+        AnalysisPathScope.from_requested_roots(
+            tuple(requested_paths),
+            auto_context=True,
+        ).analysis_roots
+        if auto_context_root and requested_paths
+        else ()
+    )
     head_scope = (
         AnalysisPathScope.from_requested_roots(
             tuple((repo_root / rel_path).resolve() for rel_path in diff_scope.head_files),
+            context_roots=requested_context_roots,
             auto_context=auto_context_root,
         )
         if diff_scope.head_files
@@ -1371,6 +1380,7 @@ def run_diff_base_analysis(
     base_scope = (
         AnalysisPathScope.from_requested_roots(
             tuple((repo_root / rel_path).resolve() for rel_path in diff_scope.base_files),
+            context_roots=requested_context_roots,
             auto_context=auto_context_root,
         )
         if diff_scope.base_files

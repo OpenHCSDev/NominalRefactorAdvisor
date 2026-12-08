@@ -359,6 +359,12 @@ class CompactDataclassFacet(ABC):
             member.record_declaration_callee(callees)
         return tuple(callees)
 
+    def declaration_calls(self) -> tuple[CompactFieldDeclarationCall, ...]:
+        calls: list[CompactFieldDeclarationCall] = []
+        for member in self.fields:
+            member.record_declaration_call(calls)
+        return tuple(calls)
+
     @abstractmethod
     def require_standard(self, reason: str) -> CompactDataclassDeclaration:
         """This standard dataclass declaration, or NotStandardDataclass."""
@@ -607,6 +613,11 @@ class ClassDeclaration(QualifiedDeclaration):
         """Every name the class body binds; each index's declarations read it from their source."""
 
         raise NotImplementedError(type(self).__name__)
+
+    def ast_class_node(self) -> ast.ClassDef | None:
+        """Return the parsed `ast.ClassDef` when this declaration retains syntax, else None."""
+
+        return None
 
     @property
     def unresolved_base_names(self) -> tuple[str, ...]:
@@ -1225,6 +1236,10 @@ class CompactDataclassFieldDeclaration(NamedTuple):
         if self.declaration_call is not None:
             out.append(self.declaration_call.callee)
 
+    def record_declaration_call(self, out: list[CompactFieldDeclarationCall]) -> None:
+        if self.declaration_call is not None:
+            out.append(self.declaration_call)
+
     def settled(self, index: FieldDeclarationIndex) -> CompactDataclassFieldDeclaration:
         """The member once the repository says whether its call declares a field."""
 
@@ -1574,7 +1589,7 @@ class CompactIndexedClass(CompactClassHeader):
         return None if self.end_line is None else (self.line, self.end_line)
 
     @property
-    def implicit_base_names(self) -> tuple[str, ...]:
+    def implicit_base_name(self) -> str | None:
         """What creation appends to the bases the statement names: `class C[T]:`
         ends its bases with `Generic`, unless it names `Protocol`, which is generic itself."""
 
@@ -1582,8 +1597,8 @@ class CompactIndexedClass(CompactClassHeader):
         if not self.type_parameter_names or any(
             reference.qualified_name == protocol for reference in self.base_references
         ):
-            return ()
-        return (f"{typing.Generic.__module__}.{typing.Generic.__qualname__}",)
+            return None
+        return f"{typing.Generic.__module__}.{typing.Generic.__qualname__}"
 
     @property
     def has_class_creation_hook(self) -> bool:
@@ -6252,10 +6267,9 @@ def field_declaration_settled_projections(
             continue
         if cache is not None:
             roles = tuple(
-                index.field_role(member.declaration_call)
+                index.field_role(declaration_call)
                 for indexed_class in projection.classes
-                for member in indexed_class.dataclass_declaration.fields
-                if member.declaration_call is not None
+                for declaration_call in indexed_class.dataclass_declaration.declaration_calls()
             )
             cached = cache.get(id(projection))
             if cached is not None and cached[0] is projection and cached[1] == roles:

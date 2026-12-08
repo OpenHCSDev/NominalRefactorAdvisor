@@ -85,22 +85,10 @@ class RestatingSiteModule:
 RestatingSiteModuleT = TypeVar("RestatingSiteModuleT", bound=RestatingSiteModule)
 
 
-class RestatingSiteFamily(
-    FocusedSiteModuleFamilyMixin, ShapeFamily[RestatingSiteModuleT]
-):
-    """A family of restating sites; subclasses declare only what they match."""
+class SiteModuleFamily(ShapeFamily[RestatingSiteModuleT]):
+    """A family of restating-site modules; subclasses declare what they match."""
 
     _registry_skip = True
-
-    @classmethod
-    def build_module(
-        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
-    ) -> RestatingSiteModuleT:
-        return cls.item_type(module_name=parsed_module.module_name, sites=sites)
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[RestatingSiteModuleT]:
-        return [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]
 
     @classmethod
     @abstractmethod
@@ -122,6 +110,24 @@ class RestatingSiteFamily(
             group=group,
             detail=detail,
         )
+
+
+class RestatingSiteFamily(
+    FocusedSiteModuleFamilyMixin, SiteModuleFamily[RestatingSiteModuleT]
+):
+    """A local-only site family whose focused-report scan needs only target modules."""
+
+    _registry_skip = True
+
+    @classmethod
+    def build_module(
+        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
+    ) -> RestatingSiteModuleT:
+        return cls.item_type(module_name=parsed_module.module_name, sites=sites)
+
+    @classmethod
+    def collect(cls, parsed_module: ParsedModule) -> list[RestatingSiteModuleT]:
+        return [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]
 
 
 def _string_constants(elements: list[ast.expr]) -> tuple[str, ...] | None:

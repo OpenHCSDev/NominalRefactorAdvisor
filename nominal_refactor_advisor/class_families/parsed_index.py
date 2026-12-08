@@ -59,6 +59,9 @@ class IndexedClass(ClassDeclaration, ClassNamespaceDeclaration):
     def namespace_execution(self) -> ClassNamespaceExecutionEvidence:
         return ClassNamespaceExecutionEvidence.from_class(self.node)
 
+    def ast_class_node(self) -> ast.ClassDef:
+        return self.node
+
     @property
     def is_final(self) -> bool:
         return any(

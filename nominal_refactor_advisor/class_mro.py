@@ -525,8 +525,9 @@ class ClassMroAuthority:
             failure = resolution.append_mro_type_or_failure(bases)
             if failure is not None:
                 return failure
-        for qualified_name in declaration.implicit_base_names:
-            implicit = self.bases.foreign_base(qualified_name)
+        implicit_base_name = declaration.implicit_base_name
+        if implicit_base_name is not None:
+            implicit = self.bases.foreign_base(implicit_base_name)
             if implicit is None:
                 return UnresolvedBases(symbol)
             bases.append(implicit)

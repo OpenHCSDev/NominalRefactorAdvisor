@@ -58,13 +58,17 @@ class DeclaredC3(ABC):
         names. Creation's own last bases follow the named ones."""
 
         declared = self.declared(symbol)
-        return tuple(
+        named_bases = [
             qualified_name
             if NativeMroBase.for_qualified_name(qualified_name) or namespace_read_native(qualified_name)
             else self.declared(qualified_name).symbol
             for reference in declared.base_references
             for qualified_name in (".".join(reference.resolved_parts),)
-        ) + declared.implicit_base_names or (NativeMroBase.OBJECT.value,)
+        ]
+        implicit_base = declared.implicit_base_name
+        if implicit_base is not None:
+            named_bases.append(implicit_base)
+        return tuple(named_bases) or (NativeMroBase.OBJECT.value,)
 
     @cached_property
     def inert_types(self) -> dict[str, type]:

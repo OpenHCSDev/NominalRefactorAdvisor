@@ -272,7 +272,22 @@ class AuthorityClaimStatus(Case):
     @classmethod
     def discovery_for_claim(cls, searched_symbols, authority_count, ambiguity_reason, claim):
         """Build discovery guidance for this status when unresolved or ambiguous."""
-        return AuthorityDiscoveryRequired(claimed_symbol=claim.claimed_symbol, searched_symbols=searched_symbols, candidate_count=authority_count, reason=ambiguity_reason)
+        del searched_symbols, authority_count, ambiguity_reason, claim
+        return None
+
+
+class _DiscoveryRequiredClaimStatus(AuthorityClaimStatus):
+    is_actionable = False
+    requires_discovery = True
+
+    @classmethod
+    def discovery_for_claim(cls, searched_symbols, authority_count, ambiguity_reason, claim):
+        return AuthorityDiscoveryRequired(
+            claimed_symbol=claim.claimed_symbol,
+            searched_symbols=searched_symbols,
+            candidate_count=authority_count,
+            reason=ambiguity_reason,
+        )
 
 
 class Resolved(AuthorityClaimStatus):
@@ -282,25 +297,17 @@ class Resolved(AuthorityClaimStatus):
     _maximum_authorities = 1
     requires_discovery = False
 
-    @classmethod
-    def discovery_for_claim(cls, searched_symbols, authority_count, ambiguity_reason, claim):
-        return None
 
-
-class Ambiguous(AuthorityClaimStatus):
+class Ambiguous(_DiscoveryRequiredClaimStatus):
     value = "ambiguous"
-    is_actionable = False
     _minimum_authorities = 2
     _maximum_authorities = None
-    requires_discovery = True
 
 
-class Unresolved(AuthorityClaimStatus):
+class Unresolved(_DiscoveryRequiredClaimStatus):
     value = "unresolved"
-    is_actionable = False
     _minimum_authorities = 0
     _maximum_authorities = 0
-    requires_discovery = True
 
 
 class Declared(AuthorityClaimStatus):
@@ -309,10 +316,6 @@ class Declared(AuthorityClaimStatus):
     _minimum_authorities = 1
     _maximum_authorities = 1
     requires_discovery = False
-
-    @classmethod
-    def discovery_for_claim(cls, searched_symbols, authority_count, ambiguity_reason, claim):
-        return None
 
 
 class AuthorityClaimProvenance(StrEnum):
@@ -2422,15 +2425,15 @@ class ClassFamilyLikeMirrorPolicy(SemanticAuthorityMirrorPolicy):
         context: SemanticAuthorityProjectionResolutionContext,
         candidate: SemanticMirrorEdgeCandidate,
     ) -> SemanticAuthorityProjectionResolution:
-        proof_edges = context.construction_resolver.family_member_proof_edges(
+        proof_edge = context.construction_resolver.family_member_proof_edge(
             candidate.projection,
             candidate.authority,
             candidate.matched_facts,
         )
-        if proof_edges:
+        if proof_edge is not None:
             return SemanticAuthorityProjectionResolution.derived(
                 candidate,
-                proof_edges,
+                (proof_edge,),
             )
         return super().classify_admissible(context, candidate)
 
@@ -3530,61 +3533,6 @@ class FindingBackedSemanticDescentGraphRequest:
 
 
 @dataclass(frozen=True)
-class FindingBackedAuthorityEvidence(ABC):
-    """Authority location plus whether the detector actually observed its source."""
-
-    location: SourceLocation
-    claim_provenance: ClassVar[AuthorityClaimProvenance]
-
-    @abstractmethod
-    def prioritized_authority_candidates(
-        self,
-        *,
-        metric_candidates: tuple[str | None, ...],
-        evidence_candidates: tuple[str, ...],
-        location_candidates: tuple[str, ...],
-    ) -> tuple[str | None, ...]:
-        raise NotImplementedError
-
-
-@dataclass(frozen=True)
-class DetectorSourceFindingAuthorityEvidence(FindingBackedAuthorityEvidence):
-    """Detector evidence naming an observed source authority."""
-
-    claim_provenance = AuthorityClaimProvenance.DETECTOR_SOURCE_EVIDENCE
-
-    def prioritized_authority_candidates(
-        self,
-        *,
-        metric_candidates: tuple[str | None, ...],
-        evidence_candidates: tuple[str, ...],
-        location_candidates: tuple[str, ...],
-    ) -> tuple[str | None, ...]:
-        return (*location_candidates, *evidence_candidates)
-
-
-@dataclass(frozen=True)
-class InferredProjectionFindingAuthorityEvidence(FindingBackedAuthorityEvidence):
-    """Presentation evidence requiring metric-first authority inference."""
-
-    claim_provenance = AuthorityClaimProvenance.INFERRED_FROM_PROJECTION
-
-    def prioritized_authority_candidates(
-        self,
-        *,
-        metric_candidates: tuple[str | None, ...],
-        evidence_candidates: tuple[str, ...],
-        location_candidates: tuple[str, ...],
-    ) -> tuple[str | None, ...]:
-        return (
-            *metric_candidates[:1],
-            *evidence_candidates,
-            *location_candidates,
-            *metric_candidates[1:],
-        )
-
-
-@dataclass(frozen=True)
 class FindingBackedSemanticDescent:
     """One finding projected once into its complete semantic-descent subgraph."""
 
@@ -3595,12 +3543,20 @@ class FindingBackedSemanticDescent:
         return self.finding.required_projection_evidence()
 
     @cached_property
-    def authority_evidence(self) -> FindingBackedAuthorityEvidence:
-        if self.finding.authority_evidence is not None:
-            return DetectorSourceFindingAuthorityEvidence(
-                self.finding.authority_evidence
-            )
-        return InferredProjectionFindingAuthorityEvidence(self.projection_location)
+    def _resolved_authority_evidence(self) -> tuple[SourceLocation, bool]:
+        return self.finding.resolved_authority_evidence()
+
+    @property
+    def authority_location(self) -> SourceLocation:
+        return self._resolved_authority_evidence[0]
+
+    @property
+    def authority_claim_provenance(self) -> AuthorityClaimProvenance:
+        return (
+            AuthorityClaimProvenance.DETECTOR_SOURCE_EVIDENCE
+            if self._resolved_authority_evidence[1]
+            else AuthorityClaimProvenance.INFERRED_FROM_PROJECTION
+        )
 
     @cached_property
     def authority_id(self) -> str:
@@ -3608,18 +3564,23 @@ class FindingBackedSemanticDescent:
 
     @cached_property
     def authority_name(self) -> str:
-        authority_candidates = self.authority_evidence.prioritized_authority_candidates(
-            metric_candidates=(
-                self.finding.metrics.semantic_authority_name_candidates()
-            ),
-            evidence_candidates=self.evidence_owner_candidates,
-            location_candidates=self._authority_name_candidates(
-                self.authority_evidence.location.symbol
-            ),
+        location, is_detector_source = self._resolved_authority_evidence
+        metric_candidates = self.finding.metrics.semantic_authority_name_candidates()
+        evidence_candidates = self.evidence_owner_candidates
+        location_candidates = self._authority_name_candidates(location.symbol)
+        authority_candidates = (
+            (*location_candidates, *evidence_candidates)
+            if is_detector_source
+            else (
+                *metric_candidates[:1],
+                *evidence_candidates,
+                *location_candidates,
+                *metric_candidates[1:],
+            )
         )
         return (
             FindingAuthorityNamePolicy.first_specific_name(*authority_candidates)
-            or self.authority_evidence.location.symbol
+            or location.symbol
         )
 
     @cached_property
@@ -3673,9 +3634,9 @@ class FindingBackedSemanticDescent:
             authority_id=self.authority_id,
             kind=SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY,
             name=self.authority_name,
-            location=self.authority_evidence.location,
+            location=self.authority_location,
             fact_ids=tuple(fact.fact_id for fact in self.facts),
-            claim_provenance=self.authority_evidence.claim_provenance,
+            claim_provenance=self.authority_claim_provenance,
         )
 
     @cached_property
@@ -5994,7 +5955,7 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
         def record_indexed(node_index: int, node: ast.AST, subject: ast.AST, key_node: ast.AST) -> None:
             if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str):
                 return
-            if ExpressionReference.decoded(subject).attribute_chain is None:
+            if not ExpressionReference.decoded(subject).attribute_chain:
                 return
             chain: list[ast.AST] = [node]
             current_index = parent_indices[node_index]
@@ -6079,9 +6040,8 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
                 case ast.Call(func=callee, keywords=keywords):
                     parts = ExpressionReference.decoded(callee).attribute_chain
                     if parts:
-                        for kw in keywords:
-                            if kw.arg is None:
-                                starstar_calls.setdefault(ast.unparse(kw.value), set()).add(parts)
+                        for splat in CallKeywords.of(keywords).splats:
+                            starstar_calls.setdefault(ast.unparse(splat.value), set()).add(parts)
             for child in ast.iter_child_nodes(node):
                 _count_and_collect(child)
 
@@ -6191,7 +6151,7 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
         if (
             not isinstance(key_node, ast.Constant)
             or not isinstance(key_node.value, str)
-            or ExpressionReference.decoded(subject).attribute_chain is None
+            or not ExpressionReference.decoded(subject).attribute_chain
         ):
             return
         key = key_node.value
@@ -6232,11 +6192,12 @@ class ProjectionTypeScope:
             *variadic_parameters(node.args),
         )
         for argument in arguments:
-            if argument.annotation is None:
+            argument_annotations = declared_annotations(argument)
+            if not argument_annotations:
                 type_names_by_value.pop(argument.arg, None)
             else:
                 type_names_by_value[argument.arg] = cls.annotation_type_names(
-                    argument.annotation
+                    argument_annotations[0]
                 )
         return cls(
             type_names_by_value=type_names_by_value,
@@ -6303,10 +6264,20 @@ class CompactSemanticClassSupplementFrame:
 
 
 @dataclass(frozen=True)
-class _AnnotatedPresentation(StatementValueQuestion[None]):
-    """A valued annotation may present a projection; anything else is descended."""
+class _ProjectionStatementValueQuestion(StatementValueQuestion[None]):
+    """Shared fallback descending statements whose value is absent."""
 
     visitor: _ProjectionVisitor
+    statement: ast.stmt
+
+    def bare(self, value: NoStatementValue) -> None:
+        self.visitor.generic_visit(self.statement)
+
+
+@dataclass(frozen=True)
+class _AnnotatedPresentation(_ProjectionStatementValueQuestion):
+    """A valued annotation may present a projection; anything else is descended."""
+
     statement: ast.AnnAssign
 
     def supplied(self, value: SuppliedValue) -> None:
@@ -6319,23 +6290,16 @@ class _AnnotatedPresentation(StatementValueQuestion[None]):
         ):
             self.visitor.generic_visit(self.statement)
 
-    def bare(self, value: NoStatementValue) -> None:
-        self.visitor.generic_visit(self.statement)
-
 
 @dataclass(frozen=True)
-class _ReturnedPresentation(StatementValueQuestion[None]):
+class _ReturnedPresentation(_ProjectionStatementValueQuestion):
     """A valued return may present a projection; anything else is descended."""
 
-    visitor: _ProjectionVisitor
     statement: ast.Return
 
     def supplied(self, value: SuppliedValue) -> None:
         if not self.visitor._collect_return_projection(self.statement, value.value):
             self.visitor.generic_visit(self.statement)
-
-    def bare(self, value: NoStatementValue) -> None:
-        self.visitor.generic_visit(self.statement)
 
 
 class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
@@ -6678,10 +6642,10 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         *,
         axis_type_names: tuple[str, ...] = (),
     ) -> bool:
-        label = _assignment_label(node, owner_symbol=self.qualname)
-        if ProjectionSuppressionPolicy(label).suppresses_semantic_projection():
+        label = SingleAssignmentAndValueNameProjection.direct_name_for(node)
+        if label is None:
             return False
-        if SingleAssignmentAndValueNameProjection(node).pair is None:
+        if ProjectionSuppressionPolicy(label).suppresses_semantic_projection():
             return False
         return self._collect_value_projection(
             node,
@@ -7109,12 +7073,12 @@ class ConstructionAuthorityResolver:
             self.descended_authority_ids_for_construction_type(construction.type_name)
         )
 
-    def family_member_proof_edges(
+    def family_member_proof_edge(
         self,
         projection: PresentationProjection,
         authority: SemanticAuthority,
         matched_facts: tuple[SemanticFact, ...],
-    ) -> tuple[AuthorityProofEdge, ...]:
+    ) -> AuthorityProofEdge | None:
         constructed_member_names = frozenset(
             variant
             for construction in projection.projection_constructions
@@ -7125,14 +7089,12 @@ class ConstructionAuthorityResolver:
             constructed_member_names & frozenset(fact.normalized_aliases)
             for fact in matched_facts
         ):
-            return ()
-        return (
-            AuthorityProofEdge.from_location(
-                authority,
-                projection.location,
-                AuthorityProofEdgeKind.INHERITS_FROM,
-                detail="projection constructs nominal class-family members",
-            ),
+            return None
+        return AuthorityProofEdge.from_location(
+            authority,
+            projection.location,
+            AuthorityProofEdgeKind.INHERITS_FROM,
+            detail="projection constructs nominal class-family members",
         )
 
     @cached_property
@@ -7301,7 +7263,8 @@ class ConstructionAuthorityResolver:
         self,
         indexed_class: IndexedClass | CompactIndexedClass,
     ) -> tuple[frozenset[str], frozenset[str]]:
-        if isinstance(indexed_class, CompactIndexedClass):
+        class_node = indexed_class.ast_class_node()
+        if class_node is None:
             supplement = self.compact_class_supplements_by_symbol.get(
                 indexed_class.symbol
             )
@@ -7315,7 +7278,7 @@ class ConstructionAuthorityResolver:
             {
                 terminal_name
                 for _, value in AutoRegisterClassAuthority(
-                    indexed_class.node
+                    class_node
                 ).assignment_pairs
                 if (
                     terminal_name
@@ -7325,7 +7288,7 @@ class ConstructionAuthorityResolver:
             }
             | {
                 type_name
-                for statement in indexed_class.node.body
+                for statement in class_node.body
                 if isinstance(statement, ast.AnnAssign)
                 for type_name in ProjectionTypeScope.annotation_type_names(
                     statement.annotation
@@ -7333,7 +7296,7 @@ class ConstructionAuthorityResolver:
             }
         )
         constructed_type_names: set[str] = set()
-        for statement in FunctionDefinition.within(indexed_class.node.body):
+        for statement in FunctionDefinition.within(class_node.body):
             for child in ast.walk(statement):
                 if isinstance(child, ast.Call):
                     constructed_type_names.update(
@@ -7670,7 +7633,7 @@ class DataclassProjectionDescentAuthority:
         authority: SemanticAuthority,
         matched_facts: tuple[SemanticFact, ...],
     ) -> tuple[AuthorityProofEdge, ...]:
-        direct_construction_proof = self._construction_derivation_proof(
+        proof_edge = self._construction_derivation_proof(
             projection,
             authority,
             matched_facts,
@@ -7679,17 +7642,17 @@ class DataclassProjectionDescentAuthority:
             AuthorityProofEdgeKind.OWNS_FIELD_SET,
             "projection constructs the authority-owned field set",
         )
-        if direct_construction_proof:
-            return direct_construction_proof
-        return self._construction_derivation_proof(
-            projection,
-            authority,
-            matched_facts,
-            projection.projection_constructions,
-            self.construction_resolver.construction_type_materializes_authority,
-            AuthorityProofEdgeKind.PROVIDES_QUERY_METHOD,
-            "projection uses a declared materializer for the authority-owned field set",
-        )
+        if proof_edge is None:
+            proof_edge = self._construction_derivation_proof(
+                projection,
+                authority,
+                matched_facts,
+                projection.projection_constructions,
+                self.construction_resolver.construction_type_materializes_authority,
+                AuthorityProofEdgeKind.PROVIDES_QUERY_METHOD,
+                "projection uses a declared materializer for the authority-owned field set",
+            )
+        return () if proof_edge is None else (proof_edge,)
 
     def _construction_derivation_proof(
         self,
@@ -7700,14 +7663,14 @@ class DataclassProjectionDescentAuthority:
         accepts_construction: ConstructionAuthorityPredicate,
         edge_kind: AuthorityProofEdgeKind,
         detail: str,
-    ) -> tuple[AuthorityProofEdge, ...]:
+    ) -> AuthorityProofEdge | None:
         if not self._constructions_derive_dataclass_authority(
             constructions,
             authority,
             matched_facts,
             accepts_construction,
         ):
-            return ()
+            return None
         if any(
             construction.queries_authority(authority)
             and accepts_construction(construction, authority)
@@ -7715,13 +7678,11 @@ class DataclassProjectionDescentAuthority:
         ):
             edge_kind = AuthorityProofEdgeKind.PROVIDES_QUERY_METHOD
             detail = "projection calls an authority-owned derivation method"
-        return (
-            AuthorityProofEdge.from_location(
-                authority,
-                projection.location,
-                edge_kind,
-                detail=detail,
-            ),
+        return AuthorityProofEdge.from_location(
+            authority,
+            projection.location,
+            edge_kind,
+            detail=detail,
         )
 
     def projection_owner_constructs_dataclass_authority(
@@ -8710,15 +8671,6 @@ class PresentationAuthorityConstructionCollector:
         ):
             return node.value
         return None
-
-
-def _assignment_label(node: ast.stmt, *, owner_symbol: str) -> str:
-    name = SingleAssignmentAndValueNameProjection(node).name
-    if name is not None:
-        return name
-    if isinstance(node, ast.Assign) and node.targets:
-        return ast.unparse(node.targets[0])
-    return PresentationProjectionSiteKind.ASSIGNMENT.label_for(owner_symbol)
 
 
 def _source_file_hash(path: Path) -> str:
