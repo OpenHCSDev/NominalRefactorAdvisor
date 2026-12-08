@@ -60,6 +60,10 @@ from nominal_refactor_advisor.refactors.coincident_spelling import (
     CoincidentSpellingFindingRecipeSynthesizer,
     RealignCoincidentSpellingOperation,
 )
+from nominal_refactor_advisor.refactors.erased_decode_record import (
+    ErasedDecodeRecordFindingRecipeSynthesizer,
+    TypeErasedDecodeRecordOperation,
+)
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.module_move import DissolveModuleOperation
 from nominal_refactor_advisor.refactors.restated_fact_recipes import (
@@ -487,7 +491,10 @@ class CoincidentSpellingDetector(
         )
 
 
-class ErasedDecodeRecordDetector(SingleFamilyRestatedFactDetector):
+class ErasedDecodeRecordDetector(
+    SingleFamilyRestatedFactDetector,
+    ErasedDecodeRecordFindingRecipeSynthesizer,
+):
     """A module-private record of erased fields built once from one mapping's reads."""
 
     module_projection_family = ErasedRecordSiteFamily
@@ -495,7 +502,7 @@ class ErasedDecodeRecordDetector(SingleFamilyRestatedFactDetector):
         fact="The record lists exactly the keys its one construction reads, each typed `object`, so it restates that read site's key set one-for-one and models nothing the mapping did not already say; the raw-read detectors stop seeing the reads while the shape stays unowned.",
         owner="The owner is the family or dataclass that already decodes this mapping (a declared-name family whose root decodes the raw value), or, when none exists, this record with each field typed by what its consumers do with it.",
         factoring="Decode the mapping through its owning family's decoder at the boundary and ask the decoded member, deleting the record; with no owner, type every field from its consumers and keep one record per shape, built wherever that shape is read.",
-        operations=(),
+        operations=(TypeErasedDecodeRecordOperation,),
     )
     finding_spec = restated.spec(
         PatternId.ERASED_DECODE_RECORD,

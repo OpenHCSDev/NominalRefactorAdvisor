@@ -36,14 +36,12 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
 from nominal_refactor_advisor.refactor_concepts import CoincidentSpellingConcept
 from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeActionKey,
-    FindingRecipeEvaluation,
-    FindingRecipeSynthesizer,
+    SingleEvidenceSiteFindingRecipeSynthesizer,
 )
 
 
@@ -296,59 +294,43 @@ class RealignCoincidentSpellingOperation(RepositorySourceReprovedOperation):
 
 
 class CoincidentSpellingFindingRecipeSynthesizer(
-    FindingRecipeSynthesizer,
+    SingleEvidenceSiteFindingRecipeSynthesizer,
     CoincidentSpellingConcept,
 ):
     """Offer `realign_coincident_spelling` when exactly one family spells every name
     a consumer compares; one recipe per module, family and coincident set."""
 
-    def action_keys_for_finding(
-        self, finding: RefactorFinding
-    ) -> tuple[FindingRecipeActionKey, ...]:
-        if not finding.evidence:
-            return ()
-        site = finding.evidence[0]
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding, ((site.file_path, site.symbol),)
-        )
+    missing_context_reason: ClassVar[str] = (
+        "realigning spellings needs source context and the consumer's location"
+    )
 
-    def evaluate_recipe_for_finding(
+    def _recipe_for_evidence_site(
         self,
         finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "realigning spellings needs source context and the consumer's location",
-                (NeededInput.PROOF,),
-            )
-        site = finding.evidence[0]
-        snapshot = context.execution_snapshot()
-        try:
-            source_path = SourceRewriteTarget(file_path=site.file_path).required_file_path(
-                snapshot.source_index
-            )
-            spellings = ModuleSpellings(snapshot.parsed_module_for_source_path(source_path))
-            compared = frozenset(comparison.symbol for comparison in spellings.in_consumer(site.symbol))
-            family = self.owning_family(snapshot, compared)
-            operation = RealignCoincidentSpellingOperation(
-                target=SourceRewriteTarget(file_path=site.file_path),
-                family=class_target(snapshot, family.family_symbol),
-                coincident=tuple(
-                    class_target(snapshot, symbol)
-                    for symbol in sorted(compared - family.members)
-                ),
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Name `{family.family_symbol}` members in `{site.symbol}`'s declared-name "
-                    "comparisons, where the spelling coincides with another family's."
-                ),
-            ).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        site: SourceLocation,
+        snapshot: CodemodSourceSnapshot,
+    ) -> RefactorRecipe:
+        source_path = SourceRewriteTarget(file_path=site.file_path).required_file_path(
+            snapshot.source_index
+        )
+        spellings = ModuleSpellings(snapshot.parsed_module_for_source_path(source_path))
+        compared = frozenset(comparison.symbol for comparison in spellings.in_consumer(site.symbol))
+        family = self.owning_family(snapshot, compared)
+        operation = RealignCoincidentSpellingOperation(
+            target=SourceRewriteTarget(file_path=site.file_path),
+            family=class_target(snapshot, family.family_symbol),
+            coincident=tuple(
+                class_target(snapshot, symbol)
+                for symbol in sorted(compared - family.members)
+            ),
+        )
+        return RefactorRecipe(
+            recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+            reason=(
+                f"Name `{family.family_symbol}` members in `{site.symbol}`'s declared-name "
+                "comparisons, where the spelling coincides with another family's."
+            ),
+        ).with_proved_operation(operation, snapshot)
 
     @staticmethod
     def owning_family(snapshot: CodemodSourceSnapshot, compared: frozenset[str]) -> SpellingOwner:

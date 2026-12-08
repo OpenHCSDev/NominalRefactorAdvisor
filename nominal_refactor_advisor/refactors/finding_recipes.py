@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from abc import ABC
+from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -788,3 +788,50 @@ class SemanticMirrorFindingRecipeEvaluator(
                 "semantic mirror metrics have no registered recipe strategy"
             )
         return strategy.evaluate_recipe_for_finding(finding, context)
+
+
+class SingleEvidenceSiteFindingRecipeSynthesizer(FindingRecipeSynthesizer):
+    """Synthesizer keyed and evaluated from `finding.evidence[0]`."""
+
+    missing_context_reason: ClassVar[str] = (
+        "this refactor requires source context and a primary evidence location"
+    )
+
+    def action_keys_for_finding(
+        self, finding: RefactorFinding
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        if not finding.evidence:
+            return ()
+        site = finding.evidence[0]
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding, ((site.file_path, site.symbol),)
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None or not finding.evidence:
+            return self.rejected_evaluation(
+                self.missing_context_reason,
+                (NeededInput.PROOF,),
+            )
+        try:
+            recipe = self._recipe_for_evidence_site(
+                finding,
+                finding.evidence[0],
+                context.execution_snapshot(),
+            )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)
+
+    @abstractmethod
+    def _recipe_for_evidence_site(
+        self,
+        finding: RefactorFinding,
+        site: SourceLocation,
+        snapshot: CodemodSourceSnapshot,
+    ) -> RefactorRecipe:
+        raise NotImplementedError
