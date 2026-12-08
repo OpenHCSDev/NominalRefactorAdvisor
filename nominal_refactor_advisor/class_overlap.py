@@ -1025,6 +1025,16 @@ def _literal_tags(
     return tuple(tags)
 
 
+def _top_subpackage(module_name: str) -> str:
+    """Return the two-segment subpackage (`pkg.sub`) for nested modules, or the
+    root package for top-level modules (`pkg.mod` -> `pkg`)."""
+
+    parts = module_name.split(".")
+    if len(parts) >= 3:
+        return f"{parts[0]}.{parts[1]}"
+    return parts[0]
+
+
 @dataclass(frozen=True)
 class ClassOverlapCandidate(ScoredByReceipts):
     """One verdict: which class owns the block, which restates it, the move, the receipts."""
@@ -1073,13 +1083,38 @@ class ClassOverlapCandidate(ScoredByReceipts):
         return (self,) if self.offered is None else (self, *self.offered.rungs)
 
     @property
+    def is_disconnected_package_coincidence(self) -> bool:
+        """Whether this overlap pair sits in disconnected subpackages with no
+        shared family, no shared consumer, and zero shared concrete methods
+        (a coincidental attribute spelling that must not incentivize cross-package
+        imports)."""
+
+        if not any(
+            receipt.kind is OverlapReceiptKind.UNRELATED_PACKAGES
+            for receipt in self.refusals
+        ):
+            return False
+        return not any(
+            shared.kind is ClassBodyDeclarationKind.METHOD
+            for shared in self.overlap.shared
+        )
+
+    @property
     def repairs(self) -> bool:
         """Whether this rung is a repair. No owner moves a block one of whose
-        names the classes declare differently; otherwise a move with owners to
-        choose from repairs when one of them is permitted, possibly once built
-        by keyword, and any other move when the verdict is."""
+        names the classes declare differently or across unrelated packages without
+        an explicit owner pick; otherwise a move with owners to choose from repairs
+        when one of them is permitted, possibly once built by keyword, and any
+        other move when the verdict is."""
 
-        if any(receipt.kind is OverlapReceiptKind.DECLARATION_DIFFERS for receipt in self.refusals):
+        if any(
+            receipt.kind
+            in (
+                OverlapReceiptKind.DECLARATION_DIFFERS,
+                OverlapReceiptKind.UNRELATED_PACKAGES,
+            )
+            for receipt in self.refusals
+        ):
             return False
         if self.owner_candidates:
             return any(owner.permitted or owner.keyword_cure for owner in self.owner_candidates)
@@ -2727,6 +2762,8 @@ class ClassOverlapVerdicts(DeclaredC3):
         first, second = self.resolved(overlap.first), self.resolved(overlap.second)
         move, owner, restating, co_restating = repair
         checked_classes = move.checked_construction_classes(first, second, owner)
+        consumer_receipts = self._consumer_receipts(first, second)
+        family_receipts = self._family_receipts(first, second)
         return ClassOverlapCandidate(
             shape=shape,
             move=move,
@@ -2738,53 +2775,59 @@ class ClassOverlapVerdicts(DeclaredC3):
             owner_candidates=(
                 move.overlap_owner_candidates(first, second, self, extractable)
             ),
-            receipts=(
-                *shared_receipts,
-                *(
-                    ()
-                    if co_restating is None
-                    else (
-                        Receipt(
-                            OverlapReceiptKind.EXISTING_OWNER,
-                            f"`{owner.qualname}` already declares the block; both "
-                            "classes restate it",
-                            (_location(owner),),
-                        ),
-                    )
-                ),
-                *difference_receipts,
-                *self._inherited_receipts(
-                    overlap,
-                    move.inherited_checked_symbols(
-                        overlap, owner, restating, co_restating
+            receipts=self._with_package_boundary_receipt(
+                first,
+                second,
+                family_receipts,
+                consumer_receipts,
+                (
+                    *shared_receipts,
+                    *(
+                        ()
+                        if co_restating is None
+                        else (
+                            Receipt(
+                                OverlapReceiptKind.EXISTING_OWNER,
+                                f"`{owner.qualname}` already declares the block; both "
+                                "classes restate it",
+                                (_location(owner),),
+                            ),
+                        )
                     ),
-                ),
-                *self._size_receipts(extractable, first, second),
-                *self._member_receipts(overlap, members),
-                *self._kept_difference_receipts(overlap),
-                *self._consumer_receipts(first, second),
-                *self._family_receipts(first, second),
-                *self._construction_receipts(
-                    first, second, move, owner, tuple(shared.name for shared in extractable)
-                ),
-                *self._identity_receipts(owner, restating, move),
-                *self._supplied_member_receipts(
-                    move,
-                    owner,
-                    tuple(composer for composer in (restating, co_restating) if composer is not None),
-                    frozenset(shared.name for shared in overlap.shared),
-                ),
-                *move.field_order_receipts(
-                    owner,
-                    tuple(composer for composer in (restating, co_restating) if composer is not None),
-                    self,
-                ),
-                *(
-                    self._positional_construction_receipts(
-                        move, (first, second)
-                    )
-                    if move is not ExtractMixin
-                    else ()
+                    *difference_receipts,
+                    *self._inherited_receipts(
+                        overlap,
+                        move.inherited_checked_symbols(
+                            overlap, owner, restating, co_restating
+                        ),
+                    ),
+                    *self._size_receipts(extractable, first, second),
+                    *self._member_receipts(overlap, members),
+                    *self._kept_difference_receipts(overlap),
+                    *consumer_receipts,
+                    *family_receipts,
+                    *self._construction_receipts(
+                        first, second, move, owner, tuple(shared.name for shared in extractable)
+                    ),
+                    *self._identity_receipts(owner, restating, move),
+                    *self._supplied_member_receipts(
+                        move,
+                        owner,
+                        tuple(composer for composer in (restating, co_restating) if composer is not None),
+                        frozenset(shared.name for shared in overlap.shared),
+                    ),
+                    *move.field_order_receipts(
+                        owner,
+                        tuple(composer for composer in (restating, co_restating) if composer is not None),
+                        self,
+                    ),
+                    *(
+                        self._positional_construction_receipts(
+                            move, (first, second)
+                        )
+                        if move is not ExtractMixin
+                        else ()
+                    ),
                 ),
             ),
         )
@@ -3284,6 +3327,63 @@ class ClassOverlapVerdicts(DeclaredC3):
             Receipt(
                 OverlapReceiptKind.SEPARATE_FAMILIES,
                 "no scanned ancestor in common",
+                (_location(first), _location(second)),
+            ),
+        )
+
+    @cached_property
+    def _subpackage_edges(self) -> frozenset[tuple[str, str]]:
+        """Direct import edges between distinct top-level subpackages in the scan."""
+
+        edges: set[tuple[str, str]] = set()
+        for source_module, targets in self.module_imports.imports.items():
+            source_package = _top_subpackage(source_module)
+            for target_module in targets:
+                target_package = _top_subpackage(target_module)
+                if source_package != target_package:
+                    edges.add((source_package, target_package))
+        return frozenset(edges)
+
+    def _with_package_boundary_receipt(
+        self,
+        first: CompactIndexedClass,
+        second: CompactIndexedClass,
+        family_receipts: Sequence[Receipt],
+        consumer_receipts: Sequence[Receipt],
+        receipts: tuple[Receipt, ...],
+    ) -> tuple[Receipt, ...]:
+        """Append `UNRELATED_PACKAGES` when coupling disconnected subpackages that
+        share no ancestor or consumer."""
+
+        first_package = _top_subpackage(first.module_name)
+        second_package = _top_subpackage(second.module_name)
+        if first_package == second_package:
+            return receipts
+        edges = self._subpackage_edges
+        if (first_package, second_package) in edges or (
+            second_package,
+            first_package,
+        ) in edges:
+            return receipts
+        if any(
+            receipt.kind is OverlapReceiptKind.SAME_FAMILY
+            for receipt in family_receipts
+        ):
+            return receipts
+        if any(
+            receipt.kind is OverlapReceiptKind.SHARED_CONSUMER
+            for receipt in consumer_receipts
+        ):
+            return receipts
+        return (
+            *receipts,
+            Receipt(
+                OverlapReceiptKind.UNRELATED_PACKAGES,
+                f"`{first.qualname}` (`{first_package}`) and `{second.qualname}` "
+                f"(`{second_package}`) sit in disconnected subpackages with no import "
+                "edge, no shared scanned ancestor, and no shared consumer — confirm "
+                "whether this overlap is one concept and pick a lower shared owner "
+                f"instead of coupling `{first_package}` and `{second_package}`",
                 (_location(first), _location(second)),
             ),
         )

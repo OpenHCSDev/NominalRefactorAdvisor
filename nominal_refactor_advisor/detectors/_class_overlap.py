@@ -85,6 +85,7 @@ class ClassOverlapDetectorABC(
             if candidate.shape is type(self).shape
             and candidate.offered is None
             and not candidate.python_forbids_inheritance
+            and not candidate.is_disconnected_package_coincidence
         )
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
@@ -128,6 +129,7 @@ class ClassOverlapDetectorABC(
             if candidate.shape is type(self).shape
             and candidate.offered is None
             and not candidate.python_forbids_inheritance
+            and not candidate.is_disconnected_package_coincidence
         )
 
     def _finding_for_candidate(self, candidate: ClassOverlapCandidate) -> RefactorFinding:
