@@ -1616,45 +1616,9 @@ class ThreadedAbsenceMetrics(DeclaredBasePickMetrics):
         authority_evidence: SourceLocation | None,
         used_names: set[str],
     ) -> DefaultBasePickSpec | None:
-        del authority_evidence
-        param_pascal = _default_pascal_name(self.parameter_name, "Optional")
-        param_snake = _default_snake_name(self.parameter_name, "value")
-        fn_short = _default_snake_name(
-            self.function_symbol.rpartition(".")[2], "apply"
-        )
-        fn_pascal = _default_pascal_name(
-            self.function_symbol.rpartition(".")[2], ""
-        )
-        alt_family = (
-            ""
-            if not fn_pascal
-            else (
-                f"{fn_pascal}Presence"
-                if fn_pascal.endswith(param_pascal)
-                else f"{fn_pascal}{param_pascal}Presence"
-            )
-        )
-        family_name = reserve_fresh_declaration_name(
-            f"{param_pascal}Presence",
-            used_names,
-            alternatives=(alt_family,) if alt_family else (),
-        )
-        method_name = reserve_fresh_declaration_name(
-            f"for_{param_snake}_{fn_short}", used_names
-        )
-        if family_name is None or method_name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=self.function_symbol,
-            name=family_name,
-            judgement=_clean_pick_docstring(
-                f"Presence family for {self.parameter_name} in {self.function_symbol}."
-            ),
-            hoisted_name=method_name,
-            hoisted_judgement=_clean_pick_docstring(
-                f"Apply {self.parameter_name} presence in {self.function_symbol}."
-            ),
-        )
+        """Threaded-absence families require explicit domain naming, never auto-minted `*Presence` classes."""
+        del authority_evidence, used_names
+        return None
 
 
 @dataclass(frozen=True)

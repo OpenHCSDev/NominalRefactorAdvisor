@@ -200,13 +200,12 @@ def _require_method_names(schema_specs: Sequence[_KeyDecodeSpec]) -> dict[str, s
         if not ks.conditional_required:
             continue
         stem = ks.field_name
-        candidate = f"require_{stem}"
-        if candidate in used:
-            candidate = f"_require_{stem}"
-        suffix = 2
-        while candidate in used:
-            candidate = f"_require_{stem}_{suffix}"
-            suffix += 1
+        candidate = require_fresh_declaration_name(
+            f"require_{stem}",
+            used,
+            kind="method",
+            alternatives=(f"_require_{stem}",),
+        )
         used.add(candidate)
         methods[ks.key] = candidate
     return methods
@@ -1760,13 +1759,12 @@ def _slug_identifier(raw: str) -> str:
 
 def _fresh_decoded_var(used_names: frozenset[str], subject_expr: str) -> str:
     slug = _slug_identifier(subject_expr)
-    preferred = f"_decoded_{slug}"
-    if preferred not in used_names:
-        return preferred
-    suffix = 2
-    while f"{preferred}_{suffix}" in used_names:
-        suffix += 1
-    return f"{preferred}_{suffix}"
+    return require_fresh_declaration_name(
+        f"_decoded_{slug}",
+        used_names,
+        kind="local variable",
+        alternatives=(f"_{slug}_record", "_decoded_record", "_decoded_payload"),
+    )
 
 
 def _comp_node_contains_id(expr: ast.AST, target_ids: frozenset[int]) -> bool:
@@ -2947,24 +2945,24 @@ def _module_sentinel_name(module_node: ast.Module) -> str:
     """Return a deterministic module-level sentinel name free of top-level collisions."""
 
     top_names = _module_top_level_names(module_node)
-    candidate = "_MISSING_KEY"
-    suffix = 2
-    while candidate in top_names:
-        candidate = f"_MISSING_KEY_{suffix}"
-        suffix += 1
-    return candidate
+    return require_fresh_declaration_name(
+        "_MISSING_KEY",
+        top_names,
+        kind="sentinel",
+        alternatives=("_UNSET_MAPPING_KEY", "_ABSENT_MAPPING_KEY"),
+    )
 
 
 def _module_require_helper_name(module_node: ast.Module) -> str:
     """Return a deterministic module-level lazy-KeyError helper name free of top-level collisions."""
 
     top_names = _module_top_level_names(module_node)
-    candidate = "_require_mapping_key"
-    suffix = 2
-    while candidate in top_names:
-        candidate = f"_require_mapping_key_{suffix}"
-        suffix += 1
-    return candidate
+    return require_fresh_declaration_name(
+        "_require_mapping_key",
+        top_names,
+        kind="helper function",
+        alternatives=("_require_decoded_key", "_fetch_required_key"),
+    )
 
 
 def _first_non_import_top_level_line(

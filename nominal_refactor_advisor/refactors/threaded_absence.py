@@ -13,6 +13,7 @@ import ast
 import builtins
 import copy
 import keyword as keyword_module
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -50,6 +51,7 @@ from nominal_refactor_advisor.models import (
     ThreadedAbsenceMetrics,
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import (
     MethodOwnerReceiverProof,
@@ -2346,7 +2348,14 @@ def _method_specs_for_branches(
 ) -> tuple[_FamilyMethodSpec, ...]:
     specs: list[_FamilyMethodSpec] = []
     for idx, branch in enumerate(branches):
-        name = base_method_name if idx == 0 else f"{base_method_name}_{idx + 1}"
+        if idx > 0:
+            raise NeedsInput(
+                f"`{function.name}` has {len(branches)} separate absence probes on "
+                f"`{param_name}`; supply distinct domain method names instead of "
+                f"numbering `{base_method_name}`",
+                NeededInput.OWNER_PICK,
+            )
+        name = base_method_name
         if (
             not name.isidentifier()
             or keyword_module.iskeyword(name)
@@ -3455,6 +3464,20 @@ def _collect_closed_call_args(
     return _classify_call_args_batched(snapshot, raw_args), tuple(callback_adapters)
 
 
+_PLACEHOLDER_PRESENCE_DOCSTRING_RE = re.compile(
+    r"^Presence family for .+ in .+\.?$", re.IGNORECASE
+)
+
+
+def _existing_shared_presence_hint(snapshot: CodemodSourceSnapshot) -> str:
+    """Return a short hint naming an existing `OptionalPresence` family in the repo, if any."""
+
+    for indexed in snapshot.compact_class_index.classes_by_symbol.values():
+        if indexed.qualname.rsplit(".", 1)[-1] == "OptionalPresence":
+            return f" (existing `{indexed.qualname}` at `{indexed.file_path}:{indexed.line}`)"
+    return ""
+
+
 @dataclass(frozen=True)
 class ThreadedAbsenceProof:
     """A threaded `T | None` parameter proved safe to replace with a Held/Absent family."""
@@ -3495,6 +3518,18 @@ class ThreadedAbsenceProof:
                     f"`{ident}` is not a valid non-dunder {label}",
                     NeededInput.OWNER_PICK,
                 )
+            if has_numbered_declaration_suffix(ident):
+                raise NeedsInput(
+                    f"`{ident}` uses a numbered suffix for `{label}`; choose a domain "
+                    "concept name or reuse an existing presence family",
+                    NeededInput.OWNER_PICK,
+                )
+        if _PLACEHOLDER_PRESENCE_DOCSTRING_RE.match(family_docstring.strip()):
+            raise NeedsInput(
+                f"placeholder docstring `{family_docstring.strip()}` restates the parameter; "
+                "state the domain concept this family models",
+                NeededInput.OWNER_PICK,
+            )
         source_path, enclosure, function = TypeTestDispatchProof.locate_function(
             snapshot, target, test_line=probe_line
         )
@@ -3697,17 +3732,36 @@ class ThreadedAbsenceProof:
                 hierarchy,
             )
 
-        if (
-            function.name.startswith("_")
-            and forwarded_callee is None
+        single_branch = (
+            forwarded_callee is None
             and len(primary_specs) == 1
-            and len(call_args) + len(callback_adapters) <= 1
             and not all_passive_overrides
             and not all_branching_overrides
-        ):
+        )
+        if single_branch and len(call_args) + len(callback_adapters) <= 1:
+            presence_hint = _existing_shared_presence_hint(snapshot)
             raise NeedsInput(
-                f"private helper `{function.name}` has at most 1 call site and 1 probe on "
-                f"`{parameter_name}`; not a threaded absence boundary",
+                f"`{function.name}` has at most 1 call site and 1 probe on "
+                f"`{parameter_name}` — not a threaded absence boundary; declare the "
+                f"default on the owning request/config class or reuse `OptionalPresence[T]`"
+                f"{presence_hint} instead of minting a per-site 3-class `*Presence` family",
+                NeededInput.SOURCE_CHANGE,
+            )
+        needs_from_optional = (
+            any(item.wrapping.uses_from_optional for item in call_args)
+            or bool(callback_adapters)
+        )
+        has_static_caller = any(
+            not item.wrapping.uses_from_optional for item in call_args
+        )
+        if single_branch and needs_from_optional and not has_static_caller:
+            presence_hint = _existing_shared_presence_hint(snapshot)
+            raise NeedsInput(
+                f"every caller of `{function.name}` passes a dynamic `T | None` for "
+                f"`{parameter_name}` requiring `from_optional`, so minting a per-site "
+                "3-class `*Presence` family only relocates `is None` without removing "
+                "any absence test (AGENT-6); type the upstream producer or reuse "
+                f"`OptionalPresence[T]`{presence_hint} instead",
                 NeededInput.SOURCE_CHANGE,
             )
 

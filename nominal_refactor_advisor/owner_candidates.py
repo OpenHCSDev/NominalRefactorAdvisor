@@ -67,7 +67,10 @@ from nominal_refactor_advisor.models import (
     DefaultSynthesizedBasePick,
     SourceLocation,
 )
-from nominal_refactor_advisor.fresh_names import reserve_fresh_declaration_name
+from nominal_refactor_advisor.fresh_names import (
+    has_numbered_declaration_suffix,
+    reserve_fresh_declaration_name,
+)
 from nominal_refactor_advisor.needed_input import NeededInput
 
 
@@ -91,6 +94,7 @@ class OwnerReceiptKind(ReceiptKind):
     BRINGS_DECLARATIONS = "brings_declarations", -0.25, False
     CYCLE_CREATED = "cycle_created", 0.0, True, NeededInput.SOURCE_CHANGE
     EXTERNAL_DEPENDENCY_ADDED = "external_dependency_added", 0.0, True, NeededInput.SOURCE_CHANGE
+    CROSS_PACKAGE_EDGE_ADDED = "cross_package_edge_added", 0.0, True, NeededInput.OWNER_PICK
     PLACED_BELOW = "placed_below", -0.25, False
     CONSTRUCTION_CHANGED = "construction_changed", 0.0, True, NeededInput.SOURCE_CHANGE
     FIELD_ORDER_CHANGED = "field_order_changed", 0.0, True, NeededInput.SOURCE_CHANGE
@@ -348,6 +352,18 @@ class HoldSourceOwner(CopySourceOwner):
         return replace(base, name=field_name)
 
 
+_PLACEHOLDER_MIXIN_DOCSTRING_RE = re.compile(
+    r"^(?:Shared|Hoisted)\s+.+\s+declarations(?:\s+from\s+\S+)?\.?$",
+    re.IGNORECASE,
+)
+
+
+def _concatenated_block_mixin_name(block: tuple[str, ...]) -> str | None:
+    if len(block) < 2:
+        return None
+    return f"{_pascal_name('_'.join(block[:2]), 'Shared')}Mixin"
+
+
 @dataclass(frozen=True, kw_only=True)
 class NewMixinOwner(BlockOwnerCandidate):
     """A mixin NRA would create in `module_name`, composed by both classes."""
@@ -365,33 +381,41 @@ class NewMixinOwner(BlockOwnerCandidate):
 
     def pick_refusals(self, pick: OwnerPick) -> Iterator[str]:
         yield from super().pick_refusals(pick)
-        if not (pick.name or "").isidentifier():
+        name = pick.name or ""
+        judgement = (pick.judgement or "").strip()
+        if not name.isidentifier():
             yield "a new mixin needs a class `name`"
-        if not (pick.judgement or "").strip():
+        else:
+            if has_numbered_declaration_suffix(name):
+                yield (
+                    f"mixin name `{name}` uses a numbered suffix; choose a domain "
+                    "concept name or reuse an existing owner"
+                )
+            concat_name = _concatenated_block_mixin_name(self.block)
+            if concat_name is not None and name == concat_name:
+                yield (
+                    f"mixin name `{name}` concatenates attribute names; name the "
+                    "shared domain concept in `name` (or decline with `owner: null` "
+                    "if the field names only coincide)"
+                )
+        if not judgement:
             yield (
                 "a new mixin needs a `judgement`: what the class is, for its "
                 "docstring"
+            )
+        elif _PLACEHOLDER_MIXIN_DOCSTRING_RE.match(judgement):
+            yield (
+                "mixin `judgement` restates field names (`Shared ... declarations.`); "
+                "state the shared domain concept it owns"
             )
 
     def describe(self) -> str:
         return f"new mixin in `{self.module_name}`"
 
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
-        base = super().default_pick(finding_id, used_names)
-        if base is None:
-            return None
-        stem = "_".join(self.block[:2]) if self.block else self.anchor.rpartition(".")[2]
-        anchor_short = self.anchor.rpartition(".")[2]
-        class_name = reserve_fresh_declaration_name(
-            f"{_pascal_name(stem, 'Shared')}Mixin",
-            used_names,
-            alternatives=(f"{_pascal_name(anchor_short, 'Shared')}{_pascal_name(stem, '')}Mixin",),
-        )
-        if class_name is None:
-            return None
-        members = ", ".join(self.block[:3]) if self.block else "shared members"
-        judgement = _clean_docstring(f"Shared {members} declarations.")
-        return replace(base, name=class_name, judgement=judgement)
+        """New mixins never auto-synthesize attribute-concatenated names; require an explicit pick."""
+        del finding_id, used_names
+        return None
 
     @classmethod
     def declaration_location_phrase(cls, module_name):
@@ -440,41 +464,30 @@ class HoistingMixinOwner(NewMixinOwner):
 
     def pick_refusals(self, pick: OwnerPick) -> Iterator[str]:
         yield from super().pick_refusals(pick)
-        if not (pick.hoisted_name or "").isidentifier():
+        hoisted_name = pick.hoisted_name or ""
+        hoisted_judgement = (pick.hoisted_judgement or "").strip()
+        if not hoisted_name.isidentifier():
             yield f"hoisting {list(self.hoisted)} out of `{self.base}` needs a class `hoisted_name`"
-        if not (pick.hoisted_judgement or "").strip():
+        elif has_numbered_declaration_suffix(hoisted_name):
+            yield (
+                f"hoisted mixin name `{hoisted_name}` uses a numbered suffix; "
+                "choose a domain concept name"
+            )
+        if not hoisted_judgement:
             yield (
                 f"hoisting {list(self.hoisted)} out of `{self.base}` needs a "
                 "`hoisted_judgement`: what that class is, for its docstring"
+            )
+        elif _PLACEHOLDER_MIXIN_DOCSTRING_RE.match(hoisted_judgement):
+            yield (
+                "hoisted `hoisted_judgement` restates field names; state the "
+                "domain concept it owns"
             )
 
     def describe(self) -> str:
         return (
             f"new mixin in `{self.module_name}`, after hoisting {list(self.hoisted)} "
             f"out of `{self.base}`"
-        )
-
-    def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
-        base = super().default_pick(finding_id, used_names)
-        if base is None:
-            return None
-        hoist_stem = "_".join(self.hoisted[:2]) if self.hoisted else self.base.rpartition(".")[2]
-        base_short = self.base.rpartition(".")[2]
-        hoisted_name = reserve_fresh_declaration_name(
-            f"{_pascal_name(hoist_stem, 'Hoisted')}Mixin",
-            used_names,
-            alternatives=(f"{_pascal_name(base_short, 'Hoisted')}{_pascal_name(hoist_stem, '')}Mixin",),
-        )
-        if hoisted_name is None:
-            return None
-        hoisted_members = ", ".join(self.hoisted[:3]) if self.hoisted else "inherited members"
-        hoisted_judgement = _clean_docstring(
-            f"Hoisted {hoisted_members} declarations from {base_short}."
-        )
-        return replace(
-            base,
-            hoisted_name=hoisted_name,
-            hoisted_judgement=hoisted_judgement,
         )
 
 
@@ -761,6 +774,55 @@ class ModuleImportGraph:
                 packages.add(prefix)
                 prefix, sep, _leaf = prefix.rpartition(".")
         return frozenset(packages)
+
+    def package_layer(self, module: str) -> str | None:
+        """Top-level architectural package containing `module`, or `None` for bare modules.
+
+        For a nested package hierarchy (`pkg.subpkg.mod`), returns the top-level
+        subpackage `pkg.subpkg` when `pkg.subpkg` is a scanned package; for a
+        direct submodule (`pkg.mod`), returns `pkg` when `pkg` is a scanned package.
+        """
+
+        parts = module.split(".")
+        if len(parts) < 2:
+            return None
+        subpkg = f"{parts[0]}.{parts[1]}"
+        if subpkg in self.package_modules:
+            return subpkg
+        if parts[0] in self.package_modules:
+            return parts[0]
+        return None
+
+    @cached_property
+    def existing_package_edges(self) -> frozenset[tuple[str, str]]:
+        """Every `(source_package, target_package)` direct import edge already present."""
+
+        edges: set[tuple[str, str]] = set()
+        for module, deps in self.imports.items():
+            src = self.package_layer(module)
+            if src is None:
+                continue
+            for dep in deps:
+                dst = self.package_layer(dep)
+                if dst is not None and dst != src:
+                    edges.add((src, dst))
+        return frozenset(edges)
+
+    def introduced_package_edge(
+        self, importer: str, imported: str
+    ) -> tuple[str, str] | None:
+        """Return `(src_pkg, dst_pkg)` if making `importer` import `imported` would
+        introduce a brand-new dependency edge between two packages that had none."""
+
+        if importer == imported or self.reaches(importer, imported):
+            return None
+        src = self.package_layer(importer)
+        dst = self.package_layer(imported)
+        if src is None or dst is None or src == dst:
+            return None
+        if (src, dst) in self.existing_package_edges:
+            return None
+        return (src, dst)
 
     def shared_lower_module(
         self,
@@ -2134,13 +2196,13 @@ class BlockOwnerQuestion:
         the imports added, the cycles closed, and their receipts."""
 
         imports, cycles, receipts = self._import_receipts(anchor_module, ())
+        blocking_kinds = (
+            OwnerReceiptKind.CYCLE_CREATED,
+            OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
+            OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED,
+        )
         blocking = next(
-            (
-                receipt
-                for receipt in receipts
-                if receipt.kind
-                in (OwnerReceiptKind.CYCLE_CREATED, OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED)
-            ),
+            (receipt for receipt in receipts if receipt.kind in blocking_kinds),
             None,
         )
         if blocking is None:
@@ -2166,8 +2228,7 @@ class BlockOwnerQuestion:
         if lower is not None:
             lower_imports, lower_cycles, lower_receipts = self._import_receipts(lower.module, ())
             lower_blocks = any(
-                receipt.kind
-                in (OwnerReceiptKind.CYCLE_CREATED, OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED)
+                receipt.kind in blocking_kinds
                 for receipt in lower_receipts
             )
             if not lower_blocks:
@@ -2178,6 +2239,15 @@ class BlockOwnerQuestion:
                     (),
                 )
                 return lower.module, NewMixinOwner, lower_imports, lower_cycles, (placed, *lower_receipts)
+        if blocking.kind is OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED:
+            unplaced = Receipt(
+                OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED,
+                f"not in `{anchor_module}`: {blocking.detail}; no shared module below "
+                f"{importers} avoids introducing a new package edge — either extract "
+                "into a lower package both already import or decline coincidental names",
+                (),
+            )
+            return anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced)
         package = common_package(composer_modules)
         pinned = self.imports.pinning_reads(composer_modules, reads)
         if pinned:
@@ -2266,6 +2336,14 @@ class BlockOwnerQuestion:
                 and self.imports.introduced_external_roots(mod, candidate)
             )
 
+        def package_edges_for(candidate: str) -> tuple[tuple[str, tuple[str, str]], ...]:
+            return tuple(
+                (mod, edge)
+                for mod in hoist_users
+                if mod != candidate
+                and (edge := self.imports.introduced_package_edge(mod, candidate)) is not None
+            )
+
         def cross_step_cycle_for(candidate: str) -> bool:
             if candidate == outer_module:
                 return False
@@ -2277,16 +2355,26 @@ class BlockOwnerQuestion:
                 for hoist_mod in importers
             )
 
+        def has_placement_obstacle(candidate: str) -> bool:
+            return any(
+                (
+                    direct_cycles_for(candidate),
+                    external_leaks_for(candidate),
+                    package_edges_for(candidate),
+                    cross_step_cycle_for(candidate),
+                )
+            )
+
         base_direct = direct_cycles_for(base.module_name)
         base_ext = external_leaks_for(base.module_name)
-        base_cross = cross_step_cycle_for(base.module_name)
-        if not base_direct and not base_ext and not base_cross:
+        base_pkg = package_edges_for(base.module_name)
+        if not has_placement_obstacle(base.module_name):
             return None, ()
 
         hoist_reads = self._hoist_reads(base, hoisted)
 
         def candidate_is_cycle_free(candidate: str) -> bool:
-            if direct_cycles_for(candidate) or external_leaks_for(candidate) or cross_step_cycle_for(candidate):
+            if has_placement_obstacle(candidate):
                 return False
             return not any(
                 read_mod != candidate and self.imports.reaches(read_mod, candidate)
@@ -2340,6 +2428,19 @@ class BlockOwnerQuestion:
                     (_location(base),),
                 ),
             )
+        if base_pkg:
+            return None, (
+                Receipt(
+                    OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED,
+                    f"hoisting out of `{base.module_name}` would introduce cross-package edge(s) "
+                    + "; ".join(
+                        f"`{src}` -> `{dst}` (via `{mod}`)"
+                        for mod, (src, dst) in base_pkg
+                    )
+                    + ", and no shared lower module avoids it",
+                    (_location(base),),
+                ),
+            )
         hoist_importers = tuple(mod for mod in hoist_users if mod != base.module_name)
         return None, (
             Receipt(
@@ -2383,6 +2484,11 @@ class BlockOwnerQuestion:
             for importer in needed
             if (extra := self.imports.introduced_external_roots(importer, module_name))
         )
+        package_edges = tuple(
+            (importer, edge)
+            for importer in needed
+            if (edge := self.imports.introduced_package_edge(importer, module_name)) is not None
+        )
         receipts: list[Receipt] = []
         already = tuple(importer for importer in importers if importer not in needed)
         if already and not needed:
@@ -2425,6 +2531,19 @@ class BlockOwnerQuestion:
                     ),
                     (),
                     count=len(external_leaks),
+                )
+            )
+        if package_edges:
+            receipts.append(
+                Receipt(
+                    OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED,
+                    f"importing `{module_name}` would introduce a new package dependency edge "
+                    + "; ".join(
+                        f"`{src}` -> `{dst}` (via `{importer}`)"
+                        for importer, (src, dst) in package_edges
+                    ),
+                    (),
+                    count=len(package_edges),
                 )
             )
         return len(needed), len(cycles), tuple(receipts)

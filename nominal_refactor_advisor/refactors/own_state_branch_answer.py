@@ -58,6 +58,7 @@ from nominal_refactor_advisor.models import (
     RefactorFinding,
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import (
     ProbeOwnerResolver,
@@ -2538,27 +2539,30 @@ class OwnStateBranchAnswerFindingRecipeSynthesizer(
                 used_method_names.add(c_name)
 
         def _allocate_embedded_name(base_name: str) -> str:
-            candidate = base_name
-            suffix = 2
-            while candidate in used_method_names:
-                candidate = f"{base_name}_{suffix}"
-                suffix += 1
+            candidate = require_fresh_declaration_name(
+                base_name,
+                used_method_names,
+                kind="method",
+            )
             used_method_names.add(candidate)
             return candidate
 
-        resolved_consumers = tuple(
-            ConstantAnswerPushConsumer(
-                target=c_target,
-                test_line=c_line,
-                method_name=(
-                    c_name
-                    if c_name is not None
-                    else _allocate_embedded_name(pick.hoisted_name or "")
-                ),
-                docstring=c_doc if c_name is not None else pick.hoisted_judgement,
+        try:
+            resolved_consumers = tuple(
+                ConstantAnswerPushConsumer(
+                    target=c_target,
+                    test_line=c_line,
+                    method_name=(
+                        c_name
+                        if c_name is not None
+                        else _allocate_embedded_name(pick.hoisted_name or "")
+                    ),
+                    docstring=c_doc if c_name is not None else pick.hoisted_judgement,
+                )
+                for c_target, c_line, c_name, c_doc in consumer_entries
             )
-            for c_target, c_line, c_name, c_doc in consumer_entries
-        )
+        except ValueError as error:
+            return self.stopped_evaluation(error)
         operation = OwnStateBranchAnswerOperation(
             target=record_target,
             member_name=metrics.member_name,

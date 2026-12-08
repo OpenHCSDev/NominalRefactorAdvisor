@@ -54,7 +54,9 @@ from nominal_refactor_advisor.models import (
     ForeignAbsenceProbeMetrics,
     RefactorFinding,
 )
+from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.observation_families import ShallowAstNodeProbe
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
     ProbeOwnerResolver,
@@ -70,7 +72,11 @@ from nominal_refactor_advisor.local_dataflow import (
     escaping_local_stores,
     names_stored_in,
 )
-from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS
+from nominal_refactor_advisor.relocation_observations import (
+    PURE_BUILTINS,
+    _IdentityCompareOpProbe,
+    effective_method_statements,
+)
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AnalysisDispatchSiteAdapter,
     CompOffsetsMixin,
@@ -83,6 +89,9 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     InstanceDispatchKind,
     ModuleEnclosure,
     NestedFunctionEnclosure,
+    _expr_call,
+    _expr_name_id,
+    _is_none_const_expr,
     OuterReceiverAlias,
     ResolvedMethodAnnotations,
     TypeTestDispatchProof,
@@ -3104,6 +3113,150 @@ def _upgrade_to_assigning_site(
     return None
 
 
+class _ReceiverAttrProbe(ShallowAstNodeProbe):
+    def __init__(self, receiver: str) -> None:
+        self._receiver = receiver
+        self.attr: str | None = None
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _expr_name_id(node.value) == self._receiver:
+            self.attr = node.attr
+
+
+def _receiver_attr_name(node: ast.AST, receiver: str) -> str | None:
+    probe = _ReceiverAttrProbe(receiver)
+    probe.visit(node)
+    return probe.attr
+
+
+def _is_owner_constructor_call(call: ast.Call, receiver: str, class_name: str) -> bool:
+    if _expr_name_id(call.func) == class_name:
+        return True
+    inner = _expr_call(call.func)
+    return (
+        inner is not None
+        and _expr_name_id(inner.func) == "type"
+        and len(inner.args) == 1
+        and not inner.keywords
+        and _expr_name_id(inner.args[0]) == receiver
+    )
+
+
+class _AbsenceTrampolineBodyAudit(ast.NodeVisitor):
+    """Detect whether a pushed absence branch would create a flat optional-field callback trampoline."""
+
+    def __init__(
+        self,
+        receiver: str,
+        class_name: str,
+        param_names: frozenset[str],
+    ) -> None:
+        self._receiver = receiver
+        self._class_name = class_name
+        self._param_names = param_names
+        self.probed_attrs: set[str] = set()
+        self.callback_calls: list[tuple[ast.Call, str]] = []
+        self.wrapped_by_owner: set[int] = set()
+        self.has_other_calls = False
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        if len(node.ops) == 1 and len(node.comparators) == 1:
+            op_probe = _IdentityCompareOpProbe()
+            op_probe.visit(node.ops[0])
+            if op_probe.is_identity:
+                if _is_none_const_expr(node.comparators[0]):
+                    attr = _receiver_attr_name(node.left, self._receiver)
+                    if attr is not None:
+                        self.probed_attrs.add(attr)
+                elif _is_none_const_expr(node.left):
+                    attr = _receiver_attr_name(node.comparators[0], self._receiver)
+                    if attr is not None:
+                        self.probed_attrs.add(attr)
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee = _expr_name_id(node.func)
+        if callee is not None and callee in self._param_names:
+            self.callback_calls.append((node, callee))
+            self.generic_visit(node)
+            return
+        self.has_other_calls = True
+        if _is_owner_constructor_call(node, self._receiver, self._class_name):
+            for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                if _expr_call(arg) is not None:
+                    self.wrapped_by_owner.add(id(arg))
+        self.generic_visit(node)
+
+
+class _SimpleTrampolineStmtProbe(ShallowAstNodeProbe):
+    def __init__(self, param_names: frozenset[str]) -> None:
+        self._param_names = param_names
+        self.is_simple = False
+
+    def visit_Return(self, node: ast.Return) -> None:
+        del node
+        self.is_simple = True
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        call = _expr_call(node.value)
+        callee = None if call is None else _expr_name_id(call.func)
+        self.is_simple = callee is not None and callee in self._param_names
+
+    def visit_If(self, node: ast.If) -> None:
+        self.is_simple = all(
+            _is_simple_trampoline_stmt(child, self._param_names)
+            for child in (*node.body, *node.orelse)
+        )
+
+
+def _is_simple_trampoline_stmt(stmt: ast.stmt, param_names: frozenset[str]) -> bool:
+    probe = _SimpleTrampolineStmtProbe(param_names)
+    probe.visit(stmt)
+    return probe.is_simple
+
+
+def _optional_callback_trampoline_reason(
+    body: tuple[ast.stmt, ...],
+    receiver: str,
+    owner_name: str,
+    param_names: frozenset[str],
+) -> str | None:
+    """Return a refusal reason if pushing `body` onto `owner_name` creates a Pattern 82 trampoline."""
+
+    if not param_names:
+        return None
+    audit = _AbsenceTrampolineBodyAudit(receiver, owner_name, param_names)
+    for stmt in body:
+        audit.visit(stmt)
+    if not audit.probed_attrs or not audit.callback_calls:
+        return None
+    effective = effective_method_statements(list(body), param_names)
+    is_pure = (
+        not audit.has_other_calls
+        and bool(effective)
+        and all(_is_simple_trampoline_stmt(stmt, param_names) for stmt in effective)
+    )
+    forwards_probed = any(
+        id(call) not in audit.wrapped_by_owner
+        and any(
+            (attr := _receiver_attr_name(arg, receiver)) is not None
+            and attr in audit.probed_attrs
+            for arg in (*call.args, *(kw.value for kw in call.keywords))
+        )
+        for call, _callee in audit.callback_calls
+    )
+    if not (is_pure or forwards_probed):
+        return None
+    callbacks = ", ".join(sorted({callee for _call, callee in audit.callback_calls}))
+    attrs = ", ".join(sorted(audit.probed_attrs))
+    return (
+        f"pushing this absence branch onto flat `{owner_name}` would synthesize an "
+        f"optional-field callback trampoline (Pattern 82: probing `self.{attrs}` to "
+        f"invoke caller callback(s) `{callbacks}`); split `{owner_name}` into "
+        "present/absent state subtypes owning the domain behavior instead"
+    )
+
+
 @dataclass(frozen=True)
 class ForeignAbsenceBranchProof:
     """A foreign absence probe proved safe to push onto the scanned owner class."""
@@ -3146,6 +3299,11 @@ class ForeignAbsenceBranchProof:
         ):
             raise NeedsInput(
                 f"`{method_name}` is not a valid non-dunder method name",
+                NeededInput.OWNER_PICK,
+            )
+        if has_numbered_declaration_suffix(method_name):
+            raise NeedsInput(
+                f"method name `{method_name}` uses a numbered suffix; choose a domain method name",
                 NeededInput.OWNER_PICK,
             )
         source_path, enclosure, function = TypeTestDispatchProof.locate_function(
@@ -3231,6 +3389,14 @@ class ForeignAbsenceBranchProof:
             outer_receiver_aliases=outer_receiver_aliases,
             enclosing_locals=enclosing_locals,
         )
+        trampoline_reason = _optional_callback_trampoline_reason(
+            rewritten_body,
+            dispatch_kind.receiver,
+            resolved_owner.node.name,
+            frozenset(arg.param_name for arg in captured_args),
+        )
+        if trampoline_reason is not None:
+            raise NeedsInput(trampoline_reason, NeededInput.SOURCE_CHANGE)
 
         # Verify cross-module imports are cycle-free and resolvable.
         source_module = snapshot.parsed_module_for_source_path(source_path)
@@ -3543,13 +3709,33 @@ class ForeignAbsenceProbeFindingRecipeSynthesizer(
             if len(probe_proof.matching_existing_methods) == 1:
                 chosen_name = probe_proof.matching_existing_methods[0]
                 chosen_doc: str | None = None
+            elif (
+                matching_planned := next(
+                    (
+                        prev_name
+                        for _prev_line, prev_name, _prev_doc, prev_proof in planned_sites
+                        if prev_proof.is_async == probe_proof.is_async
+                        and tuple(a.param_name for a in prev_proof.captured_args)
+                        == tuple(a.param_name for a in probe_proof.captured_args)
+                        and tuple(ast.dump(s) for s in prev_proof.method_body)
+                        == tuple(ast.dump(s) for s in probe_proof.method_body)
+                    ),
+                    None,
+                )
+            ) is not None:
+                chosen_name = matching_planned
+                chosen_doc = None
             elif pick is not None:
                 new_method_count += 1
-                chosen_name = (
-                    pick.name
-                    if len(disjoint_sites) == 1 or new_method_count == 1
-                    else f"{pick.name}_{new_method_count}"
-                )
+                if new_method_count > 1:
+                    return self.stopped_evaluation(
+                        NeedsInput(
+                            f"`{primary.symbol}` has {len(disjoint_sites)} distinct absence branches; "
+                            f"supply distinct domain method names instead of numbering `{pick.name}`",
+                            NeededInput.OWNER_PICK,
+                        )
+                    )
+                chosen_name = pick.name
                 chosen_doc = pick.judgement
             elif len(disjoint_sites) == 1 and site_item.is_whole_function and not is_dunder:
                 chosen_name = function.name

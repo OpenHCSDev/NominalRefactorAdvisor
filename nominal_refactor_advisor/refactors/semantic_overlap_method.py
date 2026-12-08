@@ -41,6 +41,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.models import RefactorFinding, RepeatedMethodMetrics
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import SemanticOverlapMethodConcept
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
@@ -360,11 +361,17 @@ def _allocate_classvar_names(
     for slot in slots:
         suffix = "LABEL" if slot.prefers_label_suffix else "VALUE"
         base = f"{stem}_{suffix}"
-        candidate = base
-        counter = 2
-        while candidate in used:
-            candidate = f"{base}_{counter}"
-            counter += 1
+        alternatives = (
+            (f"{stem}_KEY", f"{stem}_TOKEN", f"{stem}_DETAIL")
+            if slot.prefers_label_suffix
+            else (f"{stem}_SETTING", f"{stem}_DEFAULT", f"{stem}_CONSTANT")
+        )
+        candidate = require_fresh_declaration_name(
+            base,
+            used,
+            kind="ClassVar",
+            alternatives=alternatives,
+        )
         used.add(candidate)
         allocated.append(candidate)
     return tuple(allocated)

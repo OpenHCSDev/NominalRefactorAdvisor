@@ -50,6 +50,7 @@ from nominal_refactor_advisor.lexical_bindings import (
 )
 from nominal_refactor_advisor.models import RefactorFinding, ZeroOneTupleMetrics
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import (
     MethodOwnerReceiverProof,
@@ -827,12 +828,12 @@ def _try_build_pushed_for_loop(
     self_alias: str | None = None
     if "self" in captured_raw:
         used_names = set(captured_raw) | body_stores | {loop_var, "self"}
-        candidate = "owner"
-        suffix = 1
-        while candidate in used_names:
-            candidate = f"owner_{suffix}"
-            suffix += 1
-        self_alias = candidate
+        self_alias = require_fresh_declaration_name(
+            "owner",
+            used_names,
+            kind="parameter",
+            alternatives=("caller", "host", "context", "receiver"),
+        )
 
     param_names = tuple(
         self_alias if (name == "self" and self_alias is not None) else name
