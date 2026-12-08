@@ -2126,8 +2126,20 @@ class SemanticAuthorityMirrorPolicy(ABC, metaclass=AutoRegisterMeta):
     __skip_if_no_key__ = True
 
     authority_kind: ClassVar[SemanticAuthorityKind | None] = None
-    authority_qualified_token_reference_admitted: ClassVar[bool] = True
-    dataclass_authority_selected: ClassVar[bool] = False
+
+    def record_dataclass_authority(
+        self,
+        authority: SemanticAuthority,
+        out: list[SemanticAuthority],
+    ) -> None:
+        del authority, out
+
+    def record_qualified_token_authority_id(
+        self,
+        authority_id: str,
+        out: set[str],
+    ) -> None:
+        out.add(authority_id)
 
     @classmethod
     def for_authority(
@@ -2470,7 +2482,13 @@ class DataclassSchemaMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
     """Mirror policy for dataclass schema authorities."""
 
     authority_kind = SemanticAuthorityKind.DATACLASS_SCHEMA
-    dataclass_authority_selected = True
+
+    def record_dataclass_authority(
+        self,
+        authority: SemanticAuthority,
+        out: list[SemanticAuthority],
+    ) -> None:
+        out.append(authority)
 
     @staticmethod
     def _is_unreferenced_two_key_cross_file_mapping(
@@ -2628,7 +2646,13 @@ class EnumMirrorPolicy(MappingSemanticAuthorityMirrorPolicy):
     """Mirror policy for enum authorities."""
 
     authority_kind = SemanticAuthorityKind.ENUM
-    authority_qualified_token_reference_admitted = False
+
+    def record_qualified_token_authority_id(
+        self,
+        authority_id: str,
+        out: set[str],
+    ) -> None:
+        del authority_id, out
 
     def edge_is_admissible(
         self,
@@ -7385,13 +7409,13 @@ class DataclassProjectionDescentAuthority:
 
     @cached_property
     def dataclass_authorities(self) -> tuple[SemanticAuthority, ...]:
-        return tuple(
-            authority
-            for authority in self.authorities
-            if self.policy_catalog.policy_for_authority(
-                authority
-            ).dataclass_authority_selected
-        )
+        selected: list[SemanticAuthority] = []
+        for authority in self.authorities:
+            self.policy_catalog.policy_for_authority(authority).record_dataclass_authority(
+                authority,
+                selected,
+            )
+        return tuple(selected)
 
     @cached_property
     def dataclass_authority_ids(self) -> frozenset[str]:
@@ -8108,15 +8132,16 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
     ) -> tuple[SemanticFact, ...]:
         qualifier = token.qualifier
         if qualifier is not None and self.authority_name_index.contains_name(qualifier):
-            allowed_authority_ids = frozenset(
-                authority_id
-                for authority_id in self.authority_name_index.authority_ids_for_name(
-                    qualifier
-                )
-                if self.policy_catalog.policy_for_authority_id(
+            allowed_authority_ids: set[str] = set()
+            for authority_id in self.authority_name_index.authority_ids_for_name(
+                qualifier
+            ):
+                self.policy_catalog.policy_for_authority_id(
                     authority_id
-                ).authority_qualified_token_reference_admitted
-            )
+                ).record_qualified_token_authority_id(
+                    authority_id,
+                    allowed_authority_ids,
+                )
             return tuple(
                 ref for ref in refs if ref.authority_id in allowed_authority_ids
             )

@@ -186,12 +186,7 @@ class RefactorEvidenceEconomics(DataclassJsonReport):
             )
         )
         semantic_payoff_finding_count = sum(
-            (
-                1
-                for finding in finding_tuple
-                if finding.compression_certificate is not None
-                and finding.compression_certificate.pays_rent
-            )
+            (1 for certificate in certificates if certificate.pays_rent)
         )
         evidence_sites = frozenset(
             (

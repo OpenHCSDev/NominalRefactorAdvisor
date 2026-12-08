@@ -14,6 +14,9 @@ from nominal_refactor_advisor.detectors._relocation_escapes import (
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.class_base import (
+    UnreadCapabilityMarkerFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.unread_marker_observations import (
@@ -63,6 +66,7 @@ class ClassNameUses:
 
 class UnreadCapabilityMarkerDetector(
     ScanJoinedEscapeDetector[RestatingSite, ModuleNameUses, ClassNameUses],
+    UnreadCapabilityMarkerFindingRecipeSynthesizer,
 ):
     """A member-less class that other classes inherit and nothing else names."""
 

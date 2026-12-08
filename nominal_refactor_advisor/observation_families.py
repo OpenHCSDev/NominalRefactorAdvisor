@@ -149,10 +149,6 @@ class ScopeFilteredFunctionObservationSpec(
     FunctionObservationSpec[FamilyItemT], Generic[FamilyItemT], ABC
 ):
     @abstractmethod
-    def accepts_scope(self, observation: ScopedAstObservation) -> bool:
-        raise NotImplementedError
-
-    @abstractmethod
     def build_scoped_function(
         self,
         parsed_module: ParsedModule,
@@ -161,24 +157,19 @@ class ScopeFilteredFunctionObservationSpec(
     ) -> ShapeEmission[FamilyItemT] | None:
         raise NotImplementedError
 
-    def build_from_function(
-        self,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        if not self.accepts_scope(observation):
-            return None
-        return self.build_scoped_function(parsed_module, function, observation)
-
 
 class ModuleOnlyFunctionObservationSpec(
     ScopeFilteredFunctionObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
     ABC,
 ):
-    def accepts_scope(self, observation: ScopedAstObservation) -> bool:
-        return observation.class_name is None
+    def build_from_function(
+        self,
+        parsed_module: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+        observation: ScopedAstObservation,
+    ) -> ShapeEmission[FamilyItemT] | None:
+        return observation.emit_module_function(self, parsed_module, function)
 
 
 class ClassOnlyFunctionObservationSpec(
@@ -186,17 +177,18 @@ class ClassOnlyFunctionObservationSpec(
     Generic[FamilyItemT],
     ABC,
 ):
-    def accepts_scope(self, observation: ScopedAstObservation) -> bool:
-        return observation.class_name is not None
+    def build_from_function(
+        self,
+        parsed_module: ParsedModule,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
+        observation: ScopedAstObservation,
+    ) -> ShapeEmission[FamilyItemT] | None:
+        return observation.emit_class_function(self, parsed_module, function)
 
 
 class ScopeFilteredAssignObservationSpec(
     AssignObservationSpec[FamilyItemT], Generic[FamilyItemT], ABC
 ):
-    @abstractmethod
-    def accepts_scope(self, observation: ScopedAstObservation) -> bool:
-        raise NotImplementedError
-
     @abstractmethod
     def build_scoped_assign(
         self,
@@ -206,24 +198,19 @@ class ScopeFilteredAssignObservationSpec(
     ) -> ShapeEmission[FamilyItemT] | None:
         raise NotImplementedError
 
-    def build_from_assign(
-        self,
-        parsed_module: ParsedModule,
-        node: ast.Assign,
-        observation: ScopedAstObservation,
-    ) -> ShapeEmission[FamilyItemT] | None:
-        if not self.accepts_scope(observation):
-            return None
-        return self.build_scoped_assign(parsed_module, node, observation)
-
 
 class ModuleOnlyAssignObservationSpec(
     ScopeFilteredAssignObservationSpec[FamilyItemT],
     Generic[FamilyItemT],
     ABC,
 ):
-    def accepts_scope(self, observation: ScopedAstObservation) -> bool:
-        return observation.class_name is None and observation.function_name is None
+    def build_from_assign(
+        self,
+        parsed_module: ParsedModule,
+        node: ast.Assign,
+        observation: ScopedAstObservation,
+    ) -> ShapeEmission[FamilyItemT] | None:
+        return observation.emit_module_assign(self, parsed_module, node)
 
 
 class TupleResultMixin(Generic[FamilyItemT], ABC):
@@ -272,14 +259,6 @@ class HelperBackedFunctionObservationSpec(
     Generic[FamilyItemT],
     ABC,
 ):
-    def accepts_function(
-        self,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> bool:
-        del function, observation
-        return True
-
     def build_from_function(
         self,
         parsed_module: ParsedModule,
@@ -300,14 +279,6 @@ class HelperBackedScopedFunctionObservationSpec(
     Generic[FamilyItemT],
     ABC,
 ):
-    def accepts_function(
-        self,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        observation: ScopedAstObservation,
-    ) -> bool:
-        del function, observation
-        return True
-
     def build_scoped_function(
         self,
         parsed_module: ParsedModule,
@@ -1127,10 +1098,10 @@ class TypeArgumentResolver:
         of the last two."""
 
         assignments = [
-            (target.id, self._alias_value(value))
+            (assigned[0].id, self._alias_value(assigned[1]))
             for statement in self.parsed_module.module.body
-            for target, value in self._assigned(statement)
-            if isinstance(target, ast.Name)
+            if (assigned := self._assigned(statement)) is not None
+            and isinstance(assigned[0], ast.Name)
         ]
         counts = Counter(name for name, _value in assignments)
         return {
@@ -1140,13 +1111,13 @@ class TypeArgumentResolver:
         }
 
     @staticmethod
-    def _assigned(statement: ast.stmt) -> tuple[tuple[ast.expr, ast.expr], ...]:
+    def _assigned(statement: ast.stmt) -> tuple[ast.expr, ast.expr] | None:
         match statement:
             case ast.Assign(targets=[target], value=value):
-                return ((target, value),)
+                return (target, value)
             case ast.AnnAssign(target=target, value=ast.expr() as value):
-                return ((target, value),)
-        return ()
+                return (target, value)
+        return None
 
     @classmethod
     def _alias_value(cls, node: ast.expr) -> ast.expr | None:
@@ -1200,10 +1171,8 @@ class TypeArgumentResolver:
         return (node,)
 
     def qualified_name(self, member: ast.expr, scope: EnclosingScope) -> str | None:
-        if ExpressionReference.decoded(member).qualified_name is None:
-            return None
         parts = ExpressionReference.decoded(member).attribute_chain
-        if parts is None or parts[0] in scope.shadowed:
+        if not parts or parts[0] in scope.shadowed:
             return None
         if parts[0] in scope.imported:
             return ".".join((scope.imported[parts[0]], *parts[1:]))

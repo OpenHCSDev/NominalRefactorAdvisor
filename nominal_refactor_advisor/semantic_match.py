@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar, cast, overload
+from typing import Never
 
 T = TypeVar("T")
 U = TypeVar("U")
@@ -457,57 +458,44 @@ class _AttributeCallArgumentStep(
         )
 
 
-@dataclass(frozen=True)
 class Maybe(EffectCarrier[T]):
     """Typed optional-effect carrier for semantic extractors."""
 
-    value: T | None
-
     @classmethod
     def of(cls, value: T | None) -> Maybe[T]:
-        return cls(value)
+        if value is None:
+            return cast(Maybe[T], _NOTHING)
+        return Just(value)
 
+    @abstractmethod
     def bind_step(self, step: EffectStep[T, U]) -> Maybe[U]:
-        if self.value is None:
-            return Maybe(None)
-        return Maybe(step.apply(self.value))
+        raise NotImplementedError
 
+    @abstractmethod
     def project(self, projector: Callable[[T], U | None]) -> Maybe[U]:
-        if self.value is None:
-            return Maybe(None)
-        return Maybe(projector(self.value))
+        raise NotImplementedError
 
+    @abstractmethod
     def map(self, projector: Callable[[T], U]) -> Maybe[U]:
-        if self.value is None:
-            return Maybe(None)
-        return Maybe(projector(self.value))
+        raise NotImplementedError
 
+    @abstractmethod
     def filter(self, predicate: Callable[[T], bool]) -> Maybe[T]:
-        if self.value is None or not predicate(self.value):
-            return Maybe(None)
-        return self
+        raise NotImplementedError
 
+    @abstractmethod
     def with_projection(
         self, projector: Callable[[T], U | None]
     ) -> Maybe[tuple[T, U]]:
-        if self.value is None:
-            return Maybe(None)
-        projected = projector(self.value)
-        if projected is None:
-            return Maybe(None)
-        return Maybe((self.value, projected))
+        raise NotImplementedError
 
+    @abstractmethod
     def combine(
         self,
         projector: Callable[[T], U | None],
         combiner: Callable[[T, U], V],
     ) -> Maybe[V]:
-        if self.value is None:
-            return Maybe(None)
-        projected = projector(self.value)
-        if projected is None:
-            return Maybe(None)
-        return Maybe(combiner(self.value, projected))
+        raise NotImplementedError
 
     def bind_all(self, steps: Sequence[EffectStep[Any, Any]]) -> Maybe[Any]:
         result: Maybe[Any] = cast(Maybe[Any], self)
@@ -518,8 +506,86 @@ class Maybe(EffectCarrier[T]):
     def bind(self, step: EffectStep[T, U]) -> Maybe[U]:
         return self.bind_step(step)
 
-    def unwrap_or_none(self) -> T | None:
+
+@dataclass(frozen=True)
+class Just(Maybe[T]):
+    """Present value carried by a semantic-matching `Maybe` pipeline."""
+
+    value: T
+
+    def bind_step(self, step: EffectStep[T, U]) -> Maybe[U]:
+        return Maybe.of(step.apply(self.value))
+
+    def project(self, projector: Callable[[T], U | None]) -> Maybe[U]:
+        return Maybe.of(projector(self.value))
+
+    def map(self, projector: Callable[[T], U]) -> Maybe[U]:
+        return Maybe.of(projector(self.value))
+
+    def filter(self, predicate: Callable[[T], bool]) -> Maybe[T]:
+        return self if predicate(self.value) else cast(Maybe[T], _NOTHING)
+
+    def with_projection(
+        self, projector: Callable[[T], U | None]
+    ) -> Maybe[tuple[T, U]]:
+        projected = projector(self.value)
+        if projected is None:
+            return cast(Maybe[tuple[T, U]], _NOTHING)
+        return Just((self.value, projected))
+
+    def combine(
+        self,
+        projector: Callable[[T], U | None],
+        combiner: Callable[[T, U], V],
+    ) -> Maybe[V]:
+        projected = projector(self.value)
+        if projected is None:
+            return cast(Maybe[V], _NOTHING)
+        return Maybe.of(combiner(self.value, projected))
+
+    def unwrap_or_none(self) -> T:
         return self.value
+
+
+@dataclass(frozen=True)
+class _Nothing(Maybe[Never]):
+    """Absent terminal state of a semantic-matching `Maybe` pipeline."""
+
+    def bind_step(self, step: EffectStep[Never, U]) -> Maybe[U]:
+        del step
+        return cast(Maybe[U], self)
+
+    def project(self, projector: Callable[[Never], U | None]) -> Maybe[U]:
+        del projector
+        return cast(Maybe[U], self)
+
+    def map(self, projector: Callable[[Never], U]) -> Maybe[U]:
+        del projector
+        return cast(Maybe[U], self)
+
+    def filter(self, predicate: Callable[[Never], bool]) -> Maybe[Never]:
+        del predicate
+        return self
+
+    def with_projection(
+        self, projector: Callable[[Never], U | None]
+    ) -> Maybe[tuple[Never, U]]:
+        del projector
+        return cast(Maybe[tuple[Never, U]], self)
+
+    def combine(
+        self,
+        projector: Callable[[Never], U | None],
+        combiner: Callable[[Never, U], V],
+    ) -> Maybe[V]:
+        del projector, combiner
+        return cast(Maybe[V], self)
+
+    def unwrap_or_none(self) -> None:
+        return None
+
+
+_NOTHING = _Nothing()
 
 
 def single_item(items: Sequence[T]) -> T | None:
