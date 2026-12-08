@@ -11,12 +11,12 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import PurePath
 
 from nominal_refactor_advisor.ast_projection import LoadContextProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     FileScopedEscapeDetector,
+    is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
@@ -63,13 +63,6 @@ class _PrivateNameReferenceProbe(ast.NodeVisitor):
             self.names.add(text)
 
 
-def _is_test_module_path(file_path: str) -> bool:
-    pure = PurePath(file_path)
-    return pure.name.startswith("test_") or any(
-        part in {"tests", "test"} for part in pure.parts
-    )
-
-
 class DeadPrivateFunctionSiteFamily(
     ScanSiteFamily[RestatingSite, PrivateNameReads]
 ):
@@ -85,7 +78,7 @@ class DeadPrivateFunctionSiteFamily(
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if _is_test_module_path(parsed_module.file_path):
+        if is_test_module_path(parsed_module.file_path):
             return
         for node in FunctionDefinition.within(parsed_module.module.body):
             name = node.name

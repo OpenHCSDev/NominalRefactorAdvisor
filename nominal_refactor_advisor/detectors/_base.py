@@ -436,14 +436,14 @@ class DetectorConfig:
     """Thresholds and tuning knobs shared by all detectors."""
 
     min_duplicate_statements: int = detector_config_option(
-        3, "Minimum statement count for repeated-method detection."
+        2, "Minimum statement count for repeated-method detection."
     )
-    min_shared_pipeline_stages: int = 5
+    min_shared_pipeline_stages: int = 3
     min_string_cases: int = detector_config_option(
         2, "Minimum string cases for closed-family dispatch detection."
     )
     min_builder_keywords: int = detector_config_option(
-        3, "Minimum keyword count for repeated record-builder detection."
+        2, "Minimum keyword count for repeated record-builder detection."
     )
     min_registration_sites: int = detector_config_option(
         2,
@@ -451,15 +451,15 @@ class DetectorConfig:
     )
     min_reflective_selector_values: int = 2
     min_repeated_module_expression_sites: int = detector_config_option(
-        3,
+        2,
         "Minimum sites of one pure module-attribute expression before surfacing a value-owner lead.",
     )
     min_foreign_type_switch_sites: int = detector_config_option(
-        3,
+        2,
         "Minimum type tests (isinstance/issubclass, class patterns, type(x) is C) on one foreign module's classes before surfacing a type-switch lead.",
     )
     min_repeated_local_regex_literals: int = detector_config_option(
-        3,
+        2,
         "Minimum shared substantial regex literals before surfacing a local syntax-authority finding.",
     )
     excluded_pattern_ids: tuple = ()

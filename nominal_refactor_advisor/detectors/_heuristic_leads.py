@@ -194,7 +194,7 @@ class LongConditionFactoringLeadDetector(
             ):
                 continue
             test = node.test
-            if not isinstance(test, ast.BoolOp) or len(test.values) < 4:
+            if not isinstance(test, ast.BoolOp) or len(test.values) < 3:
                 continue
             symbol = index.lexical_symbol(node_index)
             original_terms = tuple(
@@ -260,7 +260,7 @@ class RepeatedLiteralRosterLeadDetector(
             )
         ):
             values = node.elts
-            if len(values) < 3 or not all(
+            if len(values) < 2 or not all(
                 isinstance(value, ast.Constant) and isinstance(value.value, str)
                 for value in values
             ):
