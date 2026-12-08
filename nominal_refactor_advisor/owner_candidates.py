@@ -1049,9 +1049,11 @@ class BlockOwnerQuestion:
     own_holders_of: Callable[[str], frozenset[str]]
     declared_names: Callable[[str], frozenset[str]]
     required_fields: frozenset[str]
-    block_fields: frozenset[str]
-    """The block's field declarations: what a construction can copy."""
     """Block names that are dataclass fields without a default."""
+    block_fields: frozenset[str]
+    """The block's dataclass field declarations: what requires a dataclass owner."""
+    copyable_block_fields: frozenset[str]
+    """The block's declared fields (dataclass or plain): what a construction can copy."""
     constructions_of: Callable[[str], tuple[SourceLocation, ...]]
     positional_constructions_of: Callable[[str], tuple[SourceLocation, ...]]
     same_construction: Callable[[CompactIndexedClass, CompactIndexedClass], bool]
@@ -1119,13 +1121,13 @@ class BlockOwnerQuestion:
         """The class of the two built by copying the whole block off one value,
         the other class, and where it is built so."""
 
-        if not self.block_fields:
+        if not self.copyable_block_fields:
             return None
         for copier, source in (self.pair, self.pair[::-1]):
             locations = tuple(
                 location
                 for location, fields in self.copies_of(copier.symbol)
-                if self.block_fields <= frozenset(fields)
+                if self.copyable_block_fields <= frozenset(fields)
             )
             if locations:
                 return copier, source, locations
@@ -1754,6 +1756,7 @@ class BlockOwnerQuestion:
             self,
             block=tuple(declared),
             block_fields=self.block_fields & kept,
+            copyable_block_fields=self.copyable_block_fields & kept,
             required_fields=self.required_fields & kept,
         )
 
@@ -2314,9 +2317,15 @@ class BlockOwnerQuestion:
                 count=len(composer_modules),
             )
             return package, NewModuleMixinOwner, len(composer_modules), 0, (placed, added)
+        unplaced_kind = blocking.kind
+        unplaced_noun = (
+            "the cycle"
+            if unplaced_kind is OwnerReceiptKind.CYCLE_CREATED
+            else "the third-party dependency leak"
+        )
         unplaced = Receipt(
-            OwnerReceiptKind.CYCLE_CREATED,
-            f"no module that {importers} all import avoids the problem, and they share no "
+            unplaced_kind,
+            f"no module that {importers} all import avoids {unplaced_noun}, and they share no "
             "package to hold a new one",
             (),
         )

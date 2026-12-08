@@ -2527,6 +2527,11 @@ class ComposedAncestry:
             return False
         if namespace_read_native(was) is not None or namespace_read_native(becomes) is not None:
             return False
+        if (
+            was not in self.c3.bodies.classes_by_symbol
+            or becomes not in self.c3.bodies.classes_by_symbol
+        ):
+            return False
         was_decl = self.c3.bodies.declarations_of(was).get(name)
         becomes_decl = self.c3.bodies.declarations_of(becomes).get(name)
         return (
