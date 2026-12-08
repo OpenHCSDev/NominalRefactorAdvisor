@@ -4600,6 +4600,20 @@ class SemanticProjectionCollector:
         )
 
 
+def _collect_demanded_semantic_projection_from_ast(
+    parsed_module: ParsedModule,
+    demand: object,
+) -> list[object]:
+    if not isinstance(demand, CompactSemanticProjectionDemand):
+        raise TypeError("semantic projection demand has the wrong authority type")
+    return list(
+        CompactSemanticModuleProjectionFamily._collect(
+            parsed_module,
+            include_presentations=demand.include_presentations,
+        )
+    )
+
+
 class CompactSemanticModuleProjectionFamily(
     CollectedFamily[CompactSemanticModuleProjection]
 ):
@@ -4607,6 +4621,9 @@ class CompactSemanticModuleProjectionFamily(
 
     item_type = CompactSemanticModuleProjection
     cache_payload_max_bytes = 1_000_000
+    ast_demand_collector = staticmethod(
+        _collect_demanded_semantic_projection_from_ast
+    )
 
     @classmethod
     def class_supplements_from_syntax_index(
@@ -4703,19 +4720,6 @@ class CompactSemanticModuleProjectionFamily(
         parsed_module: ParsedModule,
     ) -> list[CompactSemanticModuleProjection]:
         return cls._collect(parsed_module, include_presentations=True)
-
-    @classmethod
-    def collect_demanded(
-        cls,
-        parsed_module: ParsedModule,
-        demand: object,
-    ) -> list[CompactSemanticModuleProjection] | None:
-        if not isinstance(demand, CompactSemanticProjectionDemand):
-            raise TypeError("semantic projection demand has the wrong authority type")
-        return cls._collect(
-            parsed_module,
-            include_presentations=demand.include_presentations,
-        )
 
     @classmethod
     def _collect(

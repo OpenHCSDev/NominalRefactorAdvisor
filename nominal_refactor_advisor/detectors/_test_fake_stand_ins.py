@@ -1279,9 +1279,7 @@ class _TestModuleFakeFlow:
             ancestor_names = (
                 ancestor_module.fact(QualifiedNames) if ancestor_module is not None else None
             )
-            for statement in ancestor_record.node.body:
-                if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
+            for statement in FunctionDefinition.within(ancestor_record.node.body):
                 is_abstract = any(
                     (
                         ancestor_names is not None

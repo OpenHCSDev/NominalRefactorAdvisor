@@ -252,10 +252,16 @@ class HiddenImport(ABC):
 
         return f"{self.module.file_path}::{self.symbol}::{','.join(sorted(b.bound for b in self.bindings))}"
 
-    @abstractmethod
     def require_static_promotable(self) -> None:
         """Raises, naming the input it needs, when local syntax or enclosing
         bindings make moving this import unsound regardless of module scope."""
+
+        self.require_no_module_setup_before_import()
+        self._require_kind_static_promotable()
+
+    @abstractmethod
+    def _require_kind_static_promotable(self) -> None:
+        """Raises when this import kind's own local syntax blocks promotion."""
 
         raise NotImplementedError
 
@@ -348,8 +354,7 @@ class GuardedImport(HiddenImport):
 
     guard: ast.If
 
-    def require_static_promotable(self) -> None:
-        self.require_no_module_setup_before_import()
+    def _require_kind_static_promotable(self) -> None:
         if not isinstance(self.statement, ast.ImportFrom) or any(alias.asname for alias in self.statement.names):
             raise NeedsInput(
                 "only an unaliased guarded `from ... import` moves out of its guard",
@@ -423,8 +428,7 @@ class LocalImport(HiddenImport):
             if isinstance(block := getattr(parent, field, None), list) and self.statement in block
         )
 
-    def require_static_promotable(self) -> None:
-        self.require_no_module_setup_before_import()
+    def _require_kind_static_promotable(self) -> None:
         ancestors = self.ancestors
         within = ancestors[: ancestors.index(self.function)]
         if any(isinstance(ancestor, ast.ClassDef) for ancestor in within):

@@ -2691,7 +2691,7 @@ class CliCommand(CliArguments, ABC, metaclass=AutoRegisterMeta):
 
 
 @dataclass(frozen=True)
-class CliEarlyExitCommand(CliCommand, ABC):
+class CliEarlyExitCommand(CliCommand):
     """Registered command that can satisfy CLI execution before source scanning."""
 
     @classmethod
@@ -2709,7 +2709,7 @@ class CliEarlyExitCommand(CliCommand, ABC):
         return cls(parser, args).run()
 
 
-class CliReportCommand(CliEarlyExitCommand, ABC):
+class CliReportCommand(CliEarlyExitCommand):
     """A report owns its execution, rendering and exit policy, outside a path scan."""
 
     @property
@@ -2802,7 +2802,7 @@ class DiffBaseCliCommand(CliReportCommand):
         return 0
 
 
-class SingleRootReportCliCommand(CliReportCommand, ABC):
+class SingleRootReportCliCommand(CliReportCommand):
     """Report commands whose input is one prepared repository root."""
 
     @property
@@ -2966,7 +2966,7 @@ class CodemodApplyExecutionModeCliCommand(ABC):
 
 
 @dataclass(frozen=True)
-class CodemodScanCliCommand(CliCommand, ABC):
+class CodemodScanCliCommand(CliCommand):
     """Registered codemod command executed against one prepared source scan."""
 
     source_snapshot: CodemodSourceSnapshot | None
@@ -3777,7 +3777,6 @@ class CodemodRecipePlanFastSourceSnapshot:
 class CodemodScanQueryCliCommand(
     CodemodScanCliCommand,
     CodemodSourceSnapshotRequired,
-    ABC,
 ):
     """Registered command that emits one scan-backed codemod DSL query."""
 
@@ -3794,7 +3793,6 @@ class CodemodSynthesisExecutionCliCommand(
     CodemodExecutionModeCliCommand,
     CodemodPlanProducingCliCommand,
     CodemodScanQueryCliCommand,
-    ABC,
 ):
     """Shared execution surface for finding-backed synthesis commands."""
 
@@ -3817,7 +3815,7 @@ class CodemodSynthesisExecutionCliCommand(
             if self.args.codemod_owner_picks is None
             else OwnerPicks.read(self.args.codemod_owner_picks)
         )
-        if getattr(self.args, "require_owner_picks", False):
+        if self.args.require_owner_picks:
             if explicit is None:
                 return tuple(self.findings)
             picked, _report = explicit.applied(self.findings)
@@ -3832,12 +3830,13 @@ class CodemodSynthesisExecutionCliCommand(
 
     def run(self) -> int:
         snapshot = self.required_source_snapshot()
-        return self.synthesis_execution(snapshot).run()
+        return self.synthesis_execution(snapshot, self.picked_findings()).run()
 
     @abstractmethod
     def synthesis_execution(
         self,
         snapshot: CodemodSourceSnapshot,
+        findings: tuple[RefactorFinding, ...],
     ) -> CodemodSynthesisExecution:
         raise NotImplementedError
 
@@ -3854,8 +3853,8 @@ class CodemodSynthesizePlanCliCommand(CodemodSynthesisExecutionCliCommand):
     def synthesis_execution(
         self,
         snapshot: CodemodSourceSnapshot,
+        findings: tuple[RefactorFinding, ...],
     ) -> FindingRecipePlanSynthesisExecution:
-        findings = self.picked_findings()
         plan = snapshot.plan_from_findings(
             findings,
             detector_ids=tuple(self.args.codemod_goal_detectors),
@@ -3884,8 +3883,8 @@ class CodemodSynthesizeClassPlanCliCommand(CodemodSynthesisExecutionCliCommand):
     def synthesis_execution(
         self,
         snapshot: CodemodSourceSnapshot,
+        findings: tuple[RefactorFinding, ...],
     ) -> FindingRecipeClassPlanSynthesisExecution:
-        findings = self.picked_findings()
         report = codemod_class_plan_from_findings(
             findings,
             root=self.roots[0],
@@ -3907,7 +3906,6 @@ class CodemodSynthesizeClassPlanCliCommand(CodemodSynthesisExecutionCliCommand):
 @dataclass(frozen=True, kw_only=True)
 class CodemodSynthesisExecution(
     CodemodPlanExecutionPresenter,
-    ABC,
 ):
     """Execute and present one synthesized plan through its nominal envelope."""
 
@@ -4167,7 +4165,7 @@ class CodemodSourceIndexCliCommand(CodemodScanQueryCliCommand):
         return 0
 
 
-class CodemodSelectorQueryCliCommand(CodemodScanQueryCliCommand, ABC):
+class CodemodSelectorQueryCliCommand(CodemodScanQueryCliCommand):
     """Scan-backed command that loads one selector and emits a JSON payload."""
 
     report_factory: ClassVar[CodemodSelectorReportFactory | None] = None
@@ -4303,7 +4301,7 @@ class CodemodRefactorGoalCliCommand(
                     if self.args.codemod_owner_picks is None
                     else OwnerPicks.read(self.args.codemod_owner_picks)
                 )
-                if getattr(self.args, "require_owner_picks", False)
+                if self.args.require_owner_picks
                 else OwnerPicks.with_defaults(
                     self.findings,
                     explicit=(
@@ -4474,40 +4472,6 @@ class UnanalysedScan(ScanAnalysisOutcome):
     """Findings no detector produced in this run: parse-only or a Lean import."""
 
 
-class ScanAnalysisDemand(ABC):
-    """What this scan needs analysed when the cache serves nothing."""
-
-    @abstractmethod
-    def cold_outcome(self, cold: ColdScanAnalysis) -> ScanAnalysisOutcome:
-        raise NotImplementedError
-
-
-class ParseOnlyDemand(ScanAnalysisDemand):
-    """An exact codemod recipe run: modules only, no detector."""
-
-    def cold_outcome(self, cold: ColdScanAnalysis) -> ScanAnalysisOutcome:
-        return cold.parsed()
-
-
-class CodemodAnalysisDemand(ScanAnalysisDemand):
-    """A codemod command over findings: it needs parsed modules and full analysis."""
-
-    def cold_outcome(self, cold: ColdScanAnalysis) -> ScanAnalysisOutcome:
-        return cold.full()
-
-
-class ReportAnalysisDemand(ScanAnalysisDemand):
-    """A findings report: compact global analysis serves it when eligible."""
-
-    def cold_outcome(self, cold: ColdScanAnalysis) -> ScanAnalysisOutcome:
-        return cold.compact_or_full()
-
-
-PARSE_ONLY_DEMAND = ParseOnlyDemand()
-CODEMOD_ANALYSIS_DEMAND = CodemodAnalysisDemand()
-REPORT_ANALYSIS_DEMAND = ReportAnalysisDemand()
-
-
 @dataclass(frozen=True)
 class ColdScanAnalysis:
     """The scan's analysis when the cache serves nothing: focused, compact or full."""
@@ -4521,7 +4485,7 @@ class ColdScanAnalysis:
     analysis_cache_dir: Path | None
     json_sections: JsonPayloadSections
     preparse_cache_policy: JsonSummaryPreparseCachePolicy
-    analysis_demand: ScanAnalysisDemand
+    cold_outcome_method: Callable[[ColdScanAnalysis], ScanAnalysisOutcome]
     focused_loop_cold_policy: FocusedLoopColdAnalysisPolicy
     semantic_descent_cache_context: SemanticDescentGraphCacheContext
     semantic_descent_analysis_source: SemanticDescentGraphAnalysisSource
@@ -4533,7 +4497,7 @@ class ColdScanAnalysis:
     def outcome(self) -> ScanAnalysisOutcome:
         if self.focused_loop_cold_policy.enabled:
             return self._focused_local()
-        return self.analysis_demand.cold_outcome(self)
+        return self.cold_outcome_method(self)
 
     def compact_or_full(self) -> ScanAnalysisOutcome:
         """Compact global analysis when the payload and every detector allow it."""
@@ -4937,11 +4901,13 @@ def _scan_main(
         if selected_command_type is not None
         else codemod_execution_request.requires_finding_analysis
     )
-    analysis_demand: ScanAnalysisDemand = REPORT_ANALYSIS_DEMAND
+    cold_outcome_method: Callable[[ColdScanAnalysis], ScanAnalysisOutcome] = (
+        ColdScanAnalysis.compact_or_full
+    )
     if not scan_analysis_required:
-        analysis_demand = PARSE_ONLY_DEMAND
+        cold_outcome_method = ColdScanAnalysis.parsed
     elif codemod_requested:
-        analysis_demand = CODEMOD_ANALYSIS_DEMAND
+        cold_outcome_method = ColdScanAnalysis.full
 
     fast_codemod_source_snapshot = None
     if (
@@ -5013,7 +4979,7 @@ def _scan_main(
             analysis_cache_dir=analysis_cache_dir,
             json_sections=json_payload_profile.sections,
             preparse_cache_policy=preparse_cache_policy,
-            analysis_demand=analysis_demand,
+            cold_outcome_method=cold_outcome_method,
             focused_loop_cold_policy=focused_loop_cold_policy,
             semantic_descent_cache_context=semantic_descent_cache_context,
             semantic_descent_analysis_source=semantic_descent_analysis_source,

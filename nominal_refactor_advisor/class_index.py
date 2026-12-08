@@ -34,6 +34,7 @@ from functools import (
 )
 from pathlib import Path
 from types import MappingProxyType
+from tree_sitter import Node
 from typing import (
     Any,
     Callable,
@@ -1261,18 +1262,13 @@ class CompactProductAuthorityResolution(ABC):
     class_symbol: str
 
     @property
-    @abstractmethod
     def authority(self) -> CompactProductAuthority | None:
-        raise NotImplementedError
+        return None
 
 
 @dataclass(frozen=True)
 class AbsentCompactProductAuthority(CompactProductAuthorityResolution):
     """A class declaration which does not claim dataclass product semantics."""
-
-    @property
-    def authority(self) -> None:
-        return None
 
 
 @dataclass(frozen=True)
@@ -1280,10 +1276,6 @@ class OpenCompactProductAuthority(CompactProductAuthorityResolution):
     """A dataclass-like declaration with unresolved product obligations."""
 
     failures: tuple[CompactProductAuthorityFailure, ...]
-
-    @property
-    def authority(self) -> None:
-        return None
 
 
 @dataclass(frozen=True)
@@ -1707,7 +1699,6 @@ class StarNameSettlement(ABC):
             return NameUnbound()
         return NameUntouched(binding)
 
-    @abstractmethod
     def or_settled_by(
         self,
         origin: CompactModuleStarImportOrigin,
@@ -1715,16 +1706,17 @@ class StarNameSettlement(ABC):
         name: str,
     ) -> StarNameSettlement:
         """Fold in an earlier star import; only an untouched name lets it decide."""
-        raise NotImplementedError
+        del origin, authority, name
+        return self
 
-    @abstractmethod
     def sort_into(
         self,
         key: KeyT,
         settled: list[tuple[KeyT, str]],
         unsettled: list[KeyT],
     ) -> None:
-        raise NotImplementedError
+        del settled
+        unsettled.append(key)
 
 
 class UntouchedSettlement(StarNameSettlement):
@@ -1757,33 +1749,9 @@ class NameUntouched(UntouchedSettlement):
 class NameUnbound(UntouchedSettlement):
     """No star import exposes the name and the module binds it nowhere else."""
 
-    def sort_into(
-        self,
-        key: KeyT,
-        settled: list[tuple[KeyT, str]],
-        unsettled: list[KeyT],
-    ) -> None:
-        unsettled.append(key)
-
 
 class NameUncertain(StarNameSettlement):
     """A star import whose exports are unknown may rebind the name."""
-
-    def or_settled_by(
-        self,
-        origin: CompactModuleStarImportOrigin,
-        authority: CompactRepositoryPublicExposureIndex,
-        name: str,
-    ) -> StarNameSettlement:
-        return self
-
-    def sort_into(
-        self,
-        key: KeyT,
-        settled: list[tuple[KeyT, str]],
-        unsettled: list[KeyT],
-    ) -> None:
-        unsettled.append(key)
 
 
 @dataclass(frozen=True)
@@ -1791,14 +1759,6 @@ class NameSettled(StarNameSettlement):
     """The last star import exposing the name rebinds it to this binding."""
 
     binding: str
-
-    def or_settled_by(
-        self,
-        origin: CompactModuleStarImportOrigin,
-        authority: CompactRepositoryPublicExposureIndex,
-        name: str,
-    ) -> StarNameSettlement:
-        return self
 
     def sort_into(
         self,
@@ -2100,12 +2060,19 @@ class CompactRepositoryPublicExposureIndex(RepositoryPublicExposureAuthority):
             lambda projection: projection.module_name,
         )
 
+    @cached_property
+    def _module_declaration_lookups(
+        self,
+    ) -> dict[str, tuple[dict[str, CompactIndexedClass], dict[str, str]] | None]:
+        return {}
+
+    def looked_up_module_names(self) -> Iterable[str]:
+        return self._module_declaration_lookups.keys()
+
     def module_declaration_lookup(
         self, module_name: str
     ) -> tuple[dict[str, CompactIndexedClass], dict[str, str]] | None:
-        lookups: dict[
-            str, tuple[dict[str, CompactIndexedClass], dict[str, str]] | None
-        ] = self.__dict__.setdefault("_lazy_module_declaration_lookups", {})
+        lookups = self._module_declaration_lookups
         if module_name in lookups:
             return lookups[module_name]
         projection = self.projections_by_module_name.get(module_name)
@@ -5516,8 +5483,8 @@ HEADER_CORE_DEMAND = CompactClassProjectionDemand(frozenset(), header_core_only=
 """The view `ModuleClassHeaderCore` holds: namespace and class headers only."""
 
 
-def _native_definition_child(node: object, definition_type: str) -> object | None:
-    node_type = getattr(node, "type", None)
+def _native_definition_child(node: Node, definition_type: str) -> Node | None:
+    node_type = node.type
     if node_type == definition_type:
         return node
     if node_type != "decorated_definition":
@@ -5525,7 +5492,7 @@ def _native_definition_child(node: object, definition_type: str) -> object | Non
     return next(
         (
             child
-            for child in getattr(node, "named_children", ())
+            for child in node.named_children
             if child.type == definition_type
         ),
         None,
@@ -6326,10 +6293,7 @@ def field_declaration_settled_projections(
                 sym.rpartition(".")[0] for sym in touched_symbols if "." in sym
             }
             if "classes" in index.__dict__:
-                lookups = index.classes.exposure.__dict__.get(
-                    "_lazy_module_declaration_lookups", ()
-                )
-                touched_modules.update(lookups)
+                touched_modules.update(index.classes.exposure.looked_up_module_names())
                 scanned = index.classes.scanned
                 for sym in tuple(index.built) + tuple(index.kept_metaclasses):
                     decl = scanned.get(sym)
@@ -6373,6 +6337,19 @@ class CompactInstalledClassHeaderFamily(CollectedFamily[CompactModuleClassHeader
         return [CompactModuleClassHeader.from_module(parsed_module)]
 
 
+def _collect_demanded_class_projection_from_ast(
+    parsed_module: ParsedModule,
+    demand: object,
+) -> list[object]:
+    if not isinstance(demand, CompactClassProjectionDemand):
+        raise TypeError("class projection demand has the wrong authority type")
+    if demand.header_core_only:
+        return list(
+            CompactModuleClassProjectionFamily._collect_header_core(parsed_module)
+        )
+    return list(CompactModuleClassProjectionFamily._collect(parsed_module, demand))
+
+
 class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProjection]):
     """Persist class/import facts needed by the global inheritance graph."""
 
@@ -6380,6 +6357,9 @@ class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProje
     cache_payload_max_bytes = 3_000_000
     source_demand_collector = staticmethod(
         _collect_demanded_class_projection_from_source
+    )
+    ast_demand_collector = staticmethod(
+        _collect_demanded_class_projection_from_ast
     )
 
     @classmethod
@@ -6493,18 +6473,6 @@ class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProje
                 for module in parsed_modules
             )
         )
-
-    @classmethod
-    def collect_demanded(
-        cls,
-        parsed_module: ParsedModule,
-        demand: object,
-    ) -> list[CompactModuleClassProjection] | None:
-        if not isinstance(demand, CompactClassProjectionDemand):
-            raise TypeError("class projection demand has the wrong authority type")
-        if demand.header_core_only:
-            return cls._collect_header_core(parsed_module)
-        return cls._collect(parsed_module, demand)
 
     @classmethod
     def header_core_projections(
@@ -7468,11 +7436,11 @@ class FieldDeclarationSignature(NamedTuple):
 class _FieldDeclarationFoldOutcome(ABC):
     """What a run of statements does once the absent parameters are folded."""
 
-    @abstractmethod
     def then(
         self, fold: _FieldDeclarationFold, rest: Sequence[ast.stmt]
     ) -> _FieldDeclarationFoldOutcome:
-        raise NotImplementedError
+        del fold, rest
+        return self
 
     def returned(self) -> ast.expr | None:
         return None
@@ -7482,20 +7450,12 @@ class _FieldDeclarationFoldOutcome(ABC):
 class _FieldDeclarationReturned(_FieldDeclarationFoldOutcome):
     value: ast.expr
 
-    def then(
-        self, fold: _FieldDeclarationFold, rest: Sequence[ast.stmt]
-    ) -> _FieldDeclarationFoldOutcome:
-        return self
-
     def returned(self) -> ast.expr | None:
         return self.value
 
 
 class _FieldDeclarationRaised(_FieldDeclarationFoldOutcome):
-    def then(
-        self, fold: _FieldDeclarationFold, rest: Sequence[ast.stmt]
-    ) -> _FieldDeclarationFoldOutcome:
-        return self
+    pass
 
 
 class _FieldDeclarationFellThrough(_FieldDeclarationFoldOutcome):
@@ -7507,11 +7467,6 @@ class _FieldDeclarationFellThrough(_FieldDeclarationFoldOutcome):
 
 class _FieldDeclarationUnfolded(_FieldDeclarationFoldOutcome):
     """A statement or test the fold cannot decide: the function stays open."""
-
-    def then(
-        self, fold: _FieldDeclarationFold, rest: Sequence[ast.stmt]
-    ) -> _FieldDeclarationFoldOutcome:
-        return self
 
 
 class _ReturnedFieldDeclaration(StatementValueQuestion[_FieldDeclarationFoldOutcome]):
@@ -8857,12 +8812,11 @@ def _compact_init_attribute_annotations(
                     continue
                 case _:
                     for field_value in ast.iter_child_nodes(stmt):
-                        if isinstance(field_value, ast.stmt):
-                            walk((field_value,))
-                        elif isinstance(field_value, ast.ExceptHandler):
-                            walk(field_value.body)
-                        elif isinstance(field_value, ast.match_case):
-                            walk(field_value.body)
+                        match field_value:
+                            case ast.stmt():
+                                walk((field_value,))
+                            case ast.ExceptHandler(body=body) | ast.match_case(body=body):
+                                walk(body)
 
     walk(init_def.body)
     return tuple(
@@ -8978,12 +8932,11 @@ def _compact_init_attribute_calls(
                     continue
                 case _:
                     for field_value in ast.iter_child_nodes(stmt):
-                        if isinstance(field_value, ast.stmt):
-                            walk((field_value,))
-                        elif isinstance(field_value, ast.ExceptHandler):
-                            walk(field_value.body)
-                        elif isinstance(field_value, ast.match_case):
-                            walk(field_value.body)
+                        match field_value:
+                            case ast.stmt():
+                                walk((field_value,))
+                            case ast.ExceptHandler(body=body) | ast.match_case(body=body):
+                                walk(body)
 
     walk(init_def.body)
     return tuple(
