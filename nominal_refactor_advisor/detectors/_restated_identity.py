@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from nominal_refactor_advisor.class_identity_observations import (
+    ClassLiteralSpelling,
     DeclaredIdentities,
     DeclaredIdentityFamily,
     IdentitySpelling,
@@ -44,9 +45,6 @@ from nominal_refactor_advisor.detectors._restated_facts import (
 )
 
 
-_CLASS_LITERAL_TAGS = frozenset(("type", "annotation", "word", "compared word", "class name"))
-
-
 @dataclass(frozen=True)
 class _RestatedIdentityBaseline:
     decl_by_path: dict[str, ModuleDeclarations]
@@ -76,11 +74,12 @@ class _RestatedIdentityBaseline:
         by_lookup_method: dict[str, set[str]] = defaultdict(set)
         by_enum_lit: dict[str, set[str]] = defaultdict(set)
         with_enum_value: set[str] = set()
+        class_literal_tags = ClassLiteralSpelling.class_literal_tags()
         for sm in site_modules:
             mname = sm.module_name  # type: ignore[attr-defined]
             for site in sm.sites:  # type: ignore[attr-defined]
                 tag = site.detail[0]
-                if tag in _CLASS_LITERAL_TAGS:
+                if tag in class_literal_tags:
                     by_class_lit[site.detail[-1]].add(mname)
                     if tag == "compared word":
                         with_compared_word.add(mname)

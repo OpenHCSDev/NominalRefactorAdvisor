@@ -6731,7 +6731,11 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         if isinstance(value, ast.Dict):
             return PresentationProjectionKind.MAPPING_LITERAL
         if isinstance(value, ast.List | ast.Tuple | ast.Set):
-            return PresentationProjectionKind.COLLECTION_LITERAL
+            return (
+                PresentationProjectionKind.COLLECTION_LITERAL
+                if len(value.elts) >= 2
+                else None
+            )
         if isinstance(value, ast.Call) and allow_call_projection:
             return PresentationProjectionKind.CALL_LITERAL
         return None

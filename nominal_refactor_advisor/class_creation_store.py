@@ -114,6 +114,18 @@ class CreatedClassStoreCallStoresDispatchCase(ABC, metaclass=AutoRegisterMeta):
     __skip_if_no_key__ = True
     case: ClassVar[object] = None
 
+    @classmethod
+    def single_key_setter_names(cls) -> frozenset[str]:
+        return frozenset(
+            name
+            for case_cls in cls.__registry__.values()
+            for name in case_cls.contributed_single_key_setter_names()
+        )
+
+    @classmethod
+    def contributed_single_key_setter_names(cls) -> tuple[str, ...]:
+        return ()
+
     @abstractmethod
     def apply(_dispatch_strategy, self, call, tracked):
         raise NotImplementedError
@@ -121,6 +133,10 @@ class CreatedClassStoreCallStoresDispatchCase(ABC, metaclass=AutoRegisterMeta):
 
 class SetdefaultCreatedClassStoreCallStoresDispatchCase(CreatedClassStoreCallStoresDispatchCase):
     case = 'setdefault'
+
+    @classmethod
+    def contributed_single_key_setter_names(cls) -> tuple[str, ...]:
+        return (str(cls.case),)
 
     def apply(_dispatch_strategy, self, call, tracked):
         return len(call.args) >= 2 and self._is_tracked(call.args[-1], tracked)
@@ -549,7 +565,9 @@ MODELLED_BINDINGS = CreationBindings(
 READ_ONLY_CALLS = frozenset(("cast", "isinstance", "issubclass", "getattr", "hasattr", "type", "id", "repr", "vars"))
 """Calls that read the class handed to them and bind nothing on it."""
 
-_NAMESPACE_KEY_SETTERS = frozenset(("setdefault", "__setitem__"))
+_NAMESPACE_KEY_SETTERS = (
+    CreatedClassStoreCallStoresDispatchCase.single_key_setter_names()
+)
 _READ_ONLY_NAMESPACE_METHODS = frozenset(
     ("get", "__getitem__", "__contains__", "keys", "values", "items", "copy")
 )
