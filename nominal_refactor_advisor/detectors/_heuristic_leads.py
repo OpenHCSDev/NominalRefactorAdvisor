@@ -11,9 +11,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self, TypeVar
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.ast_projection import (
+    AstNameFamily,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
+from nominal_refactor_advisor.ast_tools import (
+    ModuleSyntaxIndex,
+    ParsedModule,
+    ParsedModuleSet,
+)
+from nominal_refactor_advisor.class_index import (
+    CompactModuleClassProjectionFamily,
+    module_import_aliases,
+)
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.models import (
@@ -60,6 +71,86 @@ T = TypeVar("T")
 # Findings list this many type sets or divergence pairs; the rest are counted.
 DIVERGENCE_LISTING_LIMIT = 8
 
+_UNAMBIGUOUS_JIT_KERNEL_DECORATORS = AstNameFamily.from_names(
+    frozenset({"njit", "guvectorize", "cfunc", "stencil"})
+)
+
+_QUALIFIED_JIT_KERNEL_DECORATORS: frozenset[str] = frozenset(
+    {
+        "numba.jit",
+        "numba.njit",
+        "numba.vectorize",
+        "numba.guvectorize",
+        "numba.cfunc",
+        "numba.stencil",
+        "numba.cuda.jit",
+        "triton.jit",
+        "jax.jit",
+        "taichi.kernel",
+    }
+)
+
+
+class _DecoratorTargetProbe(ShallowAstNodeProbe):
+    """Unwrap one `@decorator(...)` call expression to its callable target."""
+
+    def __init__(self) -> None:
+        self._target: ast.expr | None = None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self._target = node.func
+
+    def unwrap(self, decorator: ast.expr) -> ast.expr:
+        self._target = None
+        self.visit(decorator)
+        return decorator if self._target is None else self._target
+
+
+def _resolved_decorator_name(
+    decorator: ast.expr,
+    import_aliases: Mapping[str, str],
+) -> str:
+    target = _DecoratorTargetProbe().unwrap(decorator)
+    chain = ExpressionReference.decoded(target).attribute_chain
+    if not chain:
+        return ""
+    head = import_aliases.get(chain[0], chain[0])
+    return ".".join((head, *chain[1:]))
+
+
+def _is_jit_kernel_decorator(
+    decorator: ast.expr,
+    import_aliases: Mapping[str, str],
+) -> bool:
+    if _UNAMBIGUOUS_JIT_KERNEL_DECORATORS.matches(decorator):
+        return True
+    return (
+        _resolved_decorator_name(decorator, import_aliases)
+        in _QUALIFIED_JIT_KERNEL_DECORATORS
+    )
+
+
+def _jit_kernel_function_indices(
+    module: ParsedModule,
+    index: ModuleSyntaxIndex,
+) -> frozenset[int]:
+    decorated: list[tuple[int, tuple[ast.expr, ...]]] = [
+        (fn_index, tuple(fn_node.decorator_list))
+        for fn_index, fn_node in (
+            *index.indexed_nodes_of_type(ast.FunctionDef),
+            *index.indexed_nodes_of_type(ast.AsyncFunctionDef),
+        )
+        if fn_node.decorator_list
+    ]
+    if not decorated:
+        return frozenset()
+    aliases = module_import_aliases(module)
+    return frozenset(
+        fn_index
+        for fn_index, decorators in decorated
+        if any(_is_jit_kernel_decorator(decorator, aliases) for decorator in decorators)
+    )
+
 
 class LongConditionFactoringLeadDetector(
     PerModuleIssueDetector,
@@ -86,6 +177,7 @@ class LongConditionFactoringLeadDetector(
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         index = module.syntax_index
+        jit_functions = _jit_kernel_function_indices(module, index)
         findings: list[RefactorFinding] = []
         for node_index, node in sorted(
             (
@@ -93,6 +185,13 @@ class LongConditionFactoringLeadDetector(
                 *index.indexed_nodes_of_type(ast.While),
             )
         ):
+            if jit_functions and any(
+                fn_index in jit_functions
+                for fn_index in index.scopes[
+                    index.scope_ids[node_index]
+                ].function_node_indices
+            ):
+                continue
             test = node.test
             if not isinstance(test, ast.BoolOp) or len(test.values) < 4:
                 continue
