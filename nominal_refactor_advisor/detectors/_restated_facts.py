@@ -1101,11 +1101,16 @@ class ForeignAbsenceProbeDetector(
 
         field_name = site.detail[0]
         scope = context.classes.enclosing_scope(site.file_path, site.symbol)
+        repo_declares_ast_decoders = any(
+            decl.simple_name == OptionalAstFieldDecoder.__name__
+            for decl in context.classes.by_symbol.values()
+        )
         return site.owner.resolved_in(context).is_foreign_scanned_owner(
             context.classes,
             scope,
-            external_decoded=lambda qualified_name: _has_optional_ast_field_decoder(
-                qualified_name, field_name
+            external_decoded=lambda qualified_name: (
+                repo_declares_ast_decoders
+                and _has_optional_ast_field_decoder(qualified_name, field_name)
             ),
         )
 
