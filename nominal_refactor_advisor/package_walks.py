@@ -13,6 +13,7 @@ from nominal_refactor_advisor.registration_facets import (
     FamilyWalkRoot,
     PackageWalkRoot,
     UnresolvedWalkRoot,
+    registry_config_walk_root,
     static_module_name,
 )
 
@@ -332,3 +333,89 @@ def family_walk_roots(
 
 def _keyword_root(keyword: ClassKeyword, recursive: bool) -> FamilyWalkRoot:
     return keyword._keyword_root(recursive)
+
+
+class _TopLevelClassCollector(ast.NodeVisitor):
+    """Collect direct top-level `ClassDef` statements without recursing into bodies."""
+
+    def __init__(self) -> None:
+        self.classes: list[ast.ClassDef] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.classes.append(node)
+
+
+def any_walk_root_may_leave(
+    modules: tuple[ParsedModule, ...],
+    source: str,
+    destination: str,
+) -> bool:
+    """Fast sound screen: whether any package walk in `modules` rejects `source -> destination`."""
+
+    walkers: dict[str, Walker] = {}
+    keyword_walks: dict[str, KeywordWalk] = {}
+    for module in modules:
+        src = module.source
+        if "discovery_package" in src:
+            collector = _TopLevelClassCollector()
+            for stmt in module.module.body:
+                collector.visit(stmt)
+            if any(
+                registry_config_walk_root(module, cls_node).leaving_reason(
+                    source, destination
+                )
+                is not None
+                for cls_node in collector.classes
+            ):
+                return True
+        if (
+            "iter_modules" in src
+            or "walk_packages" in src
+            or "RegistryConfig" in src
+        ):
+            walk = module.fact(ModuleWalks)
+            walkers.update(walk.walkers)
+            keyword_walks.update(walk.keyword_walks)
+    if walkers:
+        walker_methods = frozenset(
+            name.rpartition(".")[2]
+            for name, walker in walkers.items()
+            if walker.position == 0
+        )
+        if walker_methods:
+            module_names = frozenset(module.module_name for module in modules)
+            for module in modules:
+                if any(method in module.source for method in walker_methods):
+                    for call in module.fact(ModuleWalkCalls).calls:
+                        if call.package not in module_names:
+                            continue
+                        walker = walkers.get(f"{call.receiver}.{call.method}")
+                        if (
+                            walker is not None
+                            and walker.position == 0
+                            and PackageWalkRoot(
+                                package=call.package,
+                                recursive=walker.recursive,
+                            ).leaving_reason(source, destination)
+                            is not None
+                        ):
+                            return True
+    if keyword_walks:
+        for module in modules:
+            if "metaclass" not in module.source:
+                continue
+            walk = module.fact(ModuleWalks)
+            for family, metaclass in walk.metaclasses.items():
+                kw_walk = keyword_walks.get(metaclass)
+                if kw_walk is None:
+                    continue
+                keyword = walk.class_keywords.get(family, {}).get(kw_walk.keyword)
+                if (
+                    keyword is not None
+                    and _keyword_root(keyword, kw_walk.recursive).leaving_reason(
+                        source, destination
+                    )
+                    is not None
+                ):
+                    return True
+    return False

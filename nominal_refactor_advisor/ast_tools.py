@@ -528,12 +528,6 @@ class PythonModuleParseContext(ParseCacheDirectory):
     """Parse-time context shared by sequential and concurrent module loading."""
 
     analysis_root: Path
-    _line_numbers_by_value: dict[int, int] = field(
-        default_factory=dict,
-        init=False,
-        repr=False,
-        compare=False,
-    )
 
 
 def _collected_family_implementation_module_names(
@@ -736,7 +730,6 @@ def _parse_source_module(
                 semantic_hash,
                 cache_dir=context.parse_cache_dir,
             )
-    _canonicalize_ast_line_numbers(module, context._line_numbers_by_value)
     module_identity = PythonModulePathIdentity.from_path(
         path,
         analysis_root=context.analysis_root,
@@ -749,32 +742,6 @@ def _parse_source_module(
         semantic_hash=semantic_hash,
         family_cache_dir=context.collected_family_cache_dir,
     )
-
-
-def _canonicalize_ast_line_numbers(
-    module: ast.Module,
-    line_numbers_by_value: dict[int, int],
-) -> None:
-    """Share equal line-number integers instead of retaining one per AST node."""
-
-    for node in ast.walk(module):
-        attributes = node.__dict__
-        line_number = attributes.get("lineno")
-        if line_number is not None:
-            canonical_line_number = line_numbers_by_value.setdefault(
-                line_number,
-                line_number,
-            )
-            if line_number is not canonical_line_number:
-                attributes["lineno"] = canonical_line_number
-        end_line_number = attributes.get("end_lineno")
-        if end_line_number is not None:
-            canonical_end_line_number = line_numbers_by_value.setdefault(
-                end_line_number,
-                end_line_number,
-            )
-            if end_line_number is not canonical_end_line_number:
-                attributes["end_lineno"] = canonical_end_line_number
 
 
 @dataclass(frozen=True)
@@ -1075,6 +1042,12 @@ class ParsedModuleSet(Sequence[ParsedModule]):
         if kind not in facts:
             facts[kind] = kind.derive(self)
         return cast(ParsedModuleSetFactT, facts[kind])
+
+    def existing_fact(self, kind: type[ParsedModuleSetFactT]) -> ParsedModuleSetFactT | None:
+        """Return an already-derived fact of `kind` without triggering derivation."""
+
+        existing = self._facts.get(kind)
+        return None if existing is None else cast(ParsedModuleSetFactT, existing)
 
     def with_fact(self, fact: ParsedModuleSetFact) -> None:
         """Hold a fact already proved for exactly these parses, as its kind's

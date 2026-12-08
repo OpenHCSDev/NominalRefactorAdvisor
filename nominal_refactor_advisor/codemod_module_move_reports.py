@@ -19,6 +19,7 @@ from nominal_refactor_advisor.codemod_import_scopes import (
 )
 from nominal_refactor_advisor.codemod_module_declarations import (
     ModuleLoggerDeclaration,
+    ModuleOptionalImportBlock,
     SourceTopLevelSymbolMoveSelection,
 )
 from nominal_refactor_advisor.json_reports import (
@@ -221,6 +222,12 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
     )
     synthesized_logger_import_sources: tuple[str, ...] = json_report_field(
         default=(), included=False
+    )
+    carried_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = (
+        json_report_field(default=(), included=False)
+    )
+    removed_source_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = (
+        json_report_field(default=(), included=False)
     )
 
     @json_report_property()

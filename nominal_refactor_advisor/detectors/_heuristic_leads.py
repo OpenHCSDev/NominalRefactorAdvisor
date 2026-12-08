@@ -17,9 +17,10 @@ from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFam
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.models import (
-    FindingMetrics,
+    AggregateSiteCountMetrics,
     ForeignTypeSwitchMetrics,
     RefactorFinding,
+    RepeatedModuleExpressionMetrics,
     SourceLocation,
 )
 from nominal_refactor_advisor.observation_families import (
@@ -114,11 +115,15 @@ class LongConditionFactoringLeadDetector(
 
 
 @dataclass(frozen=True)
-class RepeatedLiteralRosterMetrics(FindingMetrics):
+class RepeatedLiteralRosterMetrics(AggregateSiteCountMetrics):
     """Distinct identity of one repeated literal roster within a module."""
 
+    module_name: str
     container_kind: str
     literals: tuple[str, ...]
+
+    def aggregate_identity_key(self) -> str:
+        return f"roster={self.module_name}:{self.container_kind}:{self.literals!r}"
 
     def action_key_child_subject(self) -> str | None:
         return f"{self.container_kind}:{self.literals!r}"
@@ -186,7 +191,12 @@ class RepeatedLiteralRosterLeadDetector(
                     "family, capability, schema or unrelated and collapse into one "
                     "declared owner or constant.",
                     tuple(sites),
-                    metrics=RepeatedLiteralRosterMetrics(kind, literals),
+                    metrics=RepeatedLiteralRosterMetrics(
+                        site_count=len(sites),
+                        module_name=module.module_name,
+                        container_kind=kind,
+                        literals=literals,
+                    ),
                 )
             )
         return findings
@@ -238,6 +248,11 @@ class RepeatedModuleExpressionLeadDetector(
             tuple(
                 SourceLocation(shape.file_path, shape.lineno, shape.symbol)
                 for shape in sites
+            ),
+            metrics=RepeatedModuleExpressionMetrics(
+                site_count=len(sites),
+                expression_key=sites[0].expression_key,
+                module_count=len(modules),
             ),
         )
 

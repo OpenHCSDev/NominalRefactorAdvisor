@@ -468,25 +468,27 @@ class FindingMetrics(SemanticRecord, ABC):
 
 
 @dataclass(frozen=True)
-class ForeignTypeSwitchMetrics(FindingMetrics):
-    """Repo-wide aggregate of type tests targeting one foreign module."""
+class AggregateSiteCountMetrics(FindingMetrics):
+    """Aggregate finding whose `--diff-base` identity is its subject key, not its first site."""
 
-    foreign_owner: str
     site_count: int
-    module_count: int
+
+    @abstractmethod
+    def aggregate_identity_key(self) -> str:
+        """Stable key identifying this aggregate across site insertions and deletions."""
 
     def finding_identity(
         self, summary: str, evidence: tuple[SourceLocation, ...]
     ) -> tuple[str, ...]:
         del summary, evidence
-        return (f"foreign_owner={self.foreign_owner}",)
+        return (self.aggregate_identity_key(),)
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         return (
             finding.detector_id,
             str(finding.pattern_id.value),
             finding.title,
-            f"foreign_owner={self.foreign_owner}",
+            self.aggregate_identity_key(),
         )
 
     def regressed_against(self, base: FindingMetrics) -> bool:
@@ -494,6 +496,28 @@ class ForeignTypeSwitchMetrics(FindingMetrics):
 
     def has_fewer_sites_than(self, head_site_count: int) -> bool:
         return self.site_count < head_site_count
+
+
+@dataclass(frozen=True)
+class ForeignTypeSwitchMetrics(AggregateSiteCountMetrics):
+    """Repo-wide aggregate of type tests targeting one foreign module."""
+
+    foreign_owner: str
+    module_count: int
+
+    def aggregate_identity_key(self) -> str:
+        return f"foreign_owner={self.foreign_owner}"
+
+
+@dataclass(frozen=True)
+class RepeatedModuleExpressionMetrics(AggregateSiteCountMetrics):
+    """Repo-wide aggregate of one repeated pure module-attribute expression."""
+
+    expression_key: str
+    module_count: int
+
+    def aggregate_identity_key(self) -> str:
+        return f"expression={self.expression_key}"
 
 
 @dataclass(frozen=True)
