@@ -1040,6 +1040,160 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             )
         return frozenset(relocated_symbols)
 
+    def _relocate_hoisted_above_target_edits(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        module: ast.Module,
+        target_idx: int,
+        hoisted_idx: int,
+        target_class: ResolvedClassTarget,
+        hoisted_class: ResolvedClassTarget,
+        target_header: ClassHeaderSpanSourceAuthority,
+        new_target_header: tuple[str, ...],
+    ) -> tuple[NominalSourceEdit, ...] | None:
+        """Relocate `hoisted_class` (and any pure intervening dependencies) immediately
+        above `target_class` when dependency-safe and registration-order-safe."""
+
+        decl_index = SourceTopLevelDeclarationIndex(
+            source_path=target_class.file_path,
+            module=module,
+        )
+        between_stmts = tuple(module.body[target_idx:hoisted_idx])
+        between_ids = frozenset(id(stmt) for stmt in between_stmts)
+        stmt_index_by_id = {id(stmt): idx for idx, stmt in enumerate(module.body)}
+        bound_between_by_name: dict[str, tuple[ast.stmt, ...]] = {
+            name: stmts
+            for name, stmts in decl_index.binding_statements_by_name.items()
+            if any(id(stmt) in between_ids for stmt in stmts)
+        }
+        hoisted_deps = (
+            DeclarationDependencyProjection.from_declarations((hoisted_class.node,)).names
+            - {hoisted_class.name}
+        )
+        pending_names = sorted(hoisted_deps & bound_between_by_name.keys())
+        moved_names: list[str] = [hoisted_class.name]
+        seen_names: set[str] = {hoisted_class.name}
+        while pending_names:
+            dep_name = pending_names.pop()
+            if dep_name in seen_names:
+                continue
+            if dep_name == target_class.name:
+                return None
+            dep_decl = decl_index.declaration_if_unambiguous(dep_name)
+            if dep_decl is None:
+                return None
+            dep_stmts = bound_between_by_name.get(dep_name, ())
+            if not dep_stmts or any(
+                stmt_index_by_id.get(id(stmt), -1) < target_idx
+                or stmt_index_by_id.get(id(stmt), -1) >= hoisted_idx
+                for stmt in dep_stmts
+            ):
+                return None
+            seen_names.add(dep_name)
+            moved_names.append(dep_name)
+            dep_deps = (
+                DeclarationDependencyProjection.from_declarations(dep_stmts).names
+                - {dep_name}
+            )
+            for next_dep in sorted(dep_deps & bound_between_by_name.keys()):
+                if next_dep not in seen_names:
+                    pending_names.append(next_dep)
+
+        moved_decls = tuple(
+            sorted(
+                (decl_index.required_declaration(name) for name in moved_names),
+                key=lambda decl: decl.source_spans[0].start_line,
+            )
+        )
+        moved_stmt_ids = frozenset(
+            id(stmt) for decl in moved_decls for stmt in decl.statements
+        )
+        verdicts = snapshot.class_overlap_verdicts
+        compact_index = verdicts.class_index
+        compact_classes = compact_index.classes_by_symbol
+        module_name = hoisted_class.required_symbol(snapshot).rpartition(".")[0]
+
+        def _registration_ancestors(symbol: str) -> frozenset[str]:
+            if symbol not in compact_classes:
+                return frozenset()
+            ancs = (symbol, *compact_index.ancestor_symbols(symbol))
+            return frozenset(
+                anc
+                for anc in ancs
+                if anc in compact_classes
+                and (
+                    compact_classes[anc].is_registration_authority
+                    or (
+                        anc in verdicts.bodies.classes_by_symbol
+                        and "__init_subclass__" in verdicts.bodies.declarations_of(anc)
+                    )
+                )
+            )
+
+        moved_reg_ancestors: set[str] = set()
+        for name in moved_names:
+            moved_reg_ancestors.update(_registration_ancestors(f"{module_name}.{name}"))
+        if moved_reg_ancestors:
+            skipped_reg_ancestors: set[str] = set()
+            for name, stmts in bound_between_by_name.items():
+                if any(id(stmt) in moved_stmt_ids for stmt in stmts):
+                    continue
+                skipped_reg_ancestors.update(_registration_ancestors(f"{module_name}.{name}"))
+            if moved_reg_ancestors & skipped_reg_ancestors:
+                return None
+
+        target_decl = decl_index.required_declaration(target_class.name)
+        target_block = MovedTopLevelDeclarationSource.from_declaration(
+            target_decl,
+            snapshot.sources_by_file_path,
+        )
+        source = snapshot.sources_by_file_path[target_class.file_path]
+        deletions: list[NominalSourceEdit] = []
+        moved_sources: list[str] = []
+        rationale = self.rationale_text(
+            f"Hoist shared base {hoisted_class.name!r} onto {target_class.name!r} "
+            f"and place {hoisted_class.name!r} above {target_class.name!r}."
+        )
+        for decl in moved_decls:
+            moved_block = MovedTopLevelDeclarationSource.from_declaration(
+                decl,
+                snapshot.sources_by_file_path,
+            )
+            block_start_offset = target_header.geometry.line_anchor_offset(
+                moved_block.source_start_line
+            )
+            _, block_end_offset = target_header.geometry.node_span_offsets(
+                moved_block.declaration.source_spans[-1]
+            )
+            moved_sources.append(source[block_start_offset:block_end_offset].rstrip("\n"))
+            deletions.extend(moved_block.deletion_replacements(rationale=rationale))
+
+        combined_source = "\n\n\n".join(moved_sources)
+        inserted_lines = (
+            *(f"{line}\n" for line in combined_source.splitlines()),
+            "\n",
+            "\n",
+        )
+        header_edits = target_header.source_edits(
+            new_target_header,
+            file_path=target_class.file_path,
+            rationale=self.rationale_text(
+                f"Hoist shared base {hoisted_class.name!r} onto {target_class.name!r}."
+            ),
+        )
+        return (
+            *deletions,
+            SourceInsertion(
+                file_path=target_class.file_path,
+                insertion_line=target_block.source_start_line,
+                inserted_lines=inserted_lines,
+                leading_boundary=SourceInsertionBoundary.TWO_BLANK_LINES,
+                rationale=rationale,
+            ),
+            *header_edits,
+        )
+
     def _same_file_relocation_edits(
         self,
         snapshot: CodemodSourceSnapshot,
@@ -1049,8 +1203,8 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         target_header: ClassHeaderSpanSourceAuthority,
         new_target_header: tuple[str, ...],
     ) -> tuple[NominalSourceEdit, ...]:
-        """Relocate `target_class` directly below `hoisted_class` in the same module
-        when no statement between them references `target_class.name`."""
+        """Relocate `target_class` below `hoisted_class` or `hoisted_class` above
+        `target_class` in the same module when dependency-safe."""
 
         module = snapshot.module_nodes_by_file_path[target_class.file_path]
         target_idx = next(
@@ -1070,10 +1224,25 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         between_stmts = tuple(module.body[target_idx + 1 : hoisted_idx + 1])
         between_deps = DeclarationDependencyProjection.from_declarations(between_stmts).names
         if target_class.name in between_deps:
-            raise ValueError(
+            upward_edits = self._relocate_hoisted_above_target_edits(
+                snapshot,
+                module=module,
+                target_idx=target_idx,
+                hoisted_idx=hoisted_idx,
+                target_class=target_class,
+                hoisted_class=hoisted_class,
+                target_header=target_header,
+                new_target_header=new_target_header,
+            )
+            if upward_edits is not None:
+                return upward_edits
+            raise NeedsInput(
                 f"Cannot reorder {target_class.qualname!r} (line {target_class.node.lineno}) "
                 f"below {hoisted_class.qualname!r} (line {hoisted_class.node.lineno}) because "
-                f"declarations between them reference {target_class.name!r}"
+                f"declarations between them reference {target_class.name!r}, and cannot move "
+                f"{hoisted_class.qualname!r} above {target_class.qualname!r} due to intervening "
+                f"dependencies or registration order",
+                NeededInput.SOURCE_CHANGE,
             )
         declaration = SourceTopLevelDeclarationIndex(
             source_path=target_class.file_path,

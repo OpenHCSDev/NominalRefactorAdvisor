@@ -6,7 +6,7 @@ import ast
 import copy
 import weakref
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import (
     contextmanager,
     nullcontext,
@@ -234,7 +234,7 @@ class DeclarationDependencyProjection:
     @classmethod
     def from_declarations(
         cls,
-        declarations: tuple[MovableDeclaration, ...],
+        declarations: Sequence[ast.stmt],
     ) -> DeclarationDependencyProjection:
         projection = ModuleLexicalDependencyProjection.from_module(
             ast.Module(body=list(declarations), type_ignores=[])
