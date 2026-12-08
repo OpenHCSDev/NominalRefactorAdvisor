@@ -814,6 +814,36 @@ class MethodOwnerReceiverProof:
                     found_method = True
         return found_method
 
+    def declared_verdict(
+        self,
+        parsed_module: ParsedModule,
+        receiver_expr: ast.expr,
+        *,
+        method_name: str,
+    ) -> bool | None:
+        """Fast static verdict on whether `receiver_expr.<method_name>` can reach
+        `self.reaching_symbols`, before falling back to mypy."""
+
+        declared = (
+            ProbeOwnerResolver.of(parsed_module)
+            .builder.path_of(receiver_expr)
+            .declared(self.declared_typing)
+        )
+        verdict = declared.reaches_method_owner(
+            self.reaching_symbols,
+            self._reaching_ancestors(),
+            self._is_nominal_class,
+        )
+        if verdict is not None:
+            return verdict
+        if self._is_unshadowed_imported_module(parsed_module, receiver_expr):
+            return False
+        if self._is_disjoint_super_receiver(parsed_module, receiver_expr):
+            return False
+        if self._is_order_compared_non_call(parsed_module, receiver_expr, method_name):
+            return False
+        return None
+
     def reaches(
         self,
         answer: ReceiverType | None,
@@ -836,24 +866,11 @@ class MethodOwnerReceiverProof:
                 method_name=method_name,
             )
         except NeedsInput:
-            declared = (
-                ProbeOwnerResolver.of(parsed_module)
-                .builder.path_of(receiver_expr)
-                .declared(self.declared_typing)
-            )
-            verdict = declared.reaches_method_owner(
-                self.reaching_symbols,
-                self._reaching_ancestors(),
-                self._is_nominal_class,
+            verdict = self.declared_verdict(
+                parsed_module, receiver_expr, method_name=method_name
             )
             if verdict is not None:
                 return verdict
-            if self._is_unshadowed_imported_module(parsed_module, receiver_expr):
-                return False
-            if self._is_disjoint_super_receiver(parsed_module, receiver_expr):
-                return False
-            if self._is_order_compared_non_call(parsed_module, receiver_expr, method_name):
-                return False
             raise
 
 

@@ -59,7 +59,6 @@ from nominal_refactor_advisor.planner import (
     build_refactor_execution_plan,
     build_refactor_execution_plan_from_groups,
 )
-from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
 from nominal_refactor_advisor.refactors.projection_descent import TypedMirror
 from nominal_refactor_advisor.refactor_concepts import (
     ClassFamilyAuthorityConcept,
@@ -266,7 +265,7 @@ def codemod_class_plan_from_findings(
 
 
 class PrewarmTypeCheckerMixin(FindingRecipeEvaluator, ABC):
-    """Seed the fine-grained mypy session once before parallel synthesis forks."""
+    """Start and bind the snapshot's type checker once before parallel synthesis forks."""
 
     @classmethod
     def prewarm_parallel_synthesis(
@@ -276,7 +275,7 @@ class PrewarmTypeCheckerMixin(FindingRecipeEvaluator, ABC):
     ) -> None:
         del findings
         if len(snapshot.parsed_modules) >= 16:
-            TypeCheckerSession.seed_incremental(SourceTexts(snapshot.parsed_modules))
+            snapshot.type_checker.prewarm()
 
 
 class FindingRecipeSynthesizer(FindingRecipeEvaluator, ABC):

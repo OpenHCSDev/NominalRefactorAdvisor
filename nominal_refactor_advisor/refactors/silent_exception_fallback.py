@@ -22,7 +22,7 @@ from __future__ import annotations
 import ast
 import keyword
 import textwrap
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -58,6 +58,7 @@ from nominal_refactor_advisor.refactors.direct_attribute_access import (
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 
@@ -440,19 +441,11 @@ class UnwrapProvedAttributeTryOperation(RepositorySourceReprovedOperation):
 
 class SilentExceptionFallbackFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
+    PrewarmTypeCheckerMixin,
     FindingRecipeSynthesizer,
     SilentExceptionFallbackConcept,
 ):
     """Synthesize pure-import narrowing or proved-attribute unwrapping for `silent_exception_fallback`."""
-
-    @classmethod
-    def prewarm_parallel_synthesis(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        findings: Sequence[RefactorFinding],
-    ) -> None:
-        del findings
-        _ = snapshot.type_checker
 
     def evaluate_recipe_for_finding(
         self,

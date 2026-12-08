@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 from functools import cached_property
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import ClassVar, Protocol
 
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -262,25 +262,27 @@ class AnsweredMethod:
         where: str,
         *,
         non_nominal: bool = False,
+        member_name: str | None = None,
     ) -> bool:
         """Whether a receiver of these classes calls the method: every branch is
         in the family (`True`), no branch can hold a family instance (`False`),
         or a branch may hold a family instance without guaranteeing it
         (`NeedsInput`)."""
 
+        attr_name = self.name if member_name is None else member_name
         inside = tuple(symbol for symbol in symbols if symbol in self.family)
         if symbols and len(inside) == len(symbols):
             return True
         if not symbols:
             raise NeedsInput(
-                f"{where} reads {self.name!r} on a receiver typed by no declaration; "
+                f"{where} reads {attr_name!r} on a receiver typed by no declaration; "
                 "it needs an annotation that says which class answers",
                 NeededInput.SOURCE_CHANGE,
             )
         if not non_nominal and not any(self.may_be_family(symbol) for symbol in symbols):
             return False
         raise NeedsInput(
-            f"{where} reads {self.name!r} on a receiver that may be {symbols!r}, "
+            f"{where} reads {attr_name!r} on a receiver that may be {symbols!r}, "
             f"which can hold a `{self.symbol}` instance without guaranteeing it; "
             "it needs a narrowed or family-typed receiver",
             NeededInput.SOURCE_CHANGE,
@@ -326,14 +328,168 @@ class AnsweredMethod:
             raise ValueError(f"{nested[0].where} nests one answered use inside another")
         return tuple(answering)
 
+    @cached_property
+    def _family_reachable_file_paths(self) -> frozenset[str] | None:
+        """Scanned files that can hold a runtime instance of `self.family` through
+        declaration, import, producer return, or transitive callee flow.
+
+        Returns ``None`` when no scanned module outside `self.family`'s declarations
+        produces or references the family (conservative fallback for library-only
+        classes and single-module tests).
+        """
+
+        snapshot = self.snapshot
+        if len(snapshot.parsed_modules) <= 1:
+            return None
+        adjacency = _snapshot_import_adjacency(snapshot)
+        graph = snapshot.module_import_graph
+        classes = snapshot.compact_class_index.classes_by_symbol
+
+        declaring_modules: set[str] = set()
+        family_names: set[str] = set()
+        reexport_family: dict[str, set[str]] = {}
+        reexport_ancestors: dict[str, set[str]] = {}
+        tracked_declaring_modules: set[str] = set()
+
+        for symbol in self.family:
+            cls = classes.get(symbol)
+            if cls is None:
+                continue
+            mod_name = adjacency.module_by_file.get(cls.file_path)
+            if mod_name is None:
+                continue
+            short = cls.qualname.split(".", 1)[0]
+            declaring_modules.add(mod_name)
+            tracked_declaring_modules.add(mod_name)
+            family_names.add(short)
+            reexport_family.setdefault(mod_name, set()).add(short)
+
+        registry_ancestors: set[str] = set()
+        ancestor_names: set[str] = set()
+        for symbol in self.lineage - self.family:
+            cls = classes.get(symbol)
+            if cls is None:
+                continue
+            has_custom_meta = any(
+                meta not in {"ABCMeta", "abc.ABCMeta", "type"}
+                for meta in cls.metaclass_names
+            )
+            has_init_subclass = "__init_subclass__" in cls.direct_declared_member_names
+            anc_parsed = adjacency.parsed_by_file.get(cls.file_path)
+            uses_subclasses = anc_parsed is not None and "__subclasses__" in anc_parsed.source
+            if not (has_custom_meta or has_init_subclass or uses_subclasses):
+                continue
+            mod_name = adjacency.module_by_file.get(cls.file_path)
+            if mod_name is None:
+                continue
+            short = cls.qualname.split(".", 1)[0]
+            registry_ancestors.add(symbol)
+            tracked_declaring_modules.add(mod_name)
+            ancestor_names.add(short)
+            reexport_ancestors.setdefault(mod_name, set()).add(short)
+
+        if not declaring_modules:
+            return None
+
+        producers: set[str] = set()
+        for mod_name in tracked_declaring_modules:
+            parsed = adjacency.parsed_by_module.get(mod_name)
+            if parsed is None:
+                continue
+            fact = parsed.fact(_ModuleSymbolAccessFact)
+            if fact.has_module_globals_call:
+                producers.add(mod_name)
+                continue
+            mod_family_names = reexport_family.get(mod_name, frozenset())
+            mod_anc_names = reexport_ancestors.get(mod_name, frozenset())
+            if _declaring_module_produces_family(
+                parsed,
+                family_class_names=frozenset(mod_family_names),
+                ancestor_class_names=frozenset(mod_anc_names),
+            ):
+                producers.add(mod_name)
+
+        pending_sources = list(tracked_declaring_modules)
+        while pending_sources:
+            src_mod = pending_sources.pop()
+            src_family = reexport_family.get(src_mod, frozenset())
+            src_anc = reexport_ancestors.get(src_mod, frozenset())
+            if not src_family and not src_anc:
+                continue
+            for importer in adjacency.importers_of.get(src_mod, ()):
+                if importer in producers:
+                    continue
+                parsed = adjacency.parsed_by_module.get(importer)
+                if parsed is None:
+                    continue
+                source_file = graph.source_file_for_path(parsed.file_path)
+                fact = parsed.fact(_ModuleSymbolAccessFact)
+                if any(
+                    src_mod in graph.known_import_targets(imported)
+                    for imported in fact.import_targets
+                ):
+                    producers.add(importer)
+                    continue
+                added_reexport = False
+                for level, raw_mod, pairs in fact.from_imports:
+                    resolved = source_file.module_path_identity.resolve_import_from_module(
+                        imported_module=raw_mod,
+                        level=level,
+                    )
+                    if resolved is None:
+                        continue
+                    if resolved == src_mod:
+                        for orig, bound in pairs:
+                            if orig == "*":
+                                producers.add(importer)
+                                if src_family - reexport_family.get(importer, set()):
+                                    reexport_family.setdefault(importer, set()).update(src_family)
+                                    added_reexport = True
+                                if src_anc - reexport_ancestors.get(importer, set()):
+                                    reexport_ancestors.setdefault(importer, set()).update(src_anc)
+                                    added_reexport = True
+                                continue
+                            if orig in src_family:
+                                if bound in fact.referenced_names:
+                                    producers.add(importer)
+                                elif bound not in reexport_family.get(importer, set()):
+                                    reexport_family.setdefault(importer, set()).add(bound)
+                                    added_reexport = True
+                            elif orig in src_anc:
+                                if bound in fact.non_base_referenced_names:
+                                    producers.add(importer)
+                                elif bound not in fact.referenced_names and bound not in reexport_ancestors.get(importer, set()):
+                                    reexport_ancestors.setdefault(importer, set()).add(bound)
+                                    added_reexport = True
+                    else:
+                        for orig, _bound in pairs:
+                            if orig != "*" and f"{resolved}.{orig}" == src_mod:
+                                producers.add(importer)
+                                break
+                if added_reexport:
+                    pending_sources.append(importer)
+
+        if not producers:
+            return None
+        up = _transitive_module_closure(producers, adjacency.importers_of)
+        reachable_mods = declaring_modules | _transitive_module_closure(up, adjacency.imports_of)
+        return frozenset(
+            adjacency.parsed_by_module[mod_name].file_path
+            for mod_name in reachable_mods
+            if mod_name in adjacency.parsed_by_module
+        )
+
     def references(self) -> list[TypedReceiver]:
         """Every attribute reference spelling the member's name, each with its receiver
         to type; a string reaching it needs input, and a `super()` read from the family
         is `super_read`'s to answer."""
 
         snapshot = self.snapshot
+        reachable_paths = self._family_reachable_file_paths
         receivers: list[TypedReceiver] = []
         for parsed in snapshot.parsed_modules:
+            if reachable_paths is not None and parsed.file_path not in reachable_paths:
+                continue
             if self.name not in parsed.source:
                 continue
             index = parsed.fact(ModuleNodeIndex)
@@ -624,7 +780,11 @@ class AnsweredMethod:
                     continue
                 elif not symbols:
                     try:
-                        self.answers(symbols, receiver.where)
+                        self.answers(
+                            symbols,
+                            receiver.where,
+                            member_name=receiver.member_name(self.name),
+                        )
                     except NeedsInput as missing:
                         blocking_needs.append(str(missing))
                 else:
@@ -664,6 +824,7 @@ class AnsweredMethod:
                         answer.classes,
                         receiver.where,
                         non_nominal=not answer.instances and not answer.families,
+                        member_name=receiver.member_name(self.name),
                     ):
                         reached.append((receiver, ReceiverBinding(self.symbol)))
                 except NeedsInput as missing:
@@ -683,6 +844,7 @@ class AnsweredMethod:
                                 answer.classes,
                                 receiver.where,
                                 non_nominal=not answer.instances and not answer.families,
+                                member_name=receiver.member_name(self.name),
                             )
                         )
                     except NeedsInput as missing:
@@ -708,7 +870,10 @@ class AnsweredMethod:
 
         receivers: list[TypedReceiver] = []
         namespaces: list[TypedReceiver] = []
+        reachable_paths = self._family_reachable_file_paths
         for parsed in self.snapshot.parsed_modules:
+            if reachable_paths is not None and parsed.file_path not in reachable_paths:
+                continue
             sites = parsed.fact(_DynamicAttributeLookupFact)
             if sites.unconditional_where is not None:
                 return sites.unconditional_where
@@ -1225,6 +1390,11 @@ class TypedReceiver:
     where: str
     site: MethodReference | None
 
+    def member_name(self, default: str) -> str:
+        """The attribute name accessed at this receiver site, or `default` when unattached."""
+
+        return default if self.site is None else self.site.attribute.attr
+
 
 @dataclass(frozen=True)
 class MethodReference:
@@ -1643,3 +1813,154 @@ def _dynamic_access(node: ast.AST, name: str) -> bool:
         isinstance(argument, ast.Constant) and argument.value == name
         for argument in AttributeLookup.name_arguments(node)
     )
+
+
+@dataclass(frozen=True)
+class _ModuleImportAdjacency:
+    """Snapshot-wide module import adjacency for sound family-instance reachability."""
+
+    imports_of: Mapping[str, frozenset[str]]
+    importers_of: Mapping[str, frozenset[str]]
+    parsed_by_module: Mapping[str, ParsedModule]
+    parsed_by_file: Mapping[str, ParsedModule]
+    module_by_file: Mapping[str, str]
+
+
+def _snapshot_import_adjacency(snapshot: CodemodSourceSnapshot) -> _ModuleImportAdjacency:
+    def _build() -> _ModuleImportAdjacency:
+        graph = snapshot.module_import_graph
+        parsed_by_module = {m.module_name: m for m in snapshot.parsed_modules}
+        parsed_by_file = {m.file_path: m for m in snapshot.parsed_modules}
+        module_by_file = {m.file_path: m.module_name for m in snapshot.parsed_modules}
+        imports_sets: dict[str, set[str]] = {name: set() for name in parsed_by_module}
+        importers_sets: dict[str, set[str]] = {name: set() for name in parsed_by_module}
+        for parsed in snapshot.parsed_modules:
+            source_file = graph.source_file_for_path(parsed.file_path)
+            for target in graph.import_edges_for_source_file(source_file):
+                if target in parsed_by_module:
+                    imports_sets[parsed.module_name].add(target)
+                    importers_sets[target].add(parsed.module_name)
+        return _ModuleImportAdjacency(
+            imports_of={k: frozenset(v) for k, v in imports_sets.items()},
+            importers_of={k: frozenset(v) for k, v in importers_sets.items()},
+            parsed_by_module=parsed_by_module,
+            parsed_by_file=parsed_by_file,
+            module_by_file=module_by_file,
+        )
+
+    return snapshot.retained_operation_derivation(
+        ("answered_method_import_adjacency",), _build
+    )
+
+
+@dataclass(frozen=True)
+class _ModuleSymbolAccessFact(ParsedModuleFact):
+    """Cached per-module import bindings and name references for family reachability."""
+
+    import_targets: tuple[str, ...]
+    from_imports: tuple[tuple[int, str | None, tuple[tuple[str, str], ...]], ...]
+    referenced_names: frozenset[str]
+    non_base_referenced_names: frozenset[str]
+    has_module_globals_call: bool
+
+    @classmethod
+    def derive(cls, module: ParsedModule) -> _ModuleSymbolAccessFact:
+        syntax_index = module.syntax_index
+        import_targets = tuple(
+            alias.name
+            for _idx, stmt in syntax_index.indexed_nodes_of_type(ast.Import)
+            for alias in stmt.names
+        )
+        from_imports = tuple(
+            (
+                stmt.level,
+                stmt.module,
+                tuple((alias.name, alias.asname or alias.name) for alias in stmt.names),
+            )
+            for _idx, stmt in syntax_index.indexed_nodes_of_type(ast.ImportFrom)
+        )
+        base_node_ids = {
+            id(base)
+            for _idx, cls_node in syntax_index.indexed_nodes_of_type(ast.ClassDef)
+            for base in cls_node.bases
+        }
+        referenced_names: set[str] = set()
+        non_base_referenced_names: set[str] = set()
+        for _idx, name_node in syntax_index.indexed_nodes_of_type(ast.Name):
+            referenced_names.add(name_node.id)
+            if id(name_node) not in base_node_ids:
+                non_base_referenced_names.add(name_node.id)
+        name_ids = {
+            id(name_node): name_node.id
+            for _idx, name_node in syntax_index.indexed_nodes_of_type(ast.Name)
+        }
+        has_module_globals_call = any(
+            not call.args
+            and not call.keywords
+            and name_ids.get(id(call.func)) in ("globals", "vars")
+            for _idx, call in syntax_index.indexed_nodes_of_type(ast.Call)
+        )
+        return cls(
+            import_targets=import_targets,
+            from_imports=from_imports,
+            referenced_names=frozenset(referenced_names),
+            non_base_referenced_names=frozenset(non_base_referenced_names),
+            has_module_globals_call=has_module_globals_call,
+        )
+
+
+def _declaring_module_produces_family(
+    parsed: ParsedModule,
+    *,
+    family_class_names: frozenset[str],
+    ancestor_class_names: frozenset[str],
+) -> bool:
+    """Whether a declaring module references a family class (outside its own `ClassDef`)
+    or a registry ancestor (outside class base lists and tracked `ClassDef`s)."""
+
+    tracked_class_names = family_class_names | ancestor_class_names
+    syntax_index = parsed.syntax_index
+    parents = syntax_index.parent_index
+    class_names_by_id: dict[int, str] = {}
+    base_node_ids: set[int] = set()
+    for _idx, cls_node in syntax_index.indexed_nodes_of_type(ast.ClassDef):
+        class_names_by_id[id(cls_node)] = cls_node.name
+        for base in cls_node.bases:
+            base_node_ids.add(id(base))
+    for _idx, node in syntax_index.indexed_nodes_of_type(ast.Name):
+        in_family_name = node.id in family_class_names
+        in_ancestor_name = node.id in ancestor_class_names
+        if not in_family_name and not in_ancestor_name:
+            continue
+        if in_ancestor_name and not in_family_name and id(node) in base_node_ids:
+            continue
+        enclosing_tracked = False
+        cursor = parents.get(node)
+        while cursor is not None:
+            enclosing_name = class_names_by_id.get(id(cursor))
+            if enclosing_name is not None:
+                if in_family_name and enclosing_name in family_class_names:
+                    enclosing_tracked = True
+                    break
+                if in_ancestor_name and not in_family_name and enclosing_name in tracked_class_names:
+                    enclosing_tracked = True
+                    break
+            cursor = parents.get(cursor)
+        if not enclosing_tracked:
+            return True
+    return False
+
+
+def _transitive_module_closure(
+    seeds: set[str],
+    adjacency: Mapping[str, frozenset[str]],
+) -> set[str]:
+    visited = set(seeds)
+    stack = list(seeds)
+    while stack:
+        current = stack.pop()
+        for neighbor in adjacency.get(current, ()):
+            if neighbor not in visited:
+                visited.add(neighbor)
+                stack.append(neighbor)
+    return visited

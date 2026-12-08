@@ -44,7 +44,6 @@ from nominal_refactor_advisor.refactors.direct_attribute_access import (
     _AttributeProbeOperation,
     _AttributeProbeProof,
     _ResolvedAttributeCall,
-    _TypeCheckerPrewarmRecipeSynthesizer,
     _class_def_for_symbol,
     _class_provably_lacks_attribute,
     _collect_attribute_calls,
@@ -52,6 +51,8 @@ from nominal_refactor_advisor.refactors.direct_attribute_access import (
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.refactors.latent_roster import (
     is_effectively_abstract_class,
@@ -415,7 +416,8 @@ class FoldAbsentAttributeProbeOperation(_AttributeProbeOperation):
 
 class AbsentAttributeProbeFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
-    _TypeCheckerPrewarmRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
+    FindingRecipeSynthesizer,
     AbsentAttributeProbeConcept,
 ):
     """Synthesize dead-probe fold codemods for `absent_attribute_probe` findings."""

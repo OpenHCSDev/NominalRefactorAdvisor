@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar, TypeAlias
 
@@ -39,6 +38,7 @@ from nominal_refactor_advisor.refactor_concepts import TypeErasedParameterConcep
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
 )
 
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
@@ -352,19 +352,11 @@ class TightenTypeErasedParameterOperation(RepositorySourceReprovedOperation):
 
 class TypeErasedParameterFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
+    PrewarmTypeCheckerMixin,
     FindingRecipeSynthesizer,
     TypeErasedParameterConcept,
 ):
     """Synthesize parameter-tightening codemods for `type_erased_parameter` findings."""
-
-    @classmethod
-    def prewarm_parallel_synthesis(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        findings: Sequence[RefactorFinding],
-    ) -> None:
-        del findings
-        _ = snapshot.type_checker
 
     def evaluate_recipe_for_finding(
         self,
