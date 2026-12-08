@@ -23,11 +23,14 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import ast
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.ast_field_decoders import optional_values
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.detectors._base import (
@@ -491,32 +494,164 @@ def _expr_references_any_name(expr: ast.expr, names: frozenset[str]) -> bool:
     )
 
 
-def _returns_caught_exception_boundary(handler: ast.ExceptHandler) -> bool:
-    """Whether `handler` returns a non-empty value carrying the caught exception."""
+_LOGGING_CALL_METHODS = frozenset(
+    {"debug", "info", "warning", "warn", "error", "critical", "exception", "log"}
+)
+_LOGGING_RECEIVER_NAMES = frozenset(
+    {"logger", "logging", "log", "_logger", "_log", "warnings"}
+)
 
-    match handler:
-        case ast.ExceptHandler(
-            name=caught_name,
-            body=[*prefix, ast.Return(value=returned)],
-        ) if caught_name and returned is not None:
-            pass
-        case _:
-            return False
+
+class _ExceptionBoundaryVisitor(ShallowAstNodeProbe):
+    """Collect carried exception bindings and statement-level calls for a handler prefix."""
+
+    def __init__(self, caught_name: str) -> None:
+        self.carried: set[str] = {caught_name}
+        self.calls: list[ast.Call] = []
+
+    def _visit_block(self, statements: Sequence[ast.stmt]) -> None:
+        for stmt in statements:
+            self.visit(stmt)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) != 1:
+            return
+        target_name = _NAME_ID_VISITOR.visit(node.targets[0])
+        if target_name is not None and _expr_references_any_name(
+            node.value, frozenset(self.carried)
+        ):
+            self.carried.add(target_name)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        target_name = _NAME_ID_VISITOR.visit(node.target)
+        if target_name is None:
+            return
+        for assigned_value in optional_values(node):
+            if _expr_references_any_name(assigned_value, frozenset(self.carried)):
+                self.carried.add(target_name)
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self.visit(node.value)
+
+    def visit_Await(self, node: ast.Await) -> None:
+        self.visit(node.value)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.calls.append(node)
+
+    def visit_If(self, node: ast.If) -> None:
+        self._visit_block(node.body)
+        self._visit_block(node.orelse)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._visit_block(node.body)
+        self._visit_block(node.orelse)
+
+    def visit_While(self, node: ast.While) -> None:
+        self._visit_block(node.body)
+        self._visit_block(node.orelse)
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self._visit_block(node.body)
+        self._visit_block(node.orelse)
+
+    def visit_With(self, node: ast.With) -> None:
+        self._visit_block(node.body)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self._visit_block(node.body)
+
+
+class _CallFuncKindVisitor(ast.NodeVisitor):
+    """Classify a call target as logging/print or `.exception(...)` without type switches."""
+
+    def generic_visit(self, node: ast.AST) -> tuple[bool, bool]:
+        del node
+        return False, False
+
+    def visit_Name(self, node: ast.Name) -> tuple[bool, bool]:
+        return node.id == "print", False
+
+    def visit_Attribute(self, node: ast.Attribute) -> tuple[bool, bool]:
+        is_exception_log = node.attr == "exception"
+        if node.attr not in _LOGGING_CALL_METHODS:
+            return False, is_exception_log
+        direct_recv = _NAME_ID_VISITOR.visit(node.value)
+        if direct_recv is not None and direct_recv in _LOGGING_RECEIVER_NAMES:
+            return True, is_exception_log
+        if ast.unparse(node.value).startswith("logging.getLogger("):
+            return True, is_exception_log
+        attr_recv = _ATTR_RECEIVER_VISITOR.visit(node.value)
+        if attr_recv is not None:
+            inner_attr = ast.unparse(node.value).rsplit(".", 1)[-1]
+            if inner_attr in _LOGGING_RECEIVER_NAMES:
+                return True, is_exception_log
+        return False, is_exception_log
+
+
+class _ReturnExprVisitor(ast.NodeVisitor):
+    """Extract `(is_return, returned_expr)` from a trailing handler statement."""
+
+    def generic_visit(self, node: ast.AST) -> tuple[bool, ast.expr | None]:
+        del node
+        return False, None
+
+    def visit_Return(self, node: ast.Return) -> tuple[bool, ast.expr | None]:
+        return True, node.value
+
+
+_CALL_FUNC_KIND_VISITOR = _CallFuncKindVisitor()
+_RETURN_EXPR_VISITOR = _ReturnExprVisitor()
+
+
+def _call_passes_any_name(call: ast.Call, names: frozenset[str]) -> bool:
+    return any(_expr_references_any_name(arg, names) for arg in call.args) or any(
+        _expr_references_any_name(kw.value, names) for kw in call.keywords
+    )
+
+
+def _is_nonzero_int_exit_code(expr: ast.expr) -> bool:
+    rendered = ast.unparse(expr)
+    return rendered.isdigit() and int(rendered) > 0
+
+
+def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
+    """Whether `handler` explicitly reports/forwards the caught exception at a boundary.
+
+    Covers three explicit error boundaries when `handler` binds `except ... as err:`:
+    1. Returning a non-empty value carrying `err` (e.g. an error payload/result).
+    2. Process/CLI failure exit: reporting `err` (or logging `.exception`) and
+       returning a non-zero integer exit code (e.g. `return 1`).
+    3. Void callback/slot error sink: forwarding `err` to a non-logging call
+       statement (e.g. error holder, failure callback, UI modal) before bare `return`.
+    """
+
+    caught_name = handler.name
+    if not caught_name or not handler.body:
+        return False
+    is_return, returned = _RETURN_EXPR_VISITOR.visit(handler.body[-1])
+    if not is_return:
+        return False
+    prefix = handler.body[:-1]
+    collector = _ExceptionBoundaryVisitor(caught_name)
+    for stmt in prefix:
+        collector.visit(stmt)
+    carried = frozenset(collector.carried)
+    if returned is None:
+        return bool(prefix) and any(
+            not _CALL_FUNC_KIND_VISITOR.visit(call.func)[0]
+            and _call_passes_any_name(call, carried)
+            for call in collector.calls
+        )
+    if _is_nonzero_int_exit_code(returned):
+        return bool(prefix) and any(
+            _call_passes_any_name(call, carried)
+            or _CALL_FUNC_KIND_VISITOR.visit(call.func)[1]
+            for call in collector.calls
+        )
     if _is_empty_or_sentinel_fallback(returned):
         return False
-    carried_names: set[str] = {caught_name}
-    for stmt in prefix:
-        match stmt:
-            case ast.Assign(targets=[ast.Name(id=target_name)], value=value):
-                if _expr_references_any_name(value, frozenset(carried_names)):
-                    carried_names.add(target_name)
-            case ast.AnnAssign(
-                target=ast.Name(id=target_name),
-                value=ast.expr() as value,
-            ):
-                if _expr_references_any_name(value, frozenset(carried_names)):
-                    carried_names.add(target_name)
-    return _expr_references_any_name(returned, frozenset(carried_names))
+    return _expr_references_any_name(returned, carried)
 
 
 def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
@@ -524,7 +659,7 @@ def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
 
     if not handler.body or _always_raises(handler.body) or _formats_traceback(handler):
         return False
-    if _returns_caught_exception_boundary(handler):
+    if _is_exception_boundary(handler):
         return False
     if len(handler.body) == 1:
         stmt = handler.body[0]
