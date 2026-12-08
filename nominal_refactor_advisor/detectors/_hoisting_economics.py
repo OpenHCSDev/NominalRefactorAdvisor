@@ -130,6 +130,25 @@ def _has_mutually_exclusive_sibling_partition(
     )
 
 
+def _is_partitioned_by_sub_family(
+    base_sym: str,
+    mixin_sym: str,
+    with_m: frozenset[str],
+    without_m: frozenset[str],
+    descendants: dict[str, set[str]],
+    mro_sets: dict[str, frozenset[str]],
+) -> bool:
+    """True when a strict descendant sub-family of `base_sym` isolates all `with_m` leaves from `without_m`."""
+
+    return any(
+        sub_base != mixin_sym
+        and mixin_sym not in mro_sets[sub_base]
+        and with_m <= descendants[sub_base]
+        and without_m.isdisjoint(descendants[sub_base])
+        for sub_base in descendants[base_sym]
+    )
+
+
 def _mro_has_behavior(
     symbol: str,
     mros: dict[str, tuple[str, ...]],
@@ -214,6 +233,10 @@ def partial_sibling_capability_candidates(
         for mixin_sym, attach_sites in sorted(attach_by_mixin.items()):
             if len(attach_sites) < _MIN_DIRECT_LEAF_MI_SITES:
                 continue
+            if not behavior_bearing[base_sym] and not any(
+                base_sym in classes[site].resolved_base_symbols for site in attach_sites
+            ):
+                continue
             mixin_leaves = descendants[mixin_sym] & concrete_leaves
             # Paper 1 Fig. 2 / Prop. 4.2: when M also serves concrete leaves outside Base,
             # A_Base and A_M cross (orthogonal MI composition), never under-hoisted slop.
@@ -232,6 +255,10 @@ def partial_sibling_capability_candidates(
                 continue
             if _has_mutually_exclusive_sibling_partition(
                 mixin_sym, without_m, mros, mro_sets, classes
+            ):
+                continue
+            if _is_partitioned_by_sub_family(
+                base_sym, mixin_sym, with_m, without_m, descendants, mro_sets
             ):
                 continue
             raw_hits.append(

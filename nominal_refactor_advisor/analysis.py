@@ -2737,6 +2737,7 @@ def analyze_compact_roots_with_cache(
     """Run the complete detector set while retaining only compact global facts."""
 
     config = config or DetectorConfig()
+    roots = tuple(lexical_absolute_path(root) for root in roots)
     if detector_types is None:
         detector_types = default_detector_types_for_analysis()
     detector_types = config.selected_detector_types(detector_types)
