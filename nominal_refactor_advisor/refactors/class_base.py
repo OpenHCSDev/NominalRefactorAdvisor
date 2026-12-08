@@ -5,8 +5,14 @@ from abc import (
     ABC,
     abstractmethod,
 )
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TypeVar
 
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import (
     ROOT_NAME_PROJECTION,
     ParsedModule,
@@ -15,13 +21,15 @@ from nominal_refactor_advisor.class_authority_collapse import (
     IntermediateClassAuthorityCollapseProof,
     RedundantClassAuthorityCollapseProof,
 )
+from nominal_refactor_advisor.class_body import ClassBodyDeclaration
 from nominal_refactor_advisor.class_families.parsed_index import (
     ModuleClassReferenceResolver,
 )
 from nominal_refactor_advisor.class_index import declared_nominal_base_count
 from nominal_refactor_advisor.class_mro import NativeMroBase
+from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
-from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
 from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
@@ -539,6 +547,318 @@ class _RemainingNameReferenceCollector(ast.NodeVisitor):
             self.remaining.add(str(node.value))
 
 
+_BaseEntryT = TypeVar("_BaseEntryT")
+_INERT_EXTERNAL_BASES = frozenset((NativeMroBase.OBJECT.value, "abc.ABC"))
+
+
+@dataclass(frozen=True)
+class _MroWinnerShift:
+    subject: str
+    member: str
+    before_owner: str
+    after_owner: str
+    via_super_of: str = ""
+
+    def describe(self) -> str:
+        subject_short = self.subject.rpartition(".")[2]
+        before_short = self.before_owner.rpartition(".")[2]
+        after_short = self.after_owner.rpartition(".")[2]
+        if self.via_super_of:
+            caller_short = self.via_super_of.rpartition(".")[2]
+            return (
+                f"`super().{self.member}` in `{caller_short}` (via `{subject_short}`) "
+                f"shifts from `{before_short}` to `{after_short}`"
+            )
+        return (
+            f"`{subject_short}.{self.member}` shifts from `{before_short}` to `{after_short}`"
+        )
+
+
+@dataclass(frozen=True)
+class _PrunedDescendantTarget:
+    symbol: str
+    file_path: str
+    qualname: str
+    node: ast.ClassDef
+    header: ClassHeaderSpanSourceAuthority
+    base_symbols: tuple[str, ...]
+    matching_bases: tuple[ast.expr, ...]
+
+    def dropped_base_items(self, hoisted_symbol: str) -> tuple[str, ...]:
+        return tuple(
+            item
+            for item, base_symbol in zip(self.header.base_items, self.base_symbols, strict=True)
+            if base_symbol != hoisted_symbol
+        )
+
+    def relocated_base_items(
+        self,
+        *,
+        hoisted_symbol: str,
+        carrying_symbols: frozenset[str],
+    ) -> tuple[str, ...]:
+        return _relocate_carrying_bases(
+            self.header.base_items,
+            hoisted_flags=tuple(sym == hoisted_symbol for sym in self.base_symbols),
+            carrying_flags=tuple(sym in carrying_symbols for sym in self.base_symbols),
+        )
+
+
+class _SuperCallProbe(ShallowAstNodeProbe):
+    """Detect whether an AST expression is a `super(...)` call."""
+
+    def __init__(self) -> None:
+        self.call_id = 0
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if ExpressionReference.decoded(node.func).identifier == "super":
+            self.call_id = id(node)
+
+
+class _SuperLookupCollector(ast.NodeVisitor):
+    """Collect direct `super().<attr>` names and dynamic `super()` calls in one class body."""
+
+    def __init__(self, root: ast.ClassDef) -> None:
+        self._root = root
+        self.attrs: set[str] = set()
+        self.dynamic = False
+        self._attribute_super_ids: set[int] = set()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if node is self._root:
+            for stmt in node.body:
+                self.visit(stmt)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        probe = _SuperCallProbe()
+        probe.visit(node.value)
+        if probe.call_id:
+            self.attrs.add(node.attr)
+            self._attribute_super_ids.add(probe.call_id)
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if (
+            ExpressionReference.decoded(node.func).identifier == "super"
+            and id(node) not in self._attribute_super_ids
+        ):
+            self.dynamic = True
+        self.generic_visit(node)
+
+
+def _relocate_carrying_bases(
+    entries: tuple[_BaseEntryT, ...],
+    *,
+    hoisted_flags: tuple[bool, ...],
+    carrying_flags: tuple[bool, ...],
+) -> tuple[_BaseEntryT, ...]:
+    """Move `target`-carrying bases into `hoisted`'s slot and drop `hoisted` entries."""
+
+    first_hoisted_idx = next(
+        (idx for idx, is_hoisted in enumerate(hoisted_flags) if is_hoisted),
+        None,
+    )
+    if first_hoisted_idx is None:
+        return entries
+    carrying = tuple(
+        entry
+        for idx, entry in enumerate(entries)
+        if carrying_flags[idx] and not hoisted_flags[idx]
+    )
+    if not carrying:
+        return tuple(
+            entry for idx, entry in enumerate(entries) if not hoisted_flags[idx]
+        )
+    prefix = tuple(
+        entry
+        for idx, entry in enumerate(entries)
+        if idx < first_hoisted_idx and not carrying_flags[idx] and not hoisted_flags[idx]
+    )
+    suffix = tuple(
+        entry
+        for idx, entry in enumerate(entries)
+        if idx > first_hoisted_idx and not carrying_flags[idx] and not hoisted_flags[idx]
+    )
+    return (*prefix, *carrying, *suffix)
+
+
+def _mro_member_winners(
+    verdicts: ClassOverlapVerdicts,
+    mro: tuple[str, ...],
+) -> dict[str, tuple[str, ClassBodyDeclaration]]:
+    """Map each scanned member name to its winning `(owner_symbol, declaration)` along `mro`."""
+
+    classes = verdicts.bodies.classes_by_symbol
+    winners: dict[str, tuple[str, ClassBodyDeclaration]] = {}
+    for symbol in mro:
+        if symbol not in classes:
+            continue
+        for name, declaration in verdicts.bodies.declarations_of(symbol).items():
+            if name == "__slots__":
+                continue
+            winners.setdefault(name, (symbol, declaration))
+    return winners
+
+
+def _same_winner_entry(
+    before: tuple[str, ClassBodyDeclaration],
+    after: tuple[str, ClassBodyDeclaration],
+) -> bool:
+    return before[0] == after[0] or before[1].same_declaration_as(after[1])
+
+
+def _compare_winner_maps(
+    subject: str,
+    before_winners: Mapping[str, tuple[str, ClassBodyDeclaration]],
+    after_winners: Mapping[str, tuple[str, ClassBodyDeclaration]],
+    *,
+    require_no_new_members: bool,
+    names: tuple[str, ...] = (),
+    via_super_of: str = "",
+) -> tuple[_MroWinnerShift, ...]:
+    if names:
+        candidate_names = names
+    elif require_no_new_members:
+        candidate_names = tuple(sorted(before_winners.keys() | after_winners.keys()))
+    else:
+        candidate_names = tuple(sorted(before_winners.keys()))
+    shifts: list[_MroWinnerShift] = []
+    for name in candidate_names:
+        was = before_winners.get(name)
+        becomes = after_winners.get(name)
+        if was is None:
+            if require_no_new_members and becomes is not None:
+                shifts.append(
+                    _MroWinnerShift(
+                        subject=subject,
+                        member=name,
+                        before_owner="<none>",
+                        after_owner=becomes[0],
+                        via_super_of=via_super_of,
+                    )
+                )
+            continue
+        if becomes is None:
+            shifts.append(
+                _MroWinnerShift(
+                    subject=subject,
+                    member=name,
+                    before_owner=was[0],
+                    after_owner="<none>",
+                    via_super_of=via_super_of,
+                )
+            )
+            continue
+        if not _same_winner_entry(was, becomes):
+            shifts.append(
+                _MroWinnerShift(
+                    subject=subject,
+                    member=name,
+                    before_owner=was[0],
+                    after_owner=becomes[0],
+                    via_super_of=via_super_of,
+                )
+            )
+    return tuple(shifts)
+
+
+def _hoist_mro_shifts_for_class(
+    snapshot: CodemodSourceSnapshot,
+    verdicts: ClassOverlapVerdicts,
+    *,
+    subject: str,
+    before_mro: tuple[str, ...],
+    after_mro: tuple[str, ...],
+    hoisted_symbol: str,
+    hoisted_lineage: frozenset[str],
+    super_cache: dict[str, tuple[frozenset[str], bool]],
+) -> tuple[_MroWinnerShift, ...]:
+    """Return every member-lookup or `super()` winner shift introduced on `subject`."""
+
+    already_inherited_hoisted = hoisted_symbol in before_mro
+    before_winners = _mro_member_winners(verdicts, before_mro)
+    after_winners = _mro_member_winners(verdicts, after_mro)
+    shifts = list(
+        _compare_winner_maps(
+            subject,
+            before_winners,
+            after_winners,
+            require_no_new_members=already_inherited_hoisted,
+        )
+    )
+
+    after_positions = {sym: idx for idx, sym in enumerate(after_mro)}
+    classes = verdicts.bodies.classes_by_symbol
+    sources_by_file_path = snapshot.sources_by_file_path
+
+    for before_idx, cls_sym in enumerate(before_mro):
+        after_idx = after_positions.get(cls_sym)
+        if after_idx is None:
+            continue
+        before_tail = before_mro[before_idx + 1 :]
+        after_tail = after_mro[after_idx + 1 :]
+        if before_tail == after_tail:
+            continue
+        super_info = super_cache.get(cls_sym)
+        if super_info is None:
+            indexed = classes.get(cls_sym)
+            if indexed is None or indexed.file_path not in sources_by_file_path:
+                super_info = (frozenset(), False)
+            else:
+                resolved = ResolvedClassTarget.from_rewrite_target(
+                    snapshot,
+                    SourceRewriteTarget(
+                        file_path=indexed.file_path,
+                        qualname=indexed.qualname,
+                    ),
+                )
+                collector = _SuperLookupCollector(resolved.node)
+                collector.visit(resolved.node)
+                super_info = (frozenset(collector.attrs), collector.dynamic)
+            super_cache[cls_sym] = super_info
+        attrs, is_dynamic = super_info
+        if not attrs and not is_dynamic:
+            continue
+        before_tail_winners = _mro_member_winners(verdicts, before_tail)
+        after_tail_winners = _mro_member_winners(verdicts, after_tail)
+        names = () if is_dynamic else tuple(sorted(attrs))
+        shifts.extend(
+            _compare_winner_maps(
+                subject,
+                before_tail_winners,
+                after_tail_winners,
+                require_no_new_members=already_inherited_hoisted,
+                names=names,
+                via_super_of=cls_sym,
+            )
+        )
+
+    before_positions = {sym: idx for idx, sym in enumerate(before_mro)}
+    for hoisted_anc in hoisted_lineage:
+        if hoisted_anc not in before_positions or hoisted_anc not in after_positions:
+            continue
+        if not verdicts.bodies.declarations_of(hoisted_anc):
+            continue
+        for other in before_mro:
+            if other in classes or other in _INERT_EXTERNAL_BASES:
+                continue
+            other_after = after_positions.get(other)
+            if (
+                other_after is not None
+                and before_positions[hoisted_anc] < before_positions[other]
+                and other_after < after_positions[hoisted_anc]
+            ):
+                shifts.append(
+                    _MroWinnerShift(
+                        subject=subject,
+                        member="<external-mro>",
+                        before_owner=hoisted_anc,
+                        after_owner=other,
+                    )
+                )
+    return tuple(shifts)
+
+
 @dataclass(frozen=True, kw_only=True)
 class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
     """Hoist a capability base onto a common ancestor and prune redundant direct
@@ -563,22 +883,25 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             ),
         )
 
-    def _prove_c3_order(
+    def _prove_and_plan_descendants(
         self,
         snapshot: CodemodSourceSnapshot,
         *,
         target_symbol: str,
         hoisted_symbol: str,
-        pruned_descendant_symbols: frozenset[str],
+        pruned_targets: tuple[_PrunedDescendantTarget, ...],
         all_descendant_symbols: tuple[str, ...],
-    ) -> None:
+    ) -> frozenset[str]:
+        """Prove C3 linearization and Paper 1 Theorem 4.17 MRO lookup-winner preservation,
+        returning pruned descendant symbols that need `target` relocated into `hoisted`'s slot."""
+
         verdicts = snapshot.class_overlap_verdicts
         try:
             current_target_bases = verdicts.bases(target_symbol)
-            _ = verdicts.linearized(target_symbol)
+            before_target_mro = verdicts.linearized(target_symbol)
             _ = verdicts.linearized(hoisted_symbol)
         except NeedsInput:
-            return
+            return frozenset()
         kept_target_bases = tuple(
             base
             for base in current_target_bases
@@ -589,32 +912,133 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             if self.prepend
             else (*kept_target_bases, hoisted_symbol)
         )
+        family_index = snapshot.required_class_family_index
+        carrying_symbols = frozenset((target_symbol, *all_descendant_symbols))
+        hoisted_lineage = frozenset(
+            sym
+            for sym in (hoisted_symbol, *family_index.ancestor_symbols(hoisted_symbol))
+            if sym in verdicts.bodies.classes_by_symbol
+        )
+
         overrides: dict[str, tuple[str, ...]] = {target_symbol: new_target_bases}
+        before_mros: dict[str, tuple[str, ...]] = {target_symbol: before_target_mro}
         verifiable_descendants: list[str] = []
-        for desc_symbol in all_descendant_symbols:
+        pruned_by_symbol = {item.symbol: item for item in pruned_targets}
+        desc_bases_by_symbol: dict[str, tuple[str, ...]] = {}
+        ordered_descendants = tuple(
+            sorted(
+                all_descendant_symbols,
+                key=lambda sym: (len(family_index.ancestor_symbols(sym)), sym),
+            )
+        )
+        for desc_symbol in ordered_descendants:
             try:
-                _ = verdicts.linearized(desc_symbol)
+                before_mros[desc_symbol] = verdicts.linearized(desc_symbol)
                 desc_bases = verdicts.bases(desc_symbol)
             except NeedsInput:
                 continue
             verifiable_descendants.append(desc_symbol)
-            if desc_symbol in pruned_descendant_symbols:
+            desc_bases_by_symbol[desc_symbol] = desc_bases
+            if desc_symbol in pruned_by_symbol:
                 overrides[desc_symbol] = tuple(
                     base for base in desc_bases if base != hoisted_symbol
                 ) or (NativeMroBase.OBJECT.value,)
+
+        super_cache: dict[str, tuple[frozenset[str], bool]] = {}
+        relocated_symbols: set[str] = set()
+        for desc_symbol in verifiable_descendants:
+            if desc_symbol not in pruned_by_symbol:
+                continue
+            desc_bases = desc_bases_by_symbol[desc_symbol]
+            drop_ok = False
+            try:
+                after_drop_mro = verdicts.linearized_with(desc_symbol, overrides)
+            except (NeedsInput, ValueError):
+                after_drop_mro = ()
+            else:
+                drop_ok = not _hoist_mro_shifts_for_class(
+                    snapshot,
+                    verdicts,
+                    subject=desc_symbol,
+                    before_mro=before_mros[desc_symbol],
+                    after_mro=after_drop_mro,
+                    hoisted_symbol=hoisted_symbol,
+                    hoisted_lineage=hoisted_lineage,
+                    super_cache=super_cache,
+                )
+            if drop_ok:
+                continue
+            relocated_bases = _relocate_carrying_bases(
+                desc_bases,
+                hoisted_flags=tuple(base == hoisted_symbol for base in desc_bases),
+                carrying_flags=tuple(base in carrying_symbols for base in desc_bases),
+            ) or (NativeMroBase.OBJECT.value,)
+            if relocated_bases == overrides[desc_symbol]:
+                continue
+            candidate_overrides = {**overrides, desc_symbol: relocated_bases}
+            try:
+                after_reloc_mro = verdicts.linearized_with(desc_symbol, candidate_overrides)
+            except (NeedsInput, ValueError):
+                continue
+            if not _hoist_mro_shifts_for_class(
+                snapshot,
+                verdicts,
+                subject=desc_symbol,
+                before_mro=before_mros[desc_symbol],
+                after_mro=after_reloc_mro,
+                hoisted_symbol=hoisted_symbol,
+                hoisted_lineage=hoisted_lineage,
+                super_cache=super_cache,
+            ):
+                overrides[desc_symbol] = relocated_bases
+                relocated_symbols.add(desc_symbol)
+
+        all_shifts: list[_MroWinnerShift] = []
         for check_symbol in (target_symbol, *verifiable_descendants):
             try:
-                _ = verdicts.linearized_with(check_symbol, overrides)
+                after_mro = verdicts.linearized_with(check_symbol, overrides)
             except (NeedsInput, ValueError) as exc:
                 hint = (
                     " (try prepend=True if the hoisted base shares an ancestor with the target)"
                     if not self.prepend
                     else ""
                 )
-                raise ValueError(
+                raise NeedsInput(
                     f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} breaks C3/class "
-                    f"creation for {check_symbol!r}: {exc}{hint}"
+                    f"creation for {check_symbol!r}: {exc}{hint}",
+                    NeededInput.PROOF,
                 ) from exc
+            all_shifts.extend(
+                _hoist_mro_shifts_for_class(
+                    snapshot,
+                    verdicts,
+                    subject=check_symbol,
+                    before_mro=before_mros[check_symbol],
+                    after_mro=after_mro,
+                    hoisted_symbol=hoisted_symbol,
+                    hoisted_lineage=hoisted_lineage,
+                    super_cache=super_cache,
+                )
+            )
+        if all_shifts:
+            first = all_shifts[0]
+            if first.after_owner == target_symbol and first.before_owner == hoisted_symbol:
+                target_short = target_symbol.rpartition(".")[2]
+                action_hint = (
+                    f" Hoist in the opposite direction or remove the shadowed default on "
+                    f"{target_short!r} first."
+                )
+            elif not self.prepend:
+                action_hint = " Try prepend=True or resolve the conflicting override explicitly."
+            else:
+                action_hint = " Resolve the conflicting override explicitly first."
+            raise NeedsInput(
+                f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} changes "
+                f"{len(all_shifts)} MRO lookup(s) (first: {first.describe()}; "
+                f"Paper 1 Theorem 4.17).{action_hint}",
+                NeededInput.PROOF,
+            )
+        return frozenset(relocated_symbols)
 
     def _same_file_relocation_edits(
         self,
@@ -754,10 +1178,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             family_index,
             all_descendants,
         )
-        pruned_descendant_symbols: set[str] = set()
-        pruned_header_edits: list[NominalSourceEdit] = []
-        removed_base_node_ids_by_file: dict[str, set[int]] = {}
-        removed_root_names_by_file: dict[str, set[str]] = {}
+        pruned_targets: list[_PrunedDescendantTarget] = []
         for desc_target_id in descendant_target_ids:
             desc_target = snapshot.source_index.target_by_id[desc_target_id]
             desc_class = ResolvedClassTarget.from_rewrite_target(
@@ -772,10 +1193,13 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             resolver = snapshot.class_reference_resolver_for_source_path(
                 desc_target.file_path
             )
+            base_symbols = tuple(
+                resolver.symbol_for_reference(base) or "" for base in desc_node.bases
+            )
             matching_bases = tuple(
                 base
-                for base in desc_node.bases
-                if resolver.symbol_for_reference(base) == hoisted_symbol
+                for base, base_symbol in zip(desc_node.bases, base_symbols, strict=True)
+                if base_symbol == hoisted_symbol
             )
             if not matching_bases:
                 continue
@@ -787,37 +1211,61 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 raise ValueError(
                     f"Descendant class header for {desc_target.qualname!r} is not reconstructible"
                 )
-            pruned_descendant_symbols.add(desc_symbol)
-            kept_base_items = desc_header.base_items
-            for base in matching_bases:
-                removed_spelling = ast.unparse(base)
-                kept_base_items = tuple(
-                    item for item in kept_base_items if item != removed_spelling
-                )
-                removed_base_node_ids_by_file.setdefault(desc_target.file_path, set()).add(
-                    id(base)
-                )
-                removed_root_names_by_file.setdefault(desc_target.file_path, set()).update(
-                    ROOT_NAME_PROJECTION.root_names(base)
-                )
-            pruned_header_edits.extend(
-                desc_header.source_edits(
-                    desc_header.with_base_items(kept_base_items),
+            pruned_targets.append(
+                _PrunedDescendantTarget(
+                    symbol=desc_symbol,
                     file_path=desc_target.file_path,
-                    rationale=self.rationale_text(
-                        f"Remove redundant direct base {hoisted_class.name!r} now inherited "
-                        f"through {target_class.name!r}."
-                    ),
+                    qualname=desc_target.qualname,
+                    node=desc_node,
+                    header=desc_header,
+                    base_symbols=base_symbols,
+                    matching_bases=matching_bases,
                 )
             )
 
-        self._prove_c3_order(
+        relocated_symbols = self._prove_and_plan_descendants(
             snapshot,
             target_symbol=target_symbol,
             hoisted_symbol=hoisted_symbol,
-            pruned_descendant_symbols=frozenset(pruned_descendant_symbols),
+            pruned_targets=tuple(pruned_targets),
             all_descendant_symbols=all_descendants,
         )
+
+        carrying_symbols = frozenset((target_symbol, *all_descendants))
+        pruned_header_edits: list[NominalSourceEdit] = []
+        removed_base_node_ids_by_file: dict[str, set[int]] = {}
+        removed_root_names_by_file: dict[str, set[str]] = {}
+        for pruned in pruned_targets:
+            for base in pruned.matching_bases:
+                removed_base_node_ids_by_file.setdefault(pruned.file_path, set()).add(
+                    id(base)
+                )
+                removed_root_names_by_file.setdefault(pruned.file_path, set()).update(
+                    ROOT_NAME_PROJECTION.root_names(base)
+                )
+            if pruned.symbol in relocated_symbols:
+                kept_base_items = pruned.relocated_base_items(
+                    hoisted_symbol=hoisted_symbol,
+                    carrying_symbols=carrying_symbols,
+                )
+                desc_rationale = self.rationale_text(
+                    f"Relocate {target_class.name!r} into {hoisted_class.name!r}'s base slot "
+                    f"to preserve MRO precedence after hoisting {hoisted_class.name!r} onto "
+                    f"{target_class.name!r}."
+                )
+            else:
+                kept_base_items = pruned.dropped_base_items(hoisted_symbol)
+                desc_rationale = self.rationale_text(
+                    f"Remove redundant direct base {hoisted_class.name!r} now inherited "
+                    f"through {target_class.name!r}."
+                )
+            pruned_header_edits.extend(
+                pruned.header.source_edits(
+                    pruned.header.with_base_items(kept_base_items),
+                    file_path=pruned.file_path,
+                    rationale=desc_rationale,
+                )
+            )
 
         target_import_edits = (
             ()
