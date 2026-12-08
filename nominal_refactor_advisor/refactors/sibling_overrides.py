@@ -95,6 +95,7 @@ from nominal_refactor_advisor.refactors.class_member_authority import (
 )
 from nominal_refactor_advisor.refactors.class_overlap import (
     ClassReferenceSites,
+    DeclaredIntermediateBaseMixin,
     KeptDocumentation,
     OverlapClass,
     RestatedDeclarations,
@@ -2775,15 +2776,14 @@ class ParentModuleAfterParent(NewBasePlacement):
 
 
 @dataclass(frozen=True)
-class SiblingOverrideBaseExtraction(SiblingOverrideMove):
+class SiblingOverrideBaseExtraction(
+    DeclaredIntermediateBaseMixin, SiblingOverrideMove
+):
     """A partial-subset sibling override proved safe to lift into a new intermediate base."""
 
     rebase: SiblingBaseRebase
     placement: NewBasePlacement
     parent_spelling: str
-    base_name: str
-    docstring: str
-    creation_keywords: tuple[str, ...]
 
     @classmethod
     def proved(

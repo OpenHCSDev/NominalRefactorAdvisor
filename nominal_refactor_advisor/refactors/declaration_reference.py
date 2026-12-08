@@ -88,7 +88,15 @@ class SpanRewrite:
 
 
 @dataclass(frozen=True)
-class ImportedNamesRewrite(SpanRewrite):
+class ImportSpanRewrite(SpanRewrite):
+    """Import-statement span rewrite that leaves the anchored node identity unchanged."""
+
+    def expected(self, node: ast.AST) -> ast.AST:
+        return node
+
+
+@dataclass(frozen=True)
+class ImportedNamesRewrite(ImportSpanRewrite):
     """Names added to a `from` statement: its last alias is written again followed by them.
 
     `node` is that last alias; `statement` the `from` statement it ends.
@@ -106,16 +114,13 @@ class ImportedNamesRewrite(SpanRewrite):
         start, end = geometry.required_node_offsets(last)
         return cls(last, ", ".join((source[start:end], *added)), statement, added)
 
-    def expected(self, node: ast.AST) -> ast.AST:
-        return node
-
     def extended(self, statement: ast.ImportFrom) -> ast.ImportFrom:
         statement.names = [*statement.names, *(ast.alias(name) for name in self.added)]
         return statement
 
 
 @dataclass(frozen=True)
-class InsertedImportsRewrite(SpanRewrite):
+class InsertedImportsRewrite(ImportSpanRewrite):
     """New `from module import a, b` statements written right after `node`, the file's last top-level import."""
 
     inserted: tuple[ast.ImportFrom, ...]
@@ -142,9 +147,6 @@ class InsertedImportsRewrite(SpanRewrite):
     def offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         end = geometry.required_node_offsets(self.node)[1]
         return end, end
-
-    def expected(self, node: ast.AST) -> ast.AST:
-        return node
 
 
 @dataclass(frozen=True, kw_only=True)

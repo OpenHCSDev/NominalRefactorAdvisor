@@ -664,7 +664,6 @@ class _CtorRewrite(ABC):
     ) -> tuple[str, SourceTextSpanReplacement] | None:
         raise NotImplementedError
 
-    @abstractmethod
     def needs_factory(self) -> bool:
         return False
 
@@ -686,16 +685,22 @@ class _KeepBaseCtor(_CtorRewrite):
         del snapshot, subtype_name, factory_name
         return None
 
-    def needs_factory(self) -> bool:
-        return False
-
 
 @dataclass(frozen=True)
-class _RewriteToSubtypeCtor(_CtorRewrite):
-    """Statically `True` construction: rewrites callee to `<TrueSubtype>`."""
+class _CalleeCtorRewrite(_CtorRewrite):
+    """Shared callee-span replacement for construction sites whose callee is rewritten."""
 
     file_path: str
     callee: ast.expr
+
+    @abstractmethod
+    def replacement_callee(
+        self,
+        callee_source: str,
+        subtype_name: str,
+        factory_name: str,
+    ) -> str:
+        raise NotImplementedError
 
     def replacement(
         self,
@@ -703,39 +708,6 @@ class _RewriteToSubtypeCtor(_CtorRewrite):
         subtype_name: str,
         factory_name: str,
     ) -> tuple[str, SourceTextSpanReplacement] | None:
-        del factory_name
-        geom = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
-        start, end = geom.required_node_offsets(self.callee)
-        return (
-            self.file_path,
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source=subtype_name,
-            ),
-        )
-
-    def needs_factory(self) -> bool:
-        return False
-
-    def needed_cross_module_subtype_file(self, record_file_path: str) -> str | None:
-        return None if self.file_path == record_file_path else self.file_path
-
-
-@dataclass(frozen=True)
-class _RewriteToFactoryCtor(_CtorRewrite):
-    """Dynamic construction: rewrites callee to `<callee>.<factory_name>`."""
-
-    file_path: str
-    callee: ast.expr
-
-    def replacement(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        subtype_name: str,
-        factory_name: str,
-    ) -> tuple[str, SourceTextSpanReplacement] | None:
-        del subtype_name
         source = snapshot.sources_by_file_path[self.file_path]
         geom = SourceTextGeometry(source)
         start, end = geom.required_node_offsets(self.callee)
@@ -744,9 +716,42 @@ class _RewriteToFactoryCtor(_CtorRewrite):
             SourceTextSpanReplacement.from_offsets(
                 start_offset=start,
                 end_offset=end,
-                replacement_source=f"{source[start:end]}.{factory_name}",
+                replacement_source=self.replacement_callee(
+                    source[start:end], subtype_name, factory_name
+                ),
             ),
         )
+
+
+@dataclass(frozen=True)
+class _RewriteToSubtypeCtor(_CalleeCtorRewrite):
+    """Statically `True` construction: rewrites callee to `<TrueSubtype>`."""
+
+    def replacement_callee(
+        self,
+        callee_source: str,
+        subtype_name: str,
+        factory_name: str,
+    ) -> str:
+        del callee_source, factory_name
+        return subtype_name
+
+    def needed_cross_module_subtype_file(self, record_file_path: str) -> str | None:
+        return None if self.file_path == record_file_path else self.file_path
+
+
+@dataclass(frozen=True)
+class _RewriteToFactoryCtor(_CalleeCtorRewrite):
+    """Dynamic construction: rewrites callee to `<callee>.<factory_name>`."""
+
+    def replacement_callee(
+        self,
+        callee_source: str,
+        subtype_name: str,
+        factory_name: str,
+    ) -> str:
+        del subtype_name
+        return f"{callee_source}.{factory_name}"
 
     def needs_factory(self) -> bool:
         return True

@@ -974,7 +974,16 @@ class NamedSourceTopLevelDeclaration(BlockBoundarySourceTopLevelDeclarationABC):
 
 
 @dataclass(frozen=True)
-class DocumentableAssignmentDeclarationABC(SourceTopLevelDeclaration):
+class AssignedBindingSourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
+    """Top-level declaration whose bound names are introduced through assignment-like syntax."""
+
+    @property
+    def assigned_binding_names(self) -> frozenset[str]:
+        return frozenset(self.bound_names)
+
+
+@dataclass(frozen=True)
+class DocumentableAssignmentDeclarationABC(AssignedBindingSourceTopLevelDeclarationABC):
     """Assignment-form declaration that may carry a trailing attribute docstring."""
 
     def documented_by(self, following: ast.stmt) -> SourceTopLevelDeclaration:
@@ -1023,10 +1032,6 @@ class AssignedSourceTopLevelDeclaration(DocumentableAssignmentDeclarationABC):
             SourceTextGeometry(source).required_node_offsets(target)
         )
 
-    @property
-    def assigned_binding_names(self) -> frozenset[str]:
-        return frozenset((self.name,))
-
 
 def _unpacked_target_names(target: ast.expr) -> tuple[str, ...] | None:
     """Return flattened leaf binding names for a tuple/list unpacking target."""
@@ -1049,7 +1054,7 @@ def _unpacked_target_names(target: ast.expr) -> tuple[str, ...] | None:
 
 
 @dataclass(frozen=True)
-class MultiNameSourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
+class MultiNameSourceTopLevelDeclarationABC(AssignedBindingSourceTopLevelDeclarationABC):
     """Movable top-level declaration binding one or more module names as an atomic unit."""
 
     declared_names: tuple[str, ...]
@@ -1067,10 +1072,6 @@ class MultiNameSourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
         raise ValueError(
             f"{type(self).__name__} {self.declared_names!r} does not have a single rename target span"
         )
-
-    @property
-    def assigned_binding_names(self) -> frozenset[str]:
-        return frozenset(self.declared_names)
 
 
 @dataclass(frozen=True)
@@ -1202,7 +1203,7 @@ class ConditionalSourceTopLevelDeclaration(
 
 
 @dataclass(frozen=True)
-class TypeAliasSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+class TypeAliasSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
     """Movable ``type Name = ...`` alias (PEP 695)."""
 
     node: ast.TypeAlias
@@ -1226,13 +1227,9 @@ class TypeAliasSourceTopLevelDeclaration(SourceTopLevelDeclaration):
             SourceTextGeometry(source).required_node_offsets(self.node.name)
         )
 
-    @property
-    def assigned_binding_names(self) -> frozenset[str]:
-        return frozenset((self.name,))
-
 
 @dataclass(frozen=True)
-class AnnotatedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+class AnnotatedSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
     """``name: Type`` with no value. It binds nothing until code assigns the name (a
     ``global`` rebinding in an initializer, say), but it is the module's
     declaration of the name and its type, and moves with the code that assigns it."""
@@ -1261,10 +1258,6 @@ class AnnotatedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
         return SourceTextSpan.from_offsets(
             SourceTextGeometry(source).required_node_offsets(self.node.target)
         )
-
-    @property
-    def assigned_binding_names(self) -> frozenset[str]:
-        return frozenset((self.name,))
 
 
 @dataclass(frozen=True)

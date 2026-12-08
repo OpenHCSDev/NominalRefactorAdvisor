@@ -307,11 +307,28 @@ class ClassOverlapMove(Case):
         return ()
 
 
-class DeleteAndRedirect(ClassOverlapMove):
+class ExistingClassOverlapMoveABC(ClassOverlapMove):
+    """Overlap move whose restating classes are rewritten against an existing owner."""
+
+    reorders_fields = False
+
+    @classmethod
+    def receiving_classes(
+        cls, restating: Sequence[CompactIndexedClass]
+    ) -> tuple[CompactIndexedClass, ...]:
+        """Every restating class receives the owner's implementation or identity."""
+
+        return tuple(restating)
+
+    @classmethod
+    def _positional_construction_receipts(cls, classes, self):
+        return ()
+
+
+class DeleteAndRedirect(ExistingClassOverlapMoveABC):
     """Delete the restating class and point its uses at the owner: its identity is gone."""
 
     value = "delete_and_redirect"
-    reorders_fields = False
 
     @classmethod
     def guarded_classes(
@@ -323,20 +340,8 @@ class DeleteAndRedirect(ClassOverlapMove):
         del class_index
         return (restating, owner)
 
-    @classmethod
-    def receiving_classes(
-        cls, restating: Sequence[CompactIndexedClass]
-    ) -> tuple[CompactIndexedClass, ...]:
-        """Every use of a restating class gets an owner instance instead."""
 
-        return tuple(restating)
-
-    @classmethod
-    def _positional_construction_receipts(cls, classes, self):
-        return ()
-
-
-class ComposeExisting(ClassOverlapMove):
+class ComposeExisting(ExistingClassOverlapMoveABC):
     """The restating class inherits the owner: the owner and any newly gained
     ancestors gain a descendant.
 
@@ -348,7 +353,6 @@ class ComposeExisting(ClassOverlapMove):
     """
 
     value = "compose_existing"
-    reorders_fields = False
 
     @classmethod
     def checked_construction_classes(
@@ -416,18 +420,6 @@ class ComposeExisting(ClassOverlapMove):
         return frozenset(checked)
 
     @classmethod
-    def receiving_classes(
-        cls, restating: Sequence[CompactIndexedClass]
-    ) -> tuple[CompactIndexedClass, ...]:
-        """Each restating class inherits the owner, and with it the owner's ancestry."""
-
-        return tuple(restating)
-
-    @classmethod
-    def _positional_construction_receipts(cls, classes, self):
-        return ()
-
-    @classmethod
     def field_order_receipts(
         cls,
         owner: CompactIndexedClass,
@@ -437,54 +429,40 @@ class ComposeExisting(ClassOverlapMove):
         return verdicts._compose_existing_field_order_receipts(owner, restating)
 
 
-class PromoteToSharedBase(ClassOverlapMove):
+class NewBaseClassOverlapMoveABC(ClassOverlapMove):
+    """Overlap move lifting shared declarations into a shared base or mixin with no identity change."""
+
+    reorders_fields = True
+
+    @classmethod
+    def obligation_classes(
+        cls, owner_symbol: str, restating_symbols: Sequence[str]
+    ) -> tuple[str, ...]:
+        """No class is kept as owner: the block moves out of all of them."""
+
+        return tuple(sorted((owner_symbol, *restating_symbols)))
+
+    @classmethod
+    def guarded_classes(
+        cls,
+        owner: CompactIndexedClass,
+        restating: CompactIndexedClass,
+        class_index: CompactClassFamilyIndex,
+    ) -> tuple[CompactIndexedClass, ...]:
+        del owner, restating, class_index
+        return ()
+
+
+class PromoteToSharedBase(NewBaseClassOverlapMoveABC):
     """The block moves into the base the two alone share: no identity changes."""
 
     value = "promote_to_shared_base"
-    reorders_fields = True
-
-    @classmethod
-    def obligation_classes(
-        cls, owner_symbol: str, restating_symbols: Sequence[str]
-    ) -> tuple[str, ...]:
-        """No class is kept as owner: the block moves out of all of them."""
-
-        return tuple(sorted((owner_symbol, *restating_symbols)))
-
-    @classmethod
-    def guarded_classes(
-        cls,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        class_index: CompactClassFamilyIndex,
-    ) -> tuple[CompactIndexedClass, ...]:
-        del owner, restating, class_index
-        return ()
 
 
-class ExtractMixin(ClassOverlapMove):
+class ExtractMixin(NewBaseClassOverlapMoveABC):
     """Both compose a new mixin nobody tests yet: no identity changes."""
 
     value = "extract_mixin"
-    reorders_fields = True
-
-    @classmethod
-    def obligation_classes(
-        cls, owner_symbol: str, restating_symbols: Sequence[str]
-    ) -> tuple[str, ...]:
-        """No class is kept as owner: the block moves out of all of them."""
-
-        return tuple(sorted((owner_symbol, *restating_symbols)))
-
-    @classmethod
-    def guarded_classes(
-        cls,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        class_index: CompactClassFamilyIndex,
-    ) -> tuple[CompactIndexedClass, ...]:
-        del owner, restating, class_index
-        return ()
 
     @classmethod
     def inherited_checked_symbols(

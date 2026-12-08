@@ -195,18 +195,21 @@ class FunctionBodySourcePayload:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReplaceFunctionBodyOperation(
+class FunctionBodyMutationOperationABC(
     FunctionBodySourcePayload, FunctionMutationOperationABC
 ):
+    """Function-suite mutation family carrying authored body statements."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReplaceFunctionBodyOperation(FunctionBodyMutationOperationABC):
     """Replace a function or method body while preserving its signature."""
 
     source_authority = FunctionBodySourceAuthority
 
 
 @dataclass(frozen=True, kw_only=True)
-class PrependFunctionBodyOperation(
-    FunctionBodySourcePayload, FunctionMutationOperationABC
-):
+class PrependFunctionBodyOperation(FunctionBodyMutationOperationABC):
     """Insert statements after a function's docstring, retaining its existing body."""
 
     source_authority = FunctionBodyPrefixSourceAuthority
@@ -268,18 +271,21 @@ class CallExpressionSourcePayload:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReplaceDeclaredCallOperation(
+class DeclaredCallExpressionMutationOperationABC(
     CallExpressionSourcePayload, DeclaredCallMutationOperationABC
 ):
+    """Declared-call mutation family carrying an authored replacement expression."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReplaceDeclaredCallOperation(DeclaredCallExpressionMutationOperationABC):
     """Replace resolved calls with an authored expression; equivalence is author-owned."""
 
     source_authority = DeclaredCallExpressionRewrite
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReplaceDeclaredCallTargetOperation(
-    CallExpressionSourcePayload, DeclaredCallMutationOperationABC
-):
+class ReplaceDeclaredCallTargetOperation(DeclaredCallExpressionMutationOperationABC):
     """Replace a resolved call's callable; new behaviour and binding are author-owned."""
 
     source_authority = DeclaredCallTargetRewrite

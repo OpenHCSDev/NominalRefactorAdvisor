@@ -3408,17 +3408,20 @@ class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
 
 
 @dataclass(frozen=True, kw_only=True)
-class RejectedRecipeEvaluation(DeclaredRecipeEvaluation):
+class ReasonedRecipeRejectionMixin:
+    """Shared rejection reason carried by non-executable or unproved recipe evaluations."""
+
+    reason: str
+    rejection_reason = AliasProperty[str]("reason")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RejectedRecipeEvaluation(ReasonedRecipeRejectionMixin, DeclaredRecipeEvaluation):
     """Declaration-owned safety outcome without an executable recipe."""
 
     status = FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
-    reason: str
     needs: tuple[NeededInput, ...] = field()
     obstacles: tuple[FindingRecipeProofObstacle, ...] = ()
-
-    @property
-    def rejection_reason(self) -> str:
-        return self.reason
 
     @property
     def proof_obstacles(self) -> tuple[FindingRecipeProofObstacle, ...]:
@@ -3753,18 +3756,15 @@ class ConflictingTrajectoryBranchEvaluation(NonPlanningExecutableRecipeEvaluatio
 
 
 @dataclass(frozen=True, kw_only=True)
-class UnprovedRecipePlanEvaluation(NonPlanningExecutableRecipeEvaluation):
+class UnprovedRecipePlanEvaluation(
+    ReasonedRecipeRejectionMixin, NonPlanningExecutableRecipeEvaluation
+):
     """Executable recipe whose plan-level comparison is not proved."""
 
     status = FindingRecipeSynthesisStatus.UNPROVED_RECIPE_PLAN
     planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](
         FindingRecipePlanningHorizon.UNPROVED
     )
-    reason: str
-
-    @property
-    def rejection_reason(self) -> str:
-        return self.reason
 
 
 @dataclass(frozen=True, kw_only=True)
