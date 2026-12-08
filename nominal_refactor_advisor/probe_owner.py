@@ -523,6 +523,8 @@ class DeclaredPathProbeOwner(ProbeOwner):
     def resolved(self, typing: DeclaredReceiverTyping) -> ProbeOwner:
         declared = self.path.declared(typing)
         match declared.class_symbols():
+            case ("builtins.object",):
+                return UndeclaredProbeOwner("declared as `object`", self.span)
             case (symbol,):
                 return ResolvedProbeOwner(symbol)
             case ():

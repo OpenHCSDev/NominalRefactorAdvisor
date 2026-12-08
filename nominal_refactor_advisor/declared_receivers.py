@@ -56,6 +56,7 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
+    CompactRepositoryPublicExposureIndex,
     CompactUnannotatedCallable,
     InstalledClassDeclarations,
     native_identity,
@@ -818,6 +819,20 @@ ANY_SPELLINGS = _typing_names("Any")
 # --- evaluation ---------------------------------------------------------------------
 
 
+_EMPTY_EXPOSURE_INDEX = CompactRepositoryPublicExposureIndex(())
+
+
+def _is_installed_external_class(
+    qualified: str, scanned_roots: frozenset[str]
+) -> bool:
+    return (
+        qualified.partition(".")[0] not in scanned_roots
+        and InstalledClassDeclarations.is_nominal_non_protocol_class(
+            qualified, _EMPTY_EXPOSURE_INDEX
+        )
+    )
+
+
 @dataclass(frozen=True)
 class DeclaredReceiverTyping:
     """Evaluates receiver paths over the scan's class index and declared returns."""
@@ -1157,11 +1172,13 @@ class DeclaredReceiverTyping:
         self, module_name: str, parts: tuple[str, ...]
     ) -> DeclaredType:
         """A call of a name no scanned class binds: a declared function's return,
-        or a method of the reference before it."""
+        an installed external class constructor, or a method of the reference before it."""
 
         function = self.qualified(module_name, parts)
         if function in self.function_returns:
             return self.function_result(function)
+        if _is_installed_external_class(function, self.scanned_roots):
+            return DeclaredForeignInstance((function,))
         if len(parts) > 1:
             return self.reference(module_name, parts[:-1]).called(self, parts[-1])
         return UndeclaredType(
