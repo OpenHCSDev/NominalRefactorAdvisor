@@ -555,6 +555,14 @@ class FindingMetrics(SemanticRecord, ABC):
         del head_overrider_count, head_step_count
         return False
 
+    def missing_cycle_readers_for(
+        self, head_readers: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        """Cycle-refused reader modules present in ``head_readers`` but absent in this base."""
+
+        del head_readers
+        return ()
+
 
 def _focused_addition_evidence(
     head_finding: RefactorFinding,
@@ -1359,6 +1367,33 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
 
     hub: str
     readers: tuple[str, ...] = ()
+
+    def missing_cycle_readers_for(
+        self, head_readers: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        return tuple(
+            reader for reader in head_readers if reader not in self.readers
+        )
+
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        return bool(base.missing_cycle_readers_for(self.readers))
+
+    def focus_diff_regression(
+        self,
+        head_finding: RefactorFinding,
+        base_finding: RefactorFinding,
+        changed_files: frozenset[str],
+    ) -> RefactorFinding:
+        del changed_files
+        added = base_finding.metrics.missing_cycle_readers_for(self.readers)
+        if not added:
+            return head_finding
+        prefix = (
+            f"[+{len(added)} reader(s) in diff: "
+            + ", ".join(f"`{reader}`" for reader in added)
+            + "] "
+        )
+        return replace(head_finding, summary=f"{prefix}{head_finding.summary}")
 
     def base_pick_owner_name(
         self, authority_evidence: SourceLocation | None

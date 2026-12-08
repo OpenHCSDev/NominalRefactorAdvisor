@@ -18,7 +18,9 @@ from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
     DetectorConfig,
     analysis_cache_dir_for,
+    analyze_detector_types,
     analyze_modules_with_cache,
+    default_detector_types_for_analysis,
     parse_python_module_roots,
 )
 from nominal_refactor_advisor.ast_tools import (
@@ -683,6 +685,64 @@ class DiffBaseReport(DataclassJsonReport):
         return "\n".join(lines)
 
 
+def _has_untouched_evidence(
+    finding: RefactorFinding,
+    changed_files: frozenset[str],
+) -> bool:
+    return any(loc.file_path not in changed_files for loc in finding.evidence)
+
+
+def _filter_surviving_cross_file_gone_findings(
+    gone_findings: tuple[RefactorFinding, ...],
+    head_modules: ParsedModuleSet,
+    *,
+    config: DetectorConfig,
+    repo_root: Path,
+    changed_files: frozenset[str],
+) -> tuple[tuple[RefactorFinding, ...], int]:
+    """Drop multi-file findings from `GONE` when they still survive on untouched head files."""
+
+    if not gone_findings or not head_modules:
+        return gone_findings, 0
+    cross_file_detector_ids = frozenset(
+        finding.detector_id
+        for finding in gone_findings
+        if _has_untouched_evidence(finding, changed_files)
+    )
+    if not cross_file_detector_ids:
+        return gone_findings, 0
+    selected_detectors = tuple(
+        detector_type
+        for detector_type in config.selected_detector_types(
+            default_detector_types_for_analysis()
+        )
+        if detector_type.effective_detector_id() in cross_file_detector_ids
+    )
+    if not selected_detectors:
+        return gone_findings, 0
+    surviving_keys = frozenset(
+        _finding_delta_key(_normalize_finding_paths(finding, repo_root))
+        for finding in analyze_detector_types(
+            head_modules,
+            config,
+            detector_types=selected_detectors,
+        )
+    )
+    if not surviving_keys:
+        return gone_findings, 0
+    retained: list[RefactorFinding] = []
+    surviving_unchanged = 0
+    for finding in gone_findings:
+        if (
+            _has_untouched_evidence(finding, changed_files)
+            and _finding_delta_key(finding) in surviving_keys
+        ):
+            surviving_unchanged += 1
+        else:
+            retained.append(finding)
+    return tuple(retained), surviving_unchanged
+
+
 def _newly_introduced_top_level_cycle_findings(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
@@ -885,16 +945,28 @@ def run_diff_base_analysis(
                 )
             base_seconds = round(time.perf_counter() - t_base, 3)
 
+            changed_file_set = frozenset(changed_files)
+            new_findings, gone_findings, unchanged_count = _diff_normalized_findings(
+                head_findings,
+                base_findings,
+                changed_files=changed_file_set,
+            )
+            gone_findings, surviving_unchanged = (
+                _filter_surviving_cross_file_gone_findings(
+                    gone_findings,
+                    head_modules,
+                    config=config,
+                    repo_root=repo_root,
+                    changed_files=changed_file_set,
+                )
+            )
+            unchanged_count += surviving_unchanged
+
     structural_delta = StructuralCouplingDelta.from_module_sets(
         head_modules,
         base_modules,
         repo_root=repo_root,
         changed_files=changed_files,
-    )
-    new_findings, gone_findings, unchanged_count = _diff_normalized_findings(
-        head_findings,
-        base_findings,
-        changed_files=frozenset(changed_files),
     )
     cycle_findings = _newly_introduced_top_level_cycle_findings(
         head_modules,
@@ -909,7 +981,7 @@ def run_diff_base_analysis(
         base_commit=base_commit,
         repo_root=str(repo_root),
         changed_files=changed_files,
-        head_finding_count=len(head_findings) + len(cycle_findings),
+        head_finding_count=len(head_findings) + len(cycle_findings) + surviving_unchanged,
         base_finding_count=len(base_findings),
         unchanged_count=unchanged_count,
         new_findings=new_findings,

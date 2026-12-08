@@ -1048,6 +1048,7 @@ class CompactHiddenImportPlan:
     module_summaries: tuple[CompactHiddenImportModuleSummary, ...]
     hub_readers: Mapping[str, tuple[str, ...]]
     paths_by_module: Mapping[str, str]
+    hub_reader_lines: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
     @classmethod
     def require(cls, context: object | None) -> CompactHiddenImportPlan:
@@ -1297,6 +1298,7 @@ class CompactHiddenImportPlan:
 
         module_summaries: list[CompactHiddenImportModuleSummary] = []
         hub_readers: dict[str, set[str]] = defaultdict(set)
+        hub_reader_lines: dict[tuple[str, str], int] = {}
         referenced_exports: dict[str, set[str]] = defaultdict(set)
 
         for projection in sorted(projections, key=lambda item: item.file_path):
@@ -1358,7 +1360,9 @@ class CompactHiddenImportPlan:
                         if hidden.is_import_from and hidden.bindings
                         else None
                     )
-                    hub_readers[hub or reaching].add(mod)
+                    hub_name = hub or reaching
+                    hub_readers[hub_name].add(mod)
+                    hub_reader_lines.setdefault((hub_name, mod), hidden.lineno)
                     continue
                 if top_unscanned_mask:
                     loaded_mask = 0
@@ -1428,6 +1432,7 @@ class CompactHiddenImportPlan:
                 hub: tuple(sorted(readers)) for hub, readers in hub_readers.items()
             },
             paths_by_module=paths_by_module,
+            hub_reader_lines=hub_reader_lines,
         )
         if record_initial:
             slot = _base_hidden_import_plan_slot()

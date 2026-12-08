@@ -31,6 +31,7 @@ class HiddenImportCycleCandidate:
     hub: str
     file_path: str
     readers: tuple[str, ...]
+    reader_locations: tuple[SourceLocation, ...] = ()
 
 
 class HiddenImportCycleDetector(
@@ -57,7 +58,20 @@ class HiddenImportCycleDetector(
     ) -> tuple[HiddenImportCycleCandidate, ...]:
         del config
         return tuple(
-            HiddenImportCycleCandidate(hub, context.paths_by_module[hub], readers)
+            HiddenImportCycleCandidate(
+                hub,
+                context.paths_by_module[hub],
+                readers,
+                tuple(
+                    SourceLocation(
+                        context.paths_by_module[reader],
+                        context.hub_reader_lines.get((hub, reader), 1),
+                        reader,
+                    )
+                    for reader in readers
+                    if reader in context.paths_by_module
+                ),
+            )
             for hub, readers in sorted(context.hub_readers.items())
             if hub in context.paths_by_module
         )
@@ -67,7 +81,10 @@ class HiddenImportCycleDetector(
             f"`{candidate.hub}` loads {len(candidate.readers)} module(s) that import it only by hiding the import: "
             + ", ".join(f"`{reader}`" for reader in candidate.readers)
             + ".",
-            (SourceLocation(candidate.file_path, 1, candidate.hub),),
+            (
+                SourceLocation(candidate.file_path, 1, candidate.hub),
+                *candidate.reader_locations,
+            ),
             metrics=HiddenImportCycleMetrics(
                 hub=candidate.hub,
                 readers=candidate.readers,
