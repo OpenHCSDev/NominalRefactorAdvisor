@@ -1374,6 +1374,12 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
     hub: str
     readers: tuple[str, ...] = ()
 
+    def finding_identity(
+        self, summary: str, evidence: tuple[SourceLocation, ...]
+    ) -> tuple[str, ...]:
+        del summary, evidence
+        return (self.hub, *self.readers)
+
     def missing_cycle_readers_for(
         self, head_readers: tuple[str, ...]
     ) -> tuple[str, ...]:
