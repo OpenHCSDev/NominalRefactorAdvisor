@@ -8,6 +8,7 @@ sites into findings. A family differs from another only in what it matches.
 from __future__ import annotations
 
 import ast
+import builtins
 import configparser
 import dataclasses
 import os
@@ -614,6 +615,62 @@ class StdlibObjectProbe(AttributeProbeExemption):
             return False
         module = probe.imported_modules[callee.id]
         return module.partition(".")[0] in sys.stdlib_module_names
+
+
+class StdlibExceptionProbe(AttributeProbeExemption):
+    """The receiver is the bound exception of an enclosing `except` catching a
+    concrete builtin or standard-library exception (such as `except OSError as error:
+    getattr(error, "winerror", None)`): platform-conditional attributes on stdlib
+    exceptions cannot be declared by the scanned codebase."""
+
+    reason = "standard-library exception"
+
+    @classmethod
+    def exempts(cls, probe: AttributeProbeSyntax) -> bool:
+        match probe.receiver:
+            case ast.Name(id=receiver_name):
+                pass
+            case _:
+                return False
+        for ancestor in reversed(probe.ancestors):
+            match ancestor:
+                case ast.ExceptHandler(
+                    name=bound_name, type=exc_type
+                ) if bound_name == receiver_name:
+                    return cls.is_stdlib_exception_type(exc_type, probe)
+        return False
+
+    @classmethod
+    def is_stdlib_exception_type(
+        cls, exc_type: ast.expr | None, probe: AttributeProbeSyntax
+    ) -> bool:
+        match exc_type:
+            case ast.Tuple(elts=elements):
+                return bool(elements) and all(
+                    cls.is_stdlib_exception_type(element, probe)
+                    for element in elements
+                )
+            case ast.Name(id=name):
+                if name in probe.imported_modules:
+                    module = probe.imported_modules[name]
+                    return module.partition(".")[0] in sys.stdlib_module_names
+                builtin_value = builtins.__dict__.get(name)
+                return (
+                    builtin_value.__class__ is type
+                    and builtin_value not in (BaseException, Exception)
+                    and BaseException in builtin_value.__mro__
+                )
+            case ast.Attribute():
+                root: ast.expr = exc_type
+                while isinstance(root, ast.Attribute):
+                    root = root.value
+                match root:
+                    case ast.Name(id=root_name) if root_name in probe.imported_modules:
+                        module = probe.imported_modules[root_name]
+                        return module.partition(".")[0] in sys.stdlib_module_names
+                return False
+            case _:
+                return False
 
 
 class DunderProtocolProbe(AttributeProbeExemption):

@@ -33,7 +33,11 @@ from nominal_refactor_advisor.detectors._base import (
     PerModuleIssueDetector,
     finding_spec_template,
 )
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import (
+    RefactorFinding,
+    SilentExceptionFallbackMetrics,
+    SourceLocation,
+)
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SourceDesignLeadRecipeSynthesizer,
@@ -172,26 +176,69 @@ def _embedded_code_language(text: str) -> tuple[str, int, int] | None:
     return None
 
 
-def _positive_existence_call(node: ast.AST) -> str | None:
+_OPTIONAL_PATH_READ_METHODS = frozenset({"read_text", "read_bytes"})
+
+
+def _positive_existence_call_node(node: ast.AST) -> ast.Call | None:
     """Return a positive (non-negated) `.is_file()` / `.exists()` / `.is_dir()` call
     inside a boolean guard expression, ignoring negated checks (`if not p.exists()`)."""
 
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        return None
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in _EXISTENCE_METHODS
-        and not node.args
-        and not node.keywords
-    ):
-        return ast.unparse(node)
-    if isinstance(node, ast.BoolOp):
-        for value in node.values:
-            hit = _positive_existence_call(value)
-            if hit is not None:
-                return hit
-    return None
+    match node:
+        case ast.UnaryOp(op=ast.Not()):
+            return None
+        case ast.Call(
+            func=ast.Attribute(attr=attr),
+            args=[],
+            keywords=[],
+        ) if attr in _EXISTENCE_METHODS:
+            return node
+        case ast.BoolOp(values=values):
+            for value in values:
+                hit = _positive_existence_call_node(value)
+                if hit is not None:
+                    return hit
+            return None
+        case _:
+            return None
+
+
+def _is_derived_child_path_probe(call: ast.Call) -> bool:
+    """Whether an existence check probes a derived `/` child marker/receipt path."""
+
+    match call:
+        case ast.Call(func=ast.Attribute(value=ast.BinOp(op=ast.Div()))):
+            return True
+    return False
+
+
+def _is_explicit_optional_path_read(
+    existence_call: ast.Call, ifexp: ast.IfExp
+) -> bool:
+    """Whether `ifexp` is `path.read_text(...)[.strip()] if path.is_file() else None`."""
+
+    match ifexp.orelse:
+        case ast.Constant(value=None):
+            pass
+        case _:
+            return False
+    match existence_call:
+        case ast.Call(func=ast.Attribute(value=tested_path)):
+            tested_source = ast.unparse(tested_path)
+        case _:
+            return False
+    current: ast.expr = ifexp.body
+    while isinstance(current, ast.Call):
+        match current.func:
+            case ast.Attribute(value=receiver, attr=attr):
+                if (
+                    attr in _OPTIONAL_PATH_READ_METHODS
+                    and ast.unparse(receiver) == tested_source
+                ):
+                    return True
+                current = receiver
+            case _:
+                return False
+    return False
 
 
 def _is_filesystem_discovery_iterable(iterable: ast.expr) -> bool:
@@ -294,10 +341,49 @@ def _formats_traceback(handler: ast.ExceptHandler) -> bool:
     )
 
 
+def _expr_references_any_name(expr: ast.expr, names: frozenset[str]) -> bool:
+    return any(
+        isinstance(node, ast.Name)
+        and isinstance(node.ctx, ast.Load)
+        and node.id in names
+        for node in ast.walk(expr)
+    )
+
+
+def _returns_caught_exception_boundary(handler: ast.ExceptHandler) -> bool:
+    """Whether `handler` returns a non-empty value carrying the caught exception."""
+
+    match handler:
+        case ast.ExceptHandler(
+            name=caught_name,
+            body=[*prefix, ast.Return(value=returned)],
+        ) if caught_name and returned is not None:
+            pass
+        case _:
+            return False
+    if _is_empty_or_sentinel_fallback(returned):
+        return False
+    carried_names: set[str] = {caught_name}
+    for stmt in prefix:
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id=target_name)], value=value):
+                if _expr_references_any_name(value, frozenset(carried_names)):
+                    carried_names.add(target_name)
+            case ast.AnnAssign(
+                target=ast.Name(id=target_name),
+                value=ast.expr() as value,
+            ):
+                if _expr_references_any_name(value, frozenset(carried_names)):
+                    carried_names.add(target_name)
+    return _expr_references_any_name(returned, frozenset(carried_names))
+
+
 def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
     """Whether a broad `except` handler swallows errors into a fallback or degraded return."""
 
     if not handler.body or _always_raises(handler.body) or _formats_traceback(handler):
+        return False
+    if _returns_caught_exception_boundary(handler):
         return False
     if len(handler.body) == 1:
         stmt = handler.body[0]
@@ -423,15 +509,17 @@ class SilentMissingPathFallbackDetector(
             for generator in node.generators:
                 if _is_filesystem_discovery_iterable(generator.iter):
                     continue
-                existence = next(
+                existence_call = next(
                     (
                         hit
                         for condition in generator.ifs
-                        if (hit := _positive_existence_call(condition)) is not None
+                        if (hit := _positive_existence_call_node(condition)) is not None
+                        and not _is_derived_child_path_probe(hit)
                     ),
                     None,
                 )
-                if existence is not None:
+                if existence_call is not None:
+                    existence = ast.unparse(existence_call)
                     symbol = index.lexical_symbol(node_index)
                     findings.append(
                         self.build_finding(
@@ -442,9 +530,10 @@ class SilentMissingPathFallbackDetector(
                     )
                     break
         for node_index, ifexp in index.indexed_nodes_of_type(ast.IfExp):
-            existence = _positive_existence_call(ifexp.test)
-            if existence is None:
+            existence_call = _positive_existence_call_node(ifexp.test)
+            if existence_call is None:
                 continue
+            existence = ast.unparse(existence_call)
             symbol = index.lexical_symbol(node_index)
             default_ctor = _default_fallback_constructor_name(ifexp.orelse)
             if default_ctor is not None:
@@ -455,8 +544,10 @@ class SilentMissingPathFallbackDetector(
                         (SourceLocation(module.file_path, ifexp.lineno, symbol),),
                     )
                 )
-            elif isinstance(ifexp.body, ast.Call) and _is_empty_or_sentinel_fallback(
-                ifexp.orelse
+            elif (
+                isinstance(ifexp.body, ast.Call)
+                and _is_empty_or_sentinel_fallback(ifexp.orelse)
+                and not _is_explicit_optional_path_read(existence_call, ifexp)
             ):
                 findings.append(
                     self.build_finding(
@@ -513,6 +604,9 @@ class SilentExceptionFallbackDetector(
                     f"`{symbol}` silently swallows failures via {description}; declare "
                     "the capability or let the error fail loud.",
                     (SourceLocation(module.file_path, handler.lineno, symbol),),
+                    metrics=SilentExceptionFallbackMetrics(
+                        handler_signature=description
+                    ),
                 )
             )
         return findings

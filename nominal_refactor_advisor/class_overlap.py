@@ -69,6 +69,7 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     CompactModuleClassProjection,
     CompactRepositoryPublicExposureIndex,
+    DataclassFrozenness,
     InstalledClassDeclarations,
 )
 from nominal_refactor_advisor.class_symbols import followed_reexports
@@ -963,6 +964,7 @@ def _shared_locations(shared: SharedClassBodyDeclaration) -> tuple[SourceLocatio
 def _construction(indexed_class: CompactIndexedClass) -> tuple[object, ...]:
     return (
         indexed_class.dataclass_declaration.runtime_declaration,
+        indexed_class.dataclass_declaration.frozenness,
         indexed_class.metaclass_names,
         indexed_class.class_keyword_names,
         indexed_class.class_decorators_are_promotion_safe,
@@ -3239,7 +3241,18 @@ class ClassOverlapVerdicts(DeclaredC3):
         owner: CompactIndexedClass | None = None,
         block: Sequence[str] = (),
     ) -> tuple[Receipt, ...]:
-        if _construction(first) == _construction(second):
+        plain_base = self._plain_base(first, second, move, owner, block)
+        checked_classes = tuple(
+            dict.fromkeys(
+                (first, second, owner)
+                if move is ComposeExisting and owner is not None
+                else (first, second)
+            )
+        )
+        frozenness_ok = plain_base or DataclassFrozenness.agree(
+            indexed.dataclass_declaration.frozenness for indexed in checked_classes
+        )
+        if _construction(first) == _construction(second) and frozenness_ok:
             return (
                 Receipt(
                     OverlapReceiptKind.SAME_CONSTRUCTION,
@@ -3248,7 +3261,6 @@ class ClassOverlapVerdicts(DeclaredC3):
                 ),
             )
         differences: list[str] = []
-        plain_base = self._plain_base(first, second, move, owner, block)
         if (
             first.dataclass_declaration.runtime_declaration
             != second.dataclass_declaration.runtime_declaration
@@ -3257,6 +3269,15 @@ class ClassOverlapVerdicts(DeclaredC3):
                 f"dataclass declaration (`{first.qualname}` has "
                 f"{first.dataclass_declaration.declared_by}, `{second.qualname}` has "
                 f"{second.dataclass_declaration.declared_by})"
+            )
+        if not frozenness_ok:
+            differences.append(
+                "dataclass frozenness ("
+                + ", ".join(
+                    f"`{indexed.qualname}` is {indexed.dataclass_declaration.frozenness}"
+                    for indexed in checked_classes
+                )
+                + ")"
             )
         if first.metaclass_names != second.metaclass_names:
             differences.append(
@@ -3374,6 +3395,12 @@ class ClassOverlapVerdicts(DeclaredC3):
         same_dataclass = (
             base.dataclass_declaration.runtime_declaration
             == composer.dataclass_declaration.runtime_declaration
+            and DataclassFrozenness.agree(
+                (
+                    base.dataclass_declaration.frozenness,
+                    composer.dataclass_declaration.frozenness,
+                )
+            )
         )
         return (
             same_decorators
