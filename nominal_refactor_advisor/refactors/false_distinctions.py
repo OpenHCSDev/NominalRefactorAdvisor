@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,7 +80,7 @@ FoundT = TypeVar("FoundT")
 
 
 @dataclass(frozen=True, kw_only=True)
-class ScopeBranchOperation(SourceReprovedOperation, ABC):
+class ScopeBranchOperation(SourceReprovedOperation):
     """Rewrite the branch at `line` of the scope the target names."""
 
     line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
@@ -155,7 +152,6 @@ class ScopeBranchFindingRecipeSynthesizer(
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     FalseDistinctionErasureConcept,
-    ABC,
 ):
     """One operation on the branch the finding's primary witness names, in its scope."""
 
@@ -201,13 +197,13 @@ class ScopeBranchFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
-class IdenticalArmsFindingRecipeSynthesizer(ScopeBranchFindingRecipeSynthesizer, ABC):
+class IdenticalArmsFindingRecipeSynthesizer(ScopeBranchFindingRecipeSynthesizer):
     operation_type = CollapseIdenticalArmsOperation
     recipe_reason = "Every arm runs the same code; the branch becomes that code."
 
 
 class UndistinguishedTypeTestFindingRecipeSynthesizer(
-    ScopeBranchFindingRecipeSynthesizer, ABC
+    ScopeBranchFindingRecipeSynthesizer,
 ):
     operation_type = MergeTypeTestArmsOperation
     recipe_reason = (
@@ -366,7 +362,6 @@ class ClassTargetFindingRecipeSynthesizer(
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     FalseDistinctionErasureConcept,
-    ABC,
 ):
     """One operation on the top-level class the finding's primary witness names."""
 
@@ -428,7 +423,7 @@ class ClassTargetFindingRecipeSynthesizer(
         return self.executable_evaluation(recipe)
 
 
-class EmptySubclassFindingRecipeSynthesizer(ClassTargetFindingRecipeSynthesizer, ABC):
+class EmptySubclassFindingRecipeSynthesizer(ClassTargetFindingRecipeSynthesizer):
     recipe_reason = "The subclass differs from its base only by name; its consumers use the base."
 
     def operation_for(
@@ -606,7 +601,7 @@ class FoldEnumMembersOperation(RepositorySourceReprovedOperation):
             )
 
 
-class EnumFoldFindingRecipeSynthesizer(ClassTargetFindingRecipeSynthesizer, ABC):
+class EnumFoldFindingRecipeSynthesizer(ClassTargetFindingRecipeSynthesizer):
     recipe_reason = "The members are only ever named together; one member is all the code distinguishes."
 
     def operation_for(

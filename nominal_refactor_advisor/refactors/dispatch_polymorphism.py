@@ -810,7 +810,7 @@ class TerminalDispatchExtraction(DispatchPolymorphismExtraction):
         )
 
 
-class _GuardedDispatchMatchesMixin(DispatchPolymorphismExtraction, ABC):
+class _GuardedDispatchMatchesMixin(DispatchPolymorphismExtraction):
     """Shared `matches(...)` protocol for guarded dispatch extractions."""
 
     def extra_base_lines(self, *, matches_signature: str) -> tuple[str, ...]:
@@ -986,7 +986,7 @@ class FallbackVoidDispatchExtraction(DispatchPolymorphismExtraction):
 
 
 @dataclass(frozen=True)
-class AssigningDispatchExtraction(DispatchPolymorphismExtraction, ABC):
+class AssigningDispatchExtraction(DispatchPolymorphismExtraction):
     """Non-terminal dispatch whose arms return one or more reassigned local targets."""
 
     assigned_names: tuple[str, ...]
@@ -3813,7 +3813,6 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
 class LiteralDispatchFindingRecipeSynthesizer(
     FindingRecipeSynthesizer,
     AutoRegisterStrategyFamilyConcept,
-    ABC,
 ):
     """Build strategy-family recipes for simple literal dispatch findings."""
 

@@ -33,7 +33,7 @@ StringPayloadValueT = TypeVar("StringPayloadValueT", bound=str | None)
 IntegerPayloadValueT = TypeVar("IntegerPayloadValueT", bound=int | None)
 
 
-class DataclassPayloadProjection(DataclassJsonReport, ABC):
+class DataclassPayloadProjection(DataclassJsonReport):
     """JSON projection derived completely from nominal dataclass fields."""
 
     omit_none_payload_values: ClassVar[bool] = False
@@ -72,7 +72,7 @@ class DataclassPayloadProjection(DataclassJsonReport, ABC):
         )
 
 
-class CodemodPayloadRecord(DataclassPayloadProjection, ABC):
+class CodemodPayloadRecord(DataclassPayloadProjection):
     """Nominal JSON record that owns both decoding and encoding semantics."""
 
     @classmethod
@@ -161,7 +161,6 @@ PayloadProjectionT = TypeVar("PayloadProjectionT", bound=DataclassPayloadProject
 class SinglePayloadRecordValueCodecABC(
     PayloadValueCodec[PayloadProjectionT],
     Generic[PayloadProjectionT],
-    ABC,
 ):
     """Own validation and traversal for one declared nominal record."""
 
@@ -214,7 +213,6 @@ class FlattenedPayloadRecordValueCodec(SinglePayloadRecordValueCodecABC[PayloadP
 class StringPayloadValueCodec(
     PayloadValueCodec[StringPayloadValueT],
     Generic[StringPayloadValueT],
-    ABC,
 ):
     """Shared wire mechanics for the supported nominal string policies."""
 
@@ -268,7 +266,7 @@ class RequiredStringPayloadValueCodec(StringPayloadValueCodec[str]):
         raise ValueError(f"Expected non-empty string field {field_name!r}")
 
 
-class DiscriminatedPayloadRecord(CodemodPayloadRecord, ABC):
+class DiscriminatedPayloadRecord(CodemodPayloadRecord):
     """Nominal record family selected by one declaration-owned wire key."""
 
     discriminator_field_name: ClassVar[str]
@@ -373,7 +371,6 @@ class OptionalStringPayloadValueCodec(
 class _StrEnumPayloadValueCodec(
     PayloadValueCodec[PayloadValueT],
     Generic[StrEnumT, PayloadValueT],
-    ABC,
 ):
     """Shared wire mechanics for typed string-enum payload policies."""
 
@@ -546,7 +543,6 @@ class BooleanPayloadValueCodec(PayloadValueCodec[bool]):
 class NonNegativeIntegerPayloadValueCodec(
     PayloadValueCodec[IntegerPayloadValueT],
     Generic[IntegerPayloadValueT],
-    ABC,
 ):
     """Shared wire mechanics for non-negative integer payload values."""
 

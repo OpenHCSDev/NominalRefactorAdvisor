@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TypeVar
@@ -52,7 +49,11 @@ from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReprovedOperation,
 )
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_runtime import (
+    CodemodSourceSnapshot,
+    FindingRecipeEvaluation,
+    RefactorRecipe,
+)
 from nominal_refactor_advisor.codemod_selection_context import (
     CodemodSelectorContext,
     ResolvedClassTarget,
@@ -68,7 +69,13 @@ from nominal_refactor_advisor.codemod_target_selectors import ClassFamilyTargetS
 from nominal_refactor_advisor.declaration_dependencies import (
     DeclarationDependencyProjection,
 )
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
+from nominal_refactor_advisor.refactor_concepts import PartialSiblingCapabilityConcept
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+)
 from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
@@ -76,7 +83,7 @@ from nominal_refactor_advisor.semantic_descent import (
 
 
 @dataclass(frozen=True, kw_only=True)
-class ClassBaseMutationOperationABC(SourceReprovedOperation, ABC):
+class ClassBaseMutationOperationABC(SourceReprovedOperation):
     """Source-proved mutation of one class declaration's direct bases."""
 
     base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
@@ -246,22 +253,12 @@ class ReplaceClassBaseOperation(ClassBaseMutationOperationABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DirectClassBaseReplacementOperationABC(
-    RepositorySourceReprovedOperation,
-    ABC,
-):
+class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
     """Shared source proof for replacing one complete direct-child cohort."""
 
     replacement_base: SourceRewriteTarget = codemod_payload_field(
         PayloadRecordValueCodec(SourceRewriteTarget)
     )
-
-    @abstractmethod
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        raise NotImplementedError
 
     def direct_class_base_source_edits(
         self,
@@ -1517,3 +1514,87 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             *pruned_header_edits,
             *import_cleanup_edits,
         )
+
+
+class PartialSiblingCapabilityFindingRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
+    PartialSiblingCapabilityConcept,
+):
+    """Synthesize a supply-preserving `HoistSharedBaseOperation` making a dedicated
+    sibling capability mixin inherit its shared base (`class Mixin(Base): ...`) and
+    pruning redundant `Base` from every leaf header that repeats `(Base, Mixin)`."""
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        if context is None:
+            return self.rejected_evaluation(
+                "hoisting a shared base onto a partial sibling capability mixin requires source context",
+                (NeededInput.PROOF,),
+            )
+        evidence_items = finding.evidence
+        if len(evidence_items) < 2:
+            return self.rejected_evaluation(
+                "partial sibling capability synthesis requires base and mixin evidence",
+                (NeededInput.PROOF,),
+            )
+        snapshot = context.execution_snapshot()
+        index = snapshot.overlap_class_index
+        base_ev = evidence_items[0]
+        mixin_ev = evidence_items[1]
+        base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
+        mixin_sym = index.symbol_for(
+            file_path=mixin_ev.file_path, qualname=mixin_ev.symbol
+        )
+        if base_sym is None or mixin_sym is None:
+            return self.rejected_evaluation(
+                f"`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source",
+                (NeededInput.PROOF,),
+            )
+        base_cls = index.classes_by_symbol[base_sym]
+        mixin_cls = index.classes_by_symbol[mixin_sym]
+        family_index = snapshot.required_class_family_index
+        base_descendants = frozenset(family_index.descendant_symbols(base_sym))
+        mixin_descendants = frozenset(family_index.descendant_symbols(mixin_sym))
+        outside_leaves = tuple(
+            sorted(
+                desc
+                for desc in mixin_descendants
+                if desc not in base_descendants
+                and desc in index.classes_by_symbol
+                and not index.classes_by_symbol[desc].is_abstract
+                and not family_index.descendant_symbols(desc)
+            )
+        )
+        if outside_leaves:
+            return self.rejected_evaluation(
+                f"`{mixin_cls.qualname}` also serves concrete leaves outside `{base_cls.qualname}` "
+                f"({', '.join(outside_leaves[:3])}); crossing MI cannot fold into "
+                f"`{mixin_cls.qualname}({base_cls.simple_name})`",
+                (NeededInput.PROOF,),
+            )
+        operation = HoistSharedBaseOperation(
+            target=SourceRewriteTarget(
+                file_path=mixin_cls.file_path,
+                qualname=mixin_cls.qualname,
+            ),
+            hoisted_base=SourceRewriteTarget(
+                file_path=base_cls.file_path,
+                qualname=base_cls.qualname,
+            ),
+        )
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=(
+                    f"Make `{mixin_cls.qualname}` inherit `{base_cls.qualname}` and prune redundant "
+                    f"`{base_cls.simple_name}` from leaf headers so edit locations drop to 1 "
+                    "without adding the mixin to omitted siblings."
+                ),
+            ).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error:
+            return self.stopped_evaluation(error)
+        return self.executable_evaluation(recipe)

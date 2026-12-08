@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-from abc import ABC
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -35,10 +34,7 @@ from nominal_refactor_advisor.semantic_descent import (
 
 
 @dataclass(frozen=True, kw_only=True)
-class SourceDerivedAuthorityProjectionOperation(
-    RepositorySourceReprovedOperation,
-    ABC,
-):
+class SourceDerivedAuthorityProjectionOperation(RepositorySourceReprovedOperation):
     """Exact authority/projection pair whose edits derive from current source."""
 
     projection_target: SourceRewriteTarget = codemod_payload_field(
@@ -47,20 +43,13 @@ class SourceDerivedAuthorityProjectionOperation(
 
 
 @dataclass(frozen=True, kw_only=True)
-class AuthoritySourceOperation(
-    SourceReprovedOperation,
-    ABC,
-):
+class AuthoritySourceOperation(SourceReprovedOperation):
     """Codemod operation carrying source for a declared authority boundary."""
 
     authority_kind: SemanticAuthorityKind = codemod_payload_field(
         RequiredStrEnumPayloadValueCodec(SemanticAuthorityKind)
     )
     authority_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.authority_kind, SemanticAuthorityKind):
-            raise TypeError("authority_kind must be a SemanticAuthorityKind")
 
     @cached_property
     def authority_declaration(self) -> ast.ClassDef:

@@ -24,9 +24,12 @@ from __future__ import annotations
 import ast
 import builtins
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar, NamedTuple
+
+from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
 from nominal_refactor_advisor.ast_projection import CallKeywords
@@ -140,7 +143,7 @@ class MovedMethod(AnsweredMethod):
         """What the method is on its own class, read from its decorators."""
 
         decorators = tuple(ast.unparse(decorator) for decorator in self.method.decorator_list)
-        shape = SourceShape.members.get(decorators)
+        shape = SourceShape.__registry__.get(decorators)
         if shape is None:
             raise ValueError(
                 f"{self.name!r} is decorated {decorators!r}; only a plain, static or class method moves"
@@ -304,22 +307,20 @@ def _calls(node: ast.AST) -> bool:
 
 
 @dataclass(frozen=True)
-class SourceShape:
+class SourceShape(metaclass=AutoRegisterMeta):
     """The method on its own class: what leads its parameters and what its calls are spelled on.
     Members register under the decorators that declare them."""
 
+    __registry_key__ = "decorators"
+    __skip_if_no_key__ = True
+    __registry__: ClassVar[Mapping[tuple[str, ...], type[SourceShape]]]
+
     moved: MovedMethod
 
-    members: ClassVar[dict[tuple[str, ...], type[SourceShape]]] = {}
     decorators: ClassVar[tuple[str, ...] | None] = None
     leading_name: ClassVar[str | None] = None
     describes: ClassVar[str] = "a plain method"
     keeps_receiver: ClassVar[bool] = False
-
-    def __init_subclass__(cls, **kwargs: object) -> None:
-        super().__init_subclass__(**kwargs)
-        if cls.decorators is not None:
-            SourceShape.members[cls.decorators] = cls
 
     def __post_init__(self) -> None:
         positional = self.moved.method.args.posonlyargs + self.moved.method.args.args

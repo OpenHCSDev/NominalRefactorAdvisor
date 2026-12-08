@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from abc import ABC
 
 from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipeEvaluation,
@@ -31,7 +30,6 @@ class ForwarderInlineFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     ForwarderInlineConcept,
-    ABC,
 ):
     """Inline every forward of a facade that proves, one operation each.
 
@@ -80,7 +78,6 @@ class DeadModuleDissolutionFindingRecipeSynthesizer(
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     DeadModuleDissolutionConcept,
-    ABC,
 ):
     """Dissolve the module the finding names; the operation refuses one that still
     declares something or that a consumer binds for its side effect."""

@@ -1219,7 +1219,6 @@ class DataclassesModuleReference:
 class DataclassAuthorityMappingRecipeBuilder(
     PartsBackedMappingRecipeBuilder[RecipePartsT],
     Generic[ProjectionTargetT, RecipePartsT],
-    ABC,
 ):
     """Shared seed-to-authority workflow for dataclass projection recipes."""
 

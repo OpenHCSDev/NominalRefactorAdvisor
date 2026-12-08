@@ -76,52 +76,31 @@ _SUMMARY_SYMBOL_RE = re.compile(r"^`([A-Za-z_][A-Za-z0-9_.]*)\.([A-Za-z_][A-Za-z
 
 
 @dataclass(frozen=True)
-class _DeclaredDataclassField(ABC):
-    """A declared dataclass field, split polymorphically by default presence."""
+class _DeclaredDataclassField:
+    """One declared dataclass field, carrying 0 or 1 explicit default expression."""
 
     name: str
     annotation: ast.expr
-
-    @abstractmethod
-    def verify_get_default(self, class_name: str, default_expr: ast.expr) -> None: ...
-
-    @abstractmethod
-    def verify_subscript_required(self, class_name: str) -> None: ...
-
-
-@dataclass(frozen=True)
-class _RequiredDataclassField(_DeclaredDataclassField):
-    """Dataclass field declared without a default value."""
+    default_exprs: tuple[ast.expr, ...] = ()
 
     def verify_get_default(self, class_name: str, default_expr: ast.expr) -> None:
-        del default_expr
-        raise NeedsInput(
-            f"`{class_name}.from_wire` supplies a fallback default for required field `{self.name}`",
-            NeededInput.SOURCE_CHANGE,
-        )
-
-    def verify_subscript_required(self, class_name: str) -> None:
-        del class_name
-
-
-@dataclass(frozen=True)
-class _DefaultedDataclassField(_DeclaredDataclassField):
-    """Dataclass field declared with an explicit default expression."""
-
-    default: ast.expr
-
-    def verify_get_default(self, class_name: str, default_expr: ast.expr) -> None:
-        if ast.dump(default_expr) != ast.dump(self.default):
+        if not self.default_exprs:
+            raise NeedsInput(
+                f"`{class_name}.from_wire` supplies a fallback default for required field `{self.name}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if ast.dump(default_expr) != ast.dump(self.default_exprs[0]):
             raise NeedsInput(
                 f"`{class_name}.from_wire` default for `{self.name}` differs from the dataclass field default",
                 NeededInput.SOURCE_CHANGE,
             )
 
     def verify_subscript_required(self, class_name: str) -> None:
-        raise NeedsInput(
-            f"`{class_name}.from_wire` requires key `{self.name}` via subscript while the field has a default",
-            NeededInput.SOURCE_CHANGE,
-        )
+        if self.default_exprs:
+            raise NeedsInput(
+                f"`{class_name}.from_wire` requires key `{self.name}` via subscript while the field has a default",
+                NeededInput.SOURCE_CHANGE,
+            )
 
 
 def _declared_dataclass_fields(class_node: ast.ClassDef) -> tuple[_DeclaredDataclassField, ...]:
@@ -134,12 +113,14 @@ def _declared_dataclass_fields(class_node: ast.ClassDef) -> tuple[_DeclaredDatac
                 }
                 if "ClassVar" in ann_names or "InitVar" in ann_names:
                     continue
-                if val is None:
-                    result.append(_RequiredDataclassField(name=field_name, annotation=ann))
-                else:
-                    result.append(
-                        _DefaultedDataclassField(name=field_name, annotation=ann, default=val)
+                default_exprs = () if val is None else (val,)
+                result.append(
+                    _DeclaredDataclassField(
+                        name=field_name,
+                        annotation=ann,
+                        default_exprs=default_exprs,
                     )
+                )
     return tuple(result)
 
 

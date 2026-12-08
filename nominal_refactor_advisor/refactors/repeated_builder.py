@@ -886,7 +886,7 @@ class RepeatedBuilderSourceDerivation(ABC):
         raise NotImplementedError
 
 
-class CallReplacementBuilderDerivation(RepeatedBuilderSourceDerivation, ABC):
+class CallReplacementBuilderDerivation(RepeatedBuilderSourceDerivation):
     """Repeated-builder derivation that rewrites each matched constructor call in place."""
 
     @property

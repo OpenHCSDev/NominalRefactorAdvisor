@@ -775,18 +775,6 @@ class BooleanPredicateDispatchSite(DispatchSite):
         return None
 
     @property
-    def is_yielding(self) -> bool:
-        return False
-
-    def with_yielding_arms(
-        self,
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-    ) -> DispatchSite | None:
-        del arms, default_body
-        return None
-
-    @property
     def returns_constant_bool(self) -> bool:
         return all(
             len(body) == 1
@@ -912,18 +900,6 @@ class ElifDispatchSite(DispatchSite):
     @property
     def is_void_method(self) -> bool:
         return self.inner.is_void_method
-
-    @property
-    def is_yielding(self) -> bool:
-        return False
-
-    def with_yielding_arms(
-        self,
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-    ) -> DispatchSite | None:
-        del arms, default_body
-        return None
 
     @property
     def returns_constant_bool(self) -> bool:
@@ -1196,10 +1172,6 @@ class AssigningStatementDispatchSite(
         return False
 
     @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
-    @property
     def is_void_method(self) -> bool:
         return False
 
@@ -1456,24 +1428,8 @@ class LoopBoolReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispatch
         return True
 
     @property
-    def propagates_function_return_type(self) -> bool:
-        return False
-
-    @property
     def is_void_method(self) -> bool:
         return False
-
-    @property
-    def is_yielding(self) -> bool:
-        return False
-
-    def with_yielding_arms(
-        self,
-        arms: tuple[TypeTestArm, ...],
-        default_body: tuple[ast.stmt, ...],
-    ) -> DispatchSite | None:
-        del arms, default_body
-        return None
 
     @property
     def returns_constant_bool(self) -> bool:
@@ -1504,10 +1460,6 @@ class LoopNonNoneReturnDispatchSite(_GuardedNoTautologicalUnwrap, StatementDispa
     @property
     def checks_local_store_escapes(self) -> bool:
         return True
-
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
 
     @property
     def is_void_method(self) -> bool:
@@ -9721,7 +9673,6 @@ class OwnTypeTestFindingRecipeSynthesizer(
     FindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
     TypeTestDispatchConcept,
-    ABC,
 ):
     """Push an `OWN_TYPE_TEST` site onto its tested class family when proved safe."""
 

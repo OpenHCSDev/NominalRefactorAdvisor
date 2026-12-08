@@ -31,7 +31,6 @@ import hashlib
 import json
 import re
 import weakref
-from abc import ABC
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -965,7 +964,6 @@ class RepeatedLiteralRosterFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     RepeatedLiteralRosterConcept,
-    ABC,
 ):
     """Synthesize derivation or immutable module-constant extraction for repeated string literal rosters."""
 

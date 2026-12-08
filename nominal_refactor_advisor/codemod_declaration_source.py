@@ -134,7 +134,7 @@ class PythonExpressionSourceFormatter:
                 f"def _nra_expression():\n    return {expression_source}\n",
                 mode=mode,
             )
-        except Exception:
+        except (black.InvalidInput, black.NothingChanged, SyntaxError, ValueError):
             return None
         return self.return_expression_source(formatted)
 
@@ -772,7 +772,8 @@ class DeclarationRegionSourceAuthority(NamedDeclarationSourceAuthority, ABC):
 
 @dataclass(frozen=True)
 class FunctionRegionSourceAuthority(
-    FunctionSourceAuthority, DeclarationRegionSourceAuthority, ABC
+    FunctionSourceAuthority,
+    DeclarationRegionSourceAuthority,
 ):
     """A declaration region restricted to functions and methods."""
 
@@ -891,7 +892,7 @@ class FunctionSuiteLayout:
 
 
 @dataclass(frozen=True)
-class FunctionSuiteSourceAuthority(FunctionRegionSourceAuthority, ABC):
+class FunctionSuiteSourceAuthority(FunctionRegionSourceAuthority):
     """Shared suite geometry for replacing or inserting function statements."""
 
     @cached_property

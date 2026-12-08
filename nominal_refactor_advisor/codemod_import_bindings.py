@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import typing
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
@@ -71,7 +71,7 @@ class ModuleImportBinding:
 
 
 @dataclass(frozen=True)
-class ModuleImportBindingIdentity(DataclassJsonReport, ABC):
+class ModuleImportBindingIdentity(DataclassJsonReport):
     """Canonical import identity independent of source spelling."""
 
     module_name: str
@@ -85,7 +85,7 @@ class ModuleImportBindingIdentity(DataclassJsonReport, ABC):
 
     @property
     def runtime_origin(self) -> tuple[str, str] | None:
-        """The class a deprecated `typing` alias stands for (`typing.Iterable` is
+        """The class a stdlib `typing` alias stands for (`typing.Iterable` is
         `collections.abc.Iterable`), as (module, qualname); None for anything else."""
 
         if self.module_name != "typing" or self.imported_name is None:

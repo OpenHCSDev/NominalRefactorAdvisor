@@ -544,6 +544,14 @@ class ExtractCodemodVerb(CodemodCliVerb):
             help="Keep source re-exports (TIME-3 compat mode; default omits shims and rewrites callers)",
         )
         parser.add_argument(
+            "--no-prune-source-exports",
+            action="store_true",
+            help=(
+                "Disable automatic pruning of moved names from the source module's static __all__ "
+                "when --preserve-exports is not set"
+            ),
+        )
+        parser.add_argument(
             "--docstring",
             default=None,
             help="Optional module docstring for a newly created destination module",
@@ -584,6 +592,7 @@ class ExtractCodemodVerb(CodemodCliVerb):
             stop_at=_split_symbol_list(args.stop),
             max_symbols=args.max_symbols,
             preserve_exports=bool(args.preserve_exports),
+            prune_source_exports=not bool(args.no_prune_source_exports),
             destination_docstring=args.docstring,
             wire_package_init=bool(args.wire_package_init),
             import_destination_from_source=bool(args.import_destination_from_source),

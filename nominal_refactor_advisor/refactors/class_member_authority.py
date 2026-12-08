@@ -891,10 +891,7 @@ class _ExactDataclassFieldAuthoritySourceRewrite(
 
 
 @dataclass(frozen=True, kw_only=True)
-class FactorNamedClassMemberAuthorityOperationABC(
-    RepositorySourceReprovedOperation,
-    ABC,
-):
+class FactorNamedClassMemberAuthorityOperationABC(RepositorySourceReprovedOperation):
     """Shared execution shell for a newly named, source-reproved member owner."""
 
     base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())

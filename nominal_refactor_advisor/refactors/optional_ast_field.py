@@ -153,7 +153,7 @@ class ProbeSite(ABC):
 
 
 @dataclass(frozen=True)
-class CollectionProbeSite(ProbeSite, ABC):
+class CollectionProbeSite(ProbeSite):
     """A probe on the element variable of a decoded collection."""
 
     decoder: type[CollectionDecoder]
@@ -571,7 +571,7 @@ class LoopGuardProbeSite(CollectionProbeSite):
 
 
 @dataclass(frozen=True)
-class SingleNodeProbeSite(ProbeSite, ABC):
+class SingleNodeProbeSite(ProbeSite):
     """A probe on one node whose ast class the function proves."""
 
     subject: ast.expr
@@ -2381,7 +2381,7 @@ class OptionalAstFieldDecoder(ABC, metaclass=AutoRegisterMeta):
         return False
 
 
-class CollectionDecoder(OptionalAstFieldDecoder, ABC):
+class CollectionDecoder(OptionalAstFieldDecoder):
     """A decoder that also splits a collection into present and absent elements."""
 
     element_type: ClassVar[type[ast.AST]]
@@ -2437,7 +2437,7 @@ class KeywordNameDecoder(CollectionDecoder):
         return f"CallKeyword.decoded({subject_source}).names"
 
 
-class ExceptHandlerDecoder(OptionalAstFieldDecoder, ABC):
+class ExceptHandlerDecoder(OptionalAstFieldDecoder):
     """Shared collection proof for optional fields of ``ast.ExceptHandler``."""
 
     @classmethod
@@ -4297,7 +4297,6 @@ class OptionalAstFieldDecoderFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     OptionalAstFieldDecoderConcept,
-    ABC,
 ):
     """One routing per evidenced function whose probes a registered decoder owns.
 

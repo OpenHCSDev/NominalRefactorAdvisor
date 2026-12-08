@@ -30,6 +30,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
 from nominal_refactor_advisor.ast_projection import StatementValue
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import (
+    REGISTERED_TYPE_LINEAGE,
     BuiltinCallName,
     ParsedModule,
     PythonSourcePathPolicy,
@@ -1196,8 +1197,18 @@ class Enumerated(Rewritten, ABC):
                     rewrite.ensure_import(module, root_module.module_name, added)
             rewrite.prune_imports(module, replaced, names.exported)
 
-class Cases(Enumerated, ABC):
+class Cases(Enumerated):
     """Input form: an enum read through member comparisons and member data."""
+
+    @classmethod
+    def leaf_operations(cls) -> tuple[type[Cases], ...]:
+        """Return concrete registered leaf `Cases` descent operations in deterministic order."""
+
+        return tuple(
+            member
+            for member in REGISTERED_TYPE_LINEAGE.ordered_registered_types(cls)
+            if not member.__subclasses__()
+        )
 
 
 @dataclass

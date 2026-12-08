@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -69,7 +69,7 @@ class IterationCallRequirementResolution(DataclassJsonReport):
 
 
 @dataclass(frozen=True, kw_only=True)
-class MaintenanceRequirementOperation(RepositorySourceReprovedOperation, ABC):
+class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
     """A no-edit operation whose source proof enters the normal preflight report."""
 
     def source_edits_from_snapshot(
@@ -169,7 +169,7 @@ class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
 
 
 @dataclass(frozen=True, kw_only=True)
-class InheritanceRequirementOperation(MaintenanceRequirementOperation, ABC):
+class InheritanceRequirementOperation(MaintenanceRequirementOperation):
     """One consumer/provider pair interpreted through resolved Python ancestry."""
 
     provider: SourceRewriteTarget = codemod_payload_field(

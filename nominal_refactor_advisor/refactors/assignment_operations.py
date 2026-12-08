@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -24,7 +21,8 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True, kw_only=True)
 class AssignmentReplacementOperationABC(
-    SourceReprovedOperation, SourcePayloadOperation, ABC
+    SourceReprovedOperation,
+    SourcePayloadOperation,
 ):
     """Share authored assignment validation, selection and exact source rewriting."""
 

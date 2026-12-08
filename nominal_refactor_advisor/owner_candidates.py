@@ -164,7 +164,7 @@ def _clean_docstring(text: str) -> str:
 
 
 @dataclass(frozen=True)
-class OwnerCandidate(ScoredByReceipts, SemanticRecord, ABC):
+class OwnerCandidate(ScoredByReceipts, SemanticRecord):
     """One place the block could live, the facts for and against it, and its cost."""
 
     module_name: str
@@ -237,7 +237,7 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class BlockOwnerCandidate(OwnerCandidate, ABC):
+class BlockOwnerCandidate(OwnerCandidate):
     """A place for a block of class-body declarations several classes restate."""
 
     composers: tuple[str, ...]
@@ -256,7 +256,7 @@ class BlockOwnerCandidate(OwnerCandidate, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ScannedClassOwner(BlockOwnerCandidate, ABC):
+class ScannedClassOwner(BlockOwnerCandidate):
     """An owner that is one scanned class, named by its symbol."""
 
     symbol: str = ""
@@ -305,7 +305,7 @@ class ComposeExistingOwner(BlockOwnerCandidate):
 
 
 @dataclass(frozen=True, kw_only=True)
-class CopySourceOwner(BlockOwnerCandidate, ABC):
+class CopySourceOwner(BlockOwnerCandidate):
     """An owner for a class that copies the block off one value of another: the
     copy goes, so only the source keeps the block."""
 
