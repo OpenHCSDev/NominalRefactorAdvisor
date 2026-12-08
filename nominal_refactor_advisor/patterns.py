@@ -1163,6 +1163,49 @@ class PatternId(IntEnum):
             CapabilityTag.NOMINAL_IDENTITY,
         ),
     )
+    DISPATCH_TRAMPOLINE_METHOD = _pattern(
+        stable_id=93,
+        display_name="Dispatch Trampoline Method Carrying Caller Scope",
+        required_relation=(
+            "A dispatch hook (`handle_handle_*`, `handle_*`, `when_has_*`, `when_applicable`, "
+            "`for_row_*`) either carries a double-prefixed codemod name or shovels six or more "
+            "caller locals, class objects, or private helper functions across the method boundary "
+            "to silence a branch detector without owning cohesive behavior (Paper1 Theorem 4.6; "
+            "IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+    )
+    INLINE_WIRE_HAND_MAP = _pattern(
+        stable_id=94,
+        display_name="Inline Raw-Mapping Hand-Map Bypassing Boundary Decoder",
+        required_relation=(
+            "A non-decoder function constructs a local wire record from raw mapping `.get(...)` "
+            "or `['key']` reads (or `_MISSING_KEY` / `_require_mapping_key` sentinels) solely to "
+            "unpack its attributes locally, evading raw-shape detection without decoding at the "
+            "boundary via `.from_wire` or `FieldCodec.decode` (Paper1 §2; BOUND-1 / BOUND-2 / MEMB-5)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.AUTHORITATIVE_MAPPING,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    SINGLE_FIELD_MARKER_MIXIN = _pattern(
+        stable_id=95,
+        display_name="Single-Field Methodless Mixin Proliferation",
+        required_relation=(
+            "A standalone `*Mixin` class with zero non-neutral bases and zero methods declares "
+            "only a single instance field, shredding cohesive record schemas into one-field bags "
+            "instead of sharing a domain record base or declaring the field on its owner "
+            "(Paper1 Theorem 4.6; IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
 
     def __new__(
         cls,

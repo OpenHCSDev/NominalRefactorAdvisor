@@ -545,6 +545,16 @@ def _call_uses_only_names(call: ast.Call, allowed_names: frozenset[str]) -> bool
     )
 
 
+class _TupleElementsProbe(ShallowAstNodeProbe):
+    """Extract elements when a node is an `ast.Tuple`, else empty."""
+
+    def __init__(self) -> None:
+        self.elements: tuple[ast.expr, ...] = ()
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self.elements = tuple(node.elts)
+
+
 class _ChurchStatementProbe(ShallowAstNodeProbe):
     """Classify one stripped method statement as no-op, parameter return, or parameter call."""
 
@@ -554,11 +564,13 @@ class _ChurchStatementProbe(ShallowAstNodeProbe):
         allowed_call_args: frozenset[str],
         bindings: ModuleNominalBindingSnapshot,
         type_vars: frozenset[str],
+        receiver: str = "",
     ) -> None:
         self._parameter_args = parameter_args
         self._allowed_call_args = allowed_call_args
         self._bindings = bindings
         self._type_vars = type_vars
+        self._receiver = receiver
         self.role: type[ChurchDispatchRole] | None = None
         self.parameter = ""
 
@@ -572,6 +584,25 @@ class _ChurchStatementProbe(ShallowAstNodeProbe):
             self.role = NoOpChurchRole
             return
         value = returned[0]
+        tuple_probe = _TupleElementsProbe()
+        tuple_probe.visit(value)
+        if tuple_probe.elements:
+            if all(_is_none_constant(element) for element in tuple_probe.elements):
+                self.role = NoOpChurchRole
+                return
+            called_params: list[str] = []
+            all_simple = True
+            for element in tuple_probe.elements:
+                called = self._param_call_name(element)
+                if called is not None:
+                    called_params.append(called)
+                elif not self._is_simple_tuple_element(element):
+                    all_simple = False
+                    break
+            if all_simple and len(called_params) == 1:
+                self.role = CallParamChurchRole
+                self.parameter = called_params[0]
+                return
         selected = _name_id_or_none(value)
         if selected is not None and selected in self._parameter_args:
             self.role = (
@@ -585,19 +616,35 @@ class _ChurchStatementProbe(ShallowAstNodeProbe):
             return
         self._check_param_call(value)
 
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self._check_param_call(node.value)
+    def _is_simple_tuple_element(self, expr: ast.expr) -> bool:
+        if _is_none_constant(expr):
+            return True
+        name = _name_id_or_none(expr)
+        if name is not None and name in self._allowed_call_args:
+            return True
+        if self._receiver and _receiver_attr_or_none(expr, self._receiver) is not None:
+            return True
+        return False
 
-    def _check_param_call(self, expr: ast.expr) -> None:
+    def _param_call_name(self, expr: ast.expr) -> str | None:
         call = _call_or_none(expr)
         if call is None:
-            return
+            return None
         called = _name_id_or_none(call.func)
         if (
             called is not None
             and called in self._parameter_args
             and _call_uses_only_names(call, self._allowed_call_args)
         ):
+            return called
+        return None
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        self._check_param_call(node.value)
+
+    def _check_param_call(self, expr: ast.expr) -> None:
+        called = self._param_call_name(expr)
+        if called is not None:
             self.role = CallParamChurchRole
             self.parameter = called
 
@@ -615,6 +662,7 @@ def _classify_church_dispatch(
     allowed_call_args: frozenset[str],
     bindings: ModuleNominalBindingSnapshot,
     type_vars: frozenset[str],
+    receiver: str = "",
 ) -> ChurchDispatchDeclaration | None:
     if name.startswith("__") and name.endswith("__"):
         return None
@@ -625,7 +673,7 @@ def _classify_church_dispatch(
     if len(effective) != 1:
         return None
     probe = _ChurchStatementProbe(
-        parameter_args, allowed_call_args, bindings, type_vars
+        parameter_args, allowed_call_args, bindings, type_vars, receiver=receiver
     )
     probe.visit(effective[0])
     return probe.declaration(name, statement.lineno)
@@ -729,8 +777,9 @@ class ClassBodyReading:
         )
         parameter_args = {argument.arg: argument for argument in value_args}
         parameter_names = frozenset(parameter_args)
+        receiver = "" if is_staticmethod or not positional else positional[0].arg
         allowed_call_args = parameter_names | (
-            frozenset() if is_staticmethod or not positional else frozenset((positional[0].arg,))
+            frozenset() if not receiver else frozenset((receiver,))
         )
         effective = effective_method_statements(statement.body, parameter_names)
         if not declares_abstract_stub(statement, self.bindings):
@@ -745,6 +794,7 @@ class ClassBodyReading:
                 allowed_call_args,
                 self.bindings,
                 method_type_vars,
+                receiver=receiver,
             )
             if church is not None:
                 self.church_dispatches.append(church)

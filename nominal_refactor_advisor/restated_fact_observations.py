@@ -2367,7 +2367,10 @@ class UnreachedModules:
             and not module.runs_as_script
             and module.module_name not in entry_points.module_names
             and not reached_by[module.module_name] - {module.module_name}
-            and not any(walk.walks(module.module_name) for walk in walks)
+            and not any(
+                walk.walks(module.module_name) or walk.walks_file_path(module.file_path)
+                for walk in walks
+            )
             and not any(
                 module.module_name.startswith(f"{package}.") for package in listable
             )
@@ -2394,7 +2397,10 @@ class UnreachedModules:
                     module
                     for module in candidates
                     if not reached_by[module.module_name] - {module.module_name}
-                    and not any(walk.walks(module.module_name) for walk in walks)
+                    and not any(
+                walk.walks(module.module_name) or walk.walks_file_path(module.file_path)
+                for walk in walks
+            )
                     and not any(
                         module.module_name.startswith(f"{package}.")
                         for package in listable

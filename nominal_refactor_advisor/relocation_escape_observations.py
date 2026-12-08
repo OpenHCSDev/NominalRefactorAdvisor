@@ -21,7 +21,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import ClassVar, Generic, TypeVar
 
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex, ParsedModule
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
@@ -236,6 +238,14 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
 
 
 @dataclass(frozen=True)
+class SingleSiteModuleUses:
+    """Names imported or read as attributes in one module, plus per-attribute read counts."""
+
+    named: tuple[str, ...]
+    attr_read_counts: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True)
 class SingleSiteFamilySite(RestatingSite):
     """A module-level family whose members are all built in `selector` and whose
     every method is asked once: `group` is the base, `detail` the members,
@@ -252,11 +262,86 @@ class SingleSiteFamilySite(RestatingSite):
 
         return (self.group, *self.detail, *self.asked)
 
+    def admitted_by(
+        self,
+        modules_by_name: dict[str, frozenset[str]],
+        attr_reads_by_name: dict[str, int],
+    ) -> bool:
+        del attr_reads_by_name
+        return all(
+            modules_by_name.get(name, frozenset()) <= {self.module_name}
+            for name in self.confined_names
+        )
+
+    def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
+        return (
+            f"`{self.group}` and its {len(self.detail)} members "
+            f"({listed_members}) are each constructed "
+            f"once, all in `{self.selector}`; {listed_asked} "
+            f"is asked once, in {listed_consumers}; "
+            "no other module names them."
+        )
+
 
 @dataclass(frozen=True)
-class NamedElsewhereModule(ScanModule[SingleSiteFamilySite, tuple[str, ...]]):
-    """`facts`: every name the module imports by `from ... import`, or reads as an
-    attribute: the ways one module names a class another declares."""
+class RegistrySingleSiteFamilySite(SingleSiteFamilySite):
+    """An `AutoRegisterMeta` / `__registry__` dispatch family confined to one module
+    and queried at 1–2 sites, or declaring empty key-only sibling subclasses."""
+
+    query_count: int = 0
+    empty_key_siblings: tuple[str, ...] = ()
+
+    @property
+    def confined_names(self) -> tuple[str, ...]:
+        return (self.group, *self.detail)
+
+    def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
+        if len(self.empty_key_siblings) >= 2:
+            empty_list = ", ".join(f"`{name}`" for name in self.empty_key_siblings)
+            return (
+                f"`{self.group}` is a module-local registry dispatch family with "
+                f"{len(self.detail)} members ({listed_members}), queried {self.query_count} "
+                f"time(s) in {listed_consumers}, with {len(self.empty_key_siblings)} empty "
+                f"key-only sibling(s) ({empty_list}); no other module names it."
+            )
+        return (
+            f"`{self.group}` is a module-local registry dispatch family with "
+            f"{len(self.detail)} members ({listed_members}) queried only "
+            f"{self.query_count} time(s) in {listed_consumers}; no other module names it."
+        )
+
+
+@dataclass(frozen=True)
+class OptionalWrapperFamilySite(SingleSiteFamilySite):
+    """A 2-member `(0-field absent, 1-field held)` `from_optional` wrapper whose
+    interface methods are read at most twice across the entire repository."""
+
+    MAX_REPO_INTERFACE_READS: ClassVar[int] = 2
+
+    def admitted_by(
+        self,
+        modules_by_name: dict[str, frozenset[str]],
+        attr_reads_by_name: dict[str, int],
+    ) -> bool:
+        del modules_by_name
+        return bool(self.asked) and all(
+            0 < attr_reads_by_name.get(method, 0) <= self.MAX_REPO_INTERFACE_READS
+            for method in self.asked
+        )
+
+    def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
+        return (
+            f"`{self.group}` is a 2-member `from_optional` wrapper ({listed_members}) "
+            f"whose interface ({listed_asked}) is called at most "
+            f"{self.MAX_REPO_INTERFACE_READS} time(s) across the scan "
+            f"(in {listed_consumers})."
+        )
+
+
+@dataclass(frozen=True)
+class NamedElsewhereModule(ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]):
+    """`facts`: every name the module imports by `from ... import` or reads as an
+    attribute, plus per-attribute load counts across the module."""
 
 
 @dataclass(frozen=True)
@@ -289,37 +374,242 @@ class _ModuleFamily:
         )
         return frozenset(name for name, count in declared.items() if count >= 2)
 
+    @property
+    def is_registry_family(self) -> bool:
+        """Whether the base uses `AutoRegisterMeta` or declares `__registry__`."""
+
+        for kw in self.base.keywords:
+            if kw.arg == "metaclass" and ast.unparse(kw.value).rsplit(".", 1)[-1] == "AutoRegisterMeta":
+                return True
+        probe = _RegistryDeclProbe()
+        for stmt in self.base.body:
+            probe.visit(stmt)
+            if probe.declares_registry:
+                return True
+        return False
+
+    @property
+    def is_dispatch_strategy_family(self) -> bool:
+        """Whether the family uses the `_dispatch_strategy` parameter convention."""
+
+        return any(
+            stmt.args.args and stmt.args.args[0].arg == "_dispatch_strategy"
+            for owner in self.declared
+            for stmt in FunctionDefinition.within(owner.body)
+        )
+
+    @property
+    def has_empty_concrete_subclass_chain(self) -> bool:
+        """Whether any zero-method member only rebinds a single literal key already
+        bound on its concrete method-bearing parent (literal-set alias cheat)."""
+
+        members_by_name = {member.name: member for member in self.members}
+        for member in self.members:
+            key_name = _sole_constant_assignment_name(member)
+            if not key_name:
+                continue
+            for base in base_names(member):
+                parent = members_by_name.get(base)
+                if parent is None:
+                    continue
+                if _has_method_and_constant_key(parent, key_name):
+                    return True
+        return False
+
+    @property
+    def empty_key_siblings(self) -> tuple[str, ...]:
+        """Members whose body contains zero method declarations (key-only aliases)."""
+
+        return tuple(
+            member.name
+            for member in self.members
+            if not any(FunctionDefinition.within(member.body))
+        )
+
+    @property
+    def is_two_member_optional_wrapper(self) -> bool:
+        """Whether this is a 2-member `(0-field absent, 1-field held)` `from_optional` family."""
+
+        if len(self.members) != 2:
+            return False
+        has_from_optional = any(
+            stmt.name == "from_optional"
+            for stmt in FunctionDefinition.within(self.base.body)
+        )
+        if not has_from_optional:
+            return False
+        field_counts = sorted(_annotated_instance_field_count(member) for member in self.members)
+        return field_counts == [0, 1]
+
+
+class _RegistryDeclProbe(ast.NodeVisitor):
+    """Whether a class-body statement declares `__registry__`."""
+
+    def __init__(self) -> None:
+        self.declares_registry = False
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if ExpressionReference.decoded(node.target).identifier == "__registry__":
+            self.declares_registry = True
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) == 1 and (
+            ExpressionReference.decoded(node.targets[0]).identifier == "__registry__"
+        ):
+            self.declares_registry = True
+
+
+class _ConstantKeyAssignProbe(ast.NodeVisitor):
+    """Extract target name when a statement is `name = <constant literal>`."""
+
+    def __init__(self) -> None:
+        self.key_name = ""
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) != 1:
+            return
+        name = ExpressionReference.decoded(node.targets[0]).identifier
+        if not name:
+            return
+        const_probe = _IsConstantProbe()
+        const_probe.visit(node.value)
+        if const_probe.is_constant:
+            self.key_name = name
+
+
+class _IsConstantProbe(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self.is_constant = False
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        del node
+        self.is_constant = True
+
+
+def _sole_constant_assignment_name(node: ast.ClassDef) -> str:
+    """Return key name if class body (after docstring) is only `key = <constant>`."""
+
+    if any(FunctionDefinition.within(node.body)):
+        return ""
+    stmts = statements_after_docstring(node.body)
+    if len(stmts) != 1:
+        return ""
+    probe = _ConstantKeyAssignProbe()
+    probe.visit(stmts[0])
+    return probe.key_name
+
+
+def _has_method_and_constant_key(node: ast.ClassDef, key_name: str) -> bool:
+    """Whether `node` declares at least one method and assigns `key_name = <constant>`."""
+
+    if not any(FunctionDefinition.within(node.body)):
+        return False
+    for stmt in statements_after_docstring(node.body):
+        probe = _ConstantKeyAssignProbe()
+        probe.visit(stmt)
+        if probe.key_name == key_name:
+            return True
+    return False
+
+
+class _InstanceFieldCountProbe(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self.count = 0
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if not ExpressionReference.decoded(node.target).identifier:
+            return
+        ann_head = ast.unparse(node.annotation).split("[", 1)[0].rsplit(".", 1)[-1]
+        if ann_head != "ClassVar":
+            self.count += 1
+
+
+def _annotated_instance_field_count(node: ast.ClassDef) -> int:
+    probe = _InstanceFieldCountProbe()
+    for stmt in node.body:
+        probe.visit(stmt)
+    return probe.count
+
+
+class _ModuleUseCollector(ast.NodeVisitor):
+    """Collect imported names, attribute names, and load-context attribute counts."""
+
+    def __init__(self) -> None:
+        self.named: set[str] = set()
+        self.attr_counts: Counter[str] = Counter()
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self.named.update(alias.name for alias in node.names)
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.named.add(node.attr)
+        load_probe = _LoadCtxCheck()
+        load_probe.visit(node.ctx)
+        if load_probe.is_load:
+            self.attr_counts[node.attr] += 1
+        self.generic_visit(node)
+
+
+class _LoadCtxCheck(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self.is_load = False
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Load(self, node: ast.Load) -> None:
+        del node
+        self.is_load = True
+
+
+def is_load_context(ctx: ast.expr_context) -> bool:
+    """Whether an AST expression context node is `ast.Load`."""
+
+    probe = _LoadCtxCheck()
+    probe.visit(ctx)
+    return probe.is_load
+
 
 def _is_dunder(name: str) -> bool:
     return name.startswith("__") and name.endswith("__")
 
 
-class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, tuple[str, ...]]):
+class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSiteModuleUses]):
     """A base class with two or more subclasses, all at one module's top level,
-    where each member is constructed exactly once, every construction is in one
-    function, and each method of the family's interface is read as an attribute
-    exactly once in the module.
-
-    The constructing function decides a branch and each method carries one
-    consumer's arm of it, so the family is that one branch as declarations. A
-    family decoded once and asked at many sites (a strategy chosen at a
-    boundary) has methods read more than once and is not this site; neither is
-    one whose classes or methods another module names.
+    that exists only as a 1–2-site dispatch relocation:
+    1. Direct-construction single-site families (each member built once in one function,
+       every shared method asked once, confined to the module);
+    2. Module-local `AutoRegisterMeta` / `__registry__` dispatch families queried at
+       1–2 sites or carrying 2+ empty key-only sibling subclasses;
+    3. 2-member `(0-field absent, 1-field held)` `from_optional` wrappers whose
+       shared interface methods are called at most twice across the repository.
     """
 
     item_type = NamedElsewhereModule
     MINIMUM_MEMBERS: ClassVar[int] = 2
+    MAX_REGISTRY_SITES: ClassVar[int] = 2
 
     @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> tuple[str, ...]:
-        named: set[str] = set()
-        for node in ast.walk(parsed_module.module):
-            match node:
-                case ast.ImportFrom(names=aliases):
-                    named.update(alias.name for alias in aliases)
-                case ast.Attribute(attr=attribute):
-                    named.add(attribute)
-        return tuple(sorted(named))
+    def facts(cls, parsed_module: ParsedModule) -> SingleSiteModuleUses:
+        collector = _ModuleUseCollector()
+        collector.visit(parsed_module.module)
+        return SingleSiteModuleUses(
+            named=tuple(sorted(collector.named)),
+            attr_read_counts=tuple(sorted(collector.attr_counts.items())),
+        )
 
     @classmethod
     def module_families(cls, module: ast.Module) -> Iterator[_ModuleFamily]:
@@ -353,22 +643,83 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, tuple[str,
             match call.func:
                 case ast.Name(id=name):
                     constructions[name].append(index.lexical_symbol(node_index))
+        name_loads: dict[str, list[tuple[int, str]]] = defaultdict(list)
+        for node_index, node in index.indexed_nodes_of_type(ast.Name):
+            if isinstance(node.ctx, ast.Load):
+                name_loads[node.id].append((id(node), index.lexical_symbol(node_index)))
         attribute_reads = tuple(
             (node_index, node)
             for node_index, node in index.indexed_nodes_of_type(ast.Attribute)
             if isinstance(node.ctx, ast.Load)
         )
         for family in families:
-            built = {name: constructions.get(name, []) for name in family.member_names}
-            selectors = {symbol for symbols in built.values() for symbol in symbols}
             interface = family.interface
-            if (
-                not interface
-                or any(len(symbols) != 1 for symbols in built.values())
-                or len(selectors) != 1
-            ):
+            if not interface:
                 continue
             own_nodes = family.own_nodes
+
+            # 1. Registry-backed (`AutoRegisterMeta` / `__registry__`) cheat dispatch families:
+            #    only flag stateless `_dispatch_strategy` trampolines queried at 1-2 sites, or
+            #    empty key-only sibling chains (duplicating one body across N literal-key classes).
+            if family.is_registry_family:
+                base_refs = [
+                    symbol
+                    for node_id, symbol in name_loads.get(family.base.name, ())
+                    if node_id not in own_nodes
+                ]
+                empty_siblings = family.empty_key_siblings
+                is_empty_chain = (
+                    family.has_empty_concrete_subclass_chain
+                    and len(empty_siblings) >= 1
+                )
+                is_single_site_strategy = (
+                    family.is_dispatch_strategy_family
+                    and 1 <= len(base_refs) <= cls.MAX_REGISTRY_SITES
+                )
+                if is_empty_chain or is_single_site_strategy:
+                    consumers = tuple(sorted(set(base_refs))) or (MODULE_SYMBOL,)
+                    yield RegistrySingleSiteFamilySite(
+                        file_path=parsed_module.file_path,
+                        lineno=family.base.lineno,
+                        symbol=family.base.name,
+                        group=family.base.name,
+                        detail=tuple(member.name for member in family.members),
+                        module_name=parsed_module.module_name,
+                        selector=consumers[0],
+                        asked=tuple(sorted(interface)),
+                        consumers=consumers,
+                        query_count=len(base_refs),
+                        empty_key_siblings=empty_siblings,
+                    )
+                    continue
+
+            # 2. Synthetic 2-member `(0-field absent, 1-field held)` `from_optional` wrappers.
+            if family.is_two_member_optional_wrapper and len(interface) <= 2:
+                local_consumers = sorted(
+                    {
+                        index.lexical_symbol(node_index)
+                        for node_index, node in attribute_reads
+                        if node.attr in interface and id(node) not in own_nodes
+                    }
+                )
+                yield OptionalWrapperFamilySite(
+                    file_path=parsed_module.file_path,
+                    lineno=family.base.lineno,
+                    symbol=family.base.name,
+                    group=family.base.name,
+                    detail=tuple(member.name for member in family.members),
+                    module_name=parsed_module.module_name,
+                    selector=f"{family.base.name}.from_optional",
+                    asked=tuple(sorted(interface)),
+                    consumers=tuple(local_consumers) or (MODULE_SYMBOL,),
+                )
+                continue
+
+            # 3. Direct-construction single-site families.
+            built = {name: constructions.get(name, []) for name in family.member_names}
+            selectors = {symbol for symbols in built.values() for symbol in symbols}
+            if any(len(symbols) != 1 for symbols in built.values()) or len(selectors) != 1:
+                continue
             asked: dict[str, list[str]] = defaultdict(list)
             for node_index, node in attribute_reads:
                 if node.attr in interface and id(node) not in own_nodes:
@@ -410,6 +761,53 @@ class MethodDeclarationsModule(ScanModule[RestatingSite, tuple[ClassMethods, ...
     pass
 
 
+class _NonStrAttributeCollector(ast.NodeVisitor):
+    """Collect annotated class attributes whose declared annotation is not `str`."""
+
+    def __init__(self) -> None:
+        self.names: set[str] = set()
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        attr_name = ExpressionReference.decoded(node.target).identifier
+        if not attr_name:
+            return
+        ann_text = ast.unparse(node.annotation).strip()
+        if ann_text not in {"str", "builtins.str", "'str'", '"str"'}:
+            self.names.add(attr_name)
+
+
+class _CoercedReceiverAttrProbe(ast.NodeVisitor):
+    """Extract `(attr_name, via_str)` from `self.attr` or `str(self.attr)`."""
+
+    def __init__(self, receiver: str, text_coercion: str) -> None:
+        self._receiver = receiver
+        self._text_coercion = text_coercion
+        self.attr_name = ""
+        self.via_str = False
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if ExpressionReference.decoded(node.value).identifier == self._receiver:
+            self.attr_name = node.attr
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if (
+            ExpressionReference.decoded(node.func).identifier == self._text_coercion
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            inner = _CoercedReceiverAttrProbe(self._receiver, self._text_coercion)
+            inner.visit(node.args[0])
+            if inner.attr_name:
+                self.attr_name = inner.attr_name
+                self.via_str = True
+
+
 class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods, ...]]):
     """A method whose whole body returns one public attribute of its own receiver,
     bare or through `str(...)`, under a different public name.
@@ -434,7 +832,7 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
                         statement.name
                         for statement in owner.body
                         if isinstance(statement, FunctionNode)
-                        and cls.aliased_attribute(statement) is None
+                        and cls.aliased_attribute(statement, owner) is None
                     )
                 ),
             )
@@ -442,15 +840,24 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
         )
 
     @staticmethod
-    def methods(parsed_module: ParsedModule) -> Iterator[tuple[str, FunctionNode]]:
+    def methods(parsed_module: ParsedModule) -> Iterator[tuple[ast.ClassDef, FunctionNode]]:
         index = parsed_module.syntax_index
         for _index, owner in index.indexed_nodes_of_type(ast.ClassDef):
             for statement in owner.body:
                 if isinstance(statement, FunctionNode):
-                    yield owner.name, statement
+                    yield owner, statement
+
+    @staticmethod
+    def _declared_non_str_attributes(owner: ast.ClassDef) -> frozenset[str]:
+        probe = _NonStrAttributeCollector()
+        for stmt in owner.body:
+            probe.visit(stmt)
+        return frozenset(probe.names)
 
     @classmethod
-    def aliased_attribute(cls, method: FunctionNode) -> str | None:
+    def aliased_attribute(
+        cls, method: FunctionNode, owner: ast.ClassDef
+    ) -> str | None:
         if any(
             ast.unparse(decorator).rsplit(".", 1)[-1] == staticmethod.__name__
             for decorator in method.decorator_list
@@ -458,7 +865,13 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
             return None
         match method.args.args, statements_after_docstring(method.body):
             case [ast.arg(arg=receiver), *_], [ast.Return(value=ast.expr() as value)]:
-                return cls.receiver_attribute(value, receiver)
+                probe = _CoercedReceiverAttrProbe(receiver, cls.TEXT_COERCION)
+                probe.visit(value)
+                if not probe.attr_name:
+                    return None
+                if probe.via_str and probe.attr_name in cls._declared_non_str_attributes(owner):
+                    return None
+                return probe.attr_name
         return None
 
     @classmethod
@@ -477,10 +890,12 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
         return not name.startswith(cls.PRIVATE_PREFIX)
 
     @classmethod
-    def renamed_attribute(cls, method: FunctionNode) -> str | None:
+    def renamed_attribute(
+        cls, method: FunctionNode, owner: ast.ClassDef
+    ) -> str | None:
         """The public attribute a public method returns under another name."""
 
-        attribute = cls.aliased_attribute(method)
+        attribute = cls.aliased_attribute(method, owner)
         if attribute is None or attribute == method.name:
             return None
         return attribute if cls.is_public(attribute) and cls.is_public(method.name) else None
@@ -488,13 +903,13 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for owner, method in cls.methods(parsed_module):
-            attribute = cls.renamed_attribute(method)
+            attribute = cls.renamed_attribute(method, owner)
             if attribute is None:
                 continue
             yield cls.site(
                 parsed_module,
                 method,
-                f"{owner}.{method.name}",
+                f"{owner.name}.{method.name}",
                 method.name,
-                (attribute, owner),
+                (attribute, owner.name),
             )

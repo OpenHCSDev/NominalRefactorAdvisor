@@ -41,6 +41,7 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     ScanSiteT,
     SingleSiteFamilySite,
     SingleSiteFamilySiteFamily,
+    SingleSiteModuleUses,
 )
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
@@ -126,62 +127,64 @@ class NumberedSiblingDetector(
 
 @dataclass(frozen=True)
 class NamedElsewhere:
-    """For each name, the modules that import it by name or read it as an attribute."""
+    """For each name, the modules that import it by name or read it as an attribute,
+    plus repo-wide attribute read counts."""
 
     modules_by_name: dict[str, frozenset[str]]
+    attr_reads_by_name: dict[str, int]
 
-    def confined(self, site: SingleSiteFamilySite) -> bool:
-        """Whether no module but the family's own names its classes or methods."""
+    def admits(self, site: SingleSiteFamilySite) -> bool:
+        """Whether this site is confined / low-use enough to report as a single-site family."""
 
-        return all(
-            self.modules_by_name.get(name, frozenset()) <= {site.module_name}
-            for name in site.confined_names
-        )
+        return site.admitted_by(self.modules_by_name, self.attr_reads_by_name)
 
 
 class SingleSiteFamilyDetector(
-    ScanJoinedEscapeDetector[SingleSiteFamilySite, tuple[str, ...], NamedElsewhere],
+    ScanJoinedEscapeDetector[SingleSiteFamilySite, SingleSiteModuleUses, NamedElsewhere],
 ):
-    """A class family whose members one function builds and whose methods are each asked once."""
+    """A class family built and queried at 1–2 sites (direct, registry-backed, or `from_optional` wrapper)."""
 
     module_projection_family = SingleSiteFamilySiteFamily
 
     def joined(
-        self, modules: Sequence[ScanModule[SingleSiteFamilySite, tuple[str, ...]]]
+        self, modules: Sequence[ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]]
     ) -> NamedElsewhere:
         modules_by_name: dict[str, set[str]] = defaultdict(set)
+        attr_reads_by_name: dict[str, int] = defaultdict(int)
         for module in modules:
-            for name in module.facts:
+            for name in module.facts.named:
                 modules_by_name[name].add(module.module_name)
+            for attr, count in module.facts.attr_read_counts:
+                attr_reads_by_name[attr] += count
         return NamedElsewhere(
-            {name: frozenset(named_in) for name, named_in in modules_by_name.items()}
+            {name: frozenset(named_in) for name, named_in in modules_by_name.items()},
+            dict(attr_reads_by_name),
         )
 
     restated = RestatedFact(
-        fact="Every member is built in one function and each method the members share is asked at one site, so the family restates that function's branch as declarations: each arm still serves the one consumer it served, and no second site shares the decision.",
+        fact="Every member is built or registered solely for 1–2 call sites, so the family restates a local branch or literal membership set as declarations instead of serving multiple consumers or living on an existing owner.",
         owner="The owner is whatever already holds the decided value: the class that declares the optional or tagged field, or a family the scan already declares for this decision that other sites use.",
-        factoring="Move each consumer's work onto the owner of the value the constructing function tests, as a method named for the work, or decode into the existing family. Where no owner exists, the branch at the consumer is the direct form: delete the family.",
+        factoring="Move each consumer's work onto the owner of the value the constructing function tests, as a method named for the work, or decode into the existing family. Where no owner exists, the branch or literal set at the consumer is the direct form: delete the family.",
     )
     finding_spec = restated.spec(
         PatternId.SINGLE_SITE_FAMILY,
         "Class family built and asked at one site",
         "the decision on the owner of the decided value, or a family that more than one site asks",
-        "a base class and two or more subclasses at one module's top level, each member constructed exactly once, all in one function, each shared method read exactly once in the module, and neither classes nor methods named by another module",
+        "a module-level family constructed and asked at one site, a module-local `AutoRegisterMeta`/`__registry__` dispatch family queried at 1–2 sites or carrying 2+ empty key-only siblings, or a 2-member `from_optional` wrapper whose interface is read at most twice repo-wide",
         (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
         (ObservationTag.CLASS_FAMILY, ObservationTag.BRANCH_DISPATCH),
     )
 
     def restates(self, site: SingleSiteFamilySite, context: NamedElsewhere) -> bool:
-        return context.confined(site)
+        return context.admits(site)
 
     def describe(self, sites: Sequence[SingleSiteFamilySite], context: NamedElsewhere) -> str:
+        del context
         site = sites[0]
-        return (
-            f"`{site.group}` and its {len(site.detail)} members "
-            f"({_listed(f'`{member}`' for member in site.detail)}) are each constructed "
-            f"once, all in `{site.selector}`; {_listed(f'`{method}`' for method in site.asked)} "
-            f"is asked once, in {_listed(f'`{consumer}`' for consumer in site.consumers)}; "
-            "no other module names them."
+        return site.summary_sentence(
+            _listed(f"`{member}`" for member in site.detail),
+            _listed(f"`{method}`" for method in site.asked),
+            _listed(f"`{consumer}`" for consumer in site.consumers),
         )
 
 
@@ -233,17 +236,31 @@ class MethodDeclarations:
             if method in self.declared_otherwise_by_class.get(ancestor, frozenset())
         )
 
+    def mi_contract_ancestors(self, owner: str, method: str) -> frozenset[str]:
+        """Contract ancestors inherited by `owner`, or co-inherited by a scanned descendant via MI."""
+
+        direct = self.contract_ancestors(owner, method)
+        if direct:
+            return direct
+        return frozenset(
+            ancestor
+            for descendant in self.bases_by_class
+            if owner in self.ancestors(descendant)
+            for ancestor in self.contract_ancestors(descendant, method)
+        )
+
     def is_repeated(self, attribute: str, method: str, owner: str) -> bool:
         """Whether two or more compatible classes spell this same alias."""
 
-        owner_contracts = self.contract_ancestors(owner, method)
+        owner_contracts = self.mi_contract_ancestors(owner, method)
         if owner_contracts:
             return any(
-                other != owner and bool(owner_contracts & self.ancestors(other))
+                other != owner
+                and bool(owner_contracts & (self.ancestors(other) | self.mi_contract_ancestors(other, method)))
                 for other in self.classes_by_alias[(attribute, method)]
             )
         return any(
-            other != owner and not self.contract_ancestors(other, method)
+            other != owner and not self.mi_contract_ancestors(other, method)
             for other in self.classes_by_alias[(attribute, method)]
         )
 
@@ -309,7 +326,9 @@ class AttributeAliasMethodDetector(
     def restates(self, site: RestatingSite, context: MethodDeclarations) -> bool:
         attribute, owner = site.detail
         return context.is_repeated(attribute, site.group, owner) or (
-            context.lineage_is_scanned(owner) and context.is_only_answer(attribute, site.group)
+            context.lineage_is_scanned(owner)
+            and not context.mi_contract_ancestors(owner, site.group)
+            and context.is_only_answer(attribute, site.group)
         )
 
     def restater_of(
