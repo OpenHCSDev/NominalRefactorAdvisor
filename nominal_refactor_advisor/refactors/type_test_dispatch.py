@@ -573,12 +573,12 @@ class DispatchSite(ABC):
         ]
         return not _expr_occurs_in_nodes(subject_dump, body_nodes)
 
+    @abstractmethod
     def tautological_unwrap_edit(
         self, geometry: SourceTextGeometry
     ) -> tuple[int, int, str, tuple[ast.AST, ...]] | None:
         """Return `(start, end, replacement, obsolete_nodes)` unwrapping a proved-always-true test."""
-        del geometry
-        return None
+        raise NotImplementedError
 
     def with_tautological_conjunction(self) -> DispatchSite:
         """Fold consecutive same-subject `and`-chained positive type tests for tautological unwrapping."""
@@ -861,7 +861,7 @@ class BoolOpSuffixDispatchSite(BooleanPredicateDispatchSite):
 
 
 @dataclass(frozen=True)
-class ElifDispatchSite(DispatchSite):
+class ElifDispatchSite(_GuardedNoTautologicalUnwrap, DispatchSite):
     """`elif` branch rewritten to `else:\\n    <inner replacement>` so mutual exclusion holds."""
 
     inner: DispatchSite
@@ -1144,7 +1144,9 @@ class ComprehensionFlatteningRenderMixin(CompOffsetsMixin):
 
 
 @dataclass(frozen=True)
-class AnalysisDispatchSiteAdapter(_ReassignedTargetsMixin, DispatchSite):
+class AnalysisDispatchSiteAdapter(
+    _ReassignedTargetsMixin, _GuardedNoTautologicalUnwrap, DispatchSite
+):
     """Minimal `DispatchSite` view so absence/threaded sites reuse body-analysis helpers."""
 
     _reassigned_targets: frozenset[str] = frozenset()
@@ -8154,14 +8156,6 @@ class TypeTestDispatchProof:
     enclosure: FunctionEnclosure = ModuleEnclosure()
     outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
     mro_plan: _MroDispatchPlan = field(default_factory=_MroDispatchPlan)
-
-    @property
-    def method_name(self) -> str:
-        return self.method_target.method_name
-
-    @property
-    def docstring(self) -> str | None:
-        return self.method_target.docstring
 
     @classmethod
     def locate_function(

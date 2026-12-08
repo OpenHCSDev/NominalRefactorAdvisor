@@ -343,8 +343,14 @@ class SourceShape(metaclass=AutoRegisterMeta):
     def call_parameters(self) -> tuple[ast.arg, ...]:
         return self.positional_parameters + tuple(self.moved.method.args.kwonlyargs)
 
+    def leading_body_rename_target(self) -> str | None:
+        return None
+
     def body_renames(self) -> tuple[tuple[ast.AST, str], ...]:
-        return ()
+        target = self.leading_body_rename_target()
+        if self.leading_name is None or target is None:
+            return ()
+        return tuple((node, target) for node in self.moved.body_reads(self.leading_name))
 
     def free_names(self) -> frozenset[str]:
         return frozenset()
@@ -376,8 +382,8 @@ class InstanceSource(SourceShape):
         if self.moved.receiver_parameter in self.moved.locals:
             raise ValueError(f"{self.moved.name!r} already binds {self.moved.receiver_parameter!r}")
 
-    def body_renames(self) -> tuple[tuple[ast.AST, str], ...]:
-        return tuple((node, str(self.moved.receiver_parameter)) for node in self.moved.body_reads("self"))
+    def leading_body_rename_target(self) -> str:
+        return str(self.moved.receiver_parameter)
 
 
 @dataclass(frozen=True)
@@ -421,8 +427,8 @@ class ClassSource(ClassBoundSource):
                 f"descendant of {self.moved.source_class.name}; move that caller first or call the class"
             )
 
-    def body_renames(self) -> tuple[tuple[ast.AST, str], ...]:
-        return tuple((node, self.moved.source_class.name) for node in self.moved.body_reads("cls"))
+    def leading_body_rename_target(self) -> str:
+        return self.moved.source_class.name
 
     def free_names(self) -> frozenset[str]:
         return frozenset({self.moved.source_class.name}) if self.moved.body_reads("cls") else frozenset()
@@ -481,6 +487,20 @@ class DestinationMember:
 
     def replacement(
         self, geometry: SourceTextGeometry, call: MethodCall,
+    ) -> tuple[SourceTextSpanReplacement, ...]:
+        self.dropped_receiver(call)
+        return self._call_replacements(
+            geometry,
+            call,
+            renamed_attribute=self.renamed_attribute(geometry, call),
+        )
+
+    def _call_replacements(
+        self,
+        geometry: SourceTextGeometry,
+        call: MethodCall,
+        *,
+        renamed_attribute: SourceTextSpanReplacement,
     ) -> tuple[SourceTextSpanReplacement, ...]:
         raise NotImplementedError
 
@@ -577,10 +597,13 @@ class DestinationInstanceMethod(DestinationMember):
                 f"outside destination `{self.moved.destination.qualname}`'s hierarchy"
             )
 
-    def replacement(
-        self, geometry: SourceTextGeometry, call: MethodCall,
+    def _call_replacements(
+        self,
+        geometry: SourceTextGeometry,
+        call: MethodCall,
+        *,
+        renamed_attribute: SourceTextSpanReplacement,
     ) -> tuple[SourceTextSpanReplacement, ...]:
-        self.dropped_receiver(call)
         receiver = call.attribute.value
         argument = self.argument(call)
         value = argument.value
@@ -606,7 +629,7 @@ class DestinationInstanceMethod(DestinationMember):
                 end_offset=receiver_end,
                 replacement_source=value_text if atom else f"({value_text})",
             ),
-            self.renamed_attribute(geometry, call),
+            renamed_attribute,
         ]
         if self.moved.source.keeps_receiver:
             replacements.append(SourceTextSpanReplacement.from_offsets(
@@ -667,17 +690,20 @@ class DestinationClassMethod(DestinationMember):
     def callers_import_destination(self) -> bool:
         return True
 
-    def replacement(
-        self, geometry: SourceTextGeometry, call: MethodCall,
+    def _call_replacements(
+        self,
+        geometry: SourceTextGeometry,
+        call: MethodCall,
+        *,
+        renamed_attribute: SourceTextSpanReplacement,
     ) -> tuple[SourceTextSpanReplacement, ...]:
-        self.dropped_receiver(call)
         receiver_start, receiver_end = geometry.required_node_offsets(call.attribute.value)
         replacements = [
             SourceTextSpanReplacement.from_offsets(
                 start_offset=receiver_start, end_offset=receiver_end,
                 replacement_source=self.moved.destination.name,
             ),
-            self.renamed_attribute(geometry, call),
+            renamed_attribute,
         ]
         if not self.moved.source.keeps_receiver:
             return tuple(replacements)

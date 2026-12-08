@@ -28,7 +28,10 @@ from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightError,
     CodemodOperationPreflightReport,
 )
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_runtime import (
+    CodemodPlanDocumentSimulation,
+    CodemodSourceSnapshot,
+)
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import (
     SourceRewriteTarget,
@@ -123,6 +126,22 @@ class SourceReprovedOperation(RefactorRecipeOperation):
             raise
         except (TypeError, ValueError) as error:
             raise self.failed_preflight(error) from error
+
+    def simulation_reports(
+        self,
+        simulation: CodemodPlanDocumentSimulation,
+    ) -> tuple[CodemodOperationPreflightReport, ...]:
+        return self.required_reproof(
+            lambda: self.reproved_simulation_reports(simulation)
+        )
+
+    def reproved_simulation_reports(
+        self,
+        simulation: CodemodPlanDocumentSimulation,
+    ) -> tuple[CodemodOperationPreflightReport, ...]:
+        """Inspect declared relations against the rendered document under reproof."""
+
+        return super().simulation_reports(simulation)
 
     def declared_authority_claims(
         self,

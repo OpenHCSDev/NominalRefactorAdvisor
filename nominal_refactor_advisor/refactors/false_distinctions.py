@@ -85,13 +85,29 @@ class ScopeBranchOperation(SourceReprovedOperation):
 
     line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
 
+    target_description: ClassVar[str]
+
     @abstractmethod
+    def matching_targets(self, scope: Scope) -> list[object]:
+        """Candidate branch targets at `self.line` inside `scope`."""
+
+        raise NotImplementedError
+
+    @abstractmethod
+    def collapse_target(
+        self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit
+    ) -> tuple[SourceTextSpanReplacement, ...]:
+        """Collapse the single validated branch target into span replacements."""
+
+        raise NotImplementedError
+
     def replacements(
         self, scope: Scope, geometry: SourceTextGeometry, fit: RewrittenLineFit
     ) -> tuple[SourceTextSpanReplacement, ...]:
         """The edits for the one branch at `line`; a ValueError when it is gone or unsafe."""
 
-        raise NotImplementedError
+        target = self.only(self.matching_targets(scope), self.target_description)
+        return self.collapse_target(target, geometry, fit)
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -122,12 +138,16 @@ class ScopeBranchOperation(SourceReprovedOperation):
 class CollapseIdenticalArmsOperation(ScopeBranchOperation):
     """Replace the branch at `line`, whose arms are all the same code, with that code."""
 
-    def replacements(
-        self, scope: Scope, geometry: SourceTextGeometry, fit: RewrittenLineFit
+    target_description: ClassVar[str] = "branch(es) with identical arms"
+
+    def matching_targets(self, scope: Scope) -> list[object]:
+        return [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line]
+
+    def collapse_target(
+        self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit
     ) -> tuple[SourceTextSpanReplacement, ...]:
         del fit
-        found = [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line]
-        return (self.only(found, "branch(es) with identical arms").collapse(geometry),)
+        return (cast(IdenticalArms, target).collapse(geometry),)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -135,17 +155,19 @@ class MergeTypeTestArmsOperation(ScopeBranchOperation):
     """Merge `isinstance` rungs at `line` that run the same code into one test,
     or delete trailing rungs that run the `else` body."""
 
-    def replacements(
-        self, scope: Scope, geometry: SourceTextGeometry, fit: RewrittenLineFit
-    ) -> tuple[SourceTextSpanReplacement, ...]:
-        found = [
+    target_description: ClassVar[str] = "undistinguished type test group(s)"
+
+    def matching_targets(self, scope: Scope) -> list[object]:
+        return [
             arms
             for arms in UndistinguishedTypeArms.in_scope(scope)
             if arms.line == self.line
         ]
-        return self.only(found, "undistinguished type test group(s)").collapse(
-            geometry, fit
-        )
+
+    def collapse_target(
+        self, target: object, geometry: SourceTextGeometry, fit: RewrittenLineFit
+    ) -> tuple[SourceTextSpanReplacement, ...]:
+        return cast(UndistinguishedTypeArms, target).collapse(geometry, fit)
 
 
 class ScopeBranchFindingRecipeSynthesizer(
