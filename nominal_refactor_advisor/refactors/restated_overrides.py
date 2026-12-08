@@ -15,12 +15,17 @@ whose order does not hold the class, or ask for one constant key it is not.
 from __future__ import annotations
 
 import ast
+import copy
+from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
+from nominal_refactor_advisor.ast_field_decoders import (
+    declared_annotations,
+    variadic_parameters,
+)
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
@@ -2783,28 +2788,299 @@ class MemberDeletionReads(OrderPreservingReads):
         super().require_base(node, parent)
 
 
-def method_header_annotations(statement: ast.stmt) -> dict[str, str]:
+class HeaderSlotAligner(ABC):
+    """Per-slot strategy invoked polymorphically by `HeaderAnnotationSlot.align_sibling_slot`."""
+
+    @abstractmethod
+    def align_return(self, slot: ReturnAnnotationSlot) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def align_named_param(self, slot: HeaderAnnotationSlot) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def require_uniform(self, slot: HeaderAnnotationSlot) -> None:
+        raise NotImplementedError
+
+
+class HeaderAnnotationSlot(ABC):
+    """One annotation position on a method header."""
+
+    @abstractmethod
+    def __str__(self) -> str:
+        raise NotImplementedError
+
+    @abstractmethod
+    def annotation_on(
+        self, statement: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> ast.expr | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def set_annotation_on(
+        self,
+        statement: ast.FunctionDef | ast.AsyncFunctionDef,
+        replacement: ast.expr | None,
+    ) -> None:
+        raise NotImplementedError
+
+    def align_sibling_slot(self, aligner: HeaderSlotAligner) -> None:
+        aligner.align_named_param(self)
+
+    def preserves_self_return_for(
+        self,
+        inherited_value: str,
+        child_value: str,
+        child_class_name: str,
+    ) -> bool:
+        del inherited_value, child_value, child_class_name
+        return False
+
+    def strips_typing_self_for(self, replacement: str) -> bool:
+        del replacement
+        return False
+
+
+@dataclass(frozen=True)
+class ReturnAnnotationSlot(HeaderAnnotationSlot):
+    """Return annotation slot (`-> T`) on a method header."""
+
+    def __str__(self) -> str:
+        return "return"
+
+    def annotation_on(
+        self, statement: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> ast.expr | None:
+        annotations = declared_annotations(statement)
+        return annotations[0] if annotations else None
+
+    def set_annotation_on(
+        self,
+        statement: ast.FunctionDef | ast.AsyncFunctionDef,
+        replacement: ast.expr | None,
+    ) -> None:
+        statement.returns = replacement
+
+    def align_sibling_slot(self, aligner: HeaderSlotAligner) -> None:
+        aligner.align_return(self)
+
+    def preserves_self_return_for(
+        self,
+        inherited_value: str,
+        child_value: str,
+        child_class_name: str,
+    ) -> bool:
+        return (
+            inherited_value in ("Self", "typing.Self")
+            and child_value == child_class_name
+        )
+
+    def strips_typing_self_for(self, replacement: str) -> bool:
+        return replacement in ("Self", "Self | None")
+
+
+@dataclass(frozen=True)
+class _IndexedParamAnnotationSlot(HeaderAnnotationSlot):
+    """Indexed positional parameter annotation slot (`posonly` or `arg`)."""
+
+    index: int
+    _prefix: ClassVar[str]
+
+    def __str__(self) -> str:
+        return f"{self._prefix}:{self.index}"
+
+    @abstractmethod
+    def _param_list(self, args: ast.arguments) -> list[ast.arg]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def _replace_param_list(
+        self, args: ast.arguments, updated: list[ast.arg]
+    ) -> None:
+        raise NotImplementedError
+
+    def annotation_on(
+        self, statement: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> ast.expr | None:
+        params = self._param_list(statement.args)
+        if self.index >= len(params):
+            return None
+        annotations = declared_annotations(params[self.index])
+        return annotations[0] if annotations else None
+
+    def set_annotation_on(
+        self,
+        statement: ast.FunctionDef | ast.AsyncFunctionDef,
+        replacement: ast.expr | None,
+    ) -> None:
+        params = list(self._param_list(statement.args))
+        arg = copy.copy(params[self.index])
+        arg.annotation = replacement
+        params[self.index] = arg
+        self._replace_param_list(statement.args, params)
+
+
+@dataclass(frozen=True)
+class PosOnlyAnnotationSlot(_IndexedParamAnnotationSlot):
+    """Positional-only parameter annotation slot."""
+
+    _prefix: ClassVar[str] = "posonly"
+
+    def _param_list(self, args: ast.arguments) -> list[ast.arg]:
+        return args.posonlyargs
+
+    def _replace_param_list(
+        self, args: ast.arguments, updated: list[ast.arg]
+    ) -> None:
+        args.posonlyargs = updated
+
+
+@dataclass(frozen=True)
+class ArgAnnotationSlot(_IndexedParamAnnotationSlot):
+    """Regular positional/keyword parameter annotation slot."""
+
+    _prefix: ClassVar[str] = "arg"
+
+    def _param_list(self, args: ast.arguments) -> list[ast.arg]:
+        return args.args
+
+    def _replace_param_list(
+        self, args: ast.arguments, updated: list[ast.arg]
+    ) -> None:
+        args.args = updated
+
+
+@dataclass(frozen=True)
+class _OptionalSingleArgSlot(HeaderAnnotationSlot):
+    """Optional single variadic parameter annotation slot (`*args` or `**kwargs`)."""
+
+    _label: ClassVar[str]
+
+    def __str__(self) -> str:
+        return self._label
+
+    def align_sibling_slot(self, aligner: HeaderSlotAligner) -> None:
+        aligner.require_uniform(self)
+
+    @abstractmethod
+    def _single_arg(self, args: ast.arguments) -> ast.arg | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None:
+        raise NotImplementedError
+
+    def annotation_on(
+        self, statement: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> ast.expr | None:
+        arg = self._single_arg(statement.args)
+        if arg is None:
+            return None
+        annotations = declared_annotations(arg)
+        return annotations[0] if annotations else None
+
+    def set_annotation_on(
+        self,
+        statement: ast.FunctionDef | ast.AsyncFunctionDef,
+        replacement: ast.expr | None,
+    ) -> None:
+        arg = self._single_arg(statement.args)
+        if arg is None:
+            return
+        copied = copy.copy(arg)
+        copied.annotation = replacement
+        self._replace_single_arg(statement.args, copied)
+
+
+@dataclass(frozen=True)
+class VarArgAnnotationSlot(_OptionalSingleArgSlot):
+    """`*args` annotation slot."""
+
+    _label: ClassVar[str] = "vararg"
+
+    def _single_arg(self, args: ast.arguments) -> ast.arg | None:
+        return args.vararg
+
+    def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None:
+        args.vararg = updated
+
+
+@dataclass(frozen=True)
+class KwArgAnnotationSlot(_OptionalSingleArgSlot):
+    """`**kwargs` annotation slot."""
+
+    _label: ClassVar[str] = "kwarg"
+
+    def _single_arg(self, args: ast.arguments) -> ast.arg | None:
+        return args.kwarg
+
+    def _replace_single_arg(self, args: ast.arguments, updated: ast.arg) -> None:
+        args.kwarg = updated
+
+
+@dataclass(frozen=True)
+class KwOnlyAnnotationSlot(HeaderAnnotationSlot):
+    """Keyword-only parameter annotation slot, keyed by parameter name."""
+
+    name: str
+
+    def __str__(self) -> str:
+        return f"kwonly:{self.name}"
+
+    def annotation_on(
+        self, statement: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> ast.expr | None:
+        for arg in statement.args.kwonlyargs:
+            if arg.arg == self.name:
+                annotations = declared_annotations(arg)
+                return annotations[0] if annotations else None
+        return None
+
+    def set_annotation_on(
+        self,
+        statement: ast.FunctionDef | ast.AsyncFunctionDef,
+        replacement: ast.expr | None,
+    ) -> None:
+        kwonlyargs = list(statement.args.kwonlyargs)
+        for index, arg in enumerate(kwonlyargs):
+            if arg.arg == self.name:
+                copied = copy.copy(arg)
+                copied.annotation = replacement
+                kwonlyargs[index] = copied
+                break
+        statement.args.kwonlyargs = kwonlyargs
+
+
+RETURN_ANNOTATION_SLOT = ReturnAnnotationSlot()
+_VARARG_ANNOTATION_SLOT = VarArgAnnotationSlot()
+_KWARG_ANNOTATION_SLOT = KwArgAnnotationSlot()
+
+
+def method_header_annotations(statement: ast.stmt) -> dict[HeaderAnnotationSlot, str]:
     """Non-empty parameter and return annotations spelled on one method header."""
 
     if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return {}
-    annotations: dict[str, str] = {}
+    annotations: dict[HeaderAnnotationSlot, str] = {}
     args = statement.args
     for index, arg in enumerate(args.posonlyargs):
-        if arg.annotation is not None:
-            annotations[f"posonly:{index}"] = ast.unparse(arg.annotation)
+        for ann in declared_annotations(arg):
+            annotations[PosOnlyAnnotationSlot(index)] = ast.unparse(ann)
     for index, arg in enumerate(args.args):
-        if arg.annotation is not None:
-            annotations[f"arg:{index}"] = ast.unparse(arg.annotation)
-    if args.vararg is not None and args.vararg.annotation is not None:
-        annotations["vararg"] = ast.unparse(args.vararg.annotation)
+        for ann in declared_annotations(arg):
+            annotations[ArgAnnotationSlot(index)] = ast.unparse(ann)
+    vararg_ann = _VARARG_ANNOTATION_SLOT.annotation_on(statement)
+    if vararg_ann is not None:
+        annotations[_VARARG_ANNOTATION_SLOT] = ast.unparse(vararg_ann)
     for arg in args.kwonlyargs:
-        if arg.annotation is not None:
-            annotations[f"kwonly:{arg.arg}"] = ast.unparse(arg.annotation)
-    if args.kwarg is not None and args.kwarg.annotation is not None:
-        annotations["kwarg"] = ast.unparse(args.kwarg.annotation)
-    if statement.returns is not None:
-        annotations["return"] = ast.unparse(statement.returns)
+        for ann in declared_annotations(arg):
+            annotations[KwOnlyAnnotationSlot(arg.arg)] = ast.unparse(ann)
+    kwarg_ann = _KWARG_ANNOTATION_SLOT.annotation_on(statement)
+    if kwarg_ann is not None:
+        annotations[_KWARG_ANNOTATION_SLOT] = ast.unparse(kwarg_ann)
+    for ret in declared_annotations(statement):
+        annotations[RETURN_ANNOTATION_SLOT] = ast.unparse(ret)
     return annotations
 
 
@@ -3113,7 +3389,7 @@ def _substitute_type_params(annotation: str, subst: dict[str, str]) -> str:
 
 
 def _annotation_preserved_by_inherited(
-    slot: str,
+    slot: HeaderAnnotationSlot,
     child_value: str,
     inherited_value: str | None,
     *,
@@ -3124,7 +3400,7 @@ def _annotation_preserved_by_inherited(
         return False
     if inherited_value == child_value:
         return True
-    if slot == "return" and inherited_value in ("Self", "typing.Self") and child_value == child_class_name:
+    if slot.preserves_self_return_for(inherited_value, child_value, child_class_name):
         return True
     if generic_subst and _substitute_type_params(inherited_value, generic_subst) == child_value:
         return True

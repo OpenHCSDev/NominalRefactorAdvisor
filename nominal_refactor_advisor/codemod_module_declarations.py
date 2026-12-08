@@ -22,6 +22,11 @@ from nominal_refactor_advisor.ast_field_decoders import (
     exception_types,
     optional_values,
 )
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     REGISTERED_TYPE_LINEAGE,
@@ -148,10 +153,7 @@ class _ModuleImportDependencyResolution:
     ) -> tuple[tuple[ModuleImportBinding, ModuleImportBindingIdentity], ...]:
         bare_package_roots_by_scope: dict[ModuleImportScope, set[str]] = defaultdict(set)
         for binding, identity in self.candidates:
-            if (
-                isinstance(identity, DirectModuleImportBindingIdentity)
-                and identity.module_name == binding.name
-            ):
+            if identity.binds_root_package(binding.name):
                 bare_package_roots_by_scope[binding.scope].add(binding.name)
         ordered_keys: list[tuple[ModuleImportBindingIdentity, ModuleImportScope]] = []
         seen_keys: set[tuple[ModuleImportBindingIdentity, ModuleImportScope]] = set()
@@ -165,9 +167,8 @@ class _ModuleImportDependencyResolution:
         ] = {}
         for binding, identity in self.candidates:
             if (
-                isinstance(identity, DirectModuleImportBindingIdentity)
-                and binding.name in bare_package_roots_by_scope.get(binding.scope, ())
-                and identity.module_name.startswith(f"{binding.name}.")
+                binding.name in bare_package_roots_by_scope.get(binding.scope, ())
+                and identity.is_subpackage_of(binding.name)
             ):
                 continue
             key = (identity, binding.scope)
@@ -194,11 +195,7 @@ class _ModuleImportDependencyResolution:
             not self.unresolved_star_module_names
             and len(self.unique_candidates) > 1
             and all(
-                isinstance(identity, DirectModuleImportBindingIdentity)
-                and (
-                    identity.module_name == binding.name
-                    or identity.module_name.startswith(f"{binding.name}.")
-                )
+                identity.is_dotted_package_binding(binding.name)
                 for binding, identity in self.unique_candidates
             )
         )
@@ -672,21 +669,12 @@ class ModuleSymbolTable:
         )
         if resolution.is_ambiguous and not resolution.is_dotted_package_family:
             return True
-        is_dotted_package_target = isinstance(
-            identity, DirectModuleImportBindingIdentity
-        ) and (
-            identity.module_name == name
-            or identity.module_name.startswith(f"{name}.")
-        )
+        is_dotted_package_target = identity.is_dotted_package_binding(name)
         return any(
             not available_identity.means_same_object(identity)
             and not (
                 is_dotted_package_target
-                and isinstance(available_identity, DirectModuleImportBindingIdentity)
-                and (
-                    available_identity.module_name == name
-                    or available_identity.module_name.startswith(f"{name}.")
-                )
+                and available_identity.is_dotted_package_binding(name)
             )
             for _, available_identity in resolution.unique_candidates
         )
@@ -1833,16 +1821,103 @@ class ModuleOptionalImportBlock:
         )
 
 
+_OPTIONAL_IMPORT_HELPER_NAMES: frozenset[str] = frozenset(
+    {
+        "optional_import_placeholder",
+        "optional_import",
+        "import_optional",
+        "lazy_import",
+    }
+)
+
+
+class _SingleBindingAssignProbe(ShallowAstNodeProbe):
+    """Extract `(bound_name, value)` from a single-name `Assign` or `AnnAssign`."""
+
+    def __init__(self) -> None:
+        self._matched: tuple[str, ast.expr] | None = None
+
+    def matched_binding(self) -> tuple[str, ast.expr] | None:
+        return self._matched
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) != 1:
+            return
+        name = ExpressionReference.decoded(node.targets[0]).identifier
+        if name is not None:
+            self._matched = (name, node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        name = ExpressionReference.decoded(node.target).identifier
+        if name is None:
+            return
+        for value in optional_values(node):
+            self._matched = (name, value)
+
+
+class _OptionalImportCallProbe(ShallowAstNodeProbe):
+    """Match pure literal calls to an optional-import helper (`optional_import_placeholder('cupy')`, etc.)."""
+
+    def __init__(self) -> None:
+        self.helper_name = ""
+        self.is_module_attr = False
+        self.call_source = ""
+        self._seen_constant = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        del node
+        self._seen_constant = True
+
+    def _is_constant_expr(self, expr: ast.expr) -> bool:
+        self._seen_constant = False
+        self.visit(expr)
+        return self._seen_constant
+
+    def visit_Call(self, node: ast.Call) -> None:
+        chain = ExpressionReference.decoded(node.func).attribute_chain
+        if chain is None or not node.args:
+            return
+        if len(chain) == 1 and chain[0] in _OPTIONAL_IMPORT_HELPER_NAMES:
+            helper_name = chain[0]
+            is_module_attr = False
+        elif len(chain) == 2 and chain[1] in _OPTIONAL_IMPORT_HELPER_NAMES:
+            helper_name = chain[0]
+            is_module_attr = True
+        else:
+            return
+        if not all(self._is_constant_expr(arg) for arg in node.args):
+            return
+        keywords = CallKeywords.of(node.keywords)
+        if keywords.splats:
+            return
+        if not all(self._is_constant_expr(entry.value) for entry in keywords.named):
+            return
+        self.helper_name = helper_name
+        self.is_module_attr = is_module_attr
+        self.call_source = ast.unparse(node)
+
+
 @dataclass(frozen=True)
 class ModuleLoggerDeclaration:
-    """One module-level `logger = logging.getLogger(__name__)` or `getLogger(__name__)`
-    binding synthesized with the destination module's own `__name__` on extraction."""
+    """One per-module synthesized binding (`logger = logging.getLogger(__name__)`,
+    `getLogger(__name__)`, or `cp = optional_import_placeholder('cupy')`) kept local
+    to both source and destination modules on extraction."""
 
     name: str
     helper_name: str
     required_import_source: str
     declaration_source: str
     is_module_attr_call: bool
+
+    def satisfies(self, required: ModuleLoggerDeclaration) -> bool:
+        """Whether an existing destination binding satisfies `required`."""
+
+        if self.declaration_source == required.declaration_source:
+            return True
+        logger_prefixes = ("import logging", "from logging import getLogger")
+        return self.required_import_source.startswith(
+            logger_prefixes
+        ) and required.required_import_source.startswith(logger_prefixes)
 
     @staticmethod
     def _call_shape(statements: tuple[ast.stmt, ...]) -> tuple[str, str, bool] | None:
@@ -1874,11 +1949,37 @@ class ModuleLoggerDeclaration:
             case _:
                 return None
 
+    @staticmethod
+    def _optional_import_shape(
+        statements: tuple[ast.stmt, ...],
+    ) -> tuple[str, str, bool, str] | None:
+        if len(statements) != 1:
+            return None
+        assign_probe = _SingleBindingAssignProbe()
+        assign_probe.visit(statements[0])
+        matched = assign_probe.matched_binding()
+        if matched is None:
+            return None
+        bound_name, assigned_value = matched
+        call_probe = _OptionalImportCallProbe()
+        call_probe.visit(assigned_value)
+        if not call_probe.helper_name:
+            return None
+        return (
+            bound_name,
+            call_probe.helper_name,
+            call_probe.is_module_attr,
+            call_probe.call_source,
+        )
+
     @classmethod
     def is_logger_declaration_statements(
         cls, statements: tuple[ast.stmt, ...]
     ) -> bool:
-        return cls._call_shape(statements) is not None
+        return (
+            cls._call_shape(statements) is not None
+            or cls._optional_import_shape(statements) is not None
+        )
 
     @classmethod
     def from_module_table(
@@ -1889,9 +1990,45 @@ class ModuleLoggerDeclaration:
     ) -> ModuleLoggerDeclaration | None:
         statements = table.binding_statements(name)
         shape = cls._call_shape(statements)
-        if shape is None:
+        if shape is not None:
+            bound_name, helper_name, is_module_attr_call = shape
+            binding = table.import_binding_for_dependency(
+                helper_name,
+                import_graph=import_graph,
+                permits_guarded_import=False,
+            )
+            if binding is None:
+                return None
+            _import_binding, identity = binding
+            if is_module_attr_call:
+                if identity.module_name != "logging" or identity.imported_name is not None:
+                    return None
+                required_import_source = (
+                    "import logging"
+                    if helper_name == "logging"
+                    else f"import logging as {helper_name}"
+                )
+                declaration_source = f"{bound_name} = {helper_name}.getLogger(__name__)"
+            else:
+                if identity.module_name != "logging" or identity.imported_name != "getLogger":
+                    return None
+                required_import_source = (
+                    "from logging import getLogger"
+                    if helper_name == "getLogger"
+                    else f"from logging import getLogger as {helper_name}"
+                )
+                declaration_source = f"{bound_name} = {helper_name}(__name__)"
+            return cls(
+                name=bound_name,
+                helper_name=helper_name,
+                required_import_source=required_import_source,
+                declaration_source=declaration_source,
+                is_module_attr_call=is_module_attr_call,
+            )
+        opt_shape = cls._optional_import_shape(statements)
+        if opt_shape is None:
             return None
-        bound_name, helper_name, is_module_attr_call = shape
+        bound_name, helper_name, is_module_attr_call, call_source = opt_shape
         binding = table.import_binding_for_dependency(
             helper_name,
             import_graph=import_graph,
@@ -1901,28 +2038,26 @@ class ModuleLoggerDeclaration:
             return None
         _import_binding, identity = binding
         if is_module_attr_call:
-            if identity.module_name != "logging" or identity.imported_name is not None:
+            if identity.imported_name is not None:
                 return None
             required_import_source = (
-                "import logging"
-                if helper_name == "logging"
-                else f"import logging as {helper_name}"
+                f"import {identity.module_name}"
+                if helper_name == identity.module_name
+                else f"import {identity.module_name} as {helper_name}"
             )
-            declaration_source = f"{bound_name} = {helper_name}.getLogger(__name__)"
         else:
-            if identity.module_name != "logging" or identity.imported_name != "getLogger":
+            if identity.imported_name is None:
                 return None
             required_import_source = (
-                "from logging import getLogger"
-                if helper_name == "getLogger"
-                else f"from logging import getLogger as {helper_name}"
+                f"from {identity.module_name} import {identity.imported_name}"
+                if helper_name == identity.imported_name
+                else f"from {identity.module_name} import {identity.imported_name} as {helper_name}"
             )
-            declaration_source = f"{bound_name} = {helper_name}(__name__)"
         return cls(
             name=bound_name,
             helper_name=helper_name,
             required_import_source=required_import_source,
-            declaration_source=declaration_source,
+            declaration_source=f"{bound_name} = {call_source}",
             is_module_attr_call=is_module_attr_call,
         )
 
