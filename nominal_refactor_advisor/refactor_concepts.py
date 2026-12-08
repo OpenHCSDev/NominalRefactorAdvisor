@@ -293,6 +293,10 @@ class CoincidentSpellingConcept(NominalBoundaryConcept):
     """Name the owning family's member in every declared-name comparison of one consumer."""
 
 
+class ErasedDecodeRecordConcept(NominalBoundaryConcept):
+    """Type an erased private decode record from proved behaviour-preserving consumer coercions."""
+
+
 class RepeatedLiteralRosterConcept(NominalBoundaryConcept):
     """Derive or hoist an immutable repeated string literal roster into one declaration."""
 

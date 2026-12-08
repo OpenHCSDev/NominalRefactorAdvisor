@@ -68,6 +68,7 @@ from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.lexical_bindings import (
+    AsyncCompoundStatementVisitor,
     CompactParameterKind as CompactParameterKind,
     DictionaryEvaluationVisitor,
     ImportBoundNameProjection,
@@ -4197,6 +4198,7 @@ class _CompactDeclarationCollector(_DeclarationCollector):
 
 class _CompactFlowCollector(
     EagerFunctionAnnotationVisitor,
+    AsyncCompoundStatementVisitor,
     DictionaryEvaluationVisitor,
     VariableAnnotationVisitorABC,
 ):
@@ -4740,8 +4742,6 @@ class _CompactFlowCollector(
             node, self._visit_definition_expressions(node), input_start
         )
 
-    visit_AsyncFunctionDef = visit_FunctionDef
-
     def _visit_definition_expressions(
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -4800,8 +4800,6 @@ class _CompactFlowCollector(
         self._collect_branch(node.body, CompactControlBranchKind.LOOP_BODY)
         self._collect_branch(node.orelse, CompactControlBranchKind.LOOP_ELSE)
 
-    visit_AsyncFor = visit_For
-
     def visit_While(self, node: ast.While) -> None:
         self.visit(node.test)
         self._collect_branch(node.body, CompactControlBranchKind.LOOP_BODY)
@@ -4826,8 +4824,6 @@ class _CompactFlowCollector(
         self._collect_branch(node.orelse, CompactControlBranchKind.TRY_ELSE)
         self._collect_branch(node.finalbody, CompactControlBranchKind.TRY_FINALLY)
 
-    visit_TryStar = visit_Try
-
     def visit_With(self, node: ast.With) -> None:
         for item in node.items:
             self.visit(item.context_expr)
@@ -4836,8 +4832,6 @@ class _CompactFlowCollector(
                     (item.optional_vars,), CompactMutationKind.CONTEXT_BINDING
                 )
         self._collect_branch(node.body, CompactControlBranchKind.WITH_BODY)
-
-    visit_AsyncWith = visit_With
 
     def visit_Match(self, node: ast.Match) -> None:
         self.visit(node.subject)

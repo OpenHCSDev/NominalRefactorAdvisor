@@ -682,6 +682,12 @@ class _DeclarationDependencyCollector(
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._visit_class(node)
 
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        with self._type_parameter_scope(node):
+            self._visit_type_parameters(node)
+            self._visit_annotation(node.value)
+        self._record_class_binding((node.name.id,), LexicalNameResolution.INTERNAL)
+
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         StatementValue.of(node).answer(_AnnotatedAssignmentReads(self, node.target))
         self._visit_annotation(
@@ -770,7 +776,7 @@ class _DeclarationDependencyCollector(
 
     def _visit_type_parameters(
         self,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias,
     ) -> None:
         for expression in TYPE_PARAMETERS.expressions(node):
             self._visit_annotation(expression)
@@ -812,7 +818,7 @@ class _DeclarationDependencyCollector(
     @contextmanager
     def _type_parameter_scope(
         self,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias,
     ) -> Iterator[None]:
         parameter_names = _type_parameter_names(node)
         context = (
@@ -960,6 +966,6 @@ class _DeclarationDependencyCollector(
 
 
 def _type_parameter_names(
-    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias,
 ) -> frozenset[str]:
     return frozenset(TYPE_PARAMETERS.names(node))

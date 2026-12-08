@@ -191,6 +191,22 @@ class DictionaryEvaluationVisitor(ast.NodeVisitor):
             self.visit(value)
 
 
+class AsyncCompoundStatementVisitor(ast.NodeVisitor):
+    """Forward async and exception-group compound statements to their sync visitors."""
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.visit_FunctionDef(node)  # type: ignore[arg-type]
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.visit_For(node)  # type: ignore[arg-type]
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self.visit_With(node)  # type: ignore[arg-type]
+
+    def visit_TryStar(self, node: ast.TryStar) -> None:
+        self.visit_Try(node)  # type: ignore[arg-type]
+
+
 class FunctionDefaultVisitor(ast.NodeVisitor):
     """Visit defaults when a function is created, without entering its lambda body."""
 
@@ -703,6 +719,9 @@ class ScopeBindingCollector(ast.NodeVisitor):
         self.bind((node.name,), node)
         for expression in (*node.decorator_list, *node.bases, *node.keywords):
             self.visit(expression)
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        self.bind((node.name.id,), node)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self.visit(node.args)
