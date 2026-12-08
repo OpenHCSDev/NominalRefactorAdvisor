@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import inspect
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar, cast, overload
 
@@ -210,13 +211,28 @@ class NamedCallAssignment:
 @dataclass(frozen=True)
 class NamedValueBinding:
     name: str
-    value: ast.AST | None
+    value: ast.expr | None
     line: int
 
     def record_module_value(self, values):
         """Record this named binding's value when present."""
         if self.value is not None:
             values[self.name] = (self.line, self.value)
+
+    def record_unique_allowed_value(
+        self,
+        values: dict[str, ast.expr],
+        allowed_names: Collection[str],
+    ) -> bool:
+        """Record this binding's expression value when allowed and not yet seen."""
+        if (
+            self.value is None
+            or self.name in values
+            or self.name not in allowed_names
+        ):
+            return False
+        values[self.name] = self.value
+        return True
 
 
 @dataclass(frozen=True)
