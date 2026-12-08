@@ -1045,6 +1045,38 @@ class PatternId(IntEnum):
             CapabilityTag.NOMINAL_IDENTITY,
         ),
     )
+    PARTIAL_SIBLING_CAPABILITY_INHERITANCE = _pattern(
+        stable_id=88,
+        display_name="Under-Hoisted Partial Sibling Capability Inheritance",
+        required_relation=(
+            "A common base has three or more concrete leaf subclasses where a strict "
+            "majority manually attach the same behavior-bearing capability mixin across "
+            "two or more independent multiple-inheritance declarations while sibling "
+            "leaves omit it, turning capability compliance into a multi-location leaf "
+            "memory test (edit locations > 1) instead of hoisting the capability onto "
+            "the shared base or a declared intermediate (Paper1 Theorem 4.6, Theorem 4.14, "
+            "Corollary 6.2; IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.MRO_ORDERING,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+    )
+    SUBCLASS_IMPORT_SUITCASE = _pattern(
+        stable_id=89,
+        display_name="Hand-Maintained Subclass Registration Import Suitcase",
+        required_relation=(
+            "A discarded tuple, list, or set assignment (`_ = (SubA, SubB, ...)`) pins "
+            "references to multiple subclasses of a common family root solely to keep "
+            "imports alive for `__subclasses__()` or `DeclaredFamily` registration, "
+            "forcing every new subclass to edit two locations (edit locations >= 2) and "
+            "silently dropping omitted subclasses (Paper1 Theorem 4.6, Corollary 6.2; MEMB-1)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLASS_LEVEL_REGISTRATION,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
 
     def __new__(
         cls,

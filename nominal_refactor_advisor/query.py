@@ -14,6 +14,7 @@ import argparse
 import ast
 import builtins
 import difflib
+import fnmatch
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ import time
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -3442,6 +3443,420 @@ class SliceQueryVerb(QueryVerb):
         )
 
 
+@dataclass(frozen=True)
+class CapabilityReportRow:
+    """Shared identity and source location for adoption-matrix report rows."""
+
+    capability: str
+    capability_fqn: str
+    location: str
+
+    def to_payload(self) -> dict[str, object]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ZeroCallerCapabilityMethod(CapabilityReportRow):
+    """One public concrete capability method with zero external callers."""
+
+    method: str
+    subclass_count: int
+
+
+@dataclass(frozen=True)
+class CapabilityAdoptionRow(CapabilityReportRow):
+    """Adoption coverage of one capability class across consumer units."""
+
+    total_units: int
+    mro_units: tuple[str, ...]
+    ref_units: tuple[str, ...]
+    adopted_units: tuple[str, ...]
+    missing_units: tuple[str, ...]
+
+    @property
+    def adopted_count(self) -> int:
+        return len(self.adopted_units)
+
+    def to_payload(self) -> dict[str, object]:
+        return {**super().to_payload(), "adopted_count": self.adopted_count}
+
+
+class AdoptionMatrixQueryVerb(QueryVerb):
+    verb_name = "adoption-matrix"
+    help_text = (
+        "Capability x Consumer adoption skew matrix and 0-caller suitcase capability methods"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+        parser.add_argument(
+            "--consumers",
+            dest="consumer_subtrees",
+            action="append",
+            default=[],
+            metavar="SUBTREE",
+            help=(
+                "Relative path prefix(es) for consumer modules/stages "
+                "(repeatable or comma-separated, e.g. train_offbox/stages/)"
+            ),
+        )
+        parser.add_argument(
+            "--capabilities",
+            default="*Capability,*Policy,*Mixin,*Controller",
+            help=(
+                "Comma-separated fnmatch globs for capability class names "
+                '(default: "*Capability,*Policy,*Mixin,*Controller")'
+            ),
+        )
+        parser.add_argument(
+            "--consumer-base",
+            dest="consumer_bases",
+            action="append",
+            default=[],
+            metavar="CLASS",
+            help=(
+                "Use concrete leaf subclasses of the named base class(es) as consumer "
+                "columns instead of subpackages under --consumers"
+            ),
+        )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            default=40,
+            help="Max rows per section to print (default: 40; 0=all)",
+        )
+
+    @staticmethod
+    def _normalize_consumer_prefixes(
+        raw_values: Sequence[str],
+        root_name: str,
+    ) -> tuple[str, ...]:
+        parts: list[str] = []
+        for raw in raw_values:
+            for item in raw.split(","):
+                stripped = item.strip().replace("\\", "/").strip("/")
+                if stripped:
+                    parts.append(stripped)
+        if not parts:
+            return ()
+        normalized: list[str] = []
+        root_prefix = f"{root_name}/"
+        for item in parts:
+            normalized.append(item)
+            if item == root_name:
+                continue
+            if item.startswith(root_prefix):
+                tail = item[len(root_prefix) :].strip("/")
+                if tail and tail not in normalized:
+                    normalized.append(tail)
+        return tuple(dict.fromkeys(normalized))
+
+    @staticmethod
+    def _matched_consumer_prefix(
+        rel_path: str,
+        prefixes: tuple[str, ...],
+    ) -> str:
+        norm = rel_path.replace("\\", "/").lstrip("./")
+        for prefix in prefixes:
+            if norm == prefix or norm.startswith(f"{prefix}/"):
+                return prefix
+        return ""
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        cap_globs = tuple(
+            dict.fromkeys(
+                part.strip()
+                for part in str(args.capabilities).split(",")
+                if part.strip()
+            )
+        )
+        consumer_prefixes = cls._normalize_consumer_prefixes(
+            args.consumer_subtrees,
+            index.root.name,
+        )
+        consumer_base_names = tuple(
+            dict.fromkeys(
+                part.strip()
+                for raw in args.consumer_bases
+                for part in raw.split(",")
+                if part.strip()
+            )
+        )
+
+        classes_by_fqn = index.classes_by_fqn
+        modules_by_name = index.modules_by_name
+        capability_classes = sorted(
+            (
+                rec
+                for rec in classes_by_fqn.values()
+                if "." not in rec.local_qualname
+                and not rec.short_name.startswith("_")
+                and any(fnmatch.fnmatchcase(rec.short_name, pat) for pat in cap_globs)
+            ),
+            key=lambda rec: (rec.short_name, rec.fqn),
+        )
+
+        # Resolve consumer modules.
+        consumer_modules: list[tuple[QueryModuleRecord, str]] = []
+        for mod in index.modules:
+            rel_path = index.relpath(mod.source_path)
+            if consumer_prefixes:
+                matched = cls._matched_consumer_prefix(rel_path, consumer_prefixes)
+                if not matched:
+                    continue
+                consumer_modules.append((mod, matched))
+            else:
+                consumer_modules.append((mod, ""))
+
+        consumer_source_paths = frozenset(mod.source_path for mod, _ in consumer_modules)
+
+        # Build consumer units: either concrete leaves of --consumer-base or immediate sub-units under --consumers.
+        unit_modules: dict[str, set[str]] = defaultdict(set)
+        unit_classes: dict[str, set[str]] = defaultdict(set)
+        unit_mode = "subtrees"
+        if consumer_base_names:
+            unit_mode = "consumer-base"
+            base_fqns: list[str] = []
+            for base_name in consumer_base_names:
+                for rec in index.find_classes(base_name):
+                    if rec.fqn not in base_fqns:
+                        base_fqns.append(rec.fqn)
+            for base_fqn in base_fqns:
+                for sub in index.all_subclasses(base_fqn):
+                    if sub.is_abstract:
+                        continue
+                    if index.all_subclasses(sub.fqn):
+                        continue
+                    mod_rec = modules_by_name.get(sub.owner_module)
+                    if consumer_prefixes and (
+                        not mod_rec or mod_rec.source_path not in consumer_source_paths
+                    ):
+                        continue
+                    unit_classes[sub.short_name].add(sub.fqn)
+                    if mod_rec:
+                        unit_modules[sub.short_name].add(mod_rec.source_path)
+        else:
+            for mod, matched_prefix in consumer_modules:
+                rel_path = index.relpath(mod.source_path).replace("\\", "/").lstrip("./")
+                remainder = (
+                    rel_path[len(matched_prefix) :].lstrip("/")
+                    if matched_prefix
+                    else rel_path
+                )
+                if "/" in remainder:
+                    unit_name = remainder.split("/", 1)[0]
+                else:
+                    stem = Path(remainder).stem
+                    if stem == "__init__":
+                        continue
+                    unit_name = stem
+                unit_modules[unit_name].add(mod.source_path)
+                for cls_rec in mod.classes:
+                    unit_classes[unit_name].add(cls_rec.fqn)
+
+        consumer_unit_names = tuple(sorted(set(unit_modules) | set(unit_classes)))
+        calls_by_path = index.call_sites_by_path
+        refs_by_path = index.references_by_path
+
+        # Precompute repo-wide and consumer-wide method call/reference indices.
+        external_call_scopes_by_name: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        consumer_call_scopes_by_name: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for mod in index.modules:
+            in_consumers = mod.source_path in consumer_source_paths
+            for callee_leaf, _dotted, _ln, scope, _depth, _expr in calls_by_path.get(
+                mod.source_path, ()
+            ):
+                key = (mod.import_name, scope)
+                external_call_scopes_by_name[callee_leaf].add(key)
+                if in_consumers:
+                    consumer_call_scopes_by_name[callee_leaf].add(key)
+            for target_sym, _ln, scope, _role, _expr in refs_by_path.get(
+                mod.source_path, ()
+            ):
+                leaf = target_sym.rsplit(".", 1)[-1]
+                key = (mod.import_name, scope)
+                external_call_scopes_by_name[leaf].add(key)
+                if in_consumers:
+                    consumer_call_scopes_by_name[leaf].add(key)
+
+        # Precompute per-unit adopted class FQNs (via MRO of unit classes + direct references in unit modules).
+        unit_mro_fqns: dict[str, set[str]] = defaultdict(set)
+        unit_ref_fqns: dict[str, set[str]] = defaultdict(set)
+        for unit_name in consumer_unit_names:
+            for cls_fqn in unit_classes.get(unit_name, ()):
+                for anc_fqn in index.c3_mro(cls_fqn):
+                    unit_mro_fqns[unit_name].add(anc_fqn)
+            for src_path in unit_modules.get(unit_name, ()):
+                for target_sym, _ln, _scope, _role, _expr in refs_by_path.get(
+                    src_path, ()
+                ):
+                    unit_ref_fqns[unit_name].add(target_sym)
+
+        # 1. 0-caller "suitcase" capability methods.
+        zero_caller_rows: list[ZeroCallerCapabilityMethod] = []
+        for cap in capability_classes:
+            subclasses = index.all_subclasses(cap.fqn)
+            cap_mod = modules_by_name.get(cap.owner_module)
+            cap_rel = index.relpath(cap_mod.source_path) if cap_mod else cap.owner_module
+            own_scope_prefix = f"{cap.local_qualname}."
+            for member_name, kind, lineno, _sig, is_abs, is_callable in cap.members:
+                if not is_callable or is_abs or member_name.startswith("_"):
+                    continue
+                if kind == "property":
+                    continue
+                ext_scopes = external_call_scopes_by_name.get(member_name, set())
+                non_self_ext = [
+                    (mod_name, scope)
+                    for mod_name, scope in ext_scopes
+                    if not (
+                        mod_name == cap.owner_module
+                        and (scope == cap.local_qualname or scope.startswith(own_scope_prefix))
+                    )
+                ]
+                if non_self_ext:
+                    continue
+                zero_caller_rows.append(
+                    ZeroCallerCapabilityMethod(
+                        capability=cap.short_name,
+                        capability_fqn=cap.fqn,
+                        method=member_name,
+                        location=f"{cap_rel}:{lineno}",
+                        subclass_count=len(subclasses),
+                    )
+                )
+        zero_caller_rows.sort(
+            key=lambda row: (-row.subclass_count, row.capability, row.method)
+        )
+
+        # 2. Partial-adoption skew matrix (Capability x Consumer unit).
+        partial_rows: list[CapabilityAdoptionRow] = []
+        full_rows: list[CapabilityAdoptionRow] = []
+        unadopted_rows: list[CapabilityAdoptionRow] = []
+        total_units = len(consumer_unit_names)
+
+        for cap in capability_classes:
+            cap_mod = modules_by_name.get(cap.owner_module)
+            cap_rel = index.relpath(cap_mod.source_path) if cap_mod else cap.owner_module
+            mro_units = tuple(
+                u for u in consumer_unit_names if cap.fqn in unit_mro_fqns[u]
+            )
+            ref_units = tuple(
+                u
+                for u in consumer_unit_names
+                if u not in mro_units and cap.fqn in unit_ref_fqns[u]
+            )
+            adopted = tuple(sorted(set(mro_units) | set(ref_units)))
+            missing = tuple(u for u in consumer_unit_names if u not in adopted)
+            row = CapabilityAdoptionRow(
+                capability=cap.short_name,
+                capability_fqn=cap.fqn,
+                location=f"{cap_rel}:{cap.line_span[0]}",
+                total_units=total_units,
+                mro_units=mro_units,
+                ref_units=ref_units,
+                adopted_units=adopted,
+                missing_units=missing,
+            )
+            if not adopted:
+                unadopted_rows.append(row)
+            elif len(adopted) == total_units:
+                full_rows.append(row)
+            else:
+                partial_rows.append(row)
+
+        partial_rows.sort(key=lambda row: (-row.adopted_count, row.capability))
+
+        limit = int(args.limit)
+        lines = [
+            f"ADOPTION-MATRIX root={index.root} mode={unit_mode}",
+            (
+                f"  capabilities={len(capability_classes)} (globs={','.join(cap_globs)}) "
+                f"| consumer_units={total_units} ({', '.join(consumer_unit_names[:12])}"
+                f"{' ...' if total_units > 12 else ''})"
+            ),
+            (
+                f"  summary: zero_caller_methods={len(zero_caller_rows)} | "
+                f"partial_adoption={len(partial_rows)} | full_adoption={len(full_rows)} | "
+                f"unadopted={len(unadopted_rows)}"
+            ),
+        ]
+
+        lines.append("")
+        lines.append(f"ZERO-CALLER CAPABILITY METHODS (SUITCASES) ({len(zero_caller_rows)}):")
+        shown_zero = zero_caller_rows if limit <= 0 else zero_caller_rows[:limit]
+        for zero_row in shown_zero:
+            lines.append(
+                f"  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, "
+                f"inherited_by={zero_row.subclass_count}, external_callers=0)"
+            )
+        if limit > 0 and len(zero_caller_rows) > limit:
+            lines.append(
+                f"  ... +{len(zero_caller_rows) - limit} more (pass --limit 0 to expand)"
+            )
+
+        lines.append("")
+        lines.append(f"PARTIAL-ADOPTION SKEW ({len(partial_rows)}):")
+        shown_partial = partial_rows if limit <= 0 else partial_rows[:limit]
+        for adopt_row in shown_partial:
+            adopted_str = ", ".join(adopt_row.adopted_units[:6])
+            missing_str = ", ".join(adopt_row.missing_units[:6])
+            missing_more = (
+                f" (+{len(adopt_row.missing_units) - 6})"
+                if len(adopt_row.missing_units) > 6
+                else ""
+            )
+            lines.append(
+                f"  {adopt_row.adopted_count}/{adopt_row.total_units}  {adopt_row.capability} "
+                f"({adopt_row.location})  has=[{adopted_str}]  missing=[{missing_str}{missing_more}]"
+            )
+        if limit > 0 and len(partial_rows) > limit:
+            lines.append(
+                f"  ... +{len(partial_rows) - limit} more (pass --limit 0 to expand)"
+            )
+
+        if unadopted_rows:
+            lines.append("")
+            lines.append(f"UNADOPTED IN CONSUMERS ({len(unadopted_rows)}):")
+            shown_unadopted = (
+                unadopted_rows if limit <= 0 else unadopted_rows[: min(limit, 20)]
+            )
+            for unadopted_row in shown_unadopted:
+                lines.append(
+                    f"  0/{unadopted_row.total_units}  {unadopted_row.capability} ({unadopted_row.location})"
+                )
+            if len(unadopted_rows) > len(shown_unadopted):
+                lines.append(
+                    f"  ... +{len(unadopted_rows) - len(shown_unadopted)} more (pass --limit 0 to expand)"
+                )
+
+        return QueryResult(
+            text="\n".join(lines),
+            json_payload={
+                "root": str(index.root),
+                "mode": unit_mode,
+                "capability_globs": list(cap_globs),
+                "consumer_prefixes": list(consumer_prefixes),
+                "consumer_units": list(consumer_unit_names),
+                "capability_count": len(capability_classes),
+                "zero_caller_methods": [r.to_payload() for r in zero_caller_rows],
+                "partial_adoption": [r.to_payload() for r in partial_rows],
+                "full_adoption": [r.to_payload() for r in full_rows],
+                "unadopted": [r.to_payload() for r in unadopted_rows],
+            },
+        )
+
+
 def _registered_verbs() -> dict[str, type[QueryVerb]]:
     return {
         verb.verb_name: verb
@@ -3462,7 +3877,8 @@ def _build_query_parser() -> argparse.ArgumentParser:
             "  nra query external-deps --pkg keystone .\n"
             "  nra query field declared_name .\n"
             "  nra query calls item,tolist,nonzero,cpu . --in train_offbox/stages --in-loop\n"
-            "  nra query slice train_offbox.compact_prune_stage ."
+            "  nra query slice train_offbox.compact_prune_stage .\n"
+            '  nra query adoption-matrix train_offbox/ --consumers train_offbox/stages/ --capabilities "*Capability,*Policy,*Mixin,*Controller"'
         ),
     )
     parser.add_argument(
