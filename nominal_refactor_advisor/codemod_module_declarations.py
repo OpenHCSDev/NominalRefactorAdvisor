@@ -938,7 +938,16 @@ class SourceTopLevelDeclaration(
 
 
 @dataclass(frozen=True)
-class NamedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
+class BlockBoundarySourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
+    """Block-level top-level declaration separated by two blank lines at the destination."""
+
+    @property
+    def destination_boundary(self) -> SourceInsertionBoundary:
+        return SourceInsertionBoundary.TWO_BLANK_LINES
+
+
+@dataclass(frozen=True)
+class NamedSourceTopLevelDeclaration(BlockBoundarySourceTopLevelDeclarationABC):
     """Movable class or function declaration carrying its native name."""
 
     node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
@@ -962,10 +971,6 @@ class NamedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
 
     def name_span(self, source: str) -> SourceTextSpan:
         return NamedDeclarationSourceAuthority(self.node, source).name_span
-
-    @property
-    def destination_boundary(self) -> SourceInsertionBoundary:
-        return SourceInsertionBoundary.TWO_BLANK_LINES
 
 
 @dataclass(frozen=True)
@@ -1044,11 +1049,38 @@ def _unpacked_target_names(target: ast.expr) -> tuple[str, ...] | None:
 
 
 @dataclass(frozen=True)
-class UnpackedAssignedSourceTopLevelDeclaration(DocumentableAssignmentDeclarationABC):
+class MultiNameSourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
+    """Movable top-level declaration binding one or more module names as an atomic unit."""
+
+    declared_names: tuple[str, ...]
+
+    @property
+    def name(self) -> str:
+        return self.declared_names[0]
+
+    @property
+    def bound_names(self) -> tuple[str, ...]:
+        return self.declared_names
+
+    def name_span(self, source: str) -> SourceTextSpan:
+        del source
+        raise ValueError(
+            f"{type(self).__name__} {self.declared_names!r} does not have a single rename target span"
+        )
+
+    @property
+    def assigned_binding_names(self) -> frozenset[str]:
+        return frozenset(self.declared_names)
+
+
+@dataclass(frozen=True)
+class UnpackedAssignedSourceTopLevelDeclaration(
+    DocumentableAssignmentDeclarationABC,
+    MultiNameSourceTopLevelDeclarationABC,
+):
     """Movable tuple/list unpacking assignment binding multiple module constants."""
 
     node: ast.Assign
-    unpacked_names: tuple[str, ...]
 
     @classmethod
     def from_supported_statement(
@@ -1064,26 +1096,109 @@ class UnpackedAssignedSourceTopLevelDeclaration(DocumentableAssignmentDeclaratio
         return cls(
             source_path=source_path,
             node=statement,
-            unpacked_names=names,
+            declared_names=names,
         )
 
-    @property
-    def name(self) -> str:
-        return self.unpacked_names[0]
 
-    @property
-    def bound_names(self) -> tuple[str, ...]:
-        return self.unpacked_names
+class _ConditionalBranchStatementProbe(ShallowAstNodeProbe):
+    """Whether every statement in a top-level conditional branch is a pure declaration."""
 
-    def name_span(self, source: str) -> SourceTextSpan:
-        del source
-        raise ValueError(
-            f"Unpacked assignment {self.unpacked_names!r} does not have a single rename target span"
+    def __init__(self) -> None:
+        self.allowed = False
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        del node
+        self.allowed = True
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        del node
+        self.allowed = True
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        del node
+        self.allowed = True
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        del node
+        self.allowed = True
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        del node
+        self.allowed = True
+
+    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+        del node
+        self.allowed = True
+
+    def visit_Pass(self, node: ast.Pass) -> None:
+        del node
+        self.allowed = True
+
+    def visit_If(self, node: ast.If) -> None:
+        self.allowed = _all_conditional_branch_declarations(
+            (*node.body, *node.orelse)
         )
 
-    @property
-    def assigned_binding_names(self) -> frozenset[str]:
-        return frozenset(self.unpacked_names)
+
+def _all_conditional_branch_declarations(statements: Iterable[ast.stmt]) -> bool:
+    for stmt in statements:
+        probe = _ConditionalBranchStatementProbe()
+        probe.visit(stmt)
+        if not probe.allowed:
+            return False
+    return True
+
+
+class _ConditionalDeclarationProbe(ShallowAstNodeProbe):
+    """Match a movable top-level `if ...: ... else: ...` declaration block."""
+
+    def __init__(self) -> None:
+        self._matched: tuple[ast.If, tuple[str, ...]] | None = None
+
+    def matched_conditional(self) -> tuple[ast.If, tuple[str, ...]] | None:
+        return self._matched
+
+    def visit_If(self, node: ast.If) -> None:
+        if (
+            ExpressionReference.decoded(node.test).terminal_name == "TYPE_CHECKING"
+            or is_script_guard(node)
+        ):
+            return
+        if not _all_conditional_branch_declarations((*node.body, *node.orelse)):
+            return
+        bound = tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))))
+        if not bound or "__all__" in bound:
+            return
+        self._matched = (node, bound)
+
+
+@dataclass(frozen=True)
+class ConditionalSourceTopLevelDeclaration(
+    BlockBoundarySourceTopLevelDeclarationABC,
+    MultiNameSourceTopLevelDeclarationABC,
+):
+    """Movable top-level `if ...: ... else: ...` block binding module declarations
+    (such as platform/feature-gated functions or constants)."""
+
+    node: ast.If
+
+    @classmethod
+    def from_supported_statement(
+        cls,
+        source_path: str,
+        statement: ast.stmt,
+    ) -> SourceTopLevelDeclaration | None:
+        probe = _ConditionalDeclarationProbe()
+        probe.visit(statement)
+        matched = probe.matched_conditional()
+        if matched is None:
+            return None
+        if_node, bound_names = matched
+        return cls(
+            source_path=source_path,
+            node=if_node,
+            declared_names=bound_names,
+        )
 
 
 @dataclass(frozen=True)
@@ -1413,9 +1528,13 @@ class SourceTopLevelDeclarationIndex:
         carried_handler_ids = {
             id(stmt) for stmts in handlers_by_owner.values() for stmt in stmts
         }
+        type_checking_guard_ids = {
+            id(guard)
+            for guard in TypeCheckingGuardProjection.from_module(self.module).guards
+        }
         result: list[SourceTopLevelDeclaration] = []
         for statement, following in zip(body, (*body[1:], ast.Pass())):
-            if id(statement) in carried_handler_ids:
+            if id(statement) in carried_handler_ids or id(statement) in type_checking_guard_ids:
                 continue
             declaration = SourceTopLevelDeclaration.from_statement(
                 self.source_path,

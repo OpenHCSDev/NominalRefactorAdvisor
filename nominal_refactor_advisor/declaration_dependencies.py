@@ -18,6 +18,7 @@ from typing import Callable, TypeAlias
 
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS
 from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
     NoStatementValue,
     StatementValue,
     StatementValueQuestion,
@@ -50,7 +51,13 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 MovableDeclaration: TypeAlias = (
-    ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.Assign | ast.AnnAssign
+    ast.ClassDef
+    | ast.FunctionDef
+    | ast.AsyncFunctionDef
+    | ast.Assign
+    | ast.AnnAssign
+    | ast.TypeAlias
+    | ast.If
 )
 
 
@@ -590,15 +597,26 @@ class FunctionLocalBinding(FunctionBindingABC):
 class _AnnotatedAssignmentReads(StatementValueQuestion[None]):
     """A valued annotation reads its value, then its target; a bare one reads neither."""
 
-    collector: ast.NodeVisitor
+    collector: _DeclarationDependencyCollector
     target: ast.expr
 
+    def _visit_value(self, value: ast.expr) -> None:
+        self.collector.visit(value)
+
     def supplied(self, value: SuppliedValue) -> None:
-        self.collector.visit(value.value)
+        self._visit_value(value.value)
         self.collector.visit(self.target)
 
     def bare(self, value: NoStatementValue) -> None:
         """A bare annotation reads no value and binds no target."""
+
+
+@dataclass(frozen=True)
+class _TypeAliasAnnotatedAssignmentReads(_AnnotatedAssignmentReads):
+    """PEP 613 `Name: TypeAlias = ...` evaluates its RHS as a type expression."""
+
+    def _visit_value(self, value: ast.expr) -> None:
+        self.collector.visit_annotation(value)
 
 
 class _DeclarationDependencyCollector(
@@ -690,7 +708,12 @@ class _DeclarationDependencyCollector(
         self._record_class_binding((node.name.id,), LexicalNameResolution.INTERNAL)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        StatementValue.of(node).answer(_AnnotatedAssignmentReads(self, node.target))
+        reads_cls = (
+            _TypeAliasAnnotatedAssignmentReads
+            if ExpressionReference.decoded(node.annotation).terminal_name == "TypeAlias"
+            else _AnnotatedAssignmentReads
+        )
+        StatementValue.of(node).answer(reads_cls(self, node.target))
         self._visit_annotation(
             node.annotation,
             evaluation_sensitive=(self.scopes[-1].records_variable_annotations),
