@@ -6,19 +6,33 @@ from enum import StrEnum
 
 class SourceInsertionLayer(StrEnum):
     """Where an insertion's lines stand among the others at its line: a module's
-    imports head it, followed by hoisted module constants, so they lead every
-    body insertion sharing their line, whichever edit the plan produced first.
-    Independent module-constant and class-member insertions commute within
-    their layer and sort canonically by declared member name."""
+    imports head it, class members finish their preceding class before hoisted
+    module constants and body declarations sharing the line, whichever edit the
+    plan produced first. Independent module-constant and class-member insertions
+    commute within their layer and sort canonically by declared member name."""
 
     IMPORTS = "imports"
+    CLASS_MEMBER = "class_member"
     MODULE_CONSTANT = "module_constant"
     BODY = "body"
-    CLASS_MEMBER = "class_member"
 
     @property
     def rank(self) -> int:
         return tuple(type(self)).index(self)
+
+    def sort_bucket(
+        self,
+        *,
+        indentation: int,
+        attaches_to_following: bool,
+    ) -> tuple[int, int, int, int]:
+        """Order same-anchor insertions: imports first, deeper blocks closed before outer/top-level, attached decorators last."""
+        return (
+            0 if self is SourceInsertionLayer.IMPORTS else 1,
+            -indentation,
+            1 if attaches_to_following else 0,
+            self.rank,
+        )
 
     @property
     def commutes_within_layer(self) -> bool:

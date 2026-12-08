@@ -556,8 +556,16 @@ class PhysicalSourceEdit(SourceEditWindowABC, NominalSourceEdit, ABC):
     def conflicts_with_span(self, start_line: int, end_line: int) -> bool:
         """Accept a span-owned conflict query through nominal dispatch."""
 
+    def conflicts_with_deletion(self, start_line: int, end_line: int) -> bool:
+        """Accept a deletion-owned conflict query through nominal dispatch."""
+        return self.conflicts_with_span(start_line, end_line)
+
     @abstractmethod
-    def conflicts_with_insertion(self, insertion_line: int) -> bool:
+    def conflicts_with_insertion(
+        self,
+        insertion_line: int,
+        enclosing_header_lines: tuple[int, ...] = (),
+    ) -> bool:
         """Accept an insertion-owned conflict query through nominal dispatch."""
 
     @classmethod
@@ -673,8 +681,19 @@ class SourceSpanEdit(PhysicalSourceEdit, ABC):
     def conflicts_with_span(self, start_line: int, end_line: int) -> bool:
         return self.start_line <= end_line and start_line <= self.end_line
 
-    def conflicts_with_insertion(self, insertion_line: int) -> bool:
-        return self.start_line < insertion_line <= self.end_line
+    def conflicts_with_insertion(
+        self,
+        insertion_line: int,
+        enclosing_header_lines: tuple[int, ...] = (),
+    ) -> bool:
+        if self.start_line < insertion_line <= self.end_line:
+            return True
+        if self.end_line < insertion_line - 1:
+            return False
+        return any(
+            self.start_line <= header_line < self.end_line
+            for header_line in enclosing_header_lines
+        )
 
 
 class KeyedSourceEdit(NominalSourceEdit, ABC):
@@ -824,6 +843,21 @@ class SourceSpanDeletion(SourceSpanEdit):
     def replacement_lines(self) -> tuple[str, ...]:
         return ()
 
+    def conflicts_with(self, other: PhysicalSourceEdit) -> bool:
+        return other.conflicts_with_deletion(self.start_line, self.end_line)
+
+    def conflicts_with_insertion(
+        self,
+        insertion_line: int,
+        enclosing_header_lines: tuple[int, ...] = (),
+    ) -> bool:
+        if super().conflicts_with_insertion(insertion_line, enclosing_header_lines):
+            return True
+        return any(
+            self.start_line <= header_line <= self.end_line
+            for header_line in enclosing_header_lines
+        )
+
     @classmethod
     def target_span(
         cls,
@@ -946,6 +980,7 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
     leading_boundary: SourceInsertionBoundary = SourceInsertionBoundary.PRESERVE
     layer: SourceInsertionLayer = SourceInsertionLayer.BODY
     declared_member_names: tuple[str, ...] = ()
+    enclosing_header_lines: tuple[int, ...] = ()
 
     def original_span(self, geometry: SourceTextGeometry) -> SourceTextSpan:
         offset = geometry.line_anchor_offset(self.insertion_line)
@@ -967,14 +1002,61 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
     def replacement_lines(self) -> tuple[str, ...]:
         return self.inserted_lines
 
+    def _with_enclosing_headers(
+        self, context: CodemodSelectorContext
+    ) -> SourceInsertion:
+        if self.enclosing_header_lines:
+            return self
+        source = context.sources_by_file_path.get(self.file_path)
+        if source is None:
+            return self
+        enclosing = SourceTextGeometry(source).enclosing_header_lines_for_insertion(
+            self.insertion_line,
+            self.inserted_lines,
+            module_node=context.module_nodes_by_file_path.get(self.file_path),
+        )
+        if not enclosing:
+            return self
+        return replace(self, enclosing_header_lines=enclosing)
+
+    def resolved_peer_windows(
+        self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext
+    ) -> tuple[SourceEditWindowABC, ...]:
+        resolved = tuple(
+            cast(SourceInsertion, peer)._with_enclosing_headers(context)
+            for peer in peers
+        )
+        return self.coalesced_window_peers(resolved, context)
+
     def conflicts_with(self, other: PhysicalSourceEdit) -> bool:
-        return other.conflicts_with_insertion(self.insertion_line)
+        return other.conflicts_with_insertion(
+            self.insertion_line, self.enclosing_header_lines
+        )
 
     def conflicts_with_span(self, start_line: int, end_line: int) -> bool:
-        return start_line < self.insertion_line <= end_line
+        if start_line < self.insertion_line <= end_line:
+            return True
+        if end_line < self.insertion_line - 1:
+            return False
+        return any(
+            start_line <= header_line < end_line
+            for header_line in self.enclosing_header_lines
+        )
 
-    def conflicts_with_insertion(self, insertion_line: int) -> bool:
-        del insertion_line
+    def conflicts_with_deletion(self, start_line: int, end_line: int) -> bool:
+        if self.conflicts_with_span(start_line, end_line):
+            return True
+        return any(
+            start_line <= header_line <= end_line
+            for header_line in self.enclosing_header_lines
+        )
+
+    def conflicts_with_insertion(
+        self,
+        insertion_line: int,
+        enclosing_header_lines: tuple[int, ...] = (),
+    ) -> bool:
+        del insertion_line, enclosing_header_lines
         return False
 
     @staticmethod
@@ -984,7 +1066,9 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
         unique_insertions: list[SourceInsertion] = []
         seen_sources: set[tuple[str, ...]] = set()
         seen_member_names: set[str] = set()
+        seen_enclosing_headers: set[int] = set()
         for insertion in insertions:
+            seen_enclosing_headers.update(insertion.enclosing_header_lines)
             if insertion.inserted_lines in seen_sources:
                 continue
             overlap = seen_member_names.intersection(insertion.declared_member_names)
@@ -999,7 +1083,13 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
             unique_insertions.append(insertion)
         unique_insertions.sort(
             key=lambda insertion: (
-                insertion.layer.rank,
+                insertion.layer.sort_bucket(
+                    indentation=_insertion_indentation(insertion.inserted_lines),
+                    attaches_to_following=any(
+                        header_line >= insertion.insertion_line
+                        for header_line in insertion.enclosing_header_lines
+                    ),
+                ),
                 (
                     insertion.declared_member_names
                     if insertion.layer.commutes_within_layer
@@ -1021,6 +1111,7 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
             unique_insertions[0],
             inserted_lines=coalesced_lines,
             declared_member_names=tuple(sorted(seen_member_names)),
+            enclosing_header_lines=tuple(sorted(seen_enclosing_headers)),
         )
 
     def inserts_at_same_line(self, left):
@@ -1479,6 +1570,9 @@ class SourceTextMutation(KeyedSourceEdit):
                 SourceTextGeometry(
                     context.sources_by_file_path[group[0].revision.file_path]
                 ),
+                module_node=context.module_nodes_by_file_path.get(
+                    group[0].revision.file_path
+                ),
             )
             for group in cls.peer_groups(peers)
         )
@@ -1500,6 +1594,7 @@ class ExactSourceEditResolution:
 
     mutations: tuple[SourceTextMutation, ...]
     geometry: SourceTextGeometry
+    module_node: ast.Module | None = None
 
     def __post_init__(self) -> None:
         if not self.mutations:
@@ -1547,6 +1642,7 @@ class ExactSourceEditResolution:
         return self.geometry.physical_edit_projections(
             file_path=self.mutations[0].revision.file_path,
             replacements=self.replacement_inputs,
+            module_node=self.module_node,
         )
 
     @cached_property
@@ -1884,12 +1980,34 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         """
         return self.exact_span_index(replacements).project(spans)
 
+    def enclosing_header_lines_for_insertion(
+        self,
+        insertion_line: int,
+        inserted_lines: tuple[str, ...],
+        *,
+        module_node: ast.Module | None = None,
+    ) -> tuple[int, ...]:
+        """Return header lines of enclosing compound blocks required by an indented insertion."""
+        min_indent = _insertion_indentation(inserted_lines)
+        if min_indent <= 0:
+            return ()
+        parsed = module_node
+        if parsed is None:
+            try:
+                parsed = ast.parse(self.source)
+            except SyntaxError:
+                return ()
+        return _enclosing_compound_header_lines(
+            parsed, self.lines, insertion_line, min_indent
+        )
+
     def physical_edit_projections(
         self,
         *,
         file_path: str,
         replacements: Iterable[SourceTextSpanReplacement],
         rationale: str = "",
+        module_node: ast.Module | None = None,
     ) -> tuple[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]], ...]:
         """Retain the exact inputs of each physical edit for provenance consumers."""
         ordered = self.replacements_in_span(0, self.end_offset, replacements)
@@ -1900,14 +2018,21 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         for replacement in ordered:
             insertion_line = self._line_start_insertion_line(replacement)
             if insertion_line is not None:
+                inserted_lines = tuple(
+                    replacement.replacement_source.splitlines(keepends=True)
+                )
+                enclosing_headers = self.enclosing_header_lines_for_insertion(
+                    insertion_line,
+                    inserted_lines,
+                    module_node=module_node,
+                )
                 insertions.append(
                     (
                         SourceInsertion(
                             file_path=file_path,
                             insertion_line=insertion_line,
-                            inserted_lines=tuple(
-                                replacement.replacement_source.splitlines(keepends=True)
-                            ),
+                            inserted_lines=inserted_lines,
+                            enclosing_header_lines=enclosing_headers,
                             rationale=rationale,
                         ),
                         (replacement,),
@@ -2834,3 +2959,79 @@ class CodemodSourceRevision(CodemodPayloadRecord):
 
 class CodemodSourceRevisionError(ValueError):
     """Raised when codemod source no longer matches a required revision."""
+
+
+class _EnclosingBlockCollector(ast.NodeVisitor):
+    """Collect header lines of compound AST blocks enclosing one indented insertion."""
+
+    def __init__(
+        self,
+        lines: Sequence[str],
+        insertion_line: int,
+        min_indent: int,
+    ) -> None:
+        self._lines = lines
+        self._insertion_line = insertion_line
+        self._min_indent = min_indent
+        self.headers: set[int] = set()
+
+    def _record_block(self, node: ast.stmt) -> None:
+        if node.lineno >= self._insertion_line:
+            return
+        if node.col_offset < self._min_indent:
+            end_lineno = node.end_lineno or node.lineno
+            if self._insertion_line <= end_lineno + 1 or _gap_preserves_block(
+                self._lines, end_lineno, self._insertion_line, node.col_offset
+            ):
+                self.headers.add(node.lineno)
+        self.generic_visit(node)
+
+    visit_ClassDef = _record_block
+    visit_FunctionDef = _record_block
+    visit_AsyncFunctionDef = _record_block
+    visit_If = _record_block
+    visit_For = _record_block
+    visit_AsyncFor = _record_block
+    visit_While = _record_block
+    visit_With = _record_block
+    visit_AsyncWith = _record_block
+    visit_Try = _record_block
+    visit_TryStar = _record_block
+    visit_Match = _record_block
+
+
+def _insertion_indentation(inserted_lines: tuple[str, ...]) -> int:
+    indents = tuple(
+        len(line) - len(line.lstrip(" \t"))
+        for line in inserted_lines
+        if line.strip()
+    )
+    return min(indents) if indents else 0
+
+
+def _gap_preserves_block(
+    lines: Sequence[str],
+    end_lineno: int,
+    insertion_line: int,
+    block_col_offset: int,
+) -> bool:
+    for line in lines[end_lineno : insertion_line - 1]:
+        stripped = line.lstrip(" \t")
+        if not stripped.strip():
+            continue
+        if not stripped.startswith("#"):
+            return False
+        if len(line) - len(stripped) <= block_col_offset:
+            return False
+    return True
+
+
+def _enclosing_compound_header_lines(
+    tree: ast.Module,
+    lines: Sequence[str],
+    insertion_line: int,
+    min_indent: int,
+) -> tuple[int, ...]:
+    collector = _EnclosingBlockCollector(lines, insertion_line, min_indent)
+    collector.visit(tree)
+    return tuple(sorted(collector.headers))
