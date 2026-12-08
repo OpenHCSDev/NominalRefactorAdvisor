@@ -3203,7 +3203,8 @@ class SiblingOverrideFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation(
-                "lifting a sibling override needs source context and its sibling evidence"
+                "lifting a sibling override needs source context and its sibling evidence",
+                (NeededInput.PROOF,),
             )
         snapshot = context.execution_snapshot()
         evidence_keys = frozenset(
@@ -3222,7 +3223,10 @@ class SiblingOverrideFindingRecipeSynthesizer(
             None,
         )
         if candidate is None:
-            return self.rejected_evaluation("the sibling override left the source")
+            return self.rejected_evaluation(
+                "the sibling override left the source",
+                (NeededInput.PROOF,),
+            )
         return candidate.evaluate_override_recipe(finding, context, self)
 
     def _evaluate_intermediate_base_recipe(

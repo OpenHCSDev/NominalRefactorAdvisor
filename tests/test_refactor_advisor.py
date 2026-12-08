@@ -22,6 +22,7 @@ import pytest
 from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.ast_projection import CallKeyword
+from nominal_refactor_advisor.needed_input import NeededInput
 from metaclass_registry import DuplicateRegistryKeyError
 
 from nominal_refactor_advisor.class_families.parsed_index import (
@@ -4046,7 +4047,10 @@ def test_rejected_synthesis_does_not_require_executable_action_keys(
             context: CodemodSelectorContext | None = None,
         ):
             del finding, context
-            return self.rejected_evaluation("nominal authority proof is incomplete")
+            return self.rejected_evaluation(
+                "nominal authority proof is incomplete",
+                (NeededInput.PROOF,),
+            )
 
     try:
         snapshot = CodemodSourceSnapshot.from_modules(
@@ -22090,7 +22094,10 @@ def test_codemod_refactor_goal_reports_terminal_synthesis_failures(
             context: CodemodSelectorContext | None = None,
         ):
             del finding, context
-            return self.rejected_evaluation("test migration is not executable")
+            return self.rejected_evaluation(
+                "test migration is not executable",
+                (NeededInput.OPERATION,),
+            )
 
     previous_synthesizer = _FINDING_RECIPE_TEST_REGISTRY.get(detector_id)
     _FINDING_RECIPE_TEST_REGISTRY[detector_id] = RejectedGoalTestSynthesizer

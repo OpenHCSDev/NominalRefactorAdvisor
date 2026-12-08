@@ -46,6 +46,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.declaration_authority_rename import (
     DeclarationAuthorityModuleRedirectProof,
     DeclarationAuthorityModuleRenameProof,
@@ -169,7 +170,8 @@ class ScopeBranchFindingRecipeSynthesizer(
         evidence = finding.primary_evidence
         if context is None or evidence is None:
             return self.rejected_evaluation(
-                "deleting a false distinction requires source context and a primary witness"
+                "deleting a false distinction requires source context and a primary witness",
+                (NeededInput.PROOF,),
             )
         selector = (
             SourceIndexTargetSelector(
@@ -183,7 +185,8 @@ class ScopeBranchFindingRecipeSynthesizer(
         target_ids = selector.target_ids(context)
         if len(target_ids) != 1:
             return self.rejected_evaluation(
-                f"`{evidence.symbol}` is not one function, method or module"
+                f"`{evidence.symbol}` is not one function, method or module",
+                (NeededInput.PROOF,),
             )
         operation = self.operation_type(
             target=SourceRewriteTarget(target_id=target_ids[0]), line=evidence.line
@@ -401,7 +404,8 @@ class ClassTargetFindingRecipeSynthesizer(
         evidence = finding.primary_evidence
         if context is None or evidence is None:
             return self.rejected_evaluation(
-                "deleting a false distinction requires source context and a primary witness"
+                "deleting a false distinction requires source context and a primary witness",
+                (NeededInput.PROOF,),
             )
         target_ids = SourceIndexTargetSelector(
             node_kinds=(AstTargetNodeKind.CLASS,),
@@ -409,7 +413,10 @@ class ClassTargetFindingRecipeSynthesizer(
             qualnames=(evidence.symbol,),
         ).target_ids(context)
         if len(target_ids) != 1:
-            return self.rejected_evaluation(f"`{evidence.symbol}` is not one class")
+            return self.rejected_evaluation(
+                f"`{evidence.symbol}` is not one class",
+                (NeededInput.PROOF,),
+            )
         try:
             operation = self.operation_for(SourceRewriteTarget(target_id=target_ids[0]), context)
             recipe = RefactorRecipe(

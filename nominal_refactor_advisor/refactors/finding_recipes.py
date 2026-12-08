@@ -491,14 +491,18 @@ class EnvironmentBooleanAuthorityDriftFindingRecipeEvaluator(
         metrics = finding.metrics
         if not isinstance(metrics, EnvironmentBooleanDriftMetrics):
             return self.rejected_evaluation(
-                "environment-boolean drift finding lacks typed drift evidence"
+                "environment-boolean drift finding lacks typed drift evidence",
+                (NeededInput.PROOF,),
             )
         authority_location = finding.authority_evidence
-        authority_symbol = (
-            None if authority_location is None else authority_location.symbol
-        )
+        if authority_location is None:
+            return self.rejected_evaluation(
+                metrics.recipe_rejection_reason(None),
+                (NeededInput.SOURCE_CHANGE,),
+            )
         return self.rejected_evaluation(
-            metrics.recipe_rejection_reason(authority_symbol)
+            metrics.recipe_rejection_reason(authority_location.symbol),
+            (metrics.proven_authority_need,),
         )
 
 
@@ -536,12 +540,14 @@ class ExactLeafMethodAncestorPromotionFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "closed-family method promotion requires source context"
+                "closed-family method promotion requires source context",
+                (NeededInput.PROOF,),
             )
         authority_location = finding.authority_evidence
         if authority_location is None:
             return self.rejected_evaluation(
-                "closed-family method promotion lacks authority evidence"
+                "closed-family method promotion lacks authority evidence",
+                (NeededInput.PROOF,),
             )
         try:
             authority_target = context.required_class_target_for_authority_evidence(
@@ -581,12 +587,14 @@ class ParallelMirroredLeafFamilyFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "parallel leaf-family factoring requires source context"
+                "parallel leaf-family factoring requires source context",
+                (NeededInput.PROOF,),
             )
         authority_location = finding.authority_evidence
         if authority_location is None:
             return self.rejected_evaluation(
-                "parallel leaf-family finding lacks authority evidence"
+                "parallel leaf-family finding lacks authority evidence",
+                (NeededInput.PROOF,),
             )
         try:
             snapshot = context.execution_snapshot()
@@ -641,10 +649,16 @@ class DescentFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         keys = "/".join(descent.operation_key() for descent in self.descent_types)
         if context is None:
-            return self.rejected_evaluation(f"{keys} requires source context")
+            return self.rejected_evaluation(
+                f"{keys} requires source context",
+                (NeededInput.PROOF,),
+            )
         authority_location = finding.authority_evidence
         if authority_location is None:
-            return self.rejected_evaluation(f"{keys} finding lacks authority evidence")
+            return self.rejected_evaluation(
+                f"{keys} finding lacks authority evidence",
+                (NeededInput.PROOF,),
+            )
         try:
             authority = context.required_class_target_for_authority_evidence(
                 authority_location
@@ -785,7 +799,8 @@ class SemanticMirrorFindingRecipeEvaluator(
         strategy = SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)
         if strategy is None:
             return self.rejected_evaluation(
-                "semantic mirror metrics have no registered recipe strategy"
+                "semantic mirror metrics have no registered recipe strategy",
+                (NeededInput.OPERATION,),
             )
         return strategy.evaluate_recipe_for_finding(finding, context)
 

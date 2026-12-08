@@ -1678,11 +1678,13 @@ class ZeroOneTupleFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation(
-                "0/1 tuple refactoring requires source context and finding evidence"
+                "0/1 tuple refactoring requires source context and finding evidence",
+                (NeededInput.PROOF,),
             )
         if not isinstance(finding.metrics, ZeroOneTupleMetrics):
             return self.rejected_evaluation(
-                "0/1 tuple finding is missing structured metrics"
+                "0/1 tuple finding is missing structured metrics",
+                (NeededInput.PROOF,),
             )
         metrics = finding.metrics
         snapshot = context.execution_snapshot()

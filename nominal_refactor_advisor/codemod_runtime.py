@@ -3308,7 +3308,7 @@ class FindingRecipeEvaluation(ABC):
         del records_by_id
         return self
 
-    @property
+    @cached_property
     def needs(self) -> tuple[NeededInput, ...]:
         """The kinds of input this outcome needs before NRA can apply a fix."""
 
@@ -3400,8 +3400,8 @@ class RejectedRecipeEvaluation(DeclaredRecipeEvaluation):
 
     status = FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
     reason: str
+    needs: tuple[NeededInput, ...] = field()
     obstacles: tuple[FindingRecipeProofObstacle, ...] = ()
-    needs: tuple[NeededInput, ...] = (NeededInput.UNTYPED,)
 
     @property
     def rejection_reason(self) -> str:
@@ -4112,7 +4112,7 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
     def rejected_evaluation(
         self,
         reason: str,
-        needs: tuple[NeededInput, ...] = (NeededInput.UNTYPED,),
+        needs: tuple[NeededInput, ...],
     ) -> RejectedRecipeEvaluation:
         """The outcome of a check that stops this fix, with the input it needs."""
 

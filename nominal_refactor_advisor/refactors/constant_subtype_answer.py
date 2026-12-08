@@ -2913,11 +2913,15 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None or not isinstance(finding.metrics, ConstantSubtypeAnswerMetrics):
             return self.rejected_evaluation(
-                "pushing a constant subtype answer needs source context and family metrics"
+                "pushing a constant subtype answer needs source context and family metrics",
+                (NeededInput.PROOF,),
             )
         metrics = finding.metrics
         if not metrics.consumer_locations:
-            return self.rejected_evaluation("finding carries no branch-read consumers")
+            return self.rejected_evaluation(
+                "finding carries no branch-read consumers",
+                (NeededInput.PROOF,),
+            )
         if metrics.declaring_family.startswith("open ") or ", " in metrics.declaring_family:
             return self.stopped_evaluation(
                 NeedsInput(
@@ -2930,7 +2934,8 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
         base_indexed = classes.get(metrics.declaring_family)
         if base_indexed is None:
             return self.rejected_evaluation(
-                f"declaring family `{metrics.declaring_family}` left the source"
+                f"declaring family `{metrics.declaring_family}` left the source",
+                (NeededInput.PROOF,),
             )
         base_target = source_rewrite_target(base_indexed)
         try:

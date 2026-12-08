@@ -5955,7 +5955,10 @@ class ClassOverlapFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         metrics = finding.metrics
         if context is None or not isinstance(metrics, ClassOverlapMetrics):
-            return self.rejected_evaluation("a class overlap needs its verdict and source")
+            return self.rejected_evaluation(
+                "a class overlap needs its verdict and source",
+                (NeededInput.PROOF,),
+            )
         snapshot = context.execution_snapshot()
         verdicts = snapshot.class_overlap_verdicts
         if not metrics.permitted:
@@ -5972,7 +5975,10 @@ class ClassOverlapFindingRecipeSynthesizer(
                 verdicts.class_index.class_for(symbol) for symbol in metrics.restating_symbols
             )
             if owner is None or None in restating:
-                return self.rejected_evaluation("the overlap's classes left the source")
+                return self.rejected_evaluation(
+                    "the overlap's classes left the source",
+                    (NeededInput.PROOF,),
+                )
             composers = tuple(
                 indexed_class for indexed_class in restating if indexed_class is not None
             )

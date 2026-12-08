@@ -926,6 +926,7 @@ class EnvironmentBooleanDriftMetrics(BehaviorFindingMetrics):
     """Typed evidence shared by environment-boolean drift shapes."""
 
     environment_key: str
+    proven_authority_need: ClassVar[NeededInput]
 
     @abstractmethod
     def recipe_rejection_reason(self, authority_symbol: str | None) -> str:
@@ -936,6 +937,7 @@ class EnvironmentBooleanDriftMetrics(BehaviorFindingMetrics):
 class LocalEnvironmentBooleanParserMetrics(EnvironmentBooleanDriftMetrics):
     """Observed local token parser and its absence semantics."""
 
+    proven_authority_need = NeededInput.PROOF
     read_kind: EnvironmentReadKind
     token_values: tuple[str, ...]
     matched_decision: bool
@@ -954,6 +956,8 @@ class LocalEnvironmentBooleanParserMetrics(EnvironmentBooleanDriftMetrics):
 @dataclass(frozen=True)
 class FixedKeyEnvironmentAuthorityWrapperMetrics(EnvironmentBooleanDriftMetrics):
     """One fixed-key wrapper around a parameterized environment authority."""
+
+    proven_authority_need = NeededInput.OPERATION
 
     def recipe_rejection_reason(self, authority_symbol: str | None) -> str:
         if authority_symbol is None:

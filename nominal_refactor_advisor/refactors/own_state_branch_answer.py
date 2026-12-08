@@ -2420,17 +2420,22 @@ class OwnStateBranchAnswerFindingRecipeSynthesizer(
             finding.metrics, OwnStateBranchAnswerMetrics
         ):
             return self.rejected_evaluation(
-                "splitting an own-state branch answer needs source context and structured metrics"
+                "splitting an own-state branch answer needs source context and structured metrics",
+                (NeededInput.PROOF,),
             )
         metrics = finding.metrics
         if not metrics.consumer_locations:
-            return self.rejected_evaluation("finding carries no branch-read consumers")
+            return self.rejected_evaluation(
+                "finding carries no branch-read consumers",
+                (NeededInput.PROOF,),
+            )
         snapshot = context.execution_snapshot()
         classes = snapshot.overlap_class_index.classes_by_symbol
         record_indexed = classes.get(metrics.record_symbol)
         if record_indexed is None:
             return self.rejected_evaluation(
-                f"record `{metrics.record_symbol}` left the source"
+                f"record `{metrics.record_symbol}` left the source",
+                (NeededInput.PROOF,),
             )
         record_target = source_rewrite_target(record_indexed)
         pick = metrics.picked_base

@@ -4217,7 +4217,8 @@ class SiblingOverrideStepFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation(
-                "hoisting a sibling override step needs source context and sibling evidence"
+                "hoisting a sibling override step needs source context and sibling evidence",
+                (NeededInput.PROOF,),
             )
         snapshot = context.execution_snapshot()
         evidence_keys = frozenset(
@@ -4227,7 +4228,10 @@ class SiblingOverrideStepFindingRecipeSynthesizer(
             evidence_keys
         )
         if candidate is None:
-            return self.rejected_evaluation("the sibling override step left the source")
+            return self.rejected_evaluation(
+                "the sibling override step left the source",
+                (NeededInput.PROOF,),
+            )
         hook_name = f"_{candidate.name}_step"
         operation = HoistSiblingOverrideStepOperation(
             target=source_rewrite_target(candidate.declaring),

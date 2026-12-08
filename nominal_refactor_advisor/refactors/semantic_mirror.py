@@ -76,6 +76,7 @@ class SemanticDescentRecipeEvaluation(ExecutableRecipeEvaluation):
                     "semantic-descent recipe requires a source-resolved AuthorityClaim"
                 ),
                 evaluation_declaration_type=self.evaluation_declaration_type,
+                needs=(NeededInput.PROOF,),
             )
         return self
 
@@ -450,6 +451,7 @@ class MappingSemanticMirrorRecipeStrategy(SemanticMirrorFindingRecipeStrategy):
                     "semantic mapping mirror recipes require a source selector context"
                 ),
                 evaluation_declaration_type=type(self),
+                needs=(NeededInput.PROOF,),
             )
         seed = SemanticMirrorRecipeSeedLocations.from_finding(finding)
         import_boundary = (

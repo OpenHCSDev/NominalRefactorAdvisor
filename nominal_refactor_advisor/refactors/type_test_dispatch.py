@@ -9426,7 +9426,8 @@ class OwnTypeTestFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation(
-                "pushing a type test onto its class family needs source context and evidence"
+                "pushing a type test onto its class family needs source context and evidence",
+                (NeededInput.PROOF,),
             )
         snapshot = context.execution_snapshot()
         primary = finding.evidence[0]

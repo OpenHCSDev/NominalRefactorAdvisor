@@ -1102,7 +1102,8 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "repeated-builder authority extraction requires a source selector context"
+                "repeated-builder authority extraction requires a source selector context",
+                (NeededInput.PROOF,),
             )
         if context.class_family_index is None:
             context = context.execution_snapshot()

@@ -43,6 +43,7 @@ from nominal_refactor_advisor.observation_shapes import (
 )
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
 
@@ -67,7 +68,8 @@ class ForeignFamilySiteFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "foreign family routing requires source context"
+                "foreign family routing requires source context",
+                (NeededInput.PROOF,),
             )
         snapshot = context.execution_snapshot()
         lines_by_file: dict[str, set[int]] = {}
@@ -75,6 +77,7 @@ class ForeignFamilySiteFindingRecipeSynthesizer(
             lines_by_file.setdefault(evidence.file_path, set()).add(evidence.line)
         operations: dict[tuple[str, str, str], SourceReprovedOperation] = {}
         refusals: list[str] = []
+        refusal_needs: list[NeededInput] = []
         for file_path, lines in sorted(lines_by_file.items()):
             parsed_module = snapshot.parsed_module_for_source_path(file_path)
             for projection in self.site_family.collect(parsed_module):
@@ -88,10 +91,14 @@ class ForeignFamilySiteFindingRecipeSynthesizer(
                         )
                     except ValueError as error:
                         refusals.append(str(error))
+                        refusal_needs.extend(NeedsInput.needs_of(error))
         if not operations:
             return self.rejected_evaluation(
                 "no evidenced function admits family routing"
-                + (f" ({'; '.join(refusals)})" if refusals else "")
+                + (f" ({'; '.join(refusals)})" if refusals else ""),
+                NeededInput.distinct(refusal_needs)
+                if refusal_needs
+                else (NeededInput.PROOF,),
             )
         recipe = RefactorRecipe(
             recipe_id=f"{finding.stable_id}-{self.recipe_id_suffix}",

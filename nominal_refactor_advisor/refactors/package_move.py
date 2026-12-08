@@ -36,7 +36,10 @@ from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.codemod_import_bindings import DirectModuleImportBindingIdentity
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError
+from nominal_refactor_advisor.codemod_preflight import (
+    CodemodOperationPreflightError,
+    CodemodOperationPreflightReport,
+)
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipeEvaluation,
@@ -46,6 +49,7 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import PackageDestinationMetrics, RefactorFinding
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.refactor_concepts import PackageMoveConcept
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -733,7 +737,7 @@ class ClusterLayers:
         return tuple(path for path in self.present_paths if self.emptied(path))
 
     @cached_property
-    def dissolve_refusals(self) -> dict[str, str]:
+    def dissolve_refusals(self) -> dict[str, CodemodOperationPreflightReport]:
         return self.refusals(self.dissolve_candidates, self.dissolve_recipe_of)
 
     @cached_property
@@ -809,22 +813,22 @@ class ClusterLayers:
         }
 
     @cached_property
-    def batch_refusals(self) -> dict[str, str]:
+    def batch_refusals(self) -> dict[str, CodemodOperationPreflightReport]:
         return self.refusals(self.batch_candidates, self.recipe_of)
 
     def refusals(
         self,
         candidates: tuple[str, ...],
         recipe_of: Callable[[tuple[str, ...]], RefactorRecipe],
-    ) -> dict[str, str]:
+    ) -> dict[str, CodemodOperationPreflightReport]:
         """The candidates of one stage whose own row refuses, each with its
-        preflight's reason. Each row is checked against the state where every
+        preflight report. Each row is checked against the state where every
         file the stage creates already exists (`rewrite_context`), so a refusal
         is the row's own and never "my destination is not there yet". A refused
         row leaves the stage and the rest re-form without it, until none
         refuses: the refused module stays where it is."""
 
-        refused: dict[str, str] = {}
+        refused: dict[str, CodemodOperationPreflightReport] = {}
         while paths := tuple(path for path in candidates if path not in refused):
             found = self.row_refusals(recipe_of(paths))
             if not found:
@@ -832,7 +836,9 @@ class ClusterLayers:
             refused.update(found)
         return refused
 
-    def row_refusals(self, recipe: RefactorRecipe) -> dict[str, str]:
+    def row_refusals(
+        self, recipe: RefactorRecipe
+    ) -> dict[str, CodemodOperationPreflightReport]:
         """Each finding of the table re-reads the same batch, so the state keeps
         the answer: one projection and one preflight per row, not per finding."""
 
@@ -841,7 +847,9 @@ class ClusterLayers:
             lambda: self._row_refusals(recipe),
         )
 
-    def _row_refusals(self, recipe: RefactorRecipe) -> dict[str, str]:
+    def _row_refusals(
+        self, recipe: RefactorRecipe
+    ) -> dict[str, CodemodOperationPreflightReport]:
         """Each row's own refusal, by the operation that produced it: an operation
         key names a class of operation, so two rows of one class share it."""
 
@@ -849,16 +857,16 @@ class ClusterLayers:
             projected = recipe.rewrite_context(self.context)
         except CodemodOperationPreflightError as error:
             return {
-                operation.target.file_path: error.report.message
+                operation.target.file_path: error.report
                 for operation in recipe.operations
                 if self.creation_refuses(operation)
             } or {
-                operation.target.file_path: error.report.message
+                operation.target.file_path: error.report
                 for operation in recipe.operations
                 if operation.operation_key() == error.report.operation
             }
         return {
-            operation.target.file_path: report.message
+            operation.target.file_path: report
             for operation in recipe.operations
             for report in operation.preflight_reports(projected)
             if not report.status.is_passed
@@ -937,12 +945,12 @@ class ClusterLayers:
         )
 
     @cached_property
-    def top_refusals(self) -> dict[str, str]:
-        """The top modules, in order, whose own move refuses, each with its reason,
+    def top_refusals(self) -> dict[str, CodemodOperationPreflightReport]:
+        """The top modules, in order, whose own move refuses, each with its report,
         up to the first that does not: it moves next, and a refusal ahead of it no
         longer holds back the modules behind."""
 
-        refused: dict[str, str] = {}
+        refused: dict[str, CodemodOperationPreflightReport] = {}
         for path in self.tops:
             found = self.row_refusals(self.single_recipe(path))
             if not found:
@@ -1002,7 +1010,8 @@ class PackageMoveFindingRecipeSynthesizer(
             or not isinstance(metrics, PackageDestinationMetrics)
         ):
             return self.rejected_evaluation(
-                "a package move needs source context and its destination metrics"
+                "a package move needs source context and its destination metrics",
+                (NeededInput.PROOF,),
             )
         source_path = evidence.file_path
         layers = ClusterLayers(
@@ -1012,7 +1021,10 @@ class PackageMoveFindingRecipeSynthesizer(
             metrics.cluster_merge_source_paths,
         )
         if source_path not in layers.present_paths:
-            return self.rejected_evaluation(f"{source_path!r} is already gone")
+            return self.rejected_evaluation(
+                f"{source_path!r} is already gone",
+                (NeededInput.PROOF,),
+            )
         if layers.mutual_imports:
             return self.rejected_evaluation(
                 "; ".join(
@@ -1020,37 +1032,52 @@ class PackageMoveFindingRecipeSynthesizer(
                     for left, right in layers.mutual_imports
                 )
                 + ", so no move order keeps either importable: declare one "
-                "merging into the other (`a.py` merges into `b.py`)"
+                "merging into the other (`a.py` merges into `b.py`)",
+                (NeededInput.OWNER_PICK,),
             )
         if source_path in layers.dissolve_refusals:
+            report = layers.dissolve_refusals[source_path]
             return self.rejected_evaluation(
-                f"stays: its dissolve refused: {layers.dissolve_refusals[source_path]}"
+                f"stays: its dissolve refused: {report.message}",
+                report.needs,
             )
         if source_path in layers.dissolving_paths[1:]:
             return self.rejected_evaluation(
-                f"dissolves in {layers.dissolving_paths[0]}'s stage"
+                f"dissolves in {layers.dissolving_paths[0]}'s stage",
+                (NeededInput.OPERATION,),
             )
         if source_path in layers.dissolving_paths:
             return self.executable_evaluation(layers.dissolve_recipe())
         batch = layers.batch_paths
         if batch and source_path in layers.batch_refusals:
+            report = layers.batch_refusals[source_path]
             return self.rejected_evaluation(
-                f"left {batch[0]}'s batch, refused: {layers.batch_refusals[source_path]}"
+                f"left {batch[0]}'s batch, refused: {report.message}",
+                report.needs,
             )
         if batch and source_path in layers.batch_exclusions:
             return self.rejected_evaluation(
-                f"left {batch[0]}'s batch: {layers.batch_exclusions[source_path]}"
+                f"left {batch[0]}'s batch: {layers.batch_exclusions[source_path]}",
+                (NeededInput.OPERATION,),
             )
         if batch:
             if source_path != batch[0]:
-                return self.rejected_evaluation(f"moves in {batch[0]}'s batch")
+                return self.rejected_evaluation(
+                    f"moves in {batch[0]}'s batch",
+                    (NeededInput.OPERATION,),
+                )
             return self.executable_evaluation(layers.batch_recipe())
         if source_path in layers.top_refusals:
-            return self.rejected_evaluation(f"refused: {layers.top_refusals[source_path]}")
+            report = layers.top_refusals[source_path]
+            return self.rejected_evaluation(
+                f"refused: {report.message}",
+                report.needs,
+            )
         if layers.next_path is None:
             return self.rejected_evaluation(
                 "every flat module of the table is imported by another one that "
-                "still declares names, so their imports form a cycle no move order breaks"
+                "still declares names, so their imports form a cycle no move order breaks",
+                (NeededInput.SOURCE_CHANGE,),
             )
         if layers.next_path != source_path:
             waits_for = layers.upper_importers(source_path)
@@ -1059,5 +1086,5 @@ class PackageMoveFindingRecipeSynthesizer(
                 if waits_for
                 else f"waits its turn behind {layers.next_path}"
             )
-            return self.rejected_evaluation(reason)
+            return self.rejected_evaluation(reason, (NeededInput.OPERATION,))
         return self.executable_evaluation(layers.single_recipe(source_path))
