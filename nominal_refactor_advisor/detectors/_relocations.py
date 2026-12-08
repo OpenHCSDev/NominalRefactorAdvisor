@@ -61,12 +61,15 @@ from nominal_refactor_advisor.relocation_observations import (
     ClassShapeFamily,
     ConstantAnswerSiteFamily,
     ConsumerShapeFamily,
+    IteratedAbsenceSiteFamily,
     LambdaCall,
     LambdaFoldSiteFamily,
     MemberUse,
     OptionalFieldTrampolineSiteFamily,
     OwnStateBoolSiteFamily,
     ThreadedAbsenceSiteFamily,
+    ZeroOneIterableClassFamily,
+    ZeroOneIterableClassInfo,
     ZeroOneTupleSiteFamily,
 )
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -859,9 +862,134 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
         )
 
 
+@dataclass(frozen=True)
+class _IteratedAbsenceContext:
+    """Resolved 0/1-iterable absence wrapper classes, factories, and returning callables."""
+
+    wrapper_classes: frozenset[str]
+    wrapper_factories: frozenset[tuple[str, str]]
+    wrapper_producers: dict[str, str]
+
+    @classmethod
+    def from_projection_groups(
+        cls, projections_by_family: CompactProjectionGroups
+    ) -> _IteratedAbsenceContext:
+        index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+        info_by_symbol: dict[str, ZeroOneIterableClassInfo] = {}
+        return_types: dict[str, str] = {}
+        for module in ZeroOneIterableClassFamily.modules_in(projections_by_family):
+            for info in module.classes:
+                info_by_symbol[info.symbol] = info
+            for fn_symbol, target_symbol in module.return_types:
+                return_types[fn_symbol] = target_symbol
+
+        wrapper_classes: set[str] = set()
+        wrapper_factories: set[tuple[str, str]] = set()
+        seen_roots: set[str] = set()
+
+        for symbol in sorted(info_by_symbol):
+            ancestors = tuple(
+                anc
+                for anc in index.ancestor_symbols(symbol)
+                if anc in info_by_symbol
+            )
+            roots = ancestors or (symbol,)
+            for root in roots:
+                if root in seen_roots:
+                    continue
+                seen_roots.add(root)
+                family_members = {root} | set(index.descendant_symbols(root))
+                family_arities: set[int] = set()
+                has_domain_methods = False
+                for member in family_members:
+                    member_info = info_by_symbol.get(member)
+                    if member_info is None:
+                        continue
+                    family_arities.update(member_info.iter_arities)
+                    if member_info.has_domain_methods:
+                        has_domain_methods = True
+                if family_arities != {0, 1}:
+                    continue
+                if not has_domain_methods:
+                    wrapper_classes.update(family_members)
+                for member in family_members:
+                    member_info = info_by_symbol.get(member)
+                    if member_info is None:
+                        continue
+                    for factory_name in member_info.none_factories:
+                        wrapper_factories.add((member, factory_name))
+
+        wrapper_producers = {
+            fn_symbol: target
+            for fn_symbol, target in return_types.items()
+            if target in wrapper_classes
+        }
+        return cls(
+            wrapper_classes=frozenset(wrapper_classes),
+            wrapper_factories=frozenset(wrapper_factories),
+            wrapper_producers=wrapper_producers,
+        )
+
+    def matches(self, site: RestatingSite) -> bool:
+        callee_symbol, method_name, iter_kind, _display, _loop_kind = site.detail
+        if iter_kind == "factory":
+            return (
+                (callee_symbol, method_name) in self.wrapper_factories
+                or callee_symbol in self.wrapper_classes
+            )
+        return (
+            callee_symbol in self.wrapper_classes
+            or callee_symbol in self.wrapper_producers
+        )
+
+
+class IteratedAbsenceWrapperDetector(
+    JoinedRestatedFactDetector[_IteratedAbsenceContext, RestatingSite]
+):
+    """A `for` loop or comprehension iterating over a 0/1-yielding absence wrapper."""
+
+    module_projection_families = (
+        IteratedAbsenceSiteFamily,
+        ZeroOneIterableClassFamily,
+        CompactModuleClassProjectionFamily,
+    )
+    compact_shared_group_context_builder = staticmethod(
+        _IteratedAbsenceContext.from_projection_groups
+    )
+    restated = RestatedFact(
+        fact="Iterating a zero-or-one presence wrapper (`for x in Wrapper.from_optional(v):`) restates `if v is not None:` as a loop while keeping the branch body at every consumer instead of on a domain owner.",
+        owner="The owner is a domain family with present and absent members that own the consumer's operation as polymorphic methods, rather than a generic 0/1 iterable box.",
+        factoring="Delete the zero-or-one presence loop and move the branch body onto a real domain family's present and absent subclasses (or decide absence once at the boundary without wrapping it in a 0/1 iterator).",
+    )
+    finding_spec = restated.spec(
+        PatternId.ITERATED_ABSENCE_WRAPPER,
+        "Absence probe disguised as zero-or-one iteration",
+        "domain methods owned by present/absent subclasses instead of a 0/1-yielding iterable wrapper",
+        "a `for` loop or comprehension iterating over a zero-or-one iterable wrapper class, an `is None` factory returning zero-or-one iterable members, or a callable annotated to return one",
+        (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
+        (ObservationTag.CLASS_FAMILY, ObservationTag.BRANCH_DISPATCH),
+    )
+
+    def restates(self, site: RestatingSite, context: _IteratedAbsenceContext) -> bool:
+        return context.matches(site)
+
+    def describe(
+        self, sites: Sequence[RestatingSite], context: _IteratedAbsenceContext
+    ) -> str:
+        del context
+        primary = sites[0]
+        display = primary.detail[3]
+        loop_sites = _listed(f"line {site.lineno} ({site.detail[4]})" for site in sites)
+        return (
+            f"`{primary.symbol}` probes absence by iterating `{display}` "
+            f"at {loop_sites}."
+        )
+
+
 __all__ = (
     "ChurchEncodedDispatchDetector",
     "ConstantSubtypeAnswerDetector",
+    "IteratedAbsenceWrapperDetector",
     "LambdaFoldDetector",
     "OptionalFieldTrampolineDetector",
     "OwnStateBranchAnswerDetector",

@@ -1030,6 +1030,21 @@ class PatternId(IntEnum):
             CapabilityTag.MRO_ORDERING,
         ),
     )
+    ITERATED_ABSENCE_WRAPPER = _pattern(
+        stable_id=87,
+        display_name="Absence Probe Disguised as Zero-or-One Iteration",
+        required_relation=(
+            "A `for` loop or comprehension iterates over a zero-or-one iterable wrapper "
+            "or `is None` factory (e.g., `for x in OptionalPresence.from_optional(v):`) "
+            "whose class family yields zero items when absent and one item when present "
+            "without owning domain methods, restating an `if v is not None:` branch as "
+            "iteration (Paper1 Theorem 4.6, Corollary 4.10; IMPL-9 / IDEN-3)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
 
     def __new__(
         cls,
