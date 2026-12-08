@@ -101,16 +101,20 @@ class FunctionArgumentSource:
 
     @staticmethod
     def annotation_roots(
-        parameters: Iterable[FunctionArgumentSource], returns: ast.expr | None
+        parameters: Iterable[FunctionArgumentSource],
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> tuple[ast.expr, ...]:
         """Project expressions, preserving the supplied argument-root order."""
-        return tuple(
-            declared_annotation
-            for parameter in parameters
-            for declared_annotation in declared_annotations(
-                parameter.argument
+        return (
+            tuple(
+                declared_annotation
+                for parameter in parameters
+                for declared_annotation in declared_annotations(
+                    parameter.argument
+                )
             )
-        ) + (() if returns is None else (returns,))
+            + declared_annotations(function)
+        )
 
 
 DefaultAnswerT = TypeVar("DefaultAnswerT")
@@ -233,7 +237,7 @@ class FunctionAnnotationVisitor(FunctionDefaultVisitor):
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> None:
         roots = FunctionArgumentSource.annotation_roots(
-            FunctionArgumentSource.from_arguments(node.args), node.returns
+            FunctionArgumentSource.from_arguments(node.args), node
         )
         self.visit_unordered_annotations(roots)
 

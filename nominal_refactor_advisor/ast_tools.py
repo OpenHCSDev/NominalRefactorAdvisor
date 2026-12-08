@@ -430,12 +430,26 @@ class CollectedFamilyContentSignatureIndex:
         # older schema of the same family can never be looked up again here.
         self._live_schemas: dict[tuple[str, str], CollectedFamilySchemaIdentity] = {}
 
+    @staticmethod
+    def _decode_entry(
+        key: object,
+        source_signature: object,
+        content_signature: object,
+    ) -> tuple[CollectedFamilyContentSignatureIndexKey, str, str] | None:
+        if (
+            isinstance(key, CollectedFamilyContentSignatureIndexKey)
+            and isinstance(source_signature, str)
+            and isinstance(content_signature, str)
+        ):
+            return key, source_signature, content_signature
+        return None
+
     @classmethod
     def load(cls, cache_dir: Path) -> CollectedFamilyContentSignatureIndex:
         entries: dict[CollectedFamilyContentSignatureIndexKey, tuple[str, str]] = {}
         try:
             with (cache_dir / cls._file_name).open("rb") as handle:
-                payload = pickle.load(handle)
+                payload: object = pickle.load(handle)
         except (
             FileNotFoundError,
             OSError,
@@ -446,7 +460,7 @@ class CollectedFamilyContentSignatureIndex:
             AttributeError,
             ImportError,
         ):
-            payload = None
+            return cls(cache_dir, entries)
         if (
             isinstance(payload, CollectedFamilyContentSignatureIndexPayload)
             and payload.schema == collected_family_content_signature_index_schema
@@ -454,12 +468,14 @@ class CollectedFamilyContentSignatureIndex:
             and payload.python_version
             == PythonVersion.running()
         ):
-            for key, source_signature, content_signature in payload.entries:
-                if (
-                    isinstance(key, CollectedFamilyContentSignatureIndexKey)
-                    and isinstance(source_signature, str)
-                    and isinstance(content_signature, str)
-                ):
+            for raw_key, raw_source_signature, raw_content_signature in payload.entries:
+                decoded = cls._decode_entry(
+                    raw_key,
+                    raw_source_signature,
+                    raw_content_signature,
+                )
+                if decoded is not None:
+                    key, source_signature, content_signature = decoded
                     entries[key] = (source_signature, content_signature)
         return cls(cache_dir, entries)
 
@@ -697,7 +713,7 @@ def _load_cached_semantic_hash(
     cache_path = _cache_entry_path(cache_dir, source_signature)
     try:
         with cache_path.open("rb") as handle:
-            payload = pickle.load(handle)
+            payload: object = pickle.load(handle)
     except (
         FileNotFoundError,
         OSError,
@@ -708,7 +724,7 @@ def _load_cached_semantic_hash(
         AttributeError,
         ImportError,
     ):
-        payload = semantic_hash_payload_unavailable
+        return None
     if not isinstance(payload, SemanticHashCachePayload):
         return None
     if not payload.matches(source_signature):
@@ -3351,7 +3367,7 @@ class CollectedFamilyCacheContext:
         with path.open("rb") as handle:
             if len(handle.read(self.SIGNATURE_BYTES)) != self.SIGNATURE_BYTES:
                 raise EOFError(f"{path} ends inside its content signature")
-            loaded = (
+            loaded: object = (
                 pickle.load(handle)
                 if self.relocation is None
                 else self.relocation.load(handle)
@@ -3429,7 +3445,7 @@ class CollectedFamilyCacheContext:
             return None
         identity = self.identity(family, demand_signature)
         try:
-            payload = self.read_payload(
+            payload: object = self.read_payload(
                 _collected_family_cache_path(self.family_cache_dir, identity)
             )
         except (

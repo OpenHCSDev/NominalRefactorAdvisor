@@ -76,7 +76,7 @@ class FieldOriginKind(StrEnum):
 
 
 @dataclass(frozen=True)
-class StructuralObservationTemplate(StructuralObservationCarrier, ABC):
+class StructuralObservationTemplate(StructuralObservationCarrier):
     """Base class for shapes that project to structural observations."""
 
     file_path: str
@@ -191,7 +191,6 @@ class LineSymbolObservationMixin(
     LineObservationMixin,
     SymbolOwnerMixin,
     SymbolNominalWitnessMixin,
-    ABC,
 ):
     file_path: str
 
@@ -214,7 +213,6 @@ class FunctionBodyLinenoSymbolObservationMixin(
     FunctionBodyExecutionMixin,
     LinenoObservationMixin,
     SymbolOwnerMixin,
-    ABC,
 ):
     file_path: str
 
@@ -223,7 +221,6 @@ class FunctionBodyLinenoSymbolObservationMixin(
 class FunctionBodyCallLikeShape(
     FunctionBodyLinenoSymbolObservationMixin,
     StructuralObservationTemplate,
-    ABC,
 ):
     """Shared function-body call projection fields for call-like observations."""
 
