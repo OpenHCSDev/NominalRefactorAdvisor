@@ -153,11 +153,17 @@ class CycleCutEdge(ImportEdgeRecord):
     is_bare_or_star: bool
     is_marker_only: bool = False
     is_lightweight_only: bool = False
+    is_direct_edge: bool = False
 
     def format_prescription(self) -> str:
         """Render a concise `src:line -> dst [reason: symbols]` cut prescription."""
 
-        cut_note = ", breaks cycle" if self.cuts_all_paths else ""
+        if self.cuts_all_paths:
+            cut_note = ", breaks cycle"
+        elif self.is_direct_edge:
+            cut_note = ", direct edge"
+        else:
+            cut_note = ""
         if self.is_alias_only:
             tag = f"type-alias only{cut_note}"
         elif self.is_marker_only:
@@ -188,6 +194,7 @@ class CycleCutEdge(ImportEdgeRecord):
             "is_alias_only": self.is_alias_only,
             "is_marker_only": self.is_marker_only,
             "is_lightweight_only": self.is_lightweight_only,
+            "is_direct_edge": self.is_direct_edge,
             "cuts_all_paths": self.cuts_all_paths,
             "is_bare_or_star": self.is_bare_or_star,
         }
@@ -510,10 +517,6 @@ def rank_backpath_cut_edges(
 
     dist_from_src = _bfs_distances(sources, adj, between)
     dist_to_dst = _bfs_distances(targets, rev_adj, between)
-    min_path = min(
-        (dist_from_src[t] for t in targets if t in dist_from_src),
-        default=0,
-    )
 
     ranked: list[tuple[tuple[int, int, int, int, int, str, int, str], CycleCutEdge]] = []
     for u in sorted(between):
@@ -536,11 +539,12 @@ def rank_backpath_cut_edges(
             remaining = _reachable_without_edge(sources, adj, between, u, v)
             disconnected = len(targets - remaining)
             cuts_all = disconnected == len(targets)
-            on_shortest = (
-                u in dist_from_src
-                and v in dist_to_dst
-                and dist_from_src[u] + 1 + dist_to_dst[v] == min_path
+            path_len = (
+                dist_from_src[u] + 1 + dist_to_dst[v]
+                if u in dist_from_src and v in dist_to_dst
+                else _BARE_OR_STAR_PENALTY
             )
+            is_direct_edge = path_len == 1
             edge = CycleCutEdge(
                 source=u,
                 target=v,
@@ -549,6 +553,7 @@ def rank_backpath_cut_edges(
                 is_alias_only=is_alias_only,
                 is_marker_only=is_marker_only,
                 is_lightweight_only=is_lightweight_only,
+                is_direct_edge=is_direct_edge,
                 cuts_all_paths=cuts_all,
                 disconnected_count=disconnected,
                 is_bare_or_star=is_bare_or_star,
@@ -557,8 +562,8 @@ def rank_backpath_cut_edges(
                 0 if is_lightweight_only else 1,
                 0 if cuts_all else 1,
                 -disconnected,
+                path_len,
                 _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members),
-                0 if on_shortest else 1,
                 u,
                 first_line,
                 v,
