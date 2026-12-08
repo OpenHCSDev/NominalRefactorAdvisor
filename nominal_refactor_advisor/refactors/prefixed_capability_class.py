@@ -512,6 +512,7 @@ def _standalone_candidate_for(
             other
             for other in structural.prefix_family_witnesses.get(prefix, set())
             if other != symbol
+            and other not in all_descendants
             and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
                 classes[other].file_path, indexed.file_path
             )

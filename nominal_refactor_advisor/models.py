@@ -1158,6 +1158,15 @@ class OwnTypeTestMetrics(DeclaredBasePickMetrics):
             return f"line:{self.test_line}:{','.join(self.tested_symbols)}"
         return f"line:{self.test_line}"
 
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[object, ...]:
+        if self.tested_symbols:
+            return (
+                finding.detector_id,
+                str(finding.pattern_id.value),
+                *sorted(self.tested_symbols),
+            )
+        return super().diff_delta_key(finding)
+
     def default_base_pick_spec(
         self,
         authority_evidence: SourceLocation | None,
@@ -1182,6 +1191,20 @@ class OwnTypeTestMetrics(DeclaredBasePickMetrics):
             owner=self.consumer_symbol,
             name=name,
             judgement=_clean_pick_docstring(f"Dispatch behavior for {short}."),
+        )
+
+
+@dataclass(frozen=True)
+class SilentExceptionFallbackMetrics(FindingMetrics):
+    """Metrics for one silent exception handler so moves stay unchanged across `--diff-base`."""
+
+    handler_signature: str
+
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[object, ...]:
+        return (
+            finding.detector_id,
+            str(finding.pattern_id.value),
+            self.handler_signature,
         )
 
 
