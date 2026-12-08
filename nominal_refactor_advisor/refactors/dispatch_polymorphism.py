@@ -7,6 +7,7 @@ from abc import (
     ABC,
     abstractmethod,
 )
+from collections import Counter
 from collections.abc import (
     Callable,
     Iterable,
@@ -545,7 +546,10 @@ class DispatchPolymorphismCase:
     def registry_key(self) -> str | int | float:
         value = self.literal.value
         if not isinstance(value, str | int | float):
-            raise ValueError(f"Unsupported dispatch registry key {value!r}")
+            raise NeedsInput(
+                f"Unsupported dispatch registry key {value!r}",
+                NeededInput.OPERATION,
+            )
         return value
 
     @property
@@ -561,6 +565,19 @@ class DispatchPolymorphismCase:
             ).hexdigest()
             case_name = f"Case{case_name or 'Value'}{digest}"
         return f"{case_name}{base_name}"
+
+    def disambiguated_class_name_for(self, base_name: str) -> str:
+        case_name = CLASS_NAME_ALGEBRA.pascal_identifier(str(self.registry_key))
+        digest = hashlib.blake2s(
+            self.literal_source.encode("utf-8"),
+            digest_size=3,
+        ).hexdigest()
+        prefix = (
+            case_name
+            if case_name and case_name.isidentifier()
+            else f"Case{case_name or 'Value'}"
+        )
+        return f"{prefix}{digest}{base_name}"
 
 
 DispatchPolymorphismCases: TypeAlias = tuple[DispatchPolymorphismCase, ...]
@@ -3104,9 +3121,10 @@ class _ClassCellCaseRewriter(ast.NodeTransformer):
                 or self._owner_shadowed
                 or self._first_param_rebound
             ):
-                raise ValueError(
+                raise NeedsInput(
                     f"method target {self._target_qualname!r} uses zero-arg super() "
-                    "in a scope that a module strategy leaf cannot lower safely"
+                    "in a scope that a module strategy leaf cannot lower safely",
+                    NeededInput.PROOF,
                 )
             return ast.copy_location(
                 ast.Call(
@@ -3124,9 +3142,10 @@ class _ClassCellCaseRewriter(ast.NodeTransformer):
     def visit_Name(self, node: ast.Name) -> ast.AST:
         if node.id == "__class__" and not self._class_shadowed:
             if self._nested_depth > 0 or self._owner_shadowed:
-                raise ValueError(
+                raise NeedsInput(
                     f"method target {self._target_qualname!r} uses __class__ "
-                    "in a scope that a module strategy leaf cannot lower safely"
+                    "in a scope that a module strategy leaf cannot lower safely",
+                    NeededInput.PROOF,
                 )
             return ast.copy_location(
                 ast.Name(id=self._owner_name, ctx=node.ctx),
@@ -3362,10 +3381,26 @@ class DispatchPolymorphismSource:
         )
 
     @cached_property
+    def case_class_names(self) -> dict[DispatchPolymorphismCase, str]:
+        raw = {
+            case: case.class_name_for(self.base_name)
+            for case in self.extraction.cases
+        }
+        counts = Counter(raw.values())
+        return {
+            case: (
+                case.disambiguated_class_name_for(self.base_name)
+                if counts[name] > 1
+                else name
+            )
+            for case, name in raw.items()
+        }
+
+    @cached_property
     def class_names(self) -> tuple[str, ...]:
         return (
             self.base_name,
-            *(case.class_name_for(self.base_name) for case in self.extraction.cases),
+            *(self.case_class_names[case] for case in self.extraction.cases),
         )
 
     @property
@@ -3497,14 +3532,14 @@ class DispatchPolymorphismSource:
         if dispatch_case != arm_leaf:
             return "\n".join(
                 (
-                    f"class {dispatch_case.class_name_for(self.base_name)}"
-                    f"({arm_leaf.class_name_for(self.base_name)}):",
+                    f"class {self.case_class_names[dispatch_case]}"
+                    f"({self.case_class_names[arm_leaf]}):",
                     *header,
                 )
             )
         return "\n".join(
             (
-                f"class {dispatch_case.class_name_for(self.base_name)}({self.base_name}):",
+                f"class {self.case_class_names[dispatch_case]}({self.base_name}):",
                 *header,
                 *self.extraction.extra_case_lines(
                     dispatch_case.arm,
@@ -3604,9 +3639,10 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
             context.module_nodes_by_file_path[target_digest.file_path]
         )
         if support_conflicts:
-            raise ValueError(
+            raise NeedsInput(
                 "Dispatch support names already have incompatible bindings: "
-                f"{support_conflicts!r}"
+                f"{support_conflicts!r}",
+                NeededInput.SOURCE_CHANGE,
             )
         return (
             *self.import_mutations(
@@ -3645,8 +3681,9 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
             ),
         )
         if source is None:
-            raise ValueError(
-                f"Target {target_digest.qualname!r} is not a supported literal dispatch"
+            raise NeedsInput(
+                f"Target {target_digest.qualname!r} is not a supported literal dispatch",
+                NeededInput.OPERATION,
             )
         for arm in source.extraction.arms:
             host.rewrite_case_statements(arm.statements, target_digest.qualname)
@@ -3686,10 +3723,14 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
             source.class_names,
         )
         if conflicts:
-            raise ValueError(f"Dispatch class names already exist: {conflicts!r}")
+            raise NeedsInput(
+                f"Dispatch class names already exist: {conflicts!r}",
+                NeededInput.OWNER_PICK,
+            )
         if len(frozenset(source.class_names)) != len(source.class_names):
-            raise ValueError(
-                f"Dispatch literals derive duplicate class names: {source.class_names!r}"
+            raise NeedsInput(
+                f"Dispatch literals derive duplicate class names: {source.class_names!r}",
+                NeededInput.OWNER_PICK,
             )
         insertion_line = NamedDeclarationSourceAuthority(
             source.host.insertion_anchor,
@@ -3723,7 +3764,10 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
     ) -> SourceSpanReplacement:
         replaced_statements = source.extraction.replaced_statements
         if not replaced_statements:
-            raise ValueError("dispatch function has no dispatch statements")
+            raise NeedsInput(
+                "dispatch function has no dispatch statements",
+                NeededInput.OPERATION,
+            )
         body_start = replaced_statements[0].lineno
         body_end = replaced_statements[-1].end_lineno or replaced_statements[-1].lineno
         body_indent = SourceTargetEditor(

@@ -18,6 +18,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     ImportBoundNameProjection,
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.annotation_semantics import StringizedAnnotationSurface
 from nominal_refactor_advisor.ast_tools import (
     ModuleAnnotationEvaluationMode,
@@ -220,7 +221,10 @@ class TopLevelBindingRenameTarget:
             .exposure_for(binding_name)
             .introduces_uncertainty
         ):
-            raise ValueError("Declaration export policy is unresolved")
+            raise NeedsInput(
+                "Declaration export policy is unresolved",
+                NeededInput.PROOF,
+            )
         return cls(source_module, declaration)
 
     @property

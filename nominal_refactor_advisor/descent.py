@@ -136,8 +136,9 @@ class Answers:
             f"[{index}] {question.site}: {question.prompt}"
             for index, question in enumerate(self.asked)
         )
-        raise ValueError(
-            f"handback: {len(self.asked)} name(s) needed, {len(self.names)} given: {listed}"
+        raise NeedsInput(
+            f"handback: {len(self.asked)} name(s) needed, {len(self.names)} given: {listed}",
+            NeededInput.OWNER_PICK,
         )
 
 
@@ -229,6 +230,13 @@ class EnumDeclaration:
                 and isinstance(statement.targets[0], ast.Name)
             ):
                 continue
+            member_name = statement.targets[0].id
+            if (
+                len(member_name) > 4
+                and member_name.startswith("__")
+                and member_name.endswith("__")
+            ) or member_name == "_ignore_":
+                continue
             values = (
                 statement.value.elts
                 if isinstance(statement.value, ast.Tuple)
@@ -236,12 +244,13 @@ class EnumDeclaration:
             )
             extra = values[1:]
             if len(extra) > len(data_fields):
-                raise ValueError(
-                    f"enum member {statement.targets[0].id} has extra data"
+                raise NeedsInput(
+                    f"enum member {member_name} has extra data",
+                    NeededInput.PROOF,
                 )
             members.append(
                 Member(
-                    statement.targets[0].id,
+                    member_name,
                     statement,
                     tuple(
                         (name, extra[index] if index < len(extra) else default)
@@ -250,7 +259,10 @@ class EnumDeclaration:
                 )
             )
         if not members:
-            raise ValueError(f"enum {node.name} declares no members")
+            raise NeedsInput(
+                f"enum {node.name} declares no members",
+                NeededInput.SOURCE_CHANGE,
+            )
         return cls(module, node, tuple(members), new, methods)
 
     @staticmethod
@@ -344,7 +356,10 @@ class Family:
             yield family_class
             parents = [base for base in family_class.bases if base in self.classes]
             if len(parents) > 1:
-                raise ValueError(f"{name} has several family parents; C3 not derived")
+                raise NeedsInput(
+                    f"{name} has several family parents; C3 not derived",
+                    NeededInput.PROOF,
+                )
             if not parents:
                 return
             name = parents[0]
@@ -483,8 +498,9 @@ class Guard(ABC):
         guard = axis.case_guard(test, subject)
         if guard is not None:
             return guard
-        raise ValueError(
-            f"guard {ast.unparse(test)!r} is not decidable per family class"
+        raise NeedsInput(
+            f"guard {ast.unparse(test)!r} is not decidable per family class",
+            NeededInput.PROOF,
         )
 
 
@@ -530,8 +546,9 @@ class InstanceOf(Guard):
 
     def decide(self, family: Family, leaf: str) -> bool:
         if self.class_name not in family.classes:
-            raise ValueError(
-                f"isinstance against {self.class_name}, outside the family"
+            raise NeedsInput(
+                f"isinstance against {self.class_name}, outside the family",
+                NeededInput.PROOF,
             )
         return any(ancestor.name == self.class_name for ancestor in family.mro(leaf))
 
@@ -544,7 +561,10 @@ class PropertyIsNone(Guard):
     def decide(self, family: Family, leaf: str) -> bool:
         found = family.resolved_method(leaf, self.property_name)
         if found is None:
-            raise ValueError(f"{leaf} has no {self.property_name!r} to decide")
+            raise NeedsInput(
+                f"{leaf} has no {self.property_name!r} to decide",
+                NeededInput.PROOF,
+            )
         body = found.body
         if (
             len(body) == 1
@@ -555,7 +575,10 @@ class PropertyIsNone(Guard):
         for declared_annotation in declared_annotations(found):
             if "None" not in ast.unparse(declared_annotation):
                 return self.negated
-        raise ValueError(f"{leaf}.{self.property_name} may or may not be None")
+        raise NeedsInput(
+            f"{leaf}.{self.property_name} may or may not be None",
+            NeededInput.PROOF,
+        )
 
 
 @dataclass(frozen=True)
@@ -566,7 +589,7 @@ class MemberIn(Guard):
     def decide(self, family: Family, leaf: str) -> bool:
         member = family.classes[leaf].member
         if member is None:
-            raise ValueError(f"{leaf} carries no enum member")
+            raise NeedsInput(f"{leaf} carries no enum member", NeededInput.PROOF)
         return (member.name in self.members) != self.negated
 
 
@@ -577,7 +600,7 @@ class MemberData(Guard):
     def decide(self, family: Family, leaf: str) -> bool:
         member = family.classes[leaf].member
         if member is None:
-            raise ValueError(f"{leaf} carries no enum member")
+            raise NeedsInput(f"{leaf} carries no enum member", NeededInput.PROOF)
         return bool(member.data[self.field_name])
 
 
@@ -833,8 +856,9 @@ class Rewrite:
                 continue
             missing = needed - present
             if missing:
-                raise ValueError(
-                    f"{file_path} has no from-import to extend with {sorted(missing)}"
+                raise NeedsInput(
+                    f"{file_path} has no from-import to extend with {sorted(missing)}",
+                    NeededInput.OPERATION,
                 )
         for file_path in self.replacements:
             module = self.module_at(file_path)
@@ -856,7 +880,10 @@ class Rewrite:
         for module in self.snapshot.parsed_modules:
             if module.file_path == file_path:
                 return module
-        raise ValueError(f"{file_path} is not in the snapshot")
+        raise NeedsInput(
+            f"{file_path} is not in the snapshot",
+            NeededInput.PROOF,
+        )
 
 
 def _loaded_names(tree: ast.AST) -> frozenset[str]:
@@ -894,7 +921,7 @@ class Descent(RepositorySourceReprovedOperation, ABC):
     ) -> tuple[ParsedModule, ast.ClassDef]:
         _identifier, target, _node = self.target_node_from_context(snapshot)
         if not target.node_kind.is_class:
-            raise ValueError("descent target must be a class")
+            raise NeedsInput("descent target must be a class", NeededInput.OPERATION)
         for module in snapshot.parsed_modules:
             if module.file_path != target.file_path:
                 continue
@@ -904,8 +931,9 @@ class Descent(RepositorySourceReprovedOperation, ABC):
                     and statement.name == target.qualname
                 ):
                     return module, statement
-        raise ValueError(
-            f"{target.qualname} is not a top-level class of {target.file_path}"
+        raise NeedsInput(
+            f"{target.qualname} is not a top-level class of {target.file_path}",
+            NeededInput.OPERATION,
         )
 
 
@@ -1060,9 +1088,10 @@ class Enumerated(Rewritten, ABC):
                         imported_module=node.module, level=node.level
                     )
                     if any(f"{source}.{alias.name}" in symbols for alias in node.names):
-                        raise ValueError(
+                        raise NeedsInput(
                             f"handback: {module.file_path}:{node.lineno}: enum "
-                            "imported inside a function; hoist it to module scope"
+                            "imported inside a function; hoist it to module scope",
+                            NeededInput.SOURCE_CHANGE,
                         )
 
     def enum_read(
@@ -1079,9 +1108,10 @@ class Enumerated(Rewritten, ABC):
         """One load of the enum's name: a member, an annotation, or a handback."""
 
         if id(node) in shadowed:
-            raise ValueError(
+            raise NeedsInput(
                 f"handback: {module.file_path}:{node.lineno}: {node.id} is rebound "
-                "in this scope, not the enum"
+                "in this scope, not the enum",
+                NeededInput.PROOF,
             )
         if isinstance(parent, ast.Attribute) and parent.attr in members:
             rewrite.replace(module, parent, members[parent.attr])
@@ -1091,9 +1121,10 @@ class Enumerated(Rewritten, ABC):
             return
         if isinstance(parent, ast.alias | ast.ImportFrom):
             return
-        raise ValueError(
+        raise NeedsInput(
             f"handback: {module.file_path}:{node.lineno}: enum read as "
-            f"{ast.unparse(parent) if parent is not None else node.id!r}"
+            f"{ast.unparse(parent) if parent is not None else node.id!r}",
+            NeededInput.SOURCE_CHANGE,
         )
 
     @staticmethod
@@ -1415,9 +1446,10 @@ class Fold(Cases, ABC):
             and _is_name(member.annotation, enum.name)
         ]
         if len(holders) != 1:
-            raise ValueError(
+            raise NeedsInput(
                 f"enum {enum.name} is held by {len(holders)} class field(s) in its module; "
-                "fold needs exactly one holder"
+                "fold needs exactly one holder",
+                NeededInput.SOURCE_CHANGE,
             )
         holder = holders[0]
         fields = [
@@ -1426,8 +1458,9 @@ class Fold(Cases, ABC):
             if isinstance(statement, ast.AnnAssign)
         ]
         if fields[-1] is not holder.field or optional_values(holder.field):
-            raise ValueError(
-                f"{holder.name}.{holder.field_name} must be its last field, with no default"
+            raise NeedsInput(
+                f"{holder.name}.{holder.field_name} must be its last field, with no default",
+                NeededInput.OPERATION,
             )
         return holder
 
@@ -1455,11 +1488,15 @@ class Fold(Cases, ABC):
     def family(self, enum: EnumDeclaration, holder: Holder) -> Family:
         classes = Family.declared(enum.module, holder.name).classes
         if any(holder.name in family_class.bases for family_class in classes.values()):
-            raise ValueError(f"{holder.name} already has subclasses")
+            raise NeedsInput(
+                f"{holder.name} already has subclasses",
+                NeededInput.OPERATION,
+            )
         for member in enum.members:
             if member.class_name in classes:
-                raise ValueError(
-                    f"{member.class_name} is already declared in the module"
+                raise NeedsInput(
+                    f"{member.class_name} is already declared in the module",
+                    NeededInput.SOURCE_CHANGE,
                 )
             classes[member.class_name] = FamilyClass(
                 member.class_name, (holder.name,), member=member
@@ -1538,14 +1575,18 @@ class Fold(Cases, ABC):
             or len(prelude.targets) != 1
             or not isinstance(prelude.targets[0], ast.Name)
         ):
-            raise ValueError(
-                f"handback: {site}: branch subject is not one assigned name"
+            raise NeedsInput(
+                f"handback: {site}: branch subject is not one assigned name",
+                NeededInput.OPERATION,
             )
         subject = prelude.targets[0].id
         root = self.subject_type(owner, prelude.value, family, site)
         arms = self.arms(site, function, body, subject, holder, enum)
         if subject in _loaded_names(ast.Module(body=body, type_ignores=[])):
-            raise ValueError(f"handback: {site}: fall-through reads the branch subject")
+            raise NeedsInput(
+                f"handback: {site}: fall-through reads the branch subject",
+                NeededInput.PROOF,
+            )
         return External(
             module,
             function,
@@ -1575,19 +1616,22 @@ class Fold(Cases, ABC):
         while body and isinstance(body[0], ast.If):
             node = body.pop(0)
             if node.orelse or not isinstance(node.body[-1], ast.Return):
-                raise ValueError(
-                    f"handback: {site}: arm at line {node.lineno} does not return"
+                raise NeedsInput(
+                    f"handback: {site}: arm at line {node.lineno} does not return",
+                    NeededInput.OPERATION,
                 )
             axis = HeldEnumAxis(enum, holder.field_name)
             arms.append(Arm(node, Guard.decoded(node.test, subject, axis)))
         if not arms or not body or not isinstance(body[-1], ast.Return):
-            raise ValueError(
-                f"handback: {site}: branch is not arms then a returning tail"
+            raise NeedsInput(
+                f"handback: {site}: branch is not arms then a returning tail",
+                NeededInput.OPERATION,
             )
         bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(function.body) - {subject}
         if any(bound & _loaded_names(arm.node) for arm in arms):
-            raise ValueError(
-                f"handback: {site}: arm reads a local bound in the function"
+            raise NeedsInput(
+                f"handback: {site}: arm reads a local bound in the function",
+                NeededInput.PROOF,
             )
         return arms
 
@@ -1608,7 +1652,10 @@ class Fold(Cases, ABC):
                     and statement.returns.id in family.classes
                 ):
                     return statement.returns.id
-        raise ValueError(f"handback: {site}: branch subject's family is not declared")
+        raise NeedsInput(
+            f"handback: {site}: branch subject's family is not declared",
+            NeededInput.PROOF,
+        )
 
     def groups(
         self,
@@ -1633,16 +1680,20 @@ class Fold(Cases, ABC):
             )
         ]
         if len(partitions) > 1:
-            raise ValueError(
+            raise NeedsInput(
                 "handback: several branches partition the members; composing their "
-                "parents by MRO is not derived"
+                "parents by MRO is not derived",
+                NeededInput.OPERATION,
             )
         groups: dict[str, tuple[str, ...]] = {}
         for branch, shared in partitions:
             for arm, decided in shared:
                 name = answer(GroupName(branch.module, arm.node, decided))
                 if name in family.classes:
-                    raise ValueError(f"{name} is already declared in the module")
+                    raise NeedsInput(
+                        f"{name} is already declared in the module",
+                        NeededInput.OWNER_PICK,
+                    )
                 groups[name] = decided
                 family.classes[name] = FamilyClass(name, (holder.name,))
                 for member in decided:
@@ -1693,8 +1744,9 @@ class Fold(Cases, ABC):
             if tail is not inherited:
                 placed[name] = tail
         else:
-            raise ValueError(
-                f"handback: {name}'s classes take different arms and none falls through"
+            raise NeedsInput(
+                f"handback: {name}'s classes take different arms and none falls through",
+                NeededInput.OPERATION,
             )
         for child in family.children(name):
             placed.update(self.placed(family, child, outcomes, tail, default))
@@ -1714,7 +1766,10 @@ class Fold(Cases, ABC):
         if "ABC" not in [ast.unparse(base) for base in holder.node.bases]:
             last = holder.node.bases[-1] if holder.node.bases else None
             if last is None:
-                raise ValueError(f"{holder.name} declares no base to extend")
+                raise NeedsInput(
+                    f"{holder.name} declares no base to extend",
+                    NeededInput.OPERATION,
+                )
             end = rewrite.geometry(module).required_node_offsets(last)[1]
             rewrite.span(module, end, end, ", ABC")
             rewrite.require_import(module, "abc", "ABC")
@@ -1832,9 +1887,10 @@ class Fold(Cases, ABC):
                     )
                 ):
                     if not is_test:
-                        raise ValueError(
+                        raise NeedsInput(
                             f"handback: {module.file_path}:{node.lineno}: enum compared "
-                            "outside a descendable branch"
+                            "outside a descendable branch",
+                            NeededInput.SOURCE_CHANGE,
                         )
                     rewrite.replace(module, left, f"type({ast.unparse(left.value)})")
                     handled.add(id(left))
@@ -1863,9 +1919,10 @@ class Fold(Cases, ABC):
                 and id(node) not in handled
                 and isinstance(node.ctx, ast.Load)
             ):
-                raise ValueError(
+                raise NeedsInput(
                     f"handback: {module.file_path}:{node.lineno}: field "
-                    f"{holder.field_name!r} read outside a decided site"
+                    f"{holder.field_name!r} read outside a decided site",
+                    NeededInput.SOURCE_CHANGE,
                 )
 
     def construction(
@@ -1886,8 +1943,9 @@ class Fold(Cases, ABC):
             and argument.attr in enum.members_by_name
         ]
         if len(literal) != 1 or call.keywords:
-            raise ValueError(
-                f"handback: {site}: construction does not name one literal member"
+            raise NeedsInput(
+                f"handback: {site}: construction does not name one literal member",
+                NeededInput.OPERATION,
             )
         index, argument = literal[0]
         member = class_name(argument.attr)
@@ -2059,8 +2117,9 @@ class Keyed(Enumerated, ABC):
             for component in components
         }
         if len(maps) != 1:
-            raise ValueError(
-                f"{enum.name} keys {len(maps)} proven map(s); a mirror needs exactly one"
+            raise NeedsInput(
+                f"{enum.name} keys {len(maps)} proven map(s); a mirror needs exactly one",
+                NeededInput.OPERATION,
             )
         component = components[0]
         owner = next(
@@ -2091,13 +2150,17 @@ class Keyed(Enumerated, ABC):
             else None
         )
         if not isinstance(literal, ast.Dict) or None in literal.keys:
-            raise ValueError(f"{site}: map is not one returned dict literal")
+            raise NeedsInput(
+                f"{site}: map is not one returned dict literal",
+                NeededInput.OPERATION,
+            )
         values: dict[str, str] = {}
         for key, value in zip(literal.keys, literal.values, strict=True):
             members = enum.member_refs(key)
             if members is None or len(members) != 1 or not isinstance(value, ast.Name):
-                raise ValueError(
-                    f"{site}: map entry {ast.unparse(key)!r} is not member: class"
+                raise NeedsInput(
+                    f"{site}: map entry {ast.unparse(key)!r} is not member: class",
+                    NeededInput.OPERATION,
                 )
             values[next(iter(members))] = value.id
         value_annotation = ast.parse(
@@ -2108,7 +2171,10 @@ class Keyed(Enumerated, ABC):
             and _is_name(value_annotation.value, "type")
             and isinstance(value_annotation.slice, ast.Name)
         ):
-            raise ValueError(f"{site}: map values are not declared as type[Root]")
+            raise NeedsInput(
+                f"{site}: map values are not declared as type[Root]",
+                NeededInput.PROOF,
+            )
         return KeyedMap(
             enum.module,
             owner,
@@ -2199,12 +2265,16 @@ class KeyedMirror(Mirror, Keyed, Enumerated, Descent):
         family = Family.declared(module, root)
         order = family.preorder(root)
         if tuple(values) != order:
-            raise ValueError(
+            raise NeedsInput(
                 f"handback: {site}: values {tuple(values)} do not mirror {root}'s "
-                f"family {order} one to one in declaration order"
+                f"family {order} one to one in declaration order",
+                NeededInput.PROOF,
             )
         if any(family.classes[name].method(self.family_method) for name in order):
-            raise ValueError(f"{root}'s family already declares {self.family_method}()")
+            raise NeedsInput(
+                f"{root}'s family already declares {self.family_method}()",
+                NeededInput.SOURCE_CHANGE,
+            )
         symbols = {f"{module.module_name}.{name}" for name in order}
         modules = {other.file_path: other for other in snapshot.parsed_modules}
         for projection in CompactModuleClassProjectionFamily.collect_modules(
@@ -2218,9 +2288,10 @@ class KeyedMirror(Mirror, Keyed, Enumerated, Descent):
                 and any(_is_any_name(base, local) for base in statement.bases)
                 for statement in ast.walk(modules[projection.file_path].module)
             ):
-                raise ValueError(
+                raise NeedsInput(
                     f"handback: {projection.file_path}: subclasses {root}'s family "
-                    "outside its module; the closed set is not module-local"
+                    "outside its module; the closed set is not module-local",
+                    NeededInput.PROOF,
                 )
         return family
 
@@ -2263,8 +2334,9 @@ class KeyedMirror(Mirror, Keyed, Enumerated, Descent):
         enum = self.enum(snapshot)
         keyed = self.keyed(snapshot, enum)
         if set(keyed.values) != set(enum.members_by_name):
-            raise ValueError(
-                f"{keyed.site}: map does not key every member of {enum.name}"
+            raise NeedsInput(
+                f"{keyed.site}: map does not key every member of {enum.name}",
+                NeededInput.PROOF,
             )
         family = self.mirrored(
             snapshot, keyed.module, keyed.root, keyed.values.values(), keyed.site
@@ -2341,9 +2413,10 @@ class KeyedMirror(Mirror, Keyed, Enumerated, Descent):
                 and node.attr == keyed.method.name
                 and isinstance(node.ctx, ast.Load)
             ):
-                raise ValueError(
+                raise NeedsInput(
                     f"handback: {module.file_path}:{node.lineno}: map "
-                    f"{keyed.method.name} read outside an index or reverse query"
+                    f"{keyed.method.name} read outside an index or reverse query",
+                    NeededInput.SOURCE_CHANGE,
                 )
             if isinstance(node, ast.Name) and node.id in names.enum:
                 self.enum_read(

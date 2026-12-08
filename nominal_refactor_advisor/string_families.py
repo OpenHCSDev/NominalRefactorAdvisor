@@ -323,7 +323,10 @@ class StringFamily:
 
             owners: dict[tuple[str, str], int] = {}
             for index, site in enumerate(keyed):
-                for anchor in (*(("literal", literal) for literal in site.literals), ("module", site.file_path)):
+                anchors = [("literal", literal) for literal in site.literals]
+                if site.subject != site.key:
+                    anchors.append(("module", site.file_path))
+                for anchor in anchors:
                     if anchor in owners:
                         parent[find(index)] = find(owners[anchor])
                     else:
