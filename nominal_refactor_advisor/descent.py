@@ -14,6 +14,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
 import ast
+import keyword
 import re
 import textwrap
 from abc import ABC, abstractmethod
@@ -142,8 +143,11 @@ class Answers:
         )
 
 
-def class_name(member_name: str) -> str:
-    return "".join(part.capitalize() for part in member_name.split("_"))
+def class_name(member_name: str, owner_name: str = "") -> str:
+    candidate = "".join(part.capitalize() for part in member_name.split("_"))
+    if keyword.iskeyword(candidate):
+        return f"{candidate}{owner_name or 'Member'}"
+    return candidate
 
 
 def alias_order(name: str) -> tuple[int, str]:
@@ -160,10 +164,11 @@ class Member:
     name: str
     node: ast.Assign
     fields: tuple[tuple[str, ast.expr | None], ...]
+    owner_name: str = ""
 
     @property
     def class_name(self) -> str:
-        return class_name(self.name)
+        return class_name(self.name, self.owner_name)
 
     @property
     def arguments(self) -> tuple[ast.expr, ...]:
@@ -256,6 +261,7 @@ class EnumDeclaration:
                         (name, extra[index] if index < len(extra) else default)
                         for index, (name, default) in enumerate(data_fields)
                     ),
+                    owner_name=node.name,
                 )
             )
         if not members:
@@ -1067,8 +1073,19 @@ class Enumerated(Rewritten, ABC):
                     and f"{module.module_name}.{local}" in imported_symbols
                 ),
             )
-            if module is enum.module:
-                names = ModuleNames(frozenset({enum.name}), frozenset({root}))
+            if module is enum.module or module is root_module:
+                enum_local = (
+                    names.enum | {enum.name} if module is enum.module else names.enum
+                )
+                root_local = (
+                    names.root | {root} if module is root_module else names.root
+                )
+                names = ModuleNames(
+                    enum=enum_local,
+                    root=root_local,
+                    reexported=names.reexported,
+                    exported=names.exported,
+                )
             if names.enum or names.root:
                 found[module] = names
         return found
@@ -1161,13 +1178,22 @@ class Enumerated(Rewritten, ABC):
         for module, names in aliases.items():
             loaded = _loaded_names(ast.parse(rewrite.rewritten_source(module)))
             added = tuple(sorted(declared & loaded - _loaded_names(module.module)))
-            replaced = {
-                local: tuple(sorted({local, *added}))
-                for local in names.direct
-                if module is not enum.module
-            }
-            if names.reexported and added:
-                rewrite.ensure_import(module, root_module.module_name, added)
+            if root_module is enum.module:
+                replaced = {
+                    local: tuple(sorted({local, *added}))
+                    for local in names.direct
+                    if module is not enum.module
+                }
+                if names.reexported and added:
+                    rewrite.ensure_import(module, root_module.module_name, added)
+            else:
+                replaced = {
+                    local: ()
+                    for local in names.direct
+                    if module is not enum.module
+                }
+                if added and module is not root_module:
+                    rewrite.ensure_import(module, root_module.module_name, added)
             rewrite.prune_imports(module, replaced, names.exported)
 
 class Cases(Enumerated, ABC):
@@ -1417,6 +1443,81 @@ def _signature(name: str, function: ast.FunctionDef, leading: list[str]) -> str:
     return f"def {name}({', '.join(arguments)}){returns}:"
 
 
+class _TopLevelEnumImportVisitor(ast.NodeVisitor):
+    """Collect local names bound to ``enum_name`` imported from ``enum_module_name``."""
+
+    def __init__(
+        self,
+        module: ParsedModule,
+        enum_module_name: str,
+        enum_name: str,
+    ) -> None:
+        self._module = module
+        self._enum_module_name = enum_module_name
+        self._enum_name = enum_name
+        self.names: set[str] = set()
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        source = self._module.module_path_identity.resolve_import_from_module(
+            imported_module=node.module, level=node.level
+        )
+        if source != self._enum_module_name:
+            return
+        projection = ImportBoundNameProjection(node)
+        for alias in node.names:
+            if alias.name == self._enum_name:
+                self.names.add(projection.alias_bound_name(alias))
+
+
+class _EnumMemberAttrVisitor(ast.NodeVisitor):
+    """Extract the enum member name from ``<Enum>.<MEMBER>`` when matched."""
+
+    def __init__(
+        self, enum_names: frozenset[str], members_by_name: dict[str, Member]
+    ) -> None:
+        self._enum_names = enum_names
+        self._members_by_name = members_by_name
+        self._member_name: str = ""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _is_any_name(node.value, self._enum_names) and node.attr in self._members_by_name:
+            self._member_name = node.attr
+
+    @classmethod
+    def extract(
+        cls,
+        node: ast.AST,
+        enum_names: frozenset[str],
+        members_by_name: dict[str, Member],
+    ) -> str:
+        visitor = cls(enum_names, members_by_name)
+        visitor.visit(node)
+        return visitor._member_name
+
+
+def _drop_call_argument(
+    rewrite: Rewrite,
+    module: ParsedModule,
+    ordered_items: list[ast.AST],
+    index: int,
+) -> None:
+    """Remove one positional or keyword argument from a call while keeping commas valid."""
+
+    geometry = rewrite.geometry(module)
+    target = ordered_items[index]
+    if index > 0:
+        start = geometry.required_node_offsets(ordered_items[index - 1])[1]
+        end = geometry.required_node_offsets(target)[1]
+    else:
+        start = geometry.required_node_offsets(target)[0]
+        end = (
+            geometry.required_node_offsets(ordered_items[1])[0]
+            if len(ordered_items) > 1
+            else geometry.required_node_offsets(target)[1]
+        )
+    rewrite.span(module, start, end, "")
+
+
 class Fold(Cases, ABC):
     """End state: the enum's sole holder becomes the family; members are its subclasses.
 
@@ -1436,30 +1537,40 @@ class Fold(Cases, ABC):
         )
 
     def holder(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> Holder:
+        enum_names_by_module: list[tuple[ParsedModule, frozenset[str]]] = [
+            (enum.module, frozenset({enum.name}))
+        ]
+        enum_module_name = enum.module.module_name
+        for module in snapshot.parsed_modules:
+            if module is enum.module or PythonSourcePathPolicy.is_test_path(module.path):
+                continue
+            visitor = _TopLevelEnumImportVisitor(module, enum_module_name, enum.name)
+            for statement in module.module.body:
+                visitor.visit(statement)
+            if visitor.names:
+                enum_names_by_module.append((module, frozenset(visitor.names)))
         holders = [
-            Holder(enum.module, statement, member)
-            for statement in enum.module.module.body
+            Holder(module, statement, member)
+            for module, local_enum_names in enum_names_by_module
+            for statement in module.module.body
             if isinstance(statement, ast.ClassDef)
+            and statement is not enum.node
             for member in statement.body
             if isinstance(member, ast.AnnAssign)
             and isinstance(member.target, ast.Name)
-            and _is_name(member.annotation, enum.name)
+            and _is_any_name(member.annotation, local_enum_names)
         ]
         if len(holders) != 1:
             raise NeedsInput(
-                f"enum {enum.name} is held by {len(holders)} class field(s) in its module; "
+                f"enum {enum.name} is held by {len(holders)} class field(s) in scanned modules; "
                 "fold needs exactly one holder",
                 NeededInput.SOURCE_CHANGE,
             )
         holder = holders[0]
-        fields = [
-            statement
-            for statement in holder.node.body
-            if isinstance(statement, ast.AnnAssign)
-        ]
-        if fields[-1] is not holder.field or optional_values(holder.field):
+        if optional_values(holder.field):
             raise NeedsInput(
-                f"{holder.name}.{holder.field_name} must be its last field, with no default",
+                f"{holder.name}.{holder.field_name} has a default value; "
+                "fold needs a required field",
                 NeededInput.OPERATION,
             )
         return holder
@@ -1486,7 +1597,7 @@ class Fold(Cases, ABC):
         return rewrite
 
     def family(self, enum: EnumDeclaration, holder: Holder) -> Family:
-        classes = Family.declared(enum.module, holder.name).classes
+        classes = Family.declared(holder.module, holder.name).classes
         if any(holder.name in family_class.bases for family_class in classes.values()):
             raise NeedsInput(
                 f"{holder.name} already has subclasses",
@@ -1524,7 +1635,7 @@ class Fold(Cases, ABC):
         for module in aliases:
             if (
                 PythonSourcePathPolicy.is_test_path(module.path)
-                or module is not enum.module
+                or module is not holder.module
             ):
                 continue
             for owner in module.module.body:
@@ -1763,16 +1874,26 @@ class Fold(Cases, ABC):
     ) -> None:
         module = holder.module
         rewrite.delete_statement(module, holder.field)
+        abc_needed: list[str] = []
         if "ABC" not in [ast.unparse(base) for base in holder.node.bases]:
             last = holder.node.bases[-1] if holder.node.bases else None
+            geometry = rewrite.geometry(module)
             if last is None:
-                raise NeedsInput(
-                    f"{holder.name} declares no base to extend",
-                    NeededInput.OPERATION,
-                )
-            end = rewrite.geometry(module).required_node_offsets(last)[1]
-            rewrite.span(module, end, end, ", ABC")
-            rewrite.require_import(module, "abc", "ABC")
+                line_start = geometry.line_offsets[holder.node.lineno - 1]
+                header_line = module.source[line_start:].splitlines()[0]
+                marker = f"class {holder.name}"
+                marker_index = header_line.find(marker)
+                if marker_index < 0:
+                    raise NeedsInput(
+                        f"{holder.name} declares no base to extend",
+                        NeededInput.OPERATION,
+                    )
+                insert_at = line_start + marker_index + len(marker)
+                rewrite.span(module, insert_at, insert_at, "(ABC)")
+            else:
+                end = geometry.required_node_offsets(last)[1]
+                rewrite.span(module, end, end, ", ABC")
+            abc_needed.append("ABC")
         for statement in module.module.body:
             if (
                 not isinstance(statement, ast.ClassDef)
@@ -1789,7 +1910,9 @@ class Fold(Cases, ABC):
                 "\n\n" + "\n".join(rewrite.methods[statement.name]).rstrip("\n"),
             )
         if rewrite.has_abstract:
-            rewrite.require_import(module, "abc", "abstractmethod")
+            abc_needed.append("abstractmethod")
+        if abc_needed:
+            rewrite.ensure_import(module, "abc", tuple(abc_needed))
         indent = " " * holder.node.body[0].col_offset
         holder_methods = "".join(
             "\n" + source for source in rewrite.methods.get(holder.name, ())
@@ -1866,9 +1989,14 @@ class Fold(Cases, ABC):
             ):
                 continue
             if isinstance(node, ast.Call) and _is_any_name(node.func, names.root):
-                self.construction(rewrite, module, node, names, enum)
+                self.construction(rewrite, module, node, names, enum, holder)
                 handled.update(
-                    id(child) for argument in node.args for child in ast.walk(argument)
+                    id(child)
+                    for argument in (
+                        *node.args,
+                        *(keyword.value for keyword in node.keywords),
+                    )
+                    for child in ast.walk(argument)
                 )
                 continue
             if isinstance(node, ast.Assert) and self.implied_instance_check(
@@ -1932,36 +2060,51 @@ class Fold(Cases, ABC):
         call: ast.Call,
         names: ModuleNames,
         enum: EnumDeclaration,
+        holder: Holder,
     ) -> None:
         site = f"{module.file_path}:{call.lineno}"
-        literal = [
-            (index, argument)
+        positional = [
+            (index, member_name)
             for index, argument in enumerate(call.args)
-            if isinstance(argument, ast.Attribute)
-            and isinstance(argument.value, ast.Name)
-            and argument.value.id in names.enum
-            and argument.attr in enum.members_by_name
+            if (
+                member_name := _EnumMemberAttrVisitor.extract(
+                    argument, names.enum, enum.members_by_name
+                )
+            )
         ]
-        if len(literal) != 1 or call.keywords:
-            raise NeedsInput(
-                f"handback: {site}: construction does not name one literal member",
-                NeededInput.OPERATION,
+        keyword_matches = [
+            (index, member_name)
+            for index, kw in enumerate(call.keywords)
+            if kw.arg == holder.field_name
+            and (
+                member_name := _EnumMemberAttrVisitor.extract(
+                    kw.value, names.enum, enum.members_by_name
+                )
             )
-        index, argument = literal[0]
-        member = class_name(argument.attr)
-        geometry = rewrite.geometry(module)
-        rewrite.replace(module, call.func, member)
-        if index > 0:
-            start = geometry.required_node_offsets(call.args[index - 1])[1]
-            end = geometry.required_node_offsets(argument)[1]
-        else:
-            start = geometry.required_node_offsets(argument)[0]
-            end = (
-                geometry.required_node_offsets(call.args[1])[0]
-                if len(call.args) > 1
-                else geometry.required_node_offsets(argument)[1]
+        ]
+        if len(positional) == 1 and not keyword_matches and not call.keywords:
+            index, member_name = positional[0]
+            rewrite.replace(module, call.func, enum.members_by_name[member_name].class_name)
+            _drop_call_argument(rewrite, module, list(call.args), index)
+            return
+        if (
+            not positional
+            and len(keyword_matches) == 1
+            and all(bool(kw.arg) for kw in call.keywords)
+        ):
+            kw_index, member_name = keyword_matches[0]
+            rewrite.replace(module, call.func, enum.members_by_name[member_name].class_name)
+            _drop_call_argument(
+                rewrite,
+                module,
+                [*call.args, *call.keywords],
+                len(call.args) + kw_index,
             )
-        rewrite.span(module, start, end, "")
+            return
+        raise NeedsInput(
+            f"handback: {site}: construction does not name one literal member",
+            NeededInput.OPERATION,
+        )
 
     @staticmethod
     def implied_instance_check(

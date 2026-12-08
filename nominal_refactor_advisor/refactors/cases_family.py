@@ -1347,17 +1347,17 @@ class CasesFamily(Cases, Descent):
     ) -> frozenset[str] | None:
         """Members ``node`` names: ``E.X``, ``cls.X`` or ``self.X``, alone or in a literal."""
 
-        elements = (
-            node.elts if isinstance(node, ast.Tuple | ast.List | ast.Set) else [node]
-        )
-        names = [
-            element.attr
-            for element in elements
-            if isinstance(element, ast.Attribute)
-            and is_name(element.value, [model.root, receiver, "cls"])
-            and element.attr in model.class_names
-        ]
-        return frozenset(names) if len(names) == len(elements) else None
+        return CasesFamily.member_refs_with(model, node, (model.root, receiver, "cls"))
+
+    @staticmethod
+    def member_refs_with(
+        model: CaseModel, node: ast.AST, prefixes: Iterable[str]
+    ) -> frozenset[str] | None:
+        """Members ``node`` names under any of ``prefixes``, alone or in a literal."""
+
+        collector = _MemberRefCollector(model.class_names, frozenset(prefixes))
+        collector.visit(node)
+        return collector.result
 
     @staticmethod
     def require_free_class_names(model: CaseModel) -> None:
@@ -1628,23 +1628,45 @@ class CasesFamily(Cases, Descent):
                     if is_name(statement.annotation, names.enum)
                 }
                 for function in owner.body:
+                    if isinstance(function, ast.AsyncFunctionDef):
+                        self.refuse_member_comparisons(
+                            module, function, model, names, frozenset()
+                        )
+                        continue
                     if not isinstance(function, ast.FunctionDef):
                         continue
-                    self.refuse_member_comparisons(module, function, model, names)
+                    method_sites: list[Site] = []
                     if (
-                        not held
-                        or class_bindings(module, owner).decorated_by(
+                        held
+                        and not class_bindings(module, owner).decorated_by(
                             function, (STATIC_METHOD_DECORATOR,)
                         )
-                        or not function.args.args
+                        and function.args.args
                     ):
-                        continue
-                    receiver = function.args.args[0].arg
-                    found.extend(
-                        self.function_sites(
-                            module, owner, function, receiver, held, fields, decided
+                        receiver = function.args.args[0].arg
+                        method_sites = list(
+                            self.function_sites(
+                                module,
+                                owner,
+                                function,
+                                receiver,
+                                held,
+                                fields,
+                                decided,
+                                model,
+                                names.enum,
+                            )
                         )
+                    covered = frozenset(
+                        id(node)
+                        for site in method_sites
+                        for statement in site.statements
+                        for node in ast.walk(statement)
                     )
+                    self.refuse_member_comparisons(
+                        module, function, model, names, covered
+                    )
+                    found.extend(method_sites)
         for site in found:
             site.ask(answer)
         return found
@@ -1652,9 +1674,10 @@ class CasesFamily(Cases, Descent):
     def refuse_member_comparisons(
         self,
         module: ParsedModule,
-        function: ast.FunctionDef,
+        function: ast.FunctionDef | ast.AsyncFunctionDef,
         model: CaseModel,
         names: ModuleNames,
+        covered: frozenset[int] = frozenset(),
     ) -> None:
         for node in ast.walk(function):
             if isinstance(node, ast.If | ast.While | ast.IfExp | ast.match_case):
@@ -1663,6 +1686,8 @@ class CasesFamily(Cases, Descent):
                 )
                 for test in tests:
                     for part in ast.walk(test) if test is not None else ():
+                        if id(part) in covered:
+                            continue
                         if (
                             isinstance(part, ast.Attribute)
                             and is_name(part.value, names.enum)
@@ -1683,6 +1708,8 @@ class CasesFamily(Cases, Descent):
         held: set[str],
         fields: dict[str, ast.AnnAssign],
         decided: frozenset[str],
+        model: CaseModel,
+        enum_names: frozenset[str],
     ) -> Iterator[Site]:
         body = body_without_docstring(function.body)
 
@@ -1703,6 +1730,11 @@ class CasesFamily(Cases, Descent):
                             and is_name(part.value.value, [receiver])
                         ):
                             return part.value.attr
+                        compared = _match_held_member_compare(
+                            part, receiver, held, model, enum_names
+                        )
+                        if compared is not None:
+                            return compared[0]
             return None
 
         index = 0
@@ -1751,6 +1783,7 @@ class CasesFamily(Cases, Descent):
                     body,
                     start,
                     stop,
+                    enum_names=enum_names,
                 )
             index = end
 
@@ -2711,9 +2744,173 @@ class SourceLines:
         return start, end
 
 
+class _MemberRefCollector(ast.NodeVisitor):
+    """Collect enum member names referenced directly or inside a literal collection."""
+
+    def __init__(self, class_names: dict[str, str], prefixes: frozenset[str]) -> None:
+        self._class_names = class_names
+        self._prefixes = prefixes
+        self.result: frozenset[str] | None = None
+
+    def _collect_elements(self, elements: list[ast.expr]) -> None:
+        if not elements:
+            return
+        names: list[str] = []
+        for element in elements:
+            member_name = _MemberAttrNameVisitor.extract(
+                element, self._class_names, self._prefixes
+            )
+            if not member_name:
+                return
+            names.append(member_name)
+        self.result = frozenset(names)
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self._collect_elements(node.elts)
+
+    def visit_List(self, node: ast.List) -> None:
+        self._collect_elements(node.elts)
+
+    def visit_Set(self, node: ast.Set) -> None:
+        self._collect_elements(node.elts)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self._collect_elements([node])
+
+
+class _MemberAttrNameVisitor(ast.NodeVisitor):
+    """Extract ``member`` from ``<prefix>.<member>`` when ``prefix`` names the enum."""
+
+    def __init__(self, class_names: dict[str, str], prefixes: frozenset[str]) -> None:
+        self._class_names = class_names
+        self._prefixes = prefixes
+        self._member_name: str = ""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if is_name(node.value, self._prefixes) and node.attr in self._class_names:
+            self._member_name = node.attr
+
+    @classmethod
+    def extract(
+        cls, node: ast.AST, class_names: dict[str, str], prefixes: frozenset[str]
+    ) -> str:
+        visitor = cls(class_names, prefixes)
+        visitor.visit(node)
+        return visitor._member_name
+
+
+class _HeldFieldNameVisitor(ast.NodeVisitor):
+    """Extract ``field`` from ``<receiver>.<field>`` when ``field`` is in ``held``."""
+
+    def __init__(self, receiver: str, held: frozenset[str]) -> None:
+        self._receiver = receiver
+        self._held = held
+        self._field_name: str = ""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if is_name(node.value, [self._receiver]) and node.attr in self._held:
+            self._field_name = node.attr
+
+    @classmethod
+    def extract(cls, node: ast.AST, receiver: str, held: frozenset[str]) -> str:
+        visitor = cls(receiver, held)
+        visitor.visit(node)
+        return visitor._field_name
+
+
+class _CompareOpKindVisitor(ast.NodeVisitor):
+    """Classify a single comparison operator as positive/negated equality or membership."""
+
+    def __init__(self) -> None:
+        self.matched: bool = False
+        self.negated: bool = False
+        self.membership: bool = False
+
+    def visit_Is(self, node: ast.Is) -> None:
+        self.matched = True
+
+    def visit_Eq(self, node: ast.Eq) -> None:
+        self.matched = True
+
+    def visit_In(self, node: ast.In) -> None:
+        self.matched = True
+        self.membership = True
+
+    def visit_IsNot(self, node: ast.IsNot) -> None:
+        self.matched = True
+        self.negated = True
+
+    def visit_NotEq(self, node: ast.NotEq) -> None:
+        self.matched = True
+        self.negated = True
+
+    def visit_NotIn(self, node: ast.NotIn) -> None:
+        self.matched = True
+        self.negated = True
+        self.membership = True
+
+
+class _HeldMemberCompareVisitor(ast.NodeVisitor):
+    """Match ``self.<field> is/==/in/is not/!=/not in <Enum.X | collection>`` (or symmetric)."""
+
+    def __init__(
+        self,
+        receiver: str,
+        held: frozenset[str],
+        model: CaseModel,
+        enum_names: frozenset[str],
+    ) -> None:
+        self._receiver = receiver
+        self._held = held
+        self._model = model
+        self._enum_names = enum_names
+        self.match: tuple[str, frozenset[str], bool] | None = None
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        if len(node.ops) != 1 or len(node.comparators) != 1:
+            return
+        op_visitor = _CompareOpKindVisitor()
+        op_visitor.visit(node.ops[0])
+        if not op_visitor.matched:
+            return
+        left_field = _HeldFieldNameVisitor.extract(
+            node.left, self._receiver, self._held
+        )
+        if left_field:
+            members = CasesFamily.member_refs_with(
+                self._model, node.comparators[0], self._enum_names
+            )
+            if members is not None:
+                self.match = (left_field, members, op_visitor.negated)
+            return
+        if op_visitor.membership:
+            return
+        right_field = _HeldFieldNameVisitor.extract(
+            node.comparators[0], self._receiver, self._held
+        )
+        if right_field:
+            members = CasesFamily.member_refs_with(
+                self._model, node.left, self._enum_names
+            )
+            if members is not None:
+                self.match = (right_field, members, op_visitor.negated)
+
+
+def _match_held_member_compare(
+    node: ast.AST,
+    receiver: str,
+    held: set[str] | frozenset[str],
+    model: CaseModel,
+    enum_names: frozenset[str],
+) -> tuple[str, frozenset[str], bool] | None:
+    visitor = _HeldMemberCompareVisitor(receiver, frozenset(held), model, enum_names)
+    visitor.visit(node)
+    return visitor.match
+
+
 @dataclass
 class Site:
-    """A run of a reader's ``if`` statements deciding member data through one field."""
+    """A run of a reader's ``if`` statements deciding member data or identity through one field."""
 
     module: ParsedModule
     owner: ast.ClassDef
@@ -2725,6 +2922,7 @@ class Site:
     start: int
     end: int
     method: str = ""
+    enum_names: frozenset[str] = frozenset()
 
     @classmethod
     def decoded(
@@ -2738,15 +2936,35 @@ class Site:
         body: list[ast.stmt],
         start: int,
         end: int,
+        *,
+        enum_names: frozenset[str] = frozenset(),
     ) -> Site:
         """A guard, or a block."""
 
         if cls.guards(body, start, end):
             return Guard(
-                module, owner, function, receiver, field_name, fields, body, start, end
+                module,
+                owner,
+                function,
+                receiver,
+                field_name,
+                fields,
+                body,
+                start,
+                end,
+                enum_names=enum_names,
             )
         return Block(
-            module, owner, function, receiver, field_name, fields, body, start, end
+            module,
+            owner,
+            function,
+            receiver,
+            field_name,
+            fields,
+            body,
+            start,
+            end,
+            enum_names=enum_names,
         )
 
     @staticmethod
@@ -2783,11 +3001,24 @@ class Site:
         )
 
     def literal(self, model: CaseModel, member: Member) -> Callable[[ast.AST], object]:
+        held_only = frozenset({self.field_name})
+
         def read(node: ast.AST) -> object:
             if isinstance(node, ast.Attribute) and self.field_read(node.value):
                 return model.literals[member.name].get(
                     model.attribute_name(node.attr), UNKNOWN
                 )
+            if self.enum_names:
+                compared = _match_held_member_compare(
+                    node, self.receiver, held_only, model, self.enum_names
+                )
+                if compared is not None:
+                    _field, members, negated = compared
+                    return (
+                        member.name not in members
+                        if negated
+                        else member.name in members
+                    )
             return UNKNOWN
 
         return read
@@ -2916,6 +3147,12 @@ class Block(Site):
                         isinstance(parent, ast.Attribute) and id(parent) in renames
                     ):
                         renames[id(node)] = "cls"
+                elif (
+                    isinstance(node, ast.Attribute)
+                    and is_name(node.value, self.enum_names)
+                    and node.attr in model.class_names
+                ):
+                    renames[id(node)] = model.class_names[node.attr]
                 elif isinstance(node, ast.Attribute) and is_name(
                     node.value, [self.receiver]
                 ):
