@@ -2067,7 +2067,7 @@ class BoundedCompactProjectionManifest:
         family: type[CollectedFamily],
     ) -> str | None:
         demand = self.family_demands.get(family)
-        if demand is None or not self._is_context_demand_source(source, demand):
+        if demand is None or not self._is_context_demand_source(source):
             return None
         return self._demand_signature(family)
 
@@ -2191,7 +2191,7 @@ class BoundedCompactProjectionManifest:
             signature = self._source_projection_signatures.get(key)
             if signature is None:
                 signature = self._indexed_content_signature(source, family)
-            is_context_demand = self._is_context_demand_source(source, demand)
+            is_context_demand = demand is not None and self._is_context_demand_source(source)
             if signature is None:
                 if is_context_demand and demand is not None:
                     signature = demand.load_context_signature(
