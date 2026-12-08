@@ -52,7 +52,9 @@ from nominal_refactor_advisor.restated_fact_observations import (
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _MIN_BASE_LEAVES = 3
-_MIN_MI_ATTACHMENT_SITES = 2
+_MIN_DIRECT_LEAF_MI_SITES = 3
+_MIN_DOMINANCE_NUMERATOR = 3
+_MIN_DOMINANCE_DENOMINATOR = 4
 _MIN_SUITCASE_CLASSES = 2
 
 
@@ -78,11 +80,14 @@ class PartialSiblingCapabilityCandidate:
         )
         return (
             f"`{self.base.qualname}` has {len(self.with_mixin_leaves)}/{total} concrete leaves "
-            f"manually inheriting `{self.mixin.qualname}` across {len(self.attachment_sites)} "
-            f"MI declarations (edit locations > 1), while {len(self.omitted_leaves)} sibling(s) "
-            f"omit it ({omitted_names}{extra}); hoist `{self.mixin.simple_name}` onto "
-            f"`{self.base.simple_name}` via `nra codemod hoist-base` (or onto one shared "
-            "intermediate base) so every new sibling gets it in 1 edit (Paper1 Thm 4.6, Thm 4.14, Cor 6.2)."
+            f"directly repeating `{self.mixin.qualname}` in {len(self.attachment_sites)} "
+            f"leaf MI headers (`A_mixin ⊊ A_base`, edit locations > 1), while "
+            f"{len(self.omitted_leaves)} sibling(s) omit it ({omitted_names}{extra}); "
+            f"if the omitted sibling(s) should have `{self.mixin.simple_name}`, hoist it onto "
+            f"`{self.base.simple_name}` via `nra codemod hoist-base`; otherwise make "
+            f"`{self.mixin.simple_name}` inherit `{self.base.simple_name}` so the "
+            f"{len(self.attachment_sites)} leaves stop repeating both bases "
+            "(Paper1 Prop 4.2, Thm 4.6, Thm 4.14, Cor 6.2)."
         )
 
     @property
@@ -102,6 +107,27 @@ def _is_public_top_level_class(decl: CompactIndexedClass) -> bool:
     if "." in decl.qualname or decl.simple_name.startswith("_"):
         return False
     return not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
+
+
+def _has_mutually_exclusive_sibling_partition(
+    mixin_sym: str,
+    without_m: frozenset[str],
+    mros: dict[str, tuple[str, ...]],
+    mro_sets: dict[str, frozenset[str]],
+    classes: dict[str, CompactIndexedClass],
+) -> bool:
+    """True when `mixin_sym` and an omitted sibling leaf share a domain ancestor `P` via disjoint branches."""
+
+    mixin_parents = tuple(
+        anc
+        for anc in mros.get(mixin_sym, (mixin_sym,))[1:]
+        if anc in classes and classes[anc].simple_name != DeclaredFamily.__name__
+    )
+    return any(
+        parent_sym in mro_sets[leaf]
+        for parent_sym in mixin_parents
+        for leaf in without_m
+    )
 
 
 def _mro_has_behavior(
@@ -159,12 +185,10 @@ def partial_sibling_capability_candidates(
             continue
         base_mro = mro_sets[base_sym]
         attach_by_mixin: dict[str, set[str]] = defaultdict(set)
-        for sub_sym in desc:
+        for sub_sym in base_leaves:
             sub_decl = classes[sub_sym]
             direct_bases = sub_decl.resolved_base_symbols
             if len(direct_bases) < 2:
-                continue
-            if sub_sym not in base_leaves and not (descendants[sub_sym] & base_leaves):
                 continue
             for mixin_sym in direct_bases:
                 if mixin_sym in base_mro or mixin_sym not in classes:
@@ -174,6 +198,8 @@ def partial_sibling_capability_candidates(
                 if not behavior_bearing[mixin_sym]:
                     continue
                 mixin_mro = mro_sets[mixin_sym]
+                if base_sym in mixin_mro:
+                    continue
                 other_brings_base = any(
                     other != mixin_sym
                     and other in mro_sets
@@ -186,13 +212,27 @@ def partial_sibling_capability_candidates(
                     attach_by_mixin[mixin_sym].add(sub_sym)
 
         for mixin_sym, attach_sites in sorted(attach_by_mixin.items()):
-            if len(attach_sites) < _MIN_MI_ATTACHMENT_SITES:
+            if len(attach_sites) < _MIN_DIRECT_LEAF_MI_SITES:
+                continue
+            mixin_leaves = descendants[mixin_sym] & concrete_leaves
+            # Paper 1 Fig. 2 / Prop. 4.2: when M also serves concrete leaves outside Base,
+            # A_Base and A_M cross (orthogonal MI composition), never under-hoisted slop.
+            if mixin_leaves - base_leaves:
                 continue
             with_m = frozenset(
                 leaf for leaf in base_leaves if mixin_sym in mro_sets[leaf]
             )
             without_m = frozenset(base_leaves - with_m)
-            if not without_m or len(with_m) <= len(without_m):
+            if not without_m:
+                continue
+            if (
+                len(with_m) * _MIN_DOMINANCE_DENOMINATOR
+                < len(base_leaves) * _MIN_DOMINANCE_NUMERATOR
+            ):
+                continue
+            if _has_mutually_exclusive_sibling_partition(
+                mixin_sym, without_m, mros, mro_sets, classes
+            ):
                 continue
             raw_hits.append(
                 (base_sym, mixin_sym, with_m, without_m, frozenset(attach_sites))
@@ -287,13 +327,14 @@ class PartialSiblingCapabilityInheritanceDetector(
 
     finding_spec = finding_spec_template(
         PatternId.PARTIAL_SIBLING_CAPABILITY_INHERITANCE,
-        "Capability mixin repeated on a partial majority of sibling leaves instead of hoisted onto their base (IMPL-12)",
-        "A strict majority of concrete leaf subclasses under one base manually attach the same "
-        "behavior-bearing capability mixin across multiple MI declarations while sibling leaves "
-        "omit it. Every new sibling then pays an edit-location > 1 memory tax, and omitted siblings "
-        "silently lose the capability (Paper1 Theorem 4.6, Theorem 4.14, Corollary 6.2).",
-        "hoist the capability mixin onto the shared base via `nra codemod hoist-base` (or onto one declared intermediate base) so adding a new sibling stays at edit locations = 1",
-        "common base with >= 3 concrete leaf subclasses where a strict partial majority manually inherit a behavior-bearing capability mixin across >= 2 MI declarations",
+        "Dedicated capability mixin repeated directly across >=75% of concrete sibling leaves (IMPL-12)",
+        "A behavior-bearing capability mixin used exclusively under one base (`A_mixin ⊊ A_base`, "
+        "non-crossing) is manually repeated in `>= 3` direct concrete-leaf MI headers covering "
+        "`>= 75%` of the base's leaves while sibling(s) omit it. Either the omitted sibling(s) "
+        "forgot the capability (hoist onto `Base` via `nra codemod hoist-base`), or `Mixin` "
+        "should inherit `Base` so leaves stop repeating `(Base, Mixin)` (Paper1 Prop 4.2, Thm 4.6, Cor 6.2).",
+        "hoist the mixin onto the shared base via `nra codemod hoist-base` if omitted siblings should have it, or make the mixin inherit the base so leaves stay at edit locations = 1",
+        "common base with >= 3 concrete leaves where a dedicated non-crossing capability mixin is repeated directly in >= 3 leaf MI headers covering >= 75% of leaves",
         (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY),
         (ObservationTag.CLASS_FAMILY,),
     )

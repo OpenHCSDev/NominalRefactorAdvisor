@@ -146,10 +146,15 @@ from nominal_refactor_advisor.class_families.parsed_index import (
     build_class_family_index,
 )
 from nominal_refactor_advisor.class_identity_observations import QualifiedNames
-from nominal_refactor_advisor.class_index import ModuleTopLevelFunctions
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactModuleClassProjectionFamily,
+    ModuleTopLevelFunctions,
+)
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.detectors._base import (
-    CrossModuleCandidateDetector,
+    CompactMultiProjectionCandidateDetector,
+    CompactProjectionGroups,
     DetectorConfig,
     finding_spec_template,
 )
@@ -162,7 +167,12 @@ from nominal_refactor_advisor.foreign_family import (
     FunctionDefinition,
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.restated_fact_observations import (
+    RestatingSiteFamily,
+    RestatingSiteModule,
+)
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
@@ -1640,13 +1650,53 @@ class FakeStandInFindingRecipeSynthesizer(
         )
 
 
+@dataclass(frozen=True)
+class FakeStandInModuleSite(RestatingSite):
+    """Per-module compact manifest entry for test fake stand-in detection."""
+
+    module_name: str
+    is_test: bool
+
+
+@dataclass(frozen=True)
+class FakeStandInModuleProjection(RestatingSiteModule):
+    """Compact module projection recording whether a scanned module is a test module."""
+
+    sites: tuple[FakeStandInModuleSite, ...]
+
+
+class FakeStandInProjectionFamily(RestatingSiteFamily[FakeStandInModuleProjection]):
+    """Per-module compact manifest avoiding AST retention on production-only scans."""
+
+    item_type = FakeStandInModuleProjection
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[FakeStandInModuleSite]:
+        yield FakeStandInModuleSite(
+            file_path=parsed_module.file_path,
+            lineno=1,
+            symbol=parsed_module.module_name,
+            group=parsed_module.module_name,
+            detail=(),
+            module_name=parsed_module.module_name,
+            is_test=SiblingTestModules.repository_test(parsed_module),
+        )
+
+
 class FakeStandInDetector(
-    CrossModuleCandidateDetector[FakeStandInCandidate],
+    CompactMultiProjectionCandidateDetector[FakeStandInCandidate],
     FakeStandInFindingRecipeSynthesizer,
 ):
     """A fake object standing in for a production object in a test."""
 
     supports_focused_report_scope = True
+    module_projection_families = (
+        FakeStandInProjectionFamily,
+        CompactModuleClassProjectionFamily,
+    )
+    compact_shared_group_context_builder = staticmethod(
+        CompactClassFamilyIndex.from_projection_groups
+    )
 
     def detect_focused_report_scope(
         self,
@@ -1691,6 +1741,35 @@ class FakeStandInDetector(
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
+
+    def _candidates_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
+    ) -> Sequence[FakeStandInCandidate]:
+        del context
+        proj_modules = FakeStandInProjectionFamily.modules_in(projections_by_family)
+        all_sites = tuple(site for mod in proj_modules for site in mod.sites)
+        if not any(site.is_test for site in all_sites):
+            return ()
+        parsed: list[ParsedModule] = []
+        for site in all_sites:
+            file_path = Path(site.file_path)
+            if not file_path.is_file():
+                continue
+            source = file_path.read_text(encoding="utf-8")
+            parsed.append(
+                ParsedModule(
+                    path=file_path,
+                    module_name=site.module_name,
+                    module=ast.parse(source, filename=site.file_path),
+                    source=source,
+                )
+            )
+        if not parsed:
+            return ()
+        return self._candidate_items(ParsedModuleSet(tuple(parsed)), config)
 
     def _candidate_items(
         self,

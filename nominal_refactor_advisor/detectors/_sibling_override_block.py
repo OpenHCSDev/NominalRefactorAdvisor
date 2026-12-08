@@ -2,27 +2,242 @@
 
 from __future__ import annotations
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+import ast
+from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+
+from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactIndexedClass,
+    CompactModuleClassProjectionFamily,
+)
 from nominal_refactor_advisor.detectors._base import (
+    CompactClassIndexMultiProjectionDetector,
+    CompactProjectionGroups,
     DetectorConfig,
     IssueDetector,
+    ShallowMethodVisitor,
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.sibling_override_block import (
+    SiblingBlockOccurrenceSpec,
     SiblingOverrideBlockFindingRecipeSynthesizer,
-    find_sibling_override_blocks,
+    SiblingOverrideBlockSite,
+    _chained_blocks_in_method,
+    _module_global_names,
+)
+from nominal_refactor_advisor.restated_fact_observations import (
+    RestatingSiteFamily,
+    RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
+@dataclass(frozen=True)
+class CompactChainedBlockSummary(RestatingSite):
+    """Compact summary of one chained 2-statement block inside a method."""
+
+    ordered_params: tuple[str, ...]
+    key_dump: tuple[str, str]
+
+
+@dataclass(frozen=True)
+class CompactMethodBlocksSite(RestatingSite):
+    """Per-method compact projection of method line and extracted chained blocks."""
+
+    class_qualname: str
+    method_name: str
+    blocks: tuple[CompactChainedBlockSummary, ...]
+
+
+@dataclass(frozen=True)
+class CompactMethodBlocksModule(RestatingSiteModule):
+    """All class method block summaries collected from one module."""
+
+    sites: tuple[CompactMethodBlocksSite, ...]
+
+
+class _SiblingBlockCollector(ShallowMethodVisitor):
+    """Collect chained 2-statement method blocks without AST type switches."""
+
+    def __init__(
+        self,
+        parsed_module: ParsedModule,
+        mod_globals: frozenset[str],
+    ) -> None:
+        self._module = parsed_module
+        self._mod_globals = mod_globals
+        self._class_stack: list[str] = []
+        self.sites: list[CompactMethodBlocksSite] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._class_stack.append(node.name)
+        for item in node.body:
+            self.visit(item)
+        self._class_stack.pop()
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if not self._class_stack:
+            return
+        qual = ".".join(self._class_stack)
+        method_symbol = f"{self._module.module_name}.{qual}.{node.name}"
+        blocks = tuple(
+            CompactChainedBlockSummary(
+                file_path=self._module.file_path,
+                lineno=blk.s1.lineno,
+                symbol=method_symbol,
+                group=blk.output_var,
+                detail=blk.key_dump,
+                ordered_params=blk.input_params,
+                key_dump=blk.key_dump,
+            )
+            for blk in _chained_blocks_in_method(node, self._mod_globals)
+        )
+        self.sites.append(
+            CompactMethodBlocksSite(
+                file_path=self._module.file_path,
+                lineno=node.lineno,
+                symbol=method_symbol,
+                group=f"{self._module.module_name}.{qual}",
+                detail=(node.name,),
+                class_qualname=qual,
+                method_name=node.name,
+                blocks=blocks,
+            )
+        )
+
+
+class SiblingOverrideBlockProjectionFamily(
+    RestatingSiteFamily[CompactMethodBlocksModule]
+):
+    """Per-module compact projection for repeated chained blocks across sibling overrides."""
+
+    item_type = CompactMethodBlocksModule
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactMethodBlocksSite]:
+        mod_globals = _module_global_names(parsed_module.module)
+        collector = _SiblingBlockCollector(parsed_module, mod_globals)
+        collector.visit(parsed_module.module)
+        yield from collector.sites
+
+
+def _find_sibling_override_blocks_from_compact(
+    class_index: CompactClassFamilyIndex,
+    block_modules: Sequence[CompactMethodBlocksModule],
+) -> tuple[SiblingOverrideBlockSite, ...]:
+    methods_by_symbol: dict[str, dict[str, CompactMethodBlocksSite]] = defaultdict(dict)
+    for mod in block_modules:
+        for site in mod.sites:
+            sym = class_index.symbol_for(
+                file_path=site.file_path,
+                qualname=site.class_qualname,
+            )
+            if sym:
+                methods_by_symbol[sym][site.method_name] = site
+
+    groups: dict[
+        tuple[str, str], list[tuple[CompactIndexedClass, CompactMethodBlocksSite]]
+    ] = defaultdict(list)
+    for sym, methods in sorted(methods_by_symbol.items()):
+        indexed = class_index.class_for(sym)
+        if not indexed:
+            continue
+        ancestors = class_index.ancestor_symbols(sym)
+        for method_name, method_site in sorted(methods.items()):
+            if method_name.startswith("__"):
+                continue
+            for anc_sym in ancestors:
+                if method_name in methods_by_symbol.get(anc_sym, {}):
+                    groups[(anc_sym, method_name)].append((indexed, method_site))
+                    break
+
+    sites: list[SiblingOverrideBlockSite] = []
+    for (anc_sym, method_name), members in sorted(groups.items()):
+        if len(members) < 2:
+            continue
+        anc_class = class_index.class_for(anc_sym)
+        if not anc_class:
+            continue
+        anc_method = methods_by_symbol.get(anc_sym, {}).get(method_name)
+        anc_line = anc_method.lineno if anc_method else anc_class.line
+
+        by_dump: dict[
+            tuple[str, str],
+            list[tuple[CompactIndexedClass, CompactChainedBlockSummary]],
+        ] = defaultdict(list)
+        for indexed, method_site in members:
+            for block in method_site.blocks:
+                by_dump[block.key_dump].append((indexed, block))
+
+        for _dump, occs in sorted(by_dump.items()):
+            occ_symbols = frozenset(idx.symbol for idx, _ in occs)
+            independent = [
+                (idx, blk)
+                for idx, blk in occs
+                if occ_symbols.isdisjoint(class_index.ancestor_symbols(idx.symbol))
+            ]
+            per_class: dict[
+                str, tuple[CompactIndexedClass, CompactChainedBlockSummary]
+            ] = {}
+            for idx, blk in sorted(
+                independent, key=lambda item: (item[0].file_path, item[1].lineno)
+            ):
+                if idx.symbol not in per_class:
+                    per_class[idx.symbol] = (idx, blk)
+            if len(per_class) < 2:
+                continue
+            ordered_entries = sorted(
+                per_class.values(),
+                key=lambda item: (item[0].file_path, item[1].lineno),
+            )
+            first_blk = ordered_entries[0][1]
+            occ_specs = tuple(
+                SiblingBlockOccurrenceSpec(
+                    file_path=idx.file_path,
+                    class_qualname=idx.qualname,
+                    method_name=method_name,
+                    first_stmt_line=blk.lineno,
+                )
+                for idx, blk in ordered_entries
+            )
+            sites.append(
+                SiblingOverrideBlockSite(
+                    ancestor_file_path=anc_class.file_path,
+                    ancestor_qualname=anc_class.qualname,
+                    ancestor_line=anc_line,
+                    method_name=method_name,
+                    output_var=first_blk.group,
+                    input_params=first_blk.ordered_params,
+                    occurrences=occ_specs,
+                )
+            )
+    sites.sort(
+        key=lambda s: (
+            s.occurrences[0].file_path,
+            s.occurrences[0].first_stmt_line,
+            s.output_var,
+        )
+    )
+    return tuple(sites)
+
+
 class SiblingOverrideBlockDetector(
     SiblingOverrideBlockFindingRecipeSynthesizer,
+    CompactClassIndexMultiProjectionDetector,
     IssueDetector,
 ):
     """Detect >=2 sibling overrides repeating an identical chained 2-statement computation block."""
 
+    module_projection_families = (
+        SiblingOverrideBlockProjectionFamily,
+        CompactModuleClassProjectionFamily,
+    )
     finding_spec = finding_spec_template(
         PatternId.SIBLING_OVERRIDE_BLOCK,
         "Sibling overrides repeat identical chained computation block (IMPL-12)",
@@ -35,12 +250,21 @@ class SiblingOverrideBlockDetector(
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _collect_findings(
-        self, modules: ParsedModuleSet, config: DetectorConfig
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
     ) -> list[RefactorFinding]:
         del config
+        class_index = CompactClassFamilyIndex.require(context)
+        block_modules = SiblingOverrideBlockProjectionFamily.modules_in(
+            projections_by_family
+        )
         findings: list[RefactorFinding] = []
-        for site in find_sibling_override_blocks(tuple(modules)):
+        for site in _find_sibling_override_blocks_from_compact(
+            class_index, block_modules
+        ):
             siblings_str = ", ".join(f"`{occ.class_qualname}`" for occ in site.occurrences)
             evidence = (
                 *(
@@ -68,4 +292,10 @@ class SiblingOverrideBlockDetector(
         return findings
 
 
-__all__ = ("SiblingOverrideBlockDetector",)
+__all__ = (
+    "CompactChainedBlockSummary",
+    "CompactMethodBlocksModule",
+    "CompactMethodBlocksSite",
+    "SiblingOverrideBlockDetector",
+    "SiblingOverrideBlockProjectionFamily",
+)

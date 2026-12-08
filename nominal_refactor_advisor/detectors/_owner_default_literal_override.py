@@ -2,27 +2,184 @@
 
 from __future__ import annotations
 
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+import ast
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+
+from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactClassReferenceResolver,
+    CompactModuleClassProjectionFamily,
+)
 from nominal_refactor_advisor.detectors._base import (
+    CompactClassIndexMultiProjectionDetector,
+    CompactProjectionGroups,
     DetectorConfig,
     IssueDetector,
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.owner_default_literal_override import (
+    OwnerDefaultConstant,
     OwnerDefaultLiteralOverrideFindingRecipeSynthesizer,
-    find_owner_default_literal_overrides,
+    OwnerDefaultLiteralOverrideSite,
+    _decode_scalar_literal,
+    _extract_class_owner_defaults,
+    _is_test_path,
+    _reference_parts,
+)
+from nominal_refactor_advisor.restated_fact_observations import (
+    RestatingSiteFamily,
+    RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
+@dataclass(frozen=True)
+class CompactLiteralKwargCall(RestatingSite):
+    """One call expression passing at least one bare scalar literal keyword argument."""
+
+    enclosing_classes: tuple[str, ...]
+    col_offset: int
+    func_parts: tuple[str, ...]
+    literal_kwargs: tuple[tuple[str, int | float | bool, str], ...]
+
+
+@dataclass(frozen=True)
+class OwnerDefaultProjectionSite(RestatingSite):
+    """Per-module compact payload carrying declared owner defaults and scalar-kwarg calls."""
+
+    module_name: str
+    owner_defaults: tuple[OwnerDefaultConstant, ...]
+    literal_calls: tuple[CompactLiteralKwargCall, ...]
+
+
+@dataclass(frozen=True)
+class OwnerDefaultProjectionModule(RestatingSiteModule):
+    """Compact module projection for owner default constant override analysis."""
+
+    sites: tuple[OwnerDefaultProjectionSite, ...]
+
+
+class _OwnerDefaultCollector(ast.NodeVisitor):
+    """Collect owner default constants and scalar-kwarg calls without type-switching AST nodes."""
+
+    def __init__(self, module: ParsedModule) -> None:
+        self._module = module
+        self._class_prefix: list[str] = []
+        self._scope_parts: list[str] = []
+        self._enclosing_classes: list[str] = []
+        self.owner_defaults: list[OwnerDefaultConstant] = []
+        self.literal_calls: list[CompactLiteralKwargCall] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._class_prefix.append(node.name)
+        qualname = ".".join(self._class_prefix)
+        symbol = f"{self._module.module_name}.{qualname}"
+        if not self._scope_parts or len(self._scope_parts) == len(self._class_prefix) - 1:
+            extracted = _extract_class_owner_defaults(
+                node,
+                owner_symbol=symbol,
+                owner_qualname=qualname,
+                owner_file_path=self._module.file_path,
+            )
+            self.owner_defaults.extend(extracted.values())
+        self._scope_parts.append(node.name)
+        scope_symbol = f"{self._module.module_name}.{'.'.join(self._scope_parts)}"
+        self._enclosing_classes.append(scope_symbol)
+        for child in node.body:
+            self.visit(child)
+        self._enclosing_classes.pop()
+        self._scope_parts.pop()
+        self._class_prefix.pop()
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._scope_parts.append(node.name)
+        for child in node.body:
+            self.visit(child)
+        self._scope_parts.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        parts = _reference_parts(node.func)
+        if parts and node.keywords:
+            decoded_kwargs: list[tuple[str, int | float | bool, str]] = []
+            for kw in node.keywords:
+                if not kw.arg:
+                    continue
+                decoded = _decode_scalar_literal(kw.value)
+                if decoded:
+                    decoded_kwargs.append((kw.arg, decoded[0], decoded[1]))
+            if decoded_kwargs:
+                caller_label = ".".join(self._scope_parts) or "<module>"
+                self.literal_calls.append(
+                    CompactLiteralKwargCall(
+                        file_path=self._module.file_path,
+                        lineno=node.lineno,
+                        symbol=caller_label,
+                        group=caller_label,
+                        detail=parts,
+                        enclosing_classes=tuple(self._enclosing_classes),
+                        col_offset=node.col_offset,
+                        func_parts=parts,
+                        literal_kwargs=tuple(decoded_kwargs),
+                    )
+                )
+        self.generic_visit(node)
+
+
+def _collect_owner_default_projection(
+    module: ParsedModule,
+) -> Iterator[OwnerDefaultProjectionSite]:
+    if _is_test_path(module.file_path):
+        return
+    collector = _OwnerDefaultCollector(module)
+    for stmt in module.module.body:
+        collector.visit(stmt)
+    if collector.owner_defaults or collector.literal_calls:
+        yield OwnerDefaultProjectionSite(
+            file_path=module.file_path,
+            lineno=1,
+            symbol=module.module_name,
+            group=module.module_name,
+            detail=(),
+            module_name=module.module_name,
+            owner_defaults=tuple(collector.owner_defaults),
+            literal_calls=tuple(collector.literal_calls),
+        )
+
+
+class OwnerDefaultLiteralOverrideProjectionFamily(
+    RestatingSiteFamily[OwnerDefaultProjectionModule]
+):
+    """Per-module compact projection for owner-default literal overrides."""
+
+    item_type = OwnerDefaultProjectionModule
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnerDefaultProjectionSite]:
+        yield from _collect_owner_default_projection(parsed_module)
+
+
 class OwnerDefaultLiteralOverrideDetector(
     OwnerDefaultLiteralOverrideFindingRecipeSynthesizer,
+    CompactClassIndexMultiProjectionDetector,
     IssueDetector,
 ):
     """Detect consumer constructor calls passing bare scalar literals for owner-defaulted kwargs."""
 
+    module_projection_families = (
+        OwnerDefaultLiteralOverrideProjectionFamily,
+        CompactModuleClassProjectionFamily,
+    )
     finding_spec = finding_spec_template(
         PatternId.OWNER_DEFAULT_LITERAL_OVERRIDE,
         "Call site passes bare scalar literal for owner-defaulted parameter (TIME-7)",
@@ -35,12 +192,66 @@ class OwnerDefaultLiteralOverrideDetector(
         (ObservationTag.METHOD_ROLE,),
     )
 
-    def _collect_findings(
-        self, modules: ParsedModuleSet, config: DetectorConfig
+    def _findings_from_compact_projection_groups_context(
+        self,
+        projections_by_family: CompactProjectionGroups,
+        context: object | None,
+        config: DetectorConfig,
     ) -> list[RefactorFinding]:
         del config
+        class_projections = CompactModuleClassProjectionFamily.modules_in(
+            projections_by_family
+        )
+        class_index = CompactClassFamilyIndex.require(context)
+        class_resolver = CompactClassReferenceResolver.from_index(
+            class_projections, class_index
+        )
+        proj_modules = OwnerDefaultLiteralOverrideProjectionFamily.modules_in(
+            projections_by_family
+        )
+
+        defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
+        for mod in proj_modules:
+            for proj in mod.sites:
+                for default in proj.owner_defaults:
+                    defaults_by_symbol.setdefault(default.owner_symbol, {})[
+                        default.param_name
+                    ] = default
+
+        if not defaults_by_symbol:
+            return []
+
+        sites: list[OwnerDefaultLiteralOverrideSite] = []
+        for mod in proj_modules:
+            for proj in mod.sites:
+                for call in proj.literal_calls:
+                    resolved = class_resolver.symbol_for(
+                        module_name=proj.module_name,
+                        reference_parts=call.func_parts,
+                    )
+                    if not resolved or resolved in call.enclosing_classes:
+                        continue
+                    owner_defaults = defaults_by_symbol.get(resolved)
+                    if not owner_defaults:
+                        continue
+                    for kw_arg, arg_value, arg_repr in call.literal_kwargs:
+                        owner_default = owner_defaults.get(kw_arg)
+                        if not owner_default:
+                            continue
+                        sites.append(
+                            OwnerDefaultLiteralOverrideSite(
+                                call_file_path=call.file_path,
+                                caller_symbol=call.symbol,
+                                call_line=call.lineno,
+                                call_col=call.col_offset,
+                                owner_default=owner_default,
+                                arg_value=arg_value,
+                                arg_repr=arg_repr,
+                            )
+                        )
+
         findings: list[RefactorFinding] = []
-        for site in find_owner_default_literal_overrides(tuple(modules)):
+        for site in sites:
             owner = site.owner_default
             if site.matches_owner_default:
                 message = (
@@ -74,4 +285,10 @@ class OwnerDefaultLiteralOverrideDetector(
         return findings
 
 
-__all__ = ("OwnerDefaultLiteralOverrideDetector",)
+__all__ = (
+    "CompactLiteralKwargCall",
+    "OwnerDefaultLiteralOverrideDetector",
+    "OwnerDefaultLiteralOverrideProjectionFamily",
+    "OwnerDefaultProjectionModule",
+    "OwnerDefaultProjectionSite",
+)

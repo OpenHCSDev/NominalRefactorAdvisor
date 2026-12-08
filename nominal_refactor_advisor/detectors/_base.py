@@ -8020,4 +8020,26 @@ class WitnessCarrierFamilyCandidate(ClassLineNumbersGroup):
     role_field_names: tuple[tuple[SemanticFieldRole, tuple[str, ...]], ...]
 
 
+class ShallowMethodVisitor(ast.NodeVisitor):
+    """Walk top-level statements and route sync/async function definitions through `_visit_function`."""
+
+    def generic_visit(self, node: ast.AST) -> None:
+        return
+
+    def visit_Module(self, node: ast.Module) -> None:
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def _visit_function(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        return
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+
 __all__ = tuple(name for name in globals() if not name.startswith("__"))
