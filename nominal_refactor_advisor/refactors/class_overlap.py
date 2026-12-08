@@ -55,7 +55,11 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
 )
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     is_docstring_statement,
@@ -172,6 +176,126 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
+
+
+class _DataclassFieldDefaultProbe(ShallowAstNodeProbe):
+    """Whether an `AnnAssign` value supplies a dataclass default (`= val`, `field(default=...)`,
+    `field(default_factory=...)`, or `field(**kwargs)` — NOT `field(repr=False)`)."""
+
+    def __init__(self) -> None:
+        self.has_default = True
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if ExpressionReference.decoded(node.func).terminal_name != "field":
+            return
+        keywords = CallKeywords.of(node.keywords)
+        if keywords.splats:
+            return
+        named_names = frozenset(keywords.names)
+        self.has_default = bool(
+            node.args
+            or "default" in named_names
+            or "default_factory" in named_names
+        )
+
+
+class _AnnAssignDefaultsProbe(ShallowAstNodeProbe):
+    """Collect `{field_name: has_default}` for dataclass `AnnAssign` statements in one class body."""
+
+    def __init__(self) -> None:
+        self.defaults_by_name: dict[str, bool] = {}
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        name = ExpressionReference.decoded(node.target).identifier
+        if name is None:
+            return
+        has_default = False
+        for value in optional_values(node):
+            value_probe = _DataclassFieldDefaultProbe()
+            value_probe.visit(value)
+            has_default = value_probe.has_default
+        self.defaults_by_name[name] = has_default
+
+
+def _dataclass_mro_breaks_default_order(
+    snapshot: CodemodSourceSnapshot,
+    mro: tuple[str, ...],
+    composer: OverlapClass,
+    moved_set: frozenset[str],
+) -> bool:
+    """Simulate Python `dataclasses` reverse-MRO field collection and report whether any
+    positional non-default field ends up after a positional defaulted field."""
+
+    class_index = snapshot.class_overlap_verdicts.class_index
+    field_specs: dict[str, tuple[bool, bool]] = {}
+    for symbol in reversed(mro):
+        if class_index.class_for(symbol) is None:
+            continue
+        ancestor = (
+            composer
+            if symbol == composer.symbol
+            else OverlapClass.for_symbol(snapshot, symbol)
+        )
+        if not ancestor.dataclass_options_key:
+            continue
+        defaults_probe = _AnnAssignDefaultsProbe()
+        for statement in ancestor.node.body:
+            defaults_probe.visit(statement)
+        for declared_field in ancestor.facts.dataclass_declaration.fields:
+            if symbol == composer.symbol and declared_field.name in moved_set:
+                continue
+            field_specs[declared_field.name] = (
+                declared_field.binding.allows_positional,
+                defaults_probe.defaults_by_name.get(declared_field.name, False),
+            )
+    seen_positional_default = False
+    for allows_positional, has_default in field_specs.values():
+        if not allows_positional:
+            continue
+        if has_default:
+            seen_positional_default = True
+        elif seen_positional_default:
+            return True
+    return False
+
+
+def _composing_breaks_dataclass_default_order(
+    snapshot: CodemodSourceSnapshot,
+    composer: OverlapClass,
+    owners: tuple[OverlapClass, ...],
+    moved_fields: tuple[str, ...],
+) -> bool:
+    """Whether prepending `owners` to `composer`'s bases produces an invalid Python
+    dataclass positional field order (non-default after default) on `composer` or a
+    dataclass descendant."""
+
+    verdicts = snapshot.class_overlap_verdicts
+    owner_symbols = frozenset(owner.symbol for owner in owners)
+    existing_bases = tuple(
+        base
+        for base in verdicts.bases(composer.symbol)
+        if base != NativeMroBase.OBJECT.value and base not in owner_symbols
+    )
+    composed_bases = (*(owner.symbol for owner in owners), *existing_bases)
+    overrides = {composer.symbol: composed_bases}
+    moved_set = frozenset(moved_fields)
+    try:
+        post_mro = verdicts.linearized_with(composer.symbol, overrides)
+    except (NeedsInput, ValueError):
+        return True
+    if _dataclass_mro_breaks_default_order(snapshot, post_mro, composer, moved_set):
+        return True
+    for desc_symbol in verdicts.class_index.descendant_symbols(composer.symbol):
+        desc = OverlapClass.for_symbol(snapshot, desc_symbol)
+        if not desc.dataclass_options_key:
+            continue
+        try:
+            desc_mro = verdicts.linearized_with(desc_symbol, overrides)
+        except (NeedsInput, ValueError):
+            return True
+        if _dataclass_mro_breaks_default_order(snapshot, desc_mro, composer, moved_set):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -397,22 +521,15 @@ class OverlapClass(ABC):
         moved_fields: tuple[str, ...],
     ) -> bool:
         """Whether composing `owners` preserves this dataclass's keyword-only contract
-        when field order (`before == after`) is unchanged.
-
-        Safe in two cases:
-        1. Matching `kw_only` options and no moved field flips keyword-only binding.
-        2. A class-level `kw_only=True` composer inheriting from non-`kw_only` owners:
-           every existing caller already passed the moved fields by keyword, every
-           remaining own field of `self` stays keyword-only, no non-`kw_only`
-           dataclass descendant can receive a defaulted positional field ahead of its
-           own required positional field, and when `self` already inherits dataclass
-           fields from other bases, every newly-positional field contributed by
-           `owners` carries a default so Python's `dataclasses` non-default-after-default
-           invariant holds.
-        """
+        and Python `dataclasses` non-default-after-default positional field ordering
+        when field order (`before == after`) is unchanged."""
 
         if not moved_fields:
             return True
+        if _composing_breaks_dataclass_default_order(
+            snapshot, self, owners, moved_fields
+        ):
+            return False
         moved_set = frozenset(moved_fields)
         if all(owner.option("kw_only") == self.option("kw_only") for owner in owners):
             if not self.facts.dataclass_declaration.moves_keyword_only_field(moved_fields):
@@ -439,28 +556,6 @@ class OverlapClass(ABC):
             for symbol in class_index.descendant_symbols(self.symbol)
         ):
             return False
-        inherited_fields = frozenset(
-            field_name
-            for symbol in class_index.ancestor_symbols(self.symbol)
-            if class_index.class_for(symbol) is not None
-            for field_name in OverlapClass.for_symbol(snapshot, symbol).own_field_names
-        )
-        if inherited_fields:
-            bodies = verdicts.bodies
-            for owner in owners:
-                owner_decls = bodies.declarations_of(owner.symbol)
-                for field in owner.facts.dataclass_declaration.fields:
-                    if (
-                        field.role.contributes_semantic_field
-                        and field.binding.allows_positional
-                        and field.name not in inherited_fields
-                    ):
-                        decl = owner_decls.get(field.name)
-                        if (
-                            decl is None
-                            or decl.kind is not ClassBodyDeclarationKind.DEFAULTED_FIELD
-                        ):
-                            return False
         return True
 
     @property

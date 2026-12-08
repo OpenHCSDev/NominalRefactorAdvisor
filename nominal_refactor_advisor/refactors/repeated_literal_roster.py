@@ -36,6 +36,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
 from nominal_refactor_advisor.codemod_payload import (
@@ -124,14 +128,44 @@ def _canonical_literal_container(
     return type(node).__name__, literals
 
 
+class _LiteralSubscriptSliceProbe(ShallowAstNodeProbe):
+    """Whether `parent` is `Literal[node]` (or `typing.Literal[node]`) whose slice is `target`."""
+
+    is_literal_slice: bool = False
+
+    def __init__(self, target: ast.AST) -> None:
+        self._target = target
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self.is_literal_slice = (
+            node.slice is self._target
+            and ExpressionReference.decoded(node.value).terminal_name == "Literal"
+        )
+
+
+def _is_literal_type_subscript_slice(
+    node: ast.AST,
+    parents: dict[int, ast.AST],
+) -> bool:
+    parent = parents.get(id(node))
+    if parent is None:
+        return False
+    probe = _LiteralSubscriptSliceProbe(node)
+    probe.visit(parent)
+    return probe.is_literal_slice
+
+
 def _grouped_literal_containers(
     module_node: ast.Module,
 ) -> dict[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]]:
+    parents = _parent_map(module_node)
     groups: dict[
         tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]
     ] = defaultdict(list)
     for node in ast.walk(module_node):
         if not isinstance(node, (ast.Tuple, ast.Set, ast.List)):
+            continue
+        if _is_literal_type_subscript_slice(node, parents):
             continue
         canonical = _canonical_literal_container(node)
         if canonical is not None:
