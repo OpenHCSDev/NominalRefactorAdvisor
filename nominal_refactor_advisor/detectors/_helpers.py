@@ -842,11 +842,30 @@ def _linear_query_loop(body: list[ast.stmt]) -> ast.For | None:
     return loop
 
 
+class _LoopIfTestCollector(ast.NodeVisitor):
+    """Collect `If.test` expressions inside a `For` loop without AST type switches."""
+
+    def __init__(self) -> None:
+        self.tests: list[ast.expr] = []
+
+    def visit_If(self, node: ast.If) -> None:
+        self.tests.append(node.test)
+        self.generic_visit(node)
+
+
+def _loop_if_tests(loop: ast.For) -> tuple[ast.expr, ...]:
+    collector = _LoopIfTestCollector()
+    collector.visit(loop)
+    return tuple(collector.tests)
+
+
 def _linear_query_return_expr(loop: ast.For, result_name: str) -> ast.AST | None:
     return_exprs = StatementValues.of(
         current for current in _walk_nodes(loop) if isinstance(current, ast.Return)
     ).values
     if len(return_exprs) != 1 or not _name_mentions(return_exprs[0], result_name):
+        return None
+    if not any(_name_mentions(test, result_name) for test in _loop_if_tests(loop)):
         return None
     return return_exprs[0]
 
@@ -885,18 +904,13 @@ def _linear_query_key_names(
             if arg.arg not in {"self", "cls"}
         )
     )
+    del return_expr, exception_names
+    if_tests = _loop_if_tests(loop)
     query_key_names = sorted_tuple(
         (
             name
             for name in parameter_names
-            if _name_mentions(return_expr, name)
-            or name in exception_names
-            or any(
-                (
-                    isinstance(current, ast.If) and _name_mentions(current.test, name)
-                    for current in _walk_nodes(loop)
-                )
-            )
+            if any(_name_mentions(test, name) for test in if_tests)
         )
     )
     return query_key_names

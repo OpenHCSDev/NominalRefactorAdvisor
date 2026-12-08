@@ -249,6 +249,8 @@ class ClassOverlapMove(Case):
         """Calls that bind fields by position, for a move that reorders them."""
         receipts = []
         for indexed_class in classes:
+            if not indexed_class.dataclass_declaration.has_positional_init_field():
+                continue
             positional = self.uses.constructions_of(indexed_class, positional=True)
             if positional:
                 receipts.append(KeywordCuredReceipt(OverlapReceiptKind.POSITIONAL_CONSTRUCTION, f'`{indexed_class.qualname}` is constructed by position or unpacking in {len(positional)} place(s); moving its fields ahead of its own would rebind them', tuple((use.location for use in positional[:4])), constructed=(indexed_class.symbol,)))
@@ -2738,7 +2740,8 @@ class ClassOverlapVerdicts(DeclaredC3):
                 owner, restating, co_restating = existing, first, second
                 move = ComposeExisting
             else:
-                owner, restating, co_restating = first, second, None
+                owner, restating = self._ordered_by_dependency(first, second)
+                co_restating = None
                 move = (
                     PromoteToSharedBase
                     if self.sole_shared_base(first, second) is not None
@@ -2790,6 +2793,7 @@ class ClassOverlapVerdicts(DeclaredC3):
             receipts=self._with_package_boundary_receipt(
                 first,
                 second,
+                extractable,
                 family_receipts,
                 consumer_receipts,
                 (
@@ -3375,26 +3379,67 @@ class ClassOverlapVerdicts(DeclaredC3):
                     edges.add((source_package, target_package))
         return frozenset(edges)
 
+    def _ordered_by_dependency(
+        self,
+        first: CompactIndexedClass,
+        second: CompactIndexedClass,
+    ) -> tuple[CompactIndexedClass, CompactIndexedClass]:
+        """Orient `(owner, restating)` upstream-first when two subpackages have a
+        one-way dependency edge (`downstream -> upstream`), instead of arbitrary
+        alphabetical order."""
+
+        first_pkg = top_subpackage(first.module_name)
+        second_pkg = top_subpackage(second.module_name)
+        if first_pkg == second_pkg:
+            return first, second
+        edges = self.subpackage_edges
+        if (first_pkg, second_pkg) in edges and (second_pkg, first_pkg) not in edges:
+            return second, first
+        return first, second
+
     def _with_package_boundary_receipt(
         self,
         first: CompactIndexedClass,
         second: CompactIndexedClass,
+        extractable: Sequence[SharedClassBodyDeclaration],
         family_receipts: Sequence[Receipt],
         consumer_receipts: Sequence[Receipt],
         receipts: tuple[Receipt, ...],
     ) -> tuple[Receipt, ...]:
         """Append `UNRELATED_PACKAGES` when coupling disconnected subpackages that
-        share no ancestor or consumer."""
+        share no ancestor or consumer, or `DOWNSTREAM_PROJECTION` when a downstream
+        subpackage mirrors only fields of an upstream domain record."""
 
         first_package = top_subpackage(first.module_name)
         second_package = top_subpackage(second.module_name)
         if first_package == second_package:
             return receipts
         edges = self.subpackage_edges
-        if (first_package, second_package) in edges or (
-            second_package,
-            first_package,
-        ) in edges:
+        first_imports_second = (first_package, second_package) in edges
+        second_imports_first = (second_package, first_package) in edges
+        if first_imports_second or second_imports_first:
+            if (
+                first_imports_second != second_imports_first
+                and not any(shared.kind.is_concrete_method for shared in extractable)
+            ):
+                downstream, upstream = (
+                    (first, second) if first_imports_second else (second, first)
+                )
+                downstream_pkg = top_subpackage(downstream.module_name)
+                upstream_pkg = top_subpackage(upstream.module_name)
+                return (
+                    *receipts,
+                    Receipt(
+                        OverlapReceiptKind.DOWNSTREAM_PROJECTION,
+                        f"`{downstream.qualname}` (`{downstream_pkg}`) sits downstream "
+                        f"of `{upstream.qualname}` (`{upstream_pkg}`) across a one-way "
+                        f"dependency (`{downstream_pkg}` -> `{upstream_pkg}`) with "
+                        f"field-only overlap — prefer holding or deriving "
+                        f"`{downstream.qualname}` from `{upstream.qualname}` instead "
+                        "of extracting a horizontal field mixin",
+                        (_location(downstream), _location(upstream)),
+                    ),
+                )
             return receipts
         if any(
             receipt.kind is OverlapReceiptKind.SAME_FAMILY

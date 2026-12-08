@@ -33,4 +33,5 @@ class OverlapReceiptKind(ReceiptKind):
     UNWANTED_SUPPLY = "unwanted_supply", 0.0, True, NeededInput.OPERATION
     DECLARATION_DIFFERS = "declaration_differs", 0.0, True, NeededInput.SOURCE_CHANGE
     UNRELATED_PACKAGES = "unrelated_packages", 0.0, True, NeededInput.OWNER_PICK
+    DOWNSTREAM_PROJECTION = "downstream_projection", 0.0, False
     STRONGER_MOVE_NEEDS = "stronger_move_needs", 0.0, False
