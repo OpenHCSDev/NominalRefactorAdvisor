@@ -1974,7 +1974,7 @@ class BoundedCompactProjectionManifest:
         derive_content_identity: bool,
     ) -> tuple[object, ...]:
         demand = self.family_demands.get(family)
-        is_context_demand = self._is_context_demand_source(source, demand)
+        is_context_demand = demand is not None and self._is_context_demand_source(source)
         source_key = family, source.resolved_path_text
         source_projections = self.runtime_projections.get(source_key)
         demanded_cache_hit = False
@@ -2010,11 +2010,9 @@ class BoundedCompactProjectionManifest:
     def _is_context_demand_source(
         self,
         source: CompactProjectionCacheSource,
-        demand: object | None,
     ) -> bool:
         return bool(
-            demand is not None
-            and self.report_scope is not None
+            self.report_scope is not None
             and self.report_scope.has_report_filter
             and not self.report_scope.includes_report_file_path(
                 source_path_text(source.path)
@@ -3664,19 +3662,14 @@ class SemanticDescentGraphCacheContext:
     def from_parse_cache(
         cls,
         roots: tuple[Path, ...],
-        parse_cache_dir: Path | None,
-        use_cache: bool,
+        parse_cache: ParseCacheDirectory,
         source_policy: PythonSourcePathPolicy | None,
     ) -> SemanticDescentGraphCacheContext:
         return cls(
-            storage_root=(
-                semantic_descent_cache_sibling(parse_cache_dir)
-                if use_cache and parse_cache_dir is not None
-                else None
-            ),
+            storage_root=parse_cache.semantic_descent_cache_dir,
             roots=roots,
             source_policy=source_policy,
-            use_cache=use_cache,
+            use_cache=parse_cache.use_parse_cache,
         )
 
     def cached_graph(self) -> SemanticDescentGraph | None:
@@ -5036,14 +5029,6 @@ def load_analysis_summary_for_roots(
     return summary_lookup.payload
 
 
-def analysis_cache_dir_for(parse_cache_dir: Path | None, use_cache: bool) -> Path | None:
-    if not use_cache:
-        return None
-    if parse_cache_dir is not None:
-        return analysis_cache_sibling(parse_cache_dir)
-    return default_analysis_cache_dir()
-
-
 def semantic_descent_source_for_parse_cache(
     roots: tuple[Path, ...],
     parse_cache_dir: Path | None,
@@ -5055,8 +5040,10 @@ def semantic_descent_source_for_parse_cache(
     return SemanticDescentGraphAnalysisSource(
         cache_context=SemanticDescentGraphCacheContext.from_parse_cache(
             roots,
-            parse_cache_dir,
-            use_cache,
+            ParseCacheDirectory(
+                parse_cache_dir=parse_cache_dir,
+                use_parse_cache=use_cache,
+            ),
             source_policy,
         )
     )
@@ -5083,13 +5070,6 @@ class CachedPathAnalysisRequest(ParseCacheDirectory):
         default_factory=SemanticDescentGraphAnalysisSource
     )
     graph_demand: SemanticDescentGraphDemand = NO_GRAPH_DEMAND
-
-    @property
-    def analysis_cache_dir(self) -> Path | None:
-        return analysis_cache_dir_for(
-            self.parse_cache_dir,
-            self.use_parse_cache,
-        )
 
 
 class FastCachedPathAnalysisAuthority:

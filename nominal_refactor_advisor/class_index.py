@@ -2372,11 +2372,16 @@ class LatentRosterObservation:
     member_names: tuple[str, ...]
     line_count: int
 
-    @property
-    def is_public_export_surface(self) -> bool:
-        """Return whether this roster declares Python's module export contract."""
+    @classmethod
+    def implementation_rosters(
+        cls,
+        rosters: Iterable[LatentRosterObservation],
+    ) -> Iterator[tuple[int, LatentRosterObservation]]:
+        """Yield `(index, roster)` pairs excluding Python's module `__all__` export contract."""
 
-        return self.roster_name == PYTHON_PUBLIC_EXPORT_ASSIGNMENT
+        for roster_idx, roster in enumerate(rosters):
+            if roster.roster_name != PYTHON_PUBLIC_EXPORT_ASSIGNMENT:
+                yield roster_idx, roster
 
     @classmethod
     def from_module(
@@ -2682,11 +2687,16 @@ class RegistryLookupShape:
         return any(cls.is_cls_registry_attribute(node) for node in ast.walk(method))
 
     @staticmethod
-    def _raise_type_name(node: ast.Raise | None) -> str | None:
-        if node is None or node.exc is None:
-            return None
-        expression = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
-        return _terminal_reference_name(expression)
+    def _raise_type_name_in(statements: Sequence[ast.stmt]) -> str | None:
+        for statement in statements:
+            if isinstance(statement, ast.Raise) and statement.exc is not None:
+                expression = (
+                    statement.exc.func
+                    if isinstance(statement.exc, ast.Call)
+                    else statement.exc
+                )
+                return _terminal_reference_name(expression)
+        return None
 
     @classmethod
     def from_method(
@@ -2706,17 +2716,9 @@ class RegistryLookupShape:
                 and (key_expr := cls.key_expr_from_subscript(try_node.body[0].value))
                 is not None
             ):
-                raised = next(
-                    (
-                        statement
-                        for statement in try_node.handlers[0].body
-                        if isinstance(statement, ast.Raise)
-                    ),
-                    None,
-                )
                 return cls(
                     key_expr,
-                    cls._raise_type_name(raised),
+                    cls._raise_type_name_in(try_node.handlers[0].body),
                     RegistryLookupStyle.TRY_EXCEPT,
                 )
         if len(body) < 2 or not isinstance(body[0], ast.If):
@@ -2731,13 +2733,9 @@ class RegistryLookupShape:
             and cls.key_expr_from_subscript(returned.value) == membership.key_expr
         ):
             return None
-        raised = next(
-            (statement for statement in guard.body if isinstance(statement, ast.Raise)),
-            None,
-        )
         return cls(
             membership.key_expr,
-            cls._raise_type_name(raised),
+            cls._raise_type_name_in(guard.body),
             RegistryLookupStyle.MEMBERSHIP_GUARD,
         )
 
@@ -5774,41 +5772,35 @@ def _binding_snapshot_slice_key(
     )
 
 
-def _class_body_digests_for_node(
+def _cached_class_body_digests_for_node(
     source_lines: tuple[str, ...],
     node: ast.ClassDef,
     scope: ClassBodyModuleScope,
-    scope_keys: dict[int, tuple[object, ...]],
-    cache: (
-        dict[
-            tuple[str, str, tuple[object, ...]],
-            tuple[int, tuple[ClassBodyDeclarationDigest, ...]],
-        ]
-        | None
-    ),
+    cache: dict[
+        tuple[str, str, tuple[object, ...]],
+        tuple[int, tuple[ClassBodyDeclarationDigest, ...]],
+    ],
 ) -> tuple[ClassBodyDeclarationDigest, ...]:
-    del scope_keys
-    if cache is not None:
-        for end_line in end_line_numbers(node):
-            class_src = "".join(source_lines[node.lineno - 1 : end_line])
-            names = tuple(sorted(set(_CLASS_BODY_IDENT_RE.findall(class_src))))
-            scope_key = scope.digest_scope_key(names)
-            key = (scope.module_name, class_src, scope_key)
-            cached = cache.get(key)
-            if cached is not None:
-                cached_lineno, cached_digests = cached
-                delta = node.lineno - cached_lineno
-                if delta == 0:
-                    return cached_digests
-                return tuple(
-                    digest._replace(line=digest.line + delta) for digest in cached_digests
-                )
-            digests = tuple(
-                declaration.compact()
-                for declaration in ClassBodyNormalForm.of_class(node, scope)
+    for end_line in end_line_numbers(node):
+        class_src = "".join(source_lines[node.lineno - 1 : end_line])
+        names = tuple(sorted(set(_CLASS_BODY_IDENT_RE.findall(class_src))))
+        scope_key = scope.digest_scope_key(names)
+        key = (scope.module_name, class_src, scope_key)
+        cached = cache.get(key)
+        if cached is not None:
+            cached_lineno, cached_digests = cached
+            delta = node.lineno - cached_lineno
+            if delta == 0:
+                return cached_digests
+            return tuple(
+                digest._replace(line=digest.line + delta) for digest in cached_digests
             )
-            cache[key] = (node.lineno, digests)
-            return digests
+        digests = tuple(
+            declaration.compact()
+            for declaration in ClassBodyNormalForm.of_class(node, scope)
+        )
+        cache[key] = (node.lineno, digests)
+        return digests
     return tuple(
         declaration.compact()
         for declaration in ClassBodyNormalForm.of_class(node, scope)
@@ -5831,7 +5823,6 @@ def _compact_indexed_classes(
     )
     if body_cache is not None:
         _seed_class_body_digests_from_baseline(file_path, body_cache)
-    body_scope_keys: dict[int, tuple[object, ...]] = {}
     star_snapshots = (
         _module_nominal_binding_snapshots(
             ModuleNominalBindingAuthority(parsed_module),
@@ -5971,12 +5962,20 @@ def _compact_indexed_classes(
                 _compact_predicate_selected_methods(node) if include_body_facets else ()
             ),
             body_declarations=(
-                _class_body_digests_for_node(
-                    source_lines,
-                    node,
-                    body_scopes[node.lineno],
-                    body_scope_keys,
-                    body_cache,
+                (
+                    _cached_class_body_digests_for_node(
+                        source_lines,
+                        node,
+                        body_scopes[node.lineno],
+                        body_cache,
+                    )
+                    if body_cache is not None
+                    else tuple(
+                        declaration.compact()
+                        for declaration in ClassBodyNormalForm.of_class(
+                            node, body_scopes[node.lineno]
+                        )
+                    )
                 )
                 if include_body_facets
                 else ()
@@ -6368,7 +6367,13 @@ def _collect_demanded_class_projection_from_ast(
         return list(
             CompactModuleClassProjectionFamily._collect_header_core(parsed_module)
         )
-    return list(CompactModuleClassProjectionFamily._collect(parsed_module, demand))
+    return list(
+        CompactModuleClassProjectionFamily._collect(
+            parsed_module,
+            include_autoregister_references=demand.include_autoregister_references,
+            class_method_names=demand.class_method_names,
+        )
+    )
 
 
 class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProjection]):
@@ -6463,7 +6468,7 @@ class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProje
         cls,
         parsed_module: ParsedModule,
     ) -> list[CompactModuleClassProjection]:
-        return cls._collect(parsed_module, None)
+        return cls._collect(parsed_module)
 
     @classmethod
     @ScanCache.scope()
@@ -6561,13 +6566,15 @@ class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProje
     def _collect(
         cls,
         parsed_module: ParsedModule,
-        demand: CompactClassProjectionDemand | None,
+        *,
+        include_autoregister_references: bool = True,
+        class_method_names: frozenset[str] | None = None,
     ) -> list[CompactModuleClassProjection]:
         del cls
         declarations = CompactModuleClassHeader.from_module(parsed_module)
         syntax_facets = parsed_module.fact(
             ModuleClassSyntaxFacets
-            if demand is None or demand.include_autoregister_references
+            if include_autoregister_references
             else ModuleClassSyntaxFacetsWithoutAutoregister
         ).facets
         indexed_class_nodes = iter_class_definitions(list(parsed_module.module.body))
@@ -6575,7 +6582,7 @@ class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProje
             parsed_module,
             indexed_class_nodes,
             parsed_module.fact(ClassLineBindingSnapshots).snapshots,
-            method_names=(None if demand is None else demand.class_method_names),
+            method_names=class_method_names,
         )
         return [
             CompactModuleClassProjection(
@@ -6903,12 +6910,12 @@ def _compact_class_references(
     ] = {}
 
     def module_level_chain(
-        expression: ast.expr | None, shadowed: frozenset[str]
+        expression: ast.expr, shadowed: frozenset[str]
     ) -> tuple[str, ...]:
         """The name chain `expression` spells, when its root is bound at module
         level and no enclosing function rebinds it."""
 
-        parts = None if expression is None else ExpressionReference.decoded(expression).attribute_chain
+        parts = ExpressionReference.decoded(expression).attribute_chain
         if parts is None or parts[0] not in module_bound_names or parts[0] in shadowed:
             return ()
         return parts
@@ -6922,12 +6929,13 @@ def _compact_class_references(
         shadowed: frozenset[str],
         parts: tuple[str, ...],
     ) -> None:
-        grandparent_index = parent_indices[parent_index] if parent is not None else -1
+        grandparent_index = parent_indices[parent_index] if parent_index >= 0 else -1
         grandparent = nodes[grandparent_index] if grandparent_index >= 0 else None
         role = ClassReferenceRole.of_reference(
             node, parent, grandparent, import_aliases, reads_as_type(node_index, nodes, parent_indices)
         )
-        tested = module_level_chain(subclass_test_subject(node, parent, grandparent), shadowed)
+        subject = subclass_test_subject(node, parent, grandparent)
+        tested = () if subject is None else module_level_chain(subject, shadowed)
         key = (".".join(scope.names), parts, role, tested)
         positional, unpacked = (
             (

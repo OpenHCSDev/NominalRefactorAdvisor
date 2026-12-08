@@ -18,7 +18,6 @@ from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
     DetectorConfig,
     ModuleSnapshotAnalysisCacheIdentity,
-    analysis_cache_dir_for,
     analyze_detector_types,
     analyze_modules_with_cache,
     default_detector_types_for_analysis,
@@ -31,6 +30,7 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     ScanCache,
 )
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -1419,7 +1419,10 @@ def run_diff_base_analysis(
                     head_scope.analysis_roots,
                     head_modules,
                     config,
-                    analysis_cache_dir=analysis_cache_dir_for(cache_dir, use_parse_cache),
+                    analysis_cache_dir=ParseCacheDirectory(
+                        parse_cache_dir=cache_dir,
+                        use_parse_cache=use_parse_cache,
+                    ).analysis_cache_dir,
                     analysis_workers=analysis_workers,
                     source_policy=source_policy,
                     report_scope=head_scope,
@@ -1448,9 +1451,10 @@ def run_diff_base_analysis(
                     base_scope.analysis_roots,
                     base_modules,
                     config,
-                    analysis_cache_dir=analysis_cache_dir_for(
-                        cache_dir, use_parse_cache
-                    ),
+                    analysis_cache_dir=ParseCacheDirectory(
+                        parse_cache_dir=cache_dir,
+                        use_parse_cache=use_parse_cache,
+                    ).analysis_cache_dir,
                     analysis_workers=analysis_workers,
                     source_policy=source_policy,
                     report_scope=base_scope,

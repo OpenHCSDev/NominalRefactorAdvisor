@@ -2146,9 +2146,9 @@ def _latent_rosters_indexed(
         defaultdict(list)
     )
     empty_rosters: list[tuple[int, LatentRosterObservation]] = []
-    for roster_idx, roster in enumerate(latent_rosters):
-        if roster.is_public_export_surface:
-            continue
+    for roster_idx, roster in LatentRosterObservation.implementation_rosters(
+        latent_rosters
+    ):
         if roster.member_names:
             rosters_by_first_member[roster.member_names[0]].append((roster_idx, roster))
         else:
@@ -2326,9 +2326,9 @@ def _compact_latent_implementation_roster_candidates(
 
                 def _record_rosters(rosters: tuple[LatentRosterObservation, ...]) -> None:
                     nonlocal empty_roster_changed
-                    for r in rosters:
-                        if r.is_public_export_surface:
-                            continue
+                    for _roster_idx, r in LatentRosterObservation.implementation_rosters(
+                        rosters
+                    ):
                         if r.member_names:
                             changed_first_members.add(r.member_names[0])
                         else:

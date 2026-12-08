@@ -193,12 +193,12 @@ class AnalysisCacheStatus(Case):
         return cls._resolution_policy.resolve(authority)
 
     @classmethod
-    def require_summary_payload(
-        cls,
-        payload: AnalysisFindingSummaryCachePayload | None,
-    ) -> None:
-        if payload is not None:
-            raise ValueError("A summary cache hit requires its validated payload")
+    def require_summary_payload_present(cls) -> None:
+        raise ValueError("A summary cache hit requires its validated payload")
+
+    @classmethod
+    def require_summary_payload_absent(cls) -> None:
+        return None
 
     @classmethod
     def cached_execution_plan(
@@ -229,12 +229,12 @@ class Hit(AnalysisCacheStatus):
     can_reuse_findings = True
 
     @classmethod
-    def require_summary_payload(
-        cls,
-        payload: AnalysisFindingSummaryCachePayload | None,
-    ) -> None:
-        if payload is None:
-            raise ValueError("A summary cache hit requires its validated payload")
+    def require_summary_payload_present(cls) -> None:
+        return None
+
+    @classmethod
+    def require_summary_payload_absent(cls) -> None:
+        raise ValueError("A summary cache hit requires its validated payload")
 
     @classmethod
     def cached_execution_plan(
@@ -360,7 +360,10 @@ class AnalysisFindingSummaryLookup:
         return None if self.payload is None else self.payload.summary
 
     def __post_init__(self) -> None:
-        self.status.require_summary_payload(self.payload)
+        if self.payload is None:
+            self.status.require_summary_payload_absent()
+        else:
+            self.status.require_summary_payload_present()
 
 
 class ReprCacheTokenMixin:
@@ -1568,17 +1571,10 @@ class AnalysisCacheStorage:
     def partial_path(self, identity: AnalysisCacheIdentity) -> Path:
         return self.cache_file_path(f"{identity.cache_token}.partial.pickle")
 
-    def source_signature_cache_path(self, checkout: CheckoutRelocation | None) -> Path:
-        """One stat shortcut file per checkout: its entries are keyed by path,
+    def source_signature_cache_path(self, shard: str) -> Path:
+        """One stat shortcut file per checkout shard: its entries are keyed by path,
         so a cache home shared by many checkouts keeps each checkout's apart."""
 
-        shard = (
-            "unrooted"
-            if checkout is None
-            else hashlib.blake2s(
-                checkout.root_texts[0].encode("utf-8"), digest_size=8
-            ).hexdigest()
-        )
         return self.cache_file_path(f"source-file-signatures-{shard}.pickle")
 
     def detector_registry_signature_path(self) -> Path:
@@ -1846,47 +1842,52 @@ class CheckoutShardedSourceSignatures(MutableMapping[str, CachedSourceFileSignat
 
     def __init__(self, storage: AnalysisCacheStorage | None) -> None:
         self._storage = storage
-        self._shards: dict[
-            CheckoutRelocation | None, dict[str, CachedSourceFileSignature]
-        ] = {}
-        self._dirty: set[CheckoutRelocation | None] = set()
+        self._shards: dict[str, dict[str, CachedSourceFileSignature]] = {}
+        self._dirty: set[str] = set()
+
+    @staticmethod
+    def shard_key(path_text: str | Path) -> str:
+        checkout = CheckoutRelocation.containing(path_text)
+        if checkout is None:
+            return "unrooted"
+        return hashlib.blake2s(
+            checkout.root_texts[0].encode("utf-8"), digest_size=8
+        ).hexdigest()
 
     @property
     def storage(self) -> AnalysisCacheStorage | None:
         return self._storage
 
     def _shard(self, path_text: str) -> dict[str, CachedSourceFileSignature]:
-        return self._loaded(CheckoutRelocation.containing(path_text))
+        return self._loaded(self.shard_key(path_text))
 
-    def _loaded(
-        self, checkout: CheckoutRelocation | None
-    ) -> dict[str, CachedSourceFileSignature]:
-        shard = self._shards.get(checkout)
+    def _loaded(self, shard_key: str) -> dict[str, CachedSourceFileSignature]:
+        shard = self._shards.get(shard_key)
         if shard is None:
             payload = (
                 None
                 if self._storage is None
                 else self._storage.load_typed_payload(
-                    self._storage.source_signature_cache_path(checkout),
+                    self._storage.source_signature_cache_path(shard_key),
                     SourceFileSignatureCachePayload,
                 )
             )
             shard = (None if payload is None else payload.current_entries_by_path()) or {}
-            self._shards[checkout] = shard
+            self._shards[shard_key] = shard
         return shard
 
     def __getitem__(self, path_text: str) -> CachedSourceFileSignature:
         return self._shard(path_text)[path_text]
 
     def __setitem__(self, path_text: str, entry: CachedSourceFileSignature) -> None:
-        checkout = CheckoutRelocation.containing(path_text)
-        self._loaded(checkout)[path_text] = entry
-        self._dirty.add(checkout)
+        shard_key = self.shard_key(path_text)
+        self._loaded(shard_key)[path_text] = entry
+        self._dirty.add(shard_key)
 
     def __delitem__(self, path_text: str) -> None:
-        checkout = CheckoutRelocation.containing(path_text)
-        del self._loaded(checkout)[path_text]
-        self._dirty.add(checkout)
+        shard_key = self.shard_key(path_text)
+        del self._loaded(shard_key)[path_text]
+        self._dirty.add(shard_key)
 
     def __iter__(self) -> Iterator[str]:
         return (path for shard in tuple(self._shards.values()) for path in shard)
@@ -1897,20 +1898,20 @@ class CheckoutShardedSourceSignatures(MutableMapping[str, CachedSourceFileSignat
     def store_dirty(self) -> None:
         if self._storage is None:
             return
-        for checkout in tuple(self._dirty):
+        for shard_key in tuple(self._dirty):
             payload = SourceFileSignatureCachePayload(
                 schema=source_file_signature_cache_schema,
                 entries=tuple(
-                    sorted(self._shards[checkout].values(), key=lambda entry: entry.path)
+                    sorted(self._shards[shard_key].values(), key=lambda entry: entry.path)
                 ),
             )
             try:
                 self._storage.store_typed_payload_atomic(
-                    self._storage.source_signature_cache_path(checkout), payload
+                    self._storage.source_signature_cache_path(shard_key), payload
                 )
             except OSError:
                 continue
-            self._dirty.discard(checkout)
+            self._dirty.discard(shard_key)
 
 
 class SourceFileSignatureCache:

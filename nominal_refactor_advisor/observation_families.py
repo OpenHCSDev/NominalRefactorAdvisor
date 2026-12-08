@@ -210,14 +210,6 @@ class ModuleOnlyAssignObservationSpec(
         return observation.emit_module_assign(self, parsed_module, node)
 
 
-class TupleResultMixin(Generic[FamilyItemT], ABC):
-    @staticmethod
-    def wrap_helper_result(
-        value: tuple[FamilyItemT, ...] | None,
-    ) -> tuple[FamilyItemT, ...] | None:
-        return value
-
-
 class FunctionAcceptanceMixin(ABC):
     def accepts_function(
         self,
@@ -344,7 +336,6 @@ class DynamicMethodInjectionObservationSpec(
 
 class StandardDynamicMethodInjectionObservationSpec(
     DynamicMethodInjectionObservationSpec,
-    TupleResultMixin[DynamicMethodInjectionObservation],
     HelperBackedFunctionObservationSpec[DynamicMethodInjectionObservation],
 ):
     shape_helper = staticmethod(_dynamic_method_injection_observations)

@@ -257,13 +257,11 @@ class ClassReferenceSymbolCollector(ast.NodeVisitor):
             self.visit(keyword.value)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._add_symbol(self.resolver.reference_resolution.symbol_for_node(node))
+        if (symbol := self.resolver.reference_resolution.symbol_for_node(node)) is not None:
+            self.symbols.add(symbol)
 
     def visit_Name(self, node: ast.Name) -> None:
-        self._add_symbol(self.resolver.symbol_for_reference(node))
-
-    def _add_symbol(self, symbol: str | None) -> None:
-        if symbol is not None:
+        if (symbol := self.resolver.symbol_for_reference(node)) is not None:
             self.symbols.add(symbol)
 
 
@@ -272,12 +270,13 @@ class _CollectionAttributeClassReferenceCollector(ClassReferenceSymbolCollector)
     without scooping unrelated class arguments buried inside item constructor calls."""
 
     def visit_Call(self, node: ast.Call) -> None:
-        self._add_symbol(self.resolver._direct_constructor_symbol(node))
+        if (symbol := self.resolver._direct_constructor_symbol(node)) is not None:
+            self.symbols.add(symbol)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         symbol = self.resolver.reference_resolution.symbol_for_node(node)
         if symbol is not None:
-            self._add_symbol(symbol)
+            self.symbols.add(symbol)
             return
         self.visit(node.value)
 

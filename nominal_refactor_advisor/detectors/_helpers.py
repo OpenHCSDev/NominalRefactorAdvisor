@@ -24,6 +24,7 @@ from typing import (
 
 from nominal_refactor_advisor.ast_field_decoders import (
     ParameterAnnotations,
+    declared_annotations,
     end_line_numbers,
     variadic_parameters,
 )
@@ -1462,14 +1463,13 @@ def _class_init_concrete_param_backed_attrs(node: ast.ClassDef) -> dict[str, str
     if init_method is None:
         return {}
     parameter_type_names = {
-        argument.arg: annotation_type_names(
-            argument.annotation
+        argument.arg: annotation_type_names(annotation)
+        for argument in (
+            *init_method.args.posonlyargs,
+            *init_method.args.args,
+            *init_method.args.kwonlyargs,
         )
-        for argument in ParameterAnnotations.of(
-            tuple(init_method.args.posonlyargs)
-            + tuple(init_method.args.args)
-            + tuple(init_method.args.kwonlyargs)
-        ).annotated
+        for annotation in declared_annotations(argument)
     }
     parameter_names = set(parameter_type_names)
     attr_type_names: dict[str, str] = {}

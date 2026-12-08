@@ -1090,31 +1090,24 @@ def _mutated_module_state(
 
     def record_target(
         target: ast.AST,
-        enclosing_class: str | None,
-        receiver_name: str | None,
+        receiver_owners: dict[str, str],
         declared_globals: frozenset[str],
     ) -> None:
         match target:
             case ast.Attribute(value=ast.Name(id=owner), attr=attr):
-                if enclosing_class is not None and owner == receiver_name:
-                    mutated_attrs.add((enclosing_class, attr))
-                else:
-                    mutated_attrs.add((owner, attr))
+                mutated_attrs.add((receiver_owners.get(owner, owner), attr))
             case ast.Name(id=name) if name in declared_globals:
                 mutated_globals.add(name)
             case ast.Tuple(elts=elts) | ast.List(elts=elts):
                 for elt in elts:
-                    record_target(elt, enclosing_class, receiver_name, declared_globals)
+                    record_target(elt, receiver_owners, declared_globals)
 
     for definition in scoped_definitions(parsed_module):
-        enclosing_class = (
-            definition.owner.name
-            if isinstance(definition.owner, ast.ClassDef)
-            else None
-        )
         positional = (*definition.node.args.posonlyargs, *definition.node.args.args)
-        receiver_name = (
-            positional[0].arg if enclosing_class is not None and positional else None
+        receiver_owners = (
+            {positional[0].arg: definition.owner.name}
+            if isinstance(definition.owner, ast.ClassDef) and positional
+            else {}
         )
         declared_globals = frozenset(
             name
@@ -1126,28 +1119,19 @@ def _mutated_module_state(
             match node:
                 case ast.Assign(targets=targets):
                     for target in targets:
-                        record_target(
-                            target, enclosing_class, receiver_name, declared_globals
-                        )
+                        record_target(target, receiver_owners, declared_globals)
                 case ast.AugAssign(target=target) | ast.AnnAssign(
                     target=target, value=ast.expr()
                 ):
-                    record_target(
-                        target, enclosing_class, receiver_name, declared_globals
-                    )
+                    record_target(target, receiver_owners, declared_globals)
                 case ast.Delete(targets=targets):
                     for target in targets:
-                        record_target(
-                            target, enclosing_class, receiver_name, declared_globals
-                        )
+                        record_target(target, receiver_owners, declared_globals)
                 case ast.Call(
                     func=ast.Name(id="setattr" | "delattr"),
                     args=[ast.Name(id=owner), ast.Constant(value=str() as attr), *_],
                 ):
-                    if enclosing_class is not None and owner == receiver_name:
-                        mutated_attrs.add((enclosing_class, attr))
-                    else:
-                        mutated_attrs.add((owner, attr))
+                    mutated_attrs.add((receiver_owners.get(owner, owner), attr))
     return frozenset(mutated_attrs), frozenset(mutated_globals)
 
 
@@ -2066,8 +2050,12 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                         name,
                         (
                             "is None" if is_none else "is not None",
-                            cls.none_answer(
-                                resolver, definition, branches.get(id(node)), is_none
+                            (
+                                ""
+                                if (node_branches := branches.get(id(node))) is None
+                                else cls.none_answer(
+                                    resolver, definition, node_branches, is_none
+                                )
                             ),
                         ),
                     )
@@ -2076,13 +2064,11 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     def none_answer(
         resolver: TypeArgumentResolver,
         definition: ScopedDefinition,
-        branches: tuple[list[ast.AST], list[ast.AST]] | None,
+        branches: tuple[list[ast.AST], list[ast.AST]],
         is_none: bool,
     ) -> str:
         """The class the None branch answers with (`return C(...)`, `return C`), or ""."""
 
-        if branches is None:
-            return ""
         match branches[0] if is_none else branches[1]:
             case [ast.Return(value=ast.expr() as answer), *_] | [ast.expr() as answer]:
                 pass

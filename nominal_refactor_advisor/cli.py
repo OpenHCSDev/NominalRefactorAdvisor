@@ -55,7 +55,6 @@ from nominal_refactor_advisor.analysis import (
     SemanticDescentGraphQuestion,
     SortedFindingsAuthority,
     UnpersistedAnalysisResult,
-    analysis_cache_dir_for,
     analyze_compact_roots_with_cache,
     analyze_lean_export,
     analyze_module_detector_types_with_cache,
@@ -4826,18 +4825,18 @@ def _scan_main(
     parse_cache_dir = invocation.configured_parse_cache_dir
     if args.use_parse_cache and args.cache_dir is None:
         maintain_default_cache()
-    analysis_cache_dir = analysis_cache_dir_for(
-        parse_cache_dir,
-        args.use_parse_cache,
+    parse_cache = ParseCacheDirectory(
+        parse_cache_dir=parse_cache_dir,
+        use_parse_cache=args.use_parse_cache,
     )
+    analysis_cache_dir = parse_cache.analysis_cache_dir
     source_policy = invocation.source_policy
     if selected_command_type is not None:
         config = selected_command_type.scan_detector_config(args, config)
         source_policy = selected_command_type.scan_policy(args, source_policy, roots, config)
     semantic_descent_cache_context = SemanticDescentGraphCacheContext.from_parse_cache(
         roots,
-        parse_cache_dir,
-        args.use_parse_cache,
+        parse_cache,
         source_policy,
     )
     semantic_descent_analysis_source = SemanticDescentGraphAnalysisSource(
