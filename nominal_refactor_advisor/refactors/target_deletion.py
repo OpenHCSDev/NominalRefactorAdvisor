@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -45,7 +42,7 @@ from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
 
 @dataclass(frozen=True, kw_only=True)
-class AssignmentDeletionOperationABC(SourceReprovedOperation, ABC):
+class AssignmentDeletionOperationABC(SourceReprovedOperation):
     """Explicit removal of selected assignments, including their evaluations."""
 
     assignment_names: tuple[str, ...] = codemod_payload_field(
@@ -81,7 +78,7 @@ class AssignmentDeletionOperationABC(SourceReprovedOperation, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class NamedScopeAssignmentDeletionOperationABC(AssignmentDeletionOperationABC, ABC):
+class NamedScopeAssignmentDeletionOperationABC(AssignmentDeletionOperationABC):
     """Resolve a named scope using the leaf's existing AST-kind declaration."""
 
     @property
@@ -178,7 +175,7 @@ class DeleteModuleAssignmentsOperation(AssignmentDeletionOperationABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TargetDeletionOperationABC(RefactorRecipeOperation, ABC):
+class TargetDeletionOperationABC(RefactorRecipeOperation):
     """Shared target deletion with leaf-owned residual-use policy."""
 
     def source_edits(
@@ -271,7 +268,7 @@ class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class SelectedTargetsOperation(RefactorRecipeOperation, ABC):
+class SelectedTargetsOperation(RefactorRecipeOperation):
     """Operation base whose target set comes from a registered selector."""
 
     selector: CodemodTargetSelector = codemod_payload_field(

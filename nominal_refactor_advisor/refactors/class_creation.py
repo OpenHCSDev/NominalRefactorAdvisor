@@ -717,6 +717,9 @@ class Role(ABC):
     iteration: ClassVar[str]
     """What iterating a value in this role reads, when the role yields nothing."""
 
+    parameter_names: ClassVar[tuple[str, ...]] = ()
+    """Modelled metaclass-hook parameter names bound to this role."""
+
     @abstractmethod
     def require(self, reads: CreationReads, node: ast.Name, parent: ast.AST | None) -> None:
         """One read of a name holding this role is one the move leaves unchanged."""
@@ -733,6 +736,7 @@ class NamespaceRole(Role):
     """The namespace the class body filled, without the moved names once composed."""
 
     iteration = "iterates the class namespace, moved names included"
+    parameter_names = ("attrs", "namespace")
 
     def require(self, reads: CreationReads, node: ast.Name, parent: ast.AST | None) -> None:
         reads.require_namespace(node, parent)
@@ -742,6 +746,7 @@ class BasesRole(Role):
     """The bases the class statement names; the move adds the owner."""
 
     iteration = "iterates the class's bases"
+    parameter_names = ("bases",)
 
     def require(self, reads: CreationReads, node: ast.Name, parent: ast.AST | None) -> None:
         reads.require_bases(node, parent)
@@ -763,6 +768,7 @@ class NewClassRole(Role):
     """The class being created, whose lookups can reach what the owner binds."""
 
     iteration = "iterates the new class"
+    parameter_names = ("cls", "new_class")
 
     def require(self, reads: CreationReads, node: ast.Name, parent: ast.AST | None) -> None:
         reads.require_new_class(node, parent)
@@ -2009,8 +2015,11 @@ class ClassCreationProof:
             return dict(zip(names[2:4], (BASES, NAMESPACE)))
         if node.name == "__init__":
             return dict(zip((names[0], *names[2:4]), (NEW_CLASS, BASES, NAMESPACE)))
-        by_name = {"cls": NEW_CLASS, "new_class": NEW_CLASS, "attrs": NAMESPACE,
-                   "namespace": NAMESPACE, "bases": BASES}
+        by_name = {
+            param_name: role
+            for role in (NEW_CLASS, NAMESPACE, BASES)
+            for param_name in role.parameter_names
+        }
         static = any(
             isinstance(decorator, ast.Name) and decorator.id == "staticmethod"
             for decorator in node.decorator_list

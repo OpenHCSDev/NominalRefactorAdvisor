@@ -4323,7 +4323,6 @@ class ThreadedAbsenceFindingRecipeSynthesizer(
     PrewarmTypeCheckerMixin,
     FindingRecipeSynthesizer,
     ThreadedAbsenceFamilyConcept,
-    ABC,
 ):
     """Turn a proved threaded-absence finding into an owner-picked Held/Absent family codemod."""
 

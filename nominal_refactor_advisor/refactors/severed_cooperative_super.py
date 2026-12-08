@@ -11,7 +11,6 @@ turns the inherited capability into dead code.
 from __future__ import annotations
 
 import ast
-from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
@@ -80,152 +79,108 @@ class SeveredCooperativeSuperSite:
     mixin_method_line: int
 
 
-class _CooperativeHookKind(ABC):
-    """Nominal classification of a cooperative mixin's combination protocol."""
-
-    @abstractmethod
-    def build_restore_edits(
-        self,
-        *,
-        geometry: SourceTextGeometry,
-        file_path: str,
-        subclass_method: FunctionNode,
-        mixin_method: FunctionNode,
-        mixin_qualname: str,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        raise NotImplementedError
-
-
-class _VoidCooperativeHook(_CooperativeHookKind):
-    """Void lifecycle hook whose mixin executes `super().m(...)` as a statement."""
-
-    def build_restore_edits(
-        self,
-        *,
-        geometry: SourceTextGeometry,
-        file_path: str,
-        subclass_method: FunctionNode,
-        mixin_method: FunctionNode,
-        mixin_qualname: str,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        if not _has_void_only_returns(subclass_method):
-            raise NeedsInput(
-                f"override `{subclass_method.name}` returns a value and cannot mechanically prepend void cooperative `super()` from `{mixin_qualname}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-        call_src = _render_forwarded_super_call(subclass_method, mixin_method)
-        if call_src is None:
-            raise NeedsInput(
-                f"override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-        if any(isinstance(node, ast.Return) for node in _body_non_nested_nodes(subclass_method)):
-            raise NeedsInput(
-                f"override `{subclass_method.name}` has explicit return paths; add `{call_src}` in source",
-                NeededInput.SOURCE_CHANGE,
-            )
-        body_stmts = _strip_leading_docstring(subclass_method.body)
-        if not body_stmts:
-            raise NeedsInput(
-                f"override `{subclass_method.name}` has an empty body",
-                NeededInput.SOURCE_CHANGE,
-            )
-        first_stmt = body_stmts[0]
-        insert_line = first_stmt.lineno
-        indent = geometry.line_indent(geometry.line_anchor_offset(insert_line))
-        prefix = "await " if isinstance(subclass_method, ast.AsyncFunctionDef) else ""
-        inserted_line = f"{indent}{prefix}{call_src}\n"
-        return (
-            SourceInsertion(
-                file_path=file_path,
-                insertion_line=insert_line,
-                inserted_lines=SourceTargetEditor.source_lines(inserted_line),
-                rationale=rationale,
-            ),
+def _build_void_restore_edits(
+    *,
+    geometry: SourceTextGeometry,
+    file_path: str,
+    subclass_method: FunctionNode,
+    mixin_method: FunctionNode,
+    mixin_qualname: str,
+    rationale: str,
+) -> tuple[NominalSourceEdit, ...]:
+    """Restore a void lifecycle hook whose mixin executes `super().m(...)` as a statement."""
+    if not _has_void_only_returns(subclass_method):
+        raise NeedsInput(
+            f"override `{subclass_method.name}` returns a value and cannot mechanically prepend void cooperative `super()` from `{mixin_qualname}`",
+            NeededInput.SOURCE_CHANGE,
         )
+    call_src = _render_forwarded_super_call(subclass_method, mixin_method)
+    if call_src is None:
+        raise NeedsInput(
+            f"override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`",
+            NeededInput.SOURCE_CHANGE,
+        )
+    if any(isinstance(node, ast.Return) for node in _body_non_nested_nodes(subclass_method)):
+        raise NeedsInput(
+            f"override `{subclass_method.name}` has explicit return paths; add `{call_src}` in source",
+            NeededInput.SOURCE_CHANGE,
+        )
+    body_stmts = _strip_leading_docstring(subclass_method.body)
+    if not body_stmts:
+        raise NeedsInput(
+            f"override `{subclass_method.name}` has an empty body",
+            NeededInput.SOURCE_CHANGE,
+        )
+    first_stmt = body_stmts[0]
+    insert_line = first_stmt.lineno
+    indent = geometry.line_indent(geometry.line_anchor_offset(insert_line))
+    prefix = "await " if isinstance(subclass_method, ast.AsyncFunctionDef) else ""
+    inserted_line = f"{indent}{prefix}{call_src}\n"
+    return (
+        SourceInsertion(
+            file_path=file_path,
+            insertion_line=insert_line,
+            inserted_lines=SourceTargetEditor.source_lines(inserted_line),
+            rationale=rationale,
+        ),
+    )
 
 
-class _TupleExtendCooperativeHook(_CooperativeHookKind):
-    """Additive tuple hook returning `(*super().m(...), ...)`."""
-
-    def build_restore_edits(
-        self,
-        *,
-        geometry: SourceTextGeometry,
-        file_path: str,
-        subclass_method: FunctionNode,
-        mixin_method: FunctionNode,
-        mixin_qualname: str,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        call_src = _render_forwarded_super_call(subclass_method, mixin_method)
-        if call_src is None:
-            raise NeedsInput(
-                f"override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-        body_stmts = _strip_leading_docstring(subclass_method.body)
-        if len(body_stmts) != 1:
-            raise NeedsInput(
-                f"override `{subclass_method.name}` has multiple statements; splice `*{call_src}` in source",
-                NeededInput.SOURCE_CHANGE,
-            )
-        match body_stmts[0]:
-            case ast.Return(value=ast.Tuple(elts=elts) as tuple_node):
-                start, end = geometry.required_node_offsets(tuple_node)
-                prefix = "await " if isinstance(subclass_method, ast.AsyncFunctionDef) else ""
-                star_item = f"*{prefix}{call_src}"
-                if not elts:
-                    replacement = f"({star_item},)"
-                else:
-                    elt_sources = [
-                        geometry.source[
-                            geometry.required_node_offsets(elt)[0] : geometry.required_node_offsets(elt)[1]
-                        ]
-                        for elt in elts
+def _build_tuple_extend_restore_edits(
+    *,
+    geometry: SourceTextGeometry,
+    file_path: str,
+    subclass_method: FunctionNode,
+    mixin_method: FunctionNode,
+    mixin_qualname: str,
+    rationale: str,
+) -> tuple[NominalSourceEdit, ...]:
+    """Restore an additive tuple hook returning `(*super().m(...), ...)`."""
+    call_src = _render_forwarded_super_call(subclass_method, mixin_method)
+    if call_src is None:
+        raise NeedsInput(
+            f"override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`",
+            NeededInput.SOURCE_CHANGE,
+        )
+    body_stmts = _strip_leading_docstring(subclass_method.body)
+    if len(body_stmts) != 1:
+        raise NeedsInput(
+            f"override `{subclass_method.name}` has multiple statements; splice `*{call_src}` in source",
+            NeededInput.SOURCE_CHANGE,
+        )
+    match body_stmts[0]:
+        case ast.Return(value=ast.Tuple(elts=elts) as tuple_node):
+            start, end = geometry.required_node_offsets(tuple_node)
+            prefix = "await " if isinstance(subclass_method, ast.AsyncFunctionDef) else ""
+            star_item = f"*{prefix}{call_src}"
+            if not elts:
+                replacement = f"({star_item},)"
+            else:
+                elt_sources = [
+                    geometry.source[
+                        geometry.required_node_offsets(elt)[0] : geometry.required_node_offsets(elt)[1]
                     ]
-                    replacement = f"({star_item}, {', '.join(elt_sources)})"
-                ast.parse(replacement, mode="eval")
-                return (
-                    geometry.nominal_edit(
-                        file_path=file_path,
-                        replacements=(
-                            SourceTextSpanReplacement.from_offsets(
-                                start_offset=start,
-                                end_offset=end,
-                                replacement_source=replacement,
-                            ),
+                    for elt in elts
+                ]
+                replacement = f"({star_item}, {', '.join(elt_sources)})"
+            ast.parse(replacement, mode="eval")
+            return (
+                geometry.nominal_edit(
+                    file_path=file_path,
+                    replacements=(
+                        SourceTextSpanReplacement.from_offsets(
+                            start_offset=start,
+                            end_offset=end,
+                            replacement_source=replacement,
                         ),
-                        rationale=rationale,
                     ),
-                )
-        raise NeedsInput(
-            f"override `{subclass_method.name}` does not return a literal tuple; compose with `{mixin_qualname}.{mixin_method.name}` in source",
-            NeededInput.SOURCE_CHANGE,
-        )
-
-
-class _InterceptorCooperativeHook(_CooperativeHookKind):
-    """Guard, wrapper, or combining mixin whose protocol requires explicit source refactoring."""
-
-    def build_restore_edits(
-        self,
-        *,
-        geometry: SourceTextGeometry,
-        file_path: str,
-        subclass_method: FunctionNode,
-        mixin_method: FunctionNode,
-        mixin_qualname: str,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del geometry, file_path, mixin_method, rationale
-        raise NeedsInput(
-            f"cooperative mixin `{mixin_qualname}.{subclass_method.name}` wraps or guards `super().{subclass_method.name}`; "
-            f"restore MRO chaining or move the subclass specialization to a hook in source",
-            NeededInput.SOURCE_CHANGE,
-        )
+                    rationale=rationale,
+                ),
+            )
+    raise NeedsInput(
+        f"override `{subclass_method.name}` does not return a literal tuple; compose with `{mixin_qualname}.{mixin_method.name}` in source",
+        NeededInput.SOURCE_CHANGE,
+    )
 
 
 def _strip_leading_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
@@ -352,7 +307,15 @@ def _is_annotated_none_return(func: FunctionNode) -> bool:
     return False
 
 
-def _classify_cooperative_hook(mixin_method: FunctionNode) -> _CooperativeHookKind:
+def _build_cooperative_restore_edits(
+    *,
+    geometry: SourceTextGeometry,
+    file_path: str,
+    subclass_method: FunctionNode,
+    mixin_method: FunctionNode,
+    mixin_qualname: str,
+    rationale: str,
+) -> tuple[NominalSourceEdit, ...]:
     method_name = mixin_method.name
     body_stmts = _strip_leading_docstring(mixin_method.body)
     if len(body_stmts) == 1:
@@ -361,7 +324,14 @@ def _classify_cooperative_hook(mixin_method: FunctionNode) -> _CooperativeHookKi
                 isinstance(elt, ast.Starred) and _is_super_call_to(elt.value, method_name)
                 for elt in elts
             ):
-                return _TupleExtendCooperativeHook()
+                return _build_tuple_extend_restore_edits(
+                    geometry=geometry,
+                    file_path=file_path,
+                    subclass_method=subclass_method,
+                    mixin_method=mixin_method,
+                    mixin_qualname=mixin_qualname,
+                    rationale=rationale,
+                )
     if _is_annotated_none_return(mixin_method) and _has_void_only_returns(mixin_method):
         has_stmt_super = any(
             isinstance(stmt, ast.Expr)
@@ -372,8 +342,19 @@ def _classify_cooperative_hook(mixin_method: FunctionNode) -> _CooperativeHookKi
             for stmt in body_stmts
         )
         if has_stmt_super:
-            return _VoidCooperativeHook()
-    return _InterceptorCooperativeHook()
+            return _build_void_restore_edits(
+                geometry=geometry,
+                file_path=file_path,
+                subclass_method=subclass_method,
+                mixin_method=mixin_method,
+                mixin_qualname=mixin_qualname,
+                rationale=rationale,
+            )
+    raise NeedsInput(
+        f"cooperative mixin `{mixin_qualname}.{subclass_method.name}` wraps or guards `super().{subclass_method.name}`; "
+        f"restore MRO chaining or move the subclass specialization to a hook in source",
+        NeededInput.SOURCE_CHANGE,
+    )
 
 
 def _render_forwarded_super_call(
@@ -595,13 +576,12 @@ class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
                 NeededInput.PROOF,
             )
 
-        hook_kind = _classify_cooperative_hook(mixin_method)
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[subclass_target.file_path])
         rationale = self.rationale_text(
             f"Restore cooperative `super().{self.site.method_name}()` in "
             f"`{self.site.subclass_qualname}` so `{self.site.mixin_qualname}` stays in C3 MRO."
         )
-        return hook_kind.build_restore_edits(
+        return _build_cooperative_restore_edits(
             geometry=geometry,
             file_path=subclass_target.file_path,
             subclass_method=subclass_method,

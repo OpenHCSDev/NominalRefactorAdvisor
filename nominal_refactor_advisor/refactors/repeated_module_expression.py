@@ -17,7 +17,6 @@ out at three or more sites across the scanned modules:
 from __future__ import annotations
 
 import ast
-from abc import ABC
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import ClassVar
@@ -424,7 +423,6 @@ class RepeatedModuleExpressionFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     RepeatedModuleExpressionConcept,
-    ABC,
 ):
     """Synthesize `reuse_module_expression_constant` when a unique top-level constant owns a repeated module expression."""
 

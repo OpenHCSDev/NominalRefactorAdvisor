@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_declaration_source import (
@@ -70,7 +67,7 @@ class CreateFileOperation(SourcePayloadOperation):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TargetAdjacentInsertionOperationABC(SourceReprovedOperation, ABC):
+class TargetAdjacentInsertionOperationABC(SourceReprovedOperation):
     """Source-proved insertion adjacent to one indexed declaration."""
 
     source: str = codemod_payload_field(RequiredStringPayloadValueCodec())

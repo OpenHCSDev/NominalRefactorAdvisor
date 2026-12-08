@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -22,7 +19,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True, kw_only=True)
-class DeclarationMutationOperationABC(SourceReprovedOperation, ABC):
+class DeclarationMutationOperationABC(SourceReprovedOperation):
     """Source-proved mutation of one named declaration's source region."""
 
     source_authority: ClassVar[type[DeclarationRegionSourceAuthority]]

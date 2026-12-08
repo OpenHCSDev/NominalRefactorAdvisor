@@ -246,7 +246,7 @@ class SemanticMirrorImportBoundary:
 
 
 @dataclass(frozen=True, kw_only=True)
-class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot, ABC):
+class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot):
     """Shared source-backed lifecycle for one semantic-mirror recipe domain."""
 
     finding: RefactorFinding
@@ -321,17 +321,11 @@ class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot, ABC):
         )
 
 
-class MappingSemanticMirrorRecipeBuilder(
-    SemanticMirrorRecipeBuilder,
-    ABC,
-):
+class MappingSemanticMirrorRecipeBuilder(SemanticMirrorRecipeBuilder):
     """Nominal domain for mapping-mirror recipe declarations."""
 
 
-class RegistrationSemanticMirrorRecipeBuilder(
-    SemanticMirrorRecipeBuilder,
-    ABC,
-):
+class RegistrationSemanticMirrorRecipeBuilder(SemanticMirrorRecipeBuilder):
     """Nominal domain for registration-mirror recipe declarations."""
 
 

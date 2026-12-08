@@ -11,7 +11,6 @@ from __future__ import annotations
 import ast
 import copy
 import keyword as keyword_module
-from abc import ABC
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
@@ -798,7 +797,6 @@ class SemanticOverlapMethodFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     SemanticOverlapMethodConcept,
-    ABC,
 ):
     """Turn a constant-residue `semantic_overlap_method` finding into a ClassVar-hoisting codemod."""
 

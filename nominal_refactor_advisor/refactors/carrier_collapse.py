@@ -2,10 +2,7 @@ from __future__ import annotations
 
 import ast
 import copy
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import (
     Iterable,
@@ -569,7 +566,7 @@ class _ClosedCarrierCollapseSourceRewrite:
 
 
 @dataclass(frozen=True, kw_only=True)
-class CarrierCollapseOperationABC(RepositorySourceReprovedOperation, ABC):
+class CarrierCollapseOperationABC(RepositorySourceReprovedOperation):
     """Re-prove every carrier component before one authority-wide collapse."""
 
     def source_edits_from_snapshot(
@@ -660,7 +657,6 @@ class CarrierCollapseFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     SemanticCarrierConcept,
-    ABC,
 ):
     """Collapse a currently re-proven flat component into its carrier."""
 

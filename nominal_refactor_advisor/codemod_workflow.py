@@ -825,7 +825,7 @@ class StopCause(ABC):
 
 
 @dataclass(frozen=True)
-class CodemodRefactorTrajectoryObstacle(DataclassJsonReport, StopCause, ABC):
+class CodemodRefactorTrajectoryObstacle(DataclassJsonReport, StopCause):
     """Nominal proof obstacle for one unexhausted exact source state."""
 
     kind: ClassVar[CodemodRefactorTrajectoryObstacleKind]
@@ -926,7 +926,7 @@ class CodemodRefactorTrajectoryState:
 
 
 @dataclass(frozen=True)
-class CodemodRefactorGuardEvaluatedTerminal(DataclassJsonReport, ABC):
+class CodemodRefactorGuardEvaluatedTerminal(DataclassJsonReport):
     """Shared state projection for terminals evaluated by architecture guards."""
 
     state: CodemodRefactorTrajectoryState = json_report_field(
@@ -1613,7 +1613,7 @@ class CodemodClassPlanProjectedDeltaReport(DataclassJsonReport):
             for class_plan in self.class_plan_report.classes
         )
 
-class FindingCoverage(DataclassJsonReport, ABC):
+class FindingCoverage(DataclassJsonReport):
     """Which detectors' findings a scan holds over the whole tree, and so the
     completeness contract it was made under."""
 
@@ -1662,7 +1662,7 @@ class EveryDetectorCoverage(FindingCoverage):
 
 
 @dataclass(frozen=True)
-class NamedDetectorCoverage(FindingCoverage, ABC):
+class NamedDetectorCoverage(FindingCoverage):
     """Only these detectors' findings are current over the whole tree."""
 
     detector_ids: tuple[str, ...]

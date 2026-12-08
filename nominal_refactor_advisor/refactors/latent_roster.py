@@ -11,7 +11,6 @@ and prune any now-unused imports of the listed subclasses.
 from __future__ import annotations
 
 import ast
-from abc import ABC
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -514,7 +513,6 @@ class LatentImplementationRosterFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     LatentImplementationRosterConcept,
-    ABC,
 ):
     """Turn a 100%-coverage `latent_implementation_roster` finding into a family-derivation codemod."""
 

@@ -424,40 +424,21 @@ class _InlineConstructorBoundaryDecode(_BoundaryDecodeCall):
         return f"{self.class_name}({decode_args})"
 
 
-class _ExprGuardStep(ABC):
+@dataclass(frozen=True)
+class _ExprGuardStep:
     """One enclosing short-circuit or ternary expression guard step."""
 
-    @abstractmethod
-    def proves_key_present(self, canonical_subject: str, key: str) -> bool:
-        raise NotImplementedError
-
-
-@dataclass(frozen=True)
-class _AndGuardStep(_ExprGuardStep):
-    bool_op: ast.BoolOp
-    term_index: int
+    positive_tests: tuple[ast.expr, ...] = ()
+    negative_tests: tuple[ast.expr, ...] = ()
 
     def proves_key_present(self, canonical_subject: str, key: str) -> bool:
         return any(
-            _test_proves_key_present(prev, canonical_subject, key)
-            for prev in self.bool_op.values[: self.term_index]
+            _test_proves_key_present(expr, canonical_subject, key)
+            for expr in self.positive_tests
+        ) or any(
+            _test_proves_key_absent(expr, canonical_subject, key)
+            for expr in self.negative_tests
         )
-
-
-@dataclass(frozen=True)
-class _IfExpBodyGuardStep(_ExprGuardStep):
-    if_exp: ast.IfExp
-
-    def proves_key_present(self, canonical_subject: str, key: str) -> bool:
-        return _test_proves_key_present(self.if_exp.test, canonical_subject, key)
-
-
-@dataclass(frozen=True)
-class _IfExpOrelseGuardStep(_ExprGuardStep):
-    if_exp: ast.IfExp
-
-    def proves_key_present(self, canonical_subject: str, key: str) -> bool:
-        return _test_proves_key_absent(self.if_exp.test, canonical_subject, key)
 
 
 class _DecodeScopeSite(ABC):
@@ -1237,12 +1218,25 @@ def _collect_mapping_reads(
         match node:
             case ast.BoolOp(op=ast.And(), values=values):
                 for idx, val in enumerate(values):
-                    _visit_expr(val, chain, (*expr_chain, _AndGuardStep(node, idx)), comp_bindings, for_binding)
+                    step = _ExprGuardStep(positive_tests=tuple(values[:idx]))
+                    _visit_expr(val, chain, (*expr_chain, step), comp_bindings, for_binding)
                 return
             case ast.IfExp(test=test, body=body, orelse=orelse):
                 _visit_expr(test, chain, expr_chain, comp_bindings, for_binding)
-                _visit_expr(body, chain, (*expr_chain, _IfExpBodyGuardStep(node)), comp_bindings, for_binding)
-                _visit_expr(orelse, chain, (*expr_chain, _IfExpOrelseGuardStep(node)), comp_bindings, for_binding)
+                _visit_expr(
+                    body,
+                    chain,
+                    (*expr_chain, _ExprGuardStep(positive_tests=(test,))),
+                    comp_bindings,
+                    for_binding,
+                )
+                _visit_expr(
+                    orelse,
+                    chain,
+                    (*expr_chain, _ExprGuardStep(negative_tests=(test,))),
+                    comp_bindings,
+                    for_binding,
+                )
                 return
 
         for child in ast.iter_child_nodes(node):

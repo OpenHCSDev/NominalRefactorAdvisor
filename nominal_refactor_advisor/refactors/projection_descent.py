@@ -4,7 +4,6 @@ import ast
 import copy
 import re
 import textwrap
-from abc import ABC
 from collections import defaultdict
 from collections.abc import (
     Callable,
@@ -1171,7 +1170,7 @@ class _TypeKeyedBehaviorSourceDerivation:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Typed(Descent, ABC):
+class Typed(Descent):
     """Input: behavior in a projection keyed by the family's own classes."""
 
     supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(
@@ -1220,7 +1219,7 @@ class Typed(Descent, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TypedMirror(Mirror, Typed, Descent):
+class TypedMirror(Mirror, Typed):
     """A type-keyed projection restates its family: its behavior descends onto it."""
 
     def synthesis_proof(self, snapshot: CodemodSourceSnapshot) -> None:

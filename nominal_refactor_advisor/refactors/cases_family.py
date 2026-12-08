@@ -60,7 +60,6 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.descent import (
     Answers,
     Cases,
-    Descent,
     EnumDeclaration,
     Member,
     MethodName,
@@ -128,7 +127,7 @@ class Comparison(ABC, metaclass=AutoRegisterMeta):
         """The comparison's value, or UNKNOWN when the operands cannot decide it."""
 
 
-class ValueComparison(Comparison, ABC):
+class ValueComparison(Comparison):
     """Decided by the operands' values; operands it cannot compare are UNKNOWN."""
 
     @classmethod
@@ -139,7 +138,7 @@ class ValueComparison(Comparison, ABC):
             return UNKNOWN
 
 
-class IdentityComparison(Comparison, ABC):
+class IdentityComparison(Comparison):
     """``is``/``is not``: decided only between None and bools, which are singletons."""
 
     @classmethod
@@ -916,7 +915,7 @@ class CaseModel:
         return self.forwarded.get(attribute, attribute)
 
 
-class CasesFamily(Cases, Descent):
+class CasesFamily(Cases):
     """An enum that declares behaviour, read through its members' data and identity.
 
     The enum's name becomes an abstract root; members become its subclasses.

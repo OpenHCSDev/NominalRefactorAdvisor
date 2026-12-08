@@ -480,7 +480,7 @@ class SourceEditWindowABC(SourceIntervalProjectionABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PhysicalSourceEdit(SourceEditWindowABC, NominalSourceEdit, ABC):
+class PhysicalSourceEdit(SourceEditWindowABC, NominalSourceEdit):
     """Semantic edit whose absolute source-line geometry is resolved."""
 
     file_path: str
@@ -622,7 +622,7 @@ class CoalescedSourceWindow(SourceEditWindowABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class SourceSpanEdit(PhysicalSourceEdit, ABC):
+class SourceSpanEdit(PhysicalSourceEdit):
     """Physical edit over one non-empty absolute line span."""
 
     span: SourceLineSpan
@@ -696,7 +696,7 @@ class SourceSpanEdit(PhysicalSourceEdit, ABC):
         )
 
 
-class KeyedSourceEdit(NominalSourceEdit, ABC):
+class KeyedSourceEdit(NominalSourceEdit):
     """Actual nominal peers grouped by their declaration-owned source identity."""
 
     @classmethod
@@ -722,7 +722,7 @@ class KeyedSourceEdit(NominalSourceEdit, ABC):
         return cls.projected_peer_groups(peers, lambda peer: peer)
 
 
-class KeyedSourceEditCoalescence(KeyedSourceEdit, ABC):
+class KeyedSourceEditCoalescence(KeyedSourceEdit):
     """Retain actual keyed peers and derive their declaration-owned merge."""
 
     @classmethod
@@ -1320,7 +1320,7 @@ class TextFileEdit(TextFileChange):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TextFileCarryEnd(TextFileChange, ABC):
+class TextFileCarryEnd(TextFileChange):
     """One end of a data file moving with the module that reads it: the file, as
     read, appears at the destination and leaves the source. One carry per path."""
 

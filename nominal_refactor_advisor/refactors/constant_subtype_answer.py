@@ -14,7 +14,6 @@ from __future__ import annotations
 import ast
 import copy
 import keyword as keyword_module
-from abc import ABC
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -2901,7 +2900,6 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
     FindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
     ConstantSubtypeAnswerConcept,
-    ABC,
 ):
     """Push branch consumers of a constant subtype answer onto its family and delete it when unread."""
 

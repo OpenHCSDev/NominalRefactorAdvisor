@@ -164,6 +164,10 @@ class RepeatedLeafMixinConcept(ClassFamilyAuthorityConcept):
     """Hoist a capability mixin repeated on leaf subclasses onto their shared owning base."""
 
 
+class PartialSiblingCapabilityConcept(ClassFamilyAuthorityConcept):
+    """Make a dedicated sibling capability mixin inherit its shared owning base so leaves stop repeating both bases."""
+
+
 class RestatedOverrideConcept(ClassFamilyAuthorityConcept):
     """Delete a member that restates the declaration its class would inherit."""
 

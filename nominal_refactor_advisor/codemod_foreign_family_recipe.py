@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from abc import ABC
 from typing import ClassVar
 
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -48,7 +47,8 @@ from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
 
 class ForeignFamilySiteFindingRecipeSynthesizer(
-    FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ABC
+    FindingEvidenceActionKeysMixin,
+    FindingRecipeSynthesizer,
 ):
     """One operation per evidenced function, on the family its finding names.
 

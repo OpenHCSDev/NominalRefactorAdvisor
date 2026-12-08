@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import ast
 import re
-from abc import ABC
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
@@ -526,7 +525,6 @@ class ExactKeySetFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     ExactKeySetConcept,
-    ABC,
 ):
     """Synthesize `derive_exact_key_set` recipes when a scanned dataclass or `DeclaredFamily` owns the exact key set."""
 

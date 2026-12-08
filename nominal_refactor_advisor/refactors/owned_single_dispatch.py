@@ -664,10 +664,7 @@ class OwnedSingleDispatchFindingRecipeSynthesizer(
                 (NeededInput.SOURCE_CHANGE,),
             )
         snapshot = context.execution_snapshot()
-        primary = finding.evidence[0]
-        target = SourceRewriteTarget(
-            file_path=primary.file_path, qualname=primary.symbol
-        )
+        target = self.primary_evidence_target(finding)
         try:
             proof = OwnedSingleDispatchProof.require(snapshot, target)
         except ValueError as error:

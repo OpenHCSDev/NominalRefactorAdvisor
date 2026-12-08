@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -8,7 +8,9 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.refactors.cases_family import CasesFamily
+from nominal_refactor_advisor.refactors.cases_family import (
+    CasesFamily as CasesFamily,
+)
 from nominal_refactor_advisor.refactors.class_member_authority import (
     FactorParallelMirroredLeafFamilyOperation,
     PromoteExactLeafMethodsToAncestorOperation,
@@ -35,7 +37,8 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descent import (
-    CasesFold,
+    Cases,
+    CasesFold as CasesFold,
     Descent,
     KeyedMirror,
 )
@@ -264,7 +267,7 @@ def codemod_class_plan_from_findings(
     )
 
 
-class PrewarmTypeCheckerMixin(FindingRecipeEvaluator, ABC):
+class PrewarmTypeCheckerMixin(FindingRecipeEvaluator):
     """Start and bind the snapshot's type checker once before parallel synthesis forks."""
 
     @classmethod
@@ -278,7 +281,7 @@ class PrewarmTypeCheckerMixin(FindingRecipeEvaluator, ABC):
             snapshot.type_checker.prewarm()
 
 
-class FindingRecipeSynthesizer(FindingRecipeEvaluator, ABC):
+class FindingRecipeSynthesizer(FindingRecipeEvaluator):
     """Proof-bearing recipe production inherited by detector declarations."""
 
     @classmethod
@@ -408,6 +411,16 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator, ABC):
         return ExecutableRecipeEvaluation(
             executable_recipe=recipe,
             evaluation_declaration_type=type(self),
+        )
+
+    @staticmethod
+    def primary_evidence_target(finding: RefactorFinding) -> SourceRewriteTarget:
+        """Build a rewrite target from a finding's primary evidence location."""
+
+        primary = finding.evidence[0]
+        return SourceRewriteTarget(
+            file_path=primary.file_path,
+            qualname=primary.symbol,
         )
 
 
@@ -621,7 +634,6 @@ class ParallelMirroredLeafFamilyFindingRecipeSynthesizer(
 class DescentFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    ABC,
 ):
     """Re-prove a descent on the class the finding's authority evidence names.
 
@@ -631,8 +643,13 @@ class DescentFindingRecipeSynthesizer(
     executable once its ``names`` answer them.
     """
 
-    descent_types: ClassVar[tuple[type[Descent], ...]]
+    descent_types: ClassVar[tuple[type[Descent], ...]] = ()
     recipe_reason: ClassVar[str]
+
+    def resolved_descent_types(self) -> tuple[type[Descent], ...]:
+        """The concrete `Descent` operation types tried for one finding."""
+
+        return self.descent_types
 
     def target_evidence(
         self, finding: RefactorFinding, authority: SourceLocation
@@ -646,7 +663,8 @@ class DescentFindingRecipeSynthesizer(
         finding: RefactorFinding,
         context: CodemodSelectorContext | None = None,
     ) -> FindingRecipeEvaluation:
-        keys = "/".join(descent.operation_key() for descent in self.descent_types)
+        descent_types = self.resolved_descent_types()
+        keys = "/".join(descent.operation_key() for descent in descent_types)
         if context is None:
             return self.rejected_evaluation(
                 f"{keys} requires source context",
@@ -669,7 +687,7 @@ class DescentFindingRecipeSynthesizer(
             return self.stopped_evaluation(error)
         refusals: list[str] = []
         needs: list[NeededInput] = []
-        for descent_type in self.descent_types:
+        for descent_type in descent_types:
             operation = descent_type(
                 target=SourceRewriteTarget(target_id=target.target_id),
                 rationale="",
@@ -737,11 +755,13 @@ class CasesFindingRecipeSynthesizer(
     enum that declares behaviour becomes the family itself.
     """
 
-    descent_types = (CasesFold, CasesFamily)
     recipe_reason = (
         "Members become subclasses and each branch on them becomes one "
         "override per class it decides."
     )
+
+    def resolved_descent_types(self) -> tuple[type[Descent], ...]:
+        return Cases.leaf_operations()
 
 
 class SourceDesignLeadRecipeSynthesizer(
