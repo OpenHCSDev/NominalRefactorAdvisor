@@ -971,6 +971,21 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    REPEATED_CONSUMER_DICT_ASSEMBLY = _pattern(
+        stable_id=80,
+        display_name="Repeated Consumer Raw-Extraction and Dict-Assembly Boilerplate",
+        required_relation=(
+            "Three or more consumer functions across multiple modules outside an owned "
+            "class family extract values through the same zero-argument method on that "
+            "family and hand-assemble dictionaries with the same multi-key literal schema "
+            "instead of calling one entrypoint on the owning family (IMPL-12 / BOUND-2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     def __new__(
         cls,
