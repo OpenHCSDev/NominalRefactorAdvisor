@@ -409,6 +409,7 @@ class OmittedOptionalArgProjectionFamily(
     """Per-module compact projection for omitted optional capability arguments."""
 
     item_type = OmittedOptionalArgProjectionModule
+    cache_payload_max_bytes = 500_000
 
     @classmethod
     def sites(

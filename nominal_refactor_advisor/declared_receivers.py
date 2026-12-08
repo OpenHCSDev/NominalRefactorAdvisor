@@ -40,6 +40,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     variadic_parameters,
 )
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
@@ -2181,6 +2182,115 @@ TYPED_DECODE_METHODS = frozenset(
 )
 
 
+class _FunctionScopeFactsCollector(ShallowAstNodeProbe):
+    """Index function-local bound names, binding nodes, and global/nonlocal names in one pass."""
+
+    def __init__(self) -> None:
+        self.bound: set[str] = set()
+        self.globals_nonlocals: set[str] = set()
+        self.binding_lists: dict[str, list[ast.AST]] = {}
+
+    def _index(self, name: str, node: ast.AST) -> None:
+        bucket = self.binding_lists.get(name)
+        if bucket is None:
+            self.binding_lists[name] = [node]
+        else:
+            bucket.append(node)
+
+    def _index_targets(self, targets: Sequence[ast.expr], node: ast.AST) -> None:
+        for name in _target_names(targets):
+            self._index(name, node)
+
+    def _record_named(self, name: str | None, node: ast.AST) -> None:
+        if name:
+            self.bound.add(name)
+            self._index(name, node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        probe = _StoreOrDelContextProbe()
+        probe.visit(node.ctx)
+        if probe.is_binding:
+            self.bound.add(node.id)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self._index_targets(node.targets, node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self._index_targets((node.target,), node)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self._index_targets((node.target,), node)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._index_targets((node.target,), node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._index_targets((node.target,), node)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self._index_targets((node.target,), node)
+
+    def visit_withitem(self, node: ast.withitem) -> None:
+        target = node.optional_vars
+        if target:
+            self._index_targets((target,), node)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        self._record_named(node.name, node)
+
+    def _record_import(self, node: ast.Import | ast.ImportFrom) -> None:
+        for name in ImportBoundNameProjection(node).names():
+            self._record_named(name, node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        self._record_import(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self._record_import(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._record_named(node.name, node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._record_named(node.name, node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._record_named(node.name, node)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        self._index_targets(node.targets, node)
+
+    def visit_MatchAs(self, node: ast.MatchAs) -> None:
+        self._record_named(node.name, node)
+
+    def visit_MatchStar(self, node: ast.MatchStar) -> None:
+        self._record_named(node.name, node)
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+        self._record_named(node.rest, node)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self.globals_nonlocals.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self.globals_nonlocals.update(node.names)
+
+
+class _StoreOrDelContextProbe(ShallowAstNodeProbe):
+    """True when an expression context is `ast.Store` or `ast.Del`."""
+
+    def __init__(self) -> None:
+        self.is_binding = False
+
+    def visit_Store(self, node: ast.Store) -> None:
+        del node
+        self.is_binding = True
+
+    def visit_Del(self, node: ast.Del) -> None:
+        del node
+        self.is_binding = True
+
+
 @dataclass
 class ReceiverPathBuilder:
     """Builds receiver paths for the expressions of one module.
@@ -2200,42 +2310,39 @@ class ReceiverPathBuilder:
     aliases: Mapping[str, str]
     parents: AstParentIndex
     _bindings: dict[tuple[int, str], ReceiverPath] = field(default_factory=dict)
+    _active_cycle_keys: set[tuple[int, str]] = field(default_factory=set)
     _function_scopes: dict[
-        int, tuple[tuple[ast.AST, ...], frozenset[str], frozenset[str], frozenset[str]]
+        int,
+        tuple[
+            dict[str, tuple[ast.AST, ...]],
+            frozenset[str],
+            frozenset[str],
+            frozenset[str],
+        ],
     ] = field(default_factory=dict)
 
     def _function_scope_facts(
         self, function: FunctionNode
-    ) -> tuple[tuple[ast.AST, ...], frozenset[str], frozenset[str], frozenset[str]]:
+    ) -> tuple[
+        dict[str, tuple[ast.AST, ...]],
+        frozenset[str],
+        frozenset[str],
+        frozenset[str],
+    ]:
         key = id(function)
         cached = self._function_scopes.get(key)
         if cached is not None:
             return cached
-        own_nodes = tuple(_own_nodes(function))
-        bound: set[str] = set()
-        globals_nonlocals: set[str] = set()
-        for node in own_nodes:
-            match node:
-                case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
-                    bound.add(name)
-                case ast.ExceptHandler(name=str() as name):
-                    bound.add(name)
-                case ast.Import() | ast.ImportFrom():
-                    bound.update(ImportBoundNameProjection(node).names())
-                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(
-                    name=name
-                ) | ast.ClassDef(name=name):
-                    bound.add(name)
-                case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name):
-                    bound.add(name)
-                case ast.MatchMapping(rest=str() as name):
-                    bound.add(name)
-                case ast.Global(names=names) | ast.Nonlocal(names=names):
-                    globals_nonlocals.update(names)
+        collector = _FunctionScopeFactsCollector()
+        for node in _own_nodes(function):
+            collector.visit(node)
+        bindings_by_name = {
+            name: tuple(nodes) for name, nodes in collector.binding_lists.items()
+        }
         facts = (
-            own_nodes,
-            frozenset(bound),
-            frozenset(globals_nonlocals),
+            bindings_by_name,
+            frozenset(collector.bound),
+            frozenset(collector.globals_nonlocals),
             _parameter_names(function.args),
         )
         self._function_scopes[key] = facts
@@ -2332,9 +2439,9 @@ class ReceiverPathBuilder:
                     MappingDisplayRoot(self._path(key, pending), self._path(value, pending))
                 )
             case ast.IfExp(body=body, orelse=orelse):
-                return ReceiverPath(
-                    UnionRoot((self._path(body, pending), self._path(orelse, pending)))
-                )
+                left = self._path(body, pending)
+                right = self._path(orelse, pending)
+                return left if left == right else ReceiverPath(UnionRoot((left, right)))
             case ast.Tuple(elts=items) if not any(
                 isinstance(item, ast.Starred) for item in items
             ):
@@ -2564,28 +2671,39 @@ class ReceiverPathBuilder:
     ) -> ReceiverPath:
         key = (id(function), name)
         if key in pending:
+            self._active_cycle_keys.add(key)
             return unresolved(f"`{name}` is rebound from its own value")
         if key in self._bindings:
             return self._bindings[key]
         inner = pending | {key}
-        own_nodes = self._function_scope_facts(function)[0]
-        paths = [
-            *self._parameter_paths(function, name),
-            *(
-                path
-                for node in own_nodes
-                for path in self._binding_paths(function, node, name, inner)
-            ),
-        ]
-        match paths:
-            case []:
+        binding_nodes = self._function_scope_facts(function)[0].get(name, ())
+        saved_cycles = self._active_cycle_keys
+        local_cycles: set[tuple[int, str]] = set()
+        self._active_cycle_keys = local_cycles
+        try:
+            paths = [
+                *self._parameter_paths(function, name),
+                *(
+                    path
+                    for node in binding_nodes
+                    for path in self._binding_paths(function, node, name, inner)
+                ),
+            ]
+        finally:
+            self._active_cycle_keys = saved_cycles
+        unique_paths = tuple(dict.fromkeys(paths))
+        match unique_paths:
+            case ():
                 path = unresolved(f"`{name}` has no binding this typing reads")
-            case [only]:
+            case (only,):
                 path = only
             case _:
-                path = ReceiverPath(AgreeingRoot(name, tuple(paths)))
-        if not pending:
+                path = ReceiverPath(AgreeingRoot(name, unique_paths))
+        local_cycles.discard(key)
+        if not local_cycles:
             self._bindings[key] = path
+        else:
+            saved_cycles.update(local_cycles)
         return path
 
     def _parameter_paths(self, function: FunctionNode, name: str) -> list[ReceiverPath]:

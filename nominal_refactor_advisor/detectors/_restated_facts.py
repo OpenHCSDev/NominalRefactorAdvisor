@@ -319,11 +319,9 @@ class JoinedRestatedFactDetector(
         )
 
 
-def family_class_symbols(projections_by_family: CompactProjectionGroups) -> frozenset[str]:
-    """The symbol of every class in one of the scan's own families: a class one of
-    whose resolved bases the scan declares, and each such base."""
-
-    index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+def _family_class_symbols_from_index(
+    index: CompactClassFamilyIndex,
+) -> frozenset[str]:
     return frozenset(
         symbol
         for child, indexed_class in index.classes_by_symbol.items()
@@ -333,18 +331,29 @@ def family_class_symbols(projections_by_family: CompactProjectionGroups) -> froz
     )
 
 
+def family_class_symbols(projections_by_family: CompactProjectionGroups) -> frozenset[str]:
+    """The symbol of every class in one of the scan's own families: a class one of
+    whose resolved bases the scan declares, and each such base."""
+
+    return _family_class_symbols_from_index(
+        CompactClassFamilyIndex.from_projection_groups(projections_by_family)
+    )
+
+
 def _declared_class_scope(
     projections_by_family: CompactProjectionGroups,
 ) -> DeclaredClassScope:
-    """The scan's module names and its family classes (`family_class_symbols`)."""
+    """The scan's module names, its family classes, and all scanned class symbols."""
 
     class_projections = CompactModuleClassProjectionFamily.modules_in(
         projections_by_family
     )
+    index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
     return DeclaredClassScope(
         tuple(projection.module_name for projection in class_projections),
-        family_class_symbols(projections_by_family),
+        _family_class_symbols_from_index(index),
         resolve_declared_union_type_aliases(class_projections),
+        frozenset(index.known_symbols),
     )
 
 

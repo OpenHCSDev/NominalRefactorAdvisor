@@ -19,6 +19,8 @@ from typing import (
     cast,
 )
 
+from nominal_refactor_advisor.value_graph import FastSlottedState
+
 ValueExpressionNode: TypeAlias = ast.expr | ast.Slice
 WriteT = TypeVar("WriteT")
 
@@ -122,7 +124,7 @@ class NonLexicalValueShape(ValueExpressionShapeABC):
         return None
 
 
-class CompactValueExpression(ValueExpressionShapeABC):
+class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
     """AST-free value shape used by signatures and call projections."""
 
     __slots__ = ()

@@ -650,7 +650,7 @@ class TypeTestShape(RestatingSite):
         """The tested classes declared in the scan's modules: the syntax already
         proves each is a class."""
 
-        return tuple(name for name in self.type_names if scope.declares_module_of(name))
+        return tuple(name for name in self.type_names if scope.declares_class(name))
 
     def own_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
         """The declared tested classes whose membership this test restates."""
@@ -726,6 +726,7 @@ class DeclaredClassScope:
     module_names: tuple[str, ...]
     family_class_symbols: frozenset[str] = frozenset()
     union_type_aliases: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    declared_class_symbols: frozenset[str] = frozenset()
 
     @cached_property
     def _union_type_alias_map(self) -> dict[str, tuple[str, ...]]:
@@ -764,18 +765,33 @@ class DeclaredClassScope:
                 index = scanned.find(".", index + 1)
         return frozenset(prefixes)
 
-    def declares_module_of(self, name: str) -> bool:
-        """Whether a scanned module is, contains, or sits inside the module of `name`."""
-
-        owner = name.rpartition(".")[0]
-        if owner in self._module_prefixes:
-            return True
+    def _inside_scanned_module(self, owner: str) -> bool:
         module_names = self._module_name_set
         index = owner.find(".")
         while index != -1:
             if owner[:index] in module_names:
                 return True
             index = owner.find(".", index + 1)
+        return False
+
+    def declares_module_of(self, name: str) -> bool:
+        """Whether a scanned module is, contains, or sits inside the module of `name`."""
+
+        owner = name.rpartition(".")[0]
+        return owner in self._module_prefixes or self._inside_scanned_module(owner)
+
+    def declares_class(self, name: str) -> bool:
+        """Whether `name` names a class declared in the scan (excluding attribute
+        chains on non-class module bindings such as `optional_import_placeholder`)."""
+
+        owner = name.rpartition(".")[0]
+        if owner in self._module_prefixes:
+            return True
+        if self._inside_scanned_module(owner):
+            return (
+                not self.declared_class_symbols
+                or name in self.declared_class_symbols
+            )
         return False
 
 

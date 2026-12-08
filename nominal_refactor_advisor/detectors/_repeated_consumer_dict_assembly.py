@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     PythonSourcePathPolicy,
@@ -96,7 +97,7 @@ class ConsumerDictAssemblyModule(RestatingSiteModule):
     sites: tuple[ConsumerDictAssemblySite, ...]
 
 
-class _ReceiverChainVisitor(ast.NodeVisitor):
+class _ReceiverChainVisitor(ShallowAstNodeProbe):
     """Inspect a receiver expression: simple Name/Attribute chain, root name, and attr steps."""
 
     def __init__(self) -> None:
@@ -117,7 +118,7 @@ class _ReceiverChainVisitor(ast.NodeVisitor):
             self.attr_steps = [*inner.attr_steps, node.attr]
 
 
-class _AttrCalleeVisitor(ast.NodeVisitor):
+class _AttrCalleeVisitor(ShallowAstNodeProbe):
     """Extract ``(value, attr)`` from an ``ast.Attribute`` callee."""
 
     def __init__(self) -> None:
@@ -133,7 +134,7 @@ class _AttrCalleeVisitor(ast.NodeVisitor):
         return visitor._matched
 
 
-class _BareNameVisitor(ast.NodeVisitor):
+class _BareNameVisitor(ShallowAstNodeProbe):
     """Extract ``id`` from an ``ast.Name`` expression."""
 
     def __init__(self) -> None:
@@ -149,7 +150,7 @@ class _BareNameVisitor(ast.NodeVisitor):
         return visitor._name
 
 
-class _StarredValueVisitor(ast.NodeVisitor):
+class _StarredValueVisitor(ShallowAstNodeProbe):
     """Extract ``value`` from an ``ast.Starred`` expression."""
 
     def __init__(self) -> None:
@@ -165,7 +166,7 @@ class _StarredValueVisitor(ast.NodeVisitor):
         return visitor._value
 
 
-class _RawMethodCallExtractor(ast.NodeVisitor):
+class _RawMethodCallExtractor(ShallowAstNodeProbe):
     """Match a zero-arg receiver method call ``recv.m()`` (directly or wrapped in list/tuple/ifexp)."""
 
     def __init__(self, imported: frozenset[str], self_param: str) -> None:
@@ -235,7 +236,7 @@ class _RawMethodCallExtractor(ast.NodeVisitor):
             self.visit(node.generators[0].iter)
 
 
-class _BindingTargetKeyVisitor(ast.NodeVisitor):
+class _BindingTargetKeyVisitor(ShallowAstNodeProbe):
     """Identify a local variable ``name`` or ``self.<attr>`` binding target."""
 
     def __init__(self, self_param: str) -> None:

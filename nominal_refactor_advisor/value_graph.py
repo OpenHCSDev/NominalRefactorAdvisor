@@ -2,11 +2,33 @@
 
 from __future__ import annotations
 
-from abc import ABC
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from dataclasses import Field, fields
-from functools import cached_property, partial
+from functools import cached_property, lru_cache, partial
+from operator import attrgetter
 from typing import Any
+
+
+@lru_cache(maxsize=None)
+def _dataclass_field_names(cls: type) -> tuple[str, ...]:
+    return tuple(declaration.name for declaration in fields(cls))
+
+
+@lru_cache(maxsize=None)
+def _dataclass_repr_field_names(cls: type) -> tuple[str, ...]:
+    return tuple(declaration.name for declaration in fields(cls) if declaration.repr)
+
+
+@lru_cache(maxsize=None)
+def _dataclass_values_getter(cls: type) -> Callable[[object], tuple[object, ...]]:
+    names = _dataclass_field_names(cls)
+    if not names:
+        return lambda _value: ()
+    if len(names) == 1:
+        single = attrgetter(names[0])
+        return lambda value: (single(value),)
+    return attrgetter(*names)
 
 
 def _children(
@@ -42,7 +64,22 @@ class _HashValue:
         return self.value
 
 
-class StoredDataclassState:
+class DeclaredPickleState:
+    """Marker base for dataclasses whose pickle state matches their declared fields."""
+
+    __slots__ = ()
+
+    @classmethod
+    @abstractmethod
+    def _bind_pickle_state(cls) -> None:
+        raise NotImplementedError
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._bind_pickle_state()
+
+
+class StoredDataclassState(DeclaredPickleState):
     """Opt in only when declared field getters expose ordinary stored values.
 
     Graph traversal alone does not establish this transport contract: descriptor
@@ -52,15 +89,47 @@ class StoredDataclassState:
 
     __slots__ = ()
 
+    @classmethod
+    def _bind_pickle_state(cls) -> None:
+        return None
+
     def __getstate__(self) -> dict[str, object]:
-        return {
-            declaration.name: getattr(self, declaration.name)
-            for declaration in fields(self)
-        }
+        names = _dataclass_field_names(type(self))
+        return dict(zip(names, _dataclass_values_getter(type(self))(self), strict=True))
 
     def __setstate__(self, state: dict[str, object]) -> None:
         for name, value in state.items():
             object.__setattr__(self, name, value)
+
+
+def _fast_slotted_getstate(self: object) -> tuple[object, ...]:
+    return _dataclass_values_getter(type(self))(self)
+
+
+def _fast_slotted_setstate(self: object, state: tuple[object, ...]) -> None:
+    for name, value in zip(_dataclass_field_names(type(self)), state, strict=True):
+        object.__setattr__(self, name, value)
+
+
+class FastSlottedState(DeclaredPickleState):
+    """Fast tuple-state pickle protocol for slotted frozen dataclasses.
+
+    Binds `__getstate__`/`__setstate__` onto each leaf class dict before
+    `@dataclass(slots=True)` runs so CPython does not overwrite them with
+    slow per-instance `dataclasses.fields(self)` `_dataclass_getstate`.
+    """
+
+    __slots__ = ()
+
+    @classmethod
+    def _bind_pickle_state(cls) -> None:
+        if "__getstate__" not in cls.__dict__:
+            cls.__getstate__ = _fast_slotted_getstate  # type: ignore[method-assign]
+        if "__setstate__" not in cls.__dict__:
+            cls.__setstate__ = _fast_slotted_setstate  # type: ignore[method-assign]
+
+    __getstate__ = _fast_slotted_getstate
+    __setstate__ = _fast_slotted_setstate
 
 
 class CachedDataclassRepresentation(StoredDataclassState):
@@ -74,9 +143,8 @@ class CachedDataclassRepresentation(StoredDataclassState):
     @cached_property
     def _representation(self) -> str:
         members = ", ".join(
-            f"{declaration.name}={getattr(self, declaration.name)!r}"
-            for declaration in fields(self)
-            if declaration.repr
+            f"{name}={getattr(self, name)!r}"
+            for name in _dataclass_repr_field_names(type(self))
         )
         return f"{type(self).__qualname__}({members})"
 
@@ -84,7 +152,7 @@ class CachedDataclassRepresentation(StoredDataclassState):
         return self._representation
 
 
-class DataclassGraphNode(ABC):
+class DataclassGraphNode(FastSlottedState, ABC):
     """Declared record ownership, independent of comparison and hash behavior.
 
     Only opted-in dataclass nodes and exact tuple containers are traversed.
@@ -97,7 +165,7 @@ class DataclassGraphNode(ABC):
     @property
     def graph_children(self) -> tuple[object, ...]:
         """Declared edges; dataclass fields supply the default projection."""
-        return tuple(getattr(self, declaration.name) for declaration in fields(self))
+        return _dataclass_values_getter(type(self))(self)
 
     def graph_nodes(self) -> Iterator[DataclassGraphNode]:
         pending: list[object] = [self]

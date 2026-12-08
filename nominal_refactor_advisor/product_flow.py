@@ -105,6 +105,7 @@ from nominal_refactor_advisor.value_expression import (
 from nominal_refactor_advisor.value_graph import (
     DataclassGraphNode,
     DataclassGraphValue,
+    FastSlottedState,
     StoredDataclassState,
 )
 
@@ -866,7 +867,7 @@ class CompactFunctionIdentity:
 
 
 @dataclass(frozen=True, slots=True)
-class CompactValueDestination:
+class CompactValueDestination(FastSlottedState):
     """Validated value destination and its declaration-owned binding payload."""
 
     use: CompactValueDestinationKind
@@ -1025,7 +1026,7 @@ class CompactCallTargetResolverABC(
         raise NotImplementedError
 
 
-class CompactCallTargetReference(ABC):
+class CompactCallTargetReference(FastSlottedState, ABC):
     """Nominal call-target syntax with leaf-owned resolution behavior."""
 
     __slots__ = ()
@@ -1394,7 +1395,7 @@ class CompactEvaluationBranch:
 
 
 @dataclass(frozen=True, slots=True)
-class CompactFlowPosition:
+class CompactFlowPosition(FastSlottedState):
     """One event position in a typed statement-suite tree."""
 
     branch_path: tuple[CompactControlBranch, ...]
