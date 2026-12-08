@@ -357,7 +357,7 @@ class OwnTypeTestDetector(
     restated = RestatedFact(
         fact="The test re-derives at the consumer which class the value is, a fact the class already is; every own class added later must find this site.",
         owner="The owner is the tested class family: a method on the base that answers the default, overridden in each tested class.",
-        factoring="Move each arm's body onto its tested class as the override of one base method, keep the else as the base default, and replace the test with the call; foreign values are tested once, at the decoder that turns them into the family.",
+        factoring="Move each arm's domain work onto its tested class as the override of one base method, keep the else as the base default, and replace the test with the call; foreign values are tested once at the boundary decoder. Never keep the branches at the caller behind a Church-encoded selector (`select_*(a, b)`) or subtype-named callback hook (`when_<Subclass>(action)`): NRA flags those as `church_encoded_dispatch`.",
         operations=(PushTypeTestDispatchOperation,),
     )
     finding_spec = restated.spec(
@@ -1003,7 +1003,7 @@ class ForeignAbsenceProbeDetector(
     restated = RestatedFact(
         fact="Each probe restates a state of the other object's type, a second copy of that type's state that the type does not declare.",
         owner="The owner is the other object's type: its states as subclasses, or a null member.",
-        factoring="Give the type its states as subclasses (for example PausedGoal and ActiveGoal) or a null member, and let the consumer call a method instead of probing the attribute.",
+        factoring="Split the probed class into nominal state subclasses (for example `ActiveGoal` and `PausedGoal`, or present/absent members) decided once at construction, and move the consumer's domain operation onto those subclasses. Never keep the flat `T | None` attribute and wrap `if self.<field> is None` in a `resolve_*(cb)` / `with_*(fn)` callback trampoline: NRA flags those as `optional_field_trampoline`.",
         operations=(
             RouteOptionalAstFieldProbesOperation,
             PushForeignAbsenceBranchOperation,

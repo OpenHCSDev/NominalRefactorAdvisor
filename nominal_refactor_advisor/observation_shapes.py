@@ -571,17 +571,33 @@ class ForeignUnionSubject(ForeignSubject):
 
 
 @dataclass(frozen=True)
-class BinaryOperandSubject(ForeignSubject):
+class DecodedOwnedClassSubject(ForeignSubject):
+    """A parameter decoded against a specific owned class set (`decoded`), while
+    tests against any other owned class (such as a subclass or sibling) still
+    restate the family."""
+
+    decoded: tuple[str, ...]
+
+    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
+        del scope
+        return tuple(name for name in names if name not in self.decoded)
+
+
+@dataclass(frozen=True)
+class BinaryOperandSubject(DecodedOwnedClassSubject):
     """A method's other operand, annotated as its own class or one of its listed bases
     (`Update.can_replace(self, message: Message)`). Like `__eq__`, the answer depends on
     both objects, so no override of the receiver alone can answer which class the
     operand is: the test of the receiver's own class or that base decodes the operand.
     A test of any other class still restates the family."""
 
-    decoded: tuple[str, ...]
 
-    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        return tuple(name for name in names if name not in self.decoded)
+@dataclass(frozen=True)
+class OwnClassBoundaryCoercerSubject(DecodedOwnedClassSubject):
+    """A boundary parameter (`Any` or unannotated) of a class's own `@classmethod` or
+    `@staticmethod` tested with `isinstance(value, OwnClass)`. That idempotent guard
+    is semantically identical to `isinstance(value, cls)` and decodes only `OwnClass`;
+    testing a subclass or another owned class still restates the family."""
 
 
 @dataclass(frozen=True)

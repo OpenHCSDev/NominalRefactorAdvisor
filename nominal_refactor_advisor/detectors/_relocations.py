@@ -54,6 +54,9 @@ from nominal_refactor_advisor.refactors.zero_one_tuple import (
 )
 from nominal_refactor_advisor.relocation_observations import (
     BranchRead,
+    ChurchDispatchRole,
+    ChurchDispatchSiteFamily,
+    ChurchFamilySummary,
     ClassShape,
     ClassShapeFamily,
     ConstantAnswerSiteFamily,
@@ -61,6 +64,7 @@ from nominal_refactor_advisor.relocation_observations import (
     LambdaCall,
     LambdaFoldSiteFamily,
     MemberUse,
+    OptionalFieldTrampolineSiteFamily,
     OwnStateBoolSiteFamily,
     ThreadedAbsenceSiteFamily,
     ZeroOneTupleSiteFamily,
@@ -72,6 +76,7 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     EVIDENCED_CONSUMERS,
     JoinedRestatedFactDetector,
     RestatedFact,
+    SingleFamilyRestatedFactDetector,
     _listed,
     family_class_symbols,
 )
@@ -225,6 +230,31 @@ class MemberFamilies:
             by_family = dict(grouped)
             self._computed_by_member_cache[member] = by_family
         return by_family.get(family, [])
+
+    def non_church_computed_in_family(self, family: str, member: str) -> list[str]:
+        """Members of `family` whose implementation of `member` computes real work
+        rather than acting as a pure Church-encoded branch selector or no-op."""
+
+        return [
+            symbol
+            for symbol in self.computed_in_family(family, member)
+            if (shape := self.shapes.get(symbol)) is None
+            or member not in shape.church_methods
+        ]
+
+    def all_church_in_family(self, sites: Sequence[RestatingSite]) -> bool:
+        """Whether every member declaring `sites[0].group` in this family is a pure
+        Church-encoded dispatch override (owned by `ChurchEncodedDispatchDetector`)."""
+
+        member = sites[0].group
+        family = self.family(sites[0].detail[0], member)
+        if self.non_church_computed_in_family(family, member):
+            return False
+        return all(
+            (shape := self.shapes.get(site.detail[0])) is not None
+            and member in shape.church_methods
+            for site in sites
+        )
 
     @cached_property
     def computed_by_family(self) -> dict[tuple[str, str], list[str]]:
@@ -567,8 +597,10 @@ class LambdaFoldDetector(FamilyMemberRelocationDetector):
         return context.reaching(context.lambda_calls.get(sites[0].group, ()), sites)
 
     def admits(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> bool:
-        return len({site.detail[1] for site in sites}) >= 2 and bool(
-            self.calls(sites, context).counted
+        return (
+            len({site.detail[1] for site in sites}) >= 2
+            and not context.families.all_church_in_family(sites)
+            and bool(self.calls(sites, context).counted)
         )
 
     def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
@@ -749,9 +781,89 @@ class ThreadedAbsenceDetector(
         )
 
 
+class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
+    """A class family's overrides only select/call caller parameters or no-op."""
+
+    module_projection_families = (
+        ChurchDispatchSiteFamily,
+        CompactModuleClassProjectionFamily,
+        ClassShapeFamily,
+        ConsumerShapeFamily,
+    )
+    restated = RestatedFact(
+        fact="The method Church-encodes an `isinstance` branch across the family (`select_*(a, b)` or `when_<Subclass>(action)`): overrides never read receiver state and only pick or invoke caller-supplied branch arguments, so every caller still owns both branches outside the lattice.",
+        owner="The owner is the class family: one domain method per consumer operation, with each subclass owning its actual work instead of selecting caller arguments.",
+        factoring="Delete the branch-selector or `when_<Subclass>` hook and move the caller's domain operation onto the family base and overriding subclasses directly.",
+    )
+    finding_spec = restated.spec(
+        PatternId.CHURCH_ENCODED_DISPATCH,
+        "A class family Church-encodes branch selection via caller parameters or no-op hooks",
+        "domain methods owned by the family subclasses instead of parameter selectors or `when_<Subclass>` callback hooks",
+        "two or more concrete overrides in one class family with no non-Church computation in the family, where overrides either invoke a caller callback vs no-op/return a parameter, or return distinct parametric (`Any`/unannotated/`TypeVar`/`Callable`) parameters",
+        (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
+        (ObservationTag.CLASS_FAMILY, ObservationTag.BRANCH_DISPATCH),
+    )
+
+    def admits(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> bool:
+        if len(sites) < 2:
+            return False
+        member = sites[0].group
+        family = context.families.family(sites[0].detail[0], member)
+        if context.families.non_church_computed_in_family(family, member):
+            return False
+        summary = ChurchFamilySummary()
+        for site in sites:
+            ChurchDispatchRole.__registry__[site.detail[1]].record_in(
+                summary, site.detail[2]
+            )
+        return summary.is_church_encoded()
+
+    def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
+        del context
+        overrides = _listed(
+            ChurchDispatchRole.__registry__[site.detail[1]].describe(
+                site.detail[0].rsplit(".", 1)[-1], site.detail[2]
+            )
+            for site in sites
+        )
+        return (
+            f"`{sites[0].group}` Church-encodes dispatch across {len(sites)} members "
+            f"of one family ({overrides})."
+        )
+
+
+class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
+    """An instance method probing `self.<attr> is [not] None` solely to call a parameter callback."""
+
+    module_projection_family = OptionalFieldTrampolineSiteFamily
+    restated = RestatedFact(
+        fact="The class still stores a flat `T | None` attribute and hides the absence check behind a caller-supplied callback parameter (`resolve_*(cb)` / `with_*(fn)` / `render_content(on_a=..., on_b=...)`), relocating the `None` probe without splitting the state.",
+        owner="The owner is the class's nominal state family: separate present and absent subclasses decided once at construction.",
+        factoring="Split the flat `T | None` class into explicit nominal state subclasses (or use a shared present/absent family), move the caller's domain operation onto those subclasses as a polymorphic method, and delete the callback trampoline.",
+    )
+    finding_spec = restated.spec(
+        PatternId.OPTIONAL_FIELD_TRAMPOLINE,
+        "A flat `T | None` class hides an absence check behind a callback trampoline",
+        "explicit present/absent state subclasses owning the domain operation directly",
+        "an instance method that tests `self.<attr> is [not] None` solely to invoke caller-supplied callback parameters or forward `self.<attr>` to a callback parameter",
+        (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
+        (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.BRANCH_DISPATCH),
+    )
+
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
+        del context
+        site = sites[0]
+        return (
+            f"`{site.symbol}` probes flat optional attribute(s) `{site.detail[1]}` "
+            f"for `None` to dispatch callback parameter(s) `{site.detail[2]}`."
+        )
+
+
 __all__ = (
+    "ChurchEncodedDispatchDetector",
     "ConstantSubtypeAnswerDetector",
     "LambdaFoldDetector",
+    "OptionalFieldTrampolineDetector",
     "OwnStateBranchAnswerDetector",
     "ThreadedAbsenceDetector",
     "ZeroOneTupleDetector",
