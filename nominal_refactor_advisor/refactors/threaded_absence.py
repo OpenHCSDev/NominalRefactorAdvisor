@@ -541,6 +541,17 @@ class ElifThreadedSite(ThreadedAbsenceBranchSite):
     def reassigned_targets(self) -> frozenset[str]:
         return self.inner.reassigned_targets
 
+    @classmethod
+    def wrapping(cls, inner: ThreadedAbsenceBranchSite) -> ElifThreadedSite:
+        return cls(
+            param_name=inner.param_name,
+            probe_node=inner.probe_node,
+            absent_body=inner.absent_body,
+            held_body=inner.held_body,
+            is_whole_function=False,
+            inner=inner,
+        )
+
     def with_assigning_targets(
         self,
         target_names: tuple[str, ...],
@@ -557,14 +568,7 @@ class ElifThreadedSite(ThreadedAbsenceBranchSite):
         )
         if promoted is None:
             return None
-        return ElifThreadedSite(
-            param_name=promoted.param_name,
-            probe_node=promoted.probe_node,
-            absent_body=promoted.absent_body,
-            held_body=promoted.held_body,
-            is_whole_function=False,
-            inner=promoted,
-        )
+        return type(self).wrapping(promoted)
 
 
 @dataclass(frozen=True)
@@ -1513,14 +1517,7 @@ def find_threaded_absence_site(
             if extracted is not None:
                 if id(stmt) in elif_if_ids:
                     if extracted.replaced_ast_nodes() == (stmt,):
-                        return ElifThreadedSite(
-                            param_name=extracted.param_name,
-                            probe_node=extracted.probe_node,
-                            absent_body=extracted.absent_body,
-                            held_body=extracted.held_body,
-                            is_whole_function=False,
-                            inner=extracted,
-                        )
+                        return ElifThreadedSite.wrapping(extracted)
                     continue
                 return extracted
         if isinstance(stmt, ast.Return):

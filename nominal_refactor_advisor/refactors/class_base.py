@@ -29,7 +29,11 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
+from nominal_refactor_advisor.codemod_module_declarations import (
+    ModuleSymbolTable,
+    MovedTopLevelDeclarationSource,
+    SourceTopLevelDeclarationIndex,
+)
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
     PayloadRecordValueCodec,
@@ -49,8 +53,13 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     PhysicalSourceEdit,
+    SourceInsertion,
 )
+from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary
 from nominal_refactor_advisor.codemod_target_selectors import ClassFamilyTargetSelector
+from nominal_refactor_advisor.declaration_dependencies import (
+    DeclarationDependencyProjection,
+)
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
@@ -607,6 +616,83 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                     f"creation for {check_symbol!r}: {exc}{hint}"
                 ) from exc
 
+    def _same_file_relocation_edits(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        target_class: ResolvedClassTarget,
+        hoisted_class: ResolvedClassTarget,
+        target_header: ClassHeaderSpanSourceAuthority,
+        new_target_header: tuple[str, ...],
+    ) -> tuple[NominalSourceEdit, ...]:
+        """Relocate `target_class` directly below `hoisted_class` in the same module
+        when no statement between them references `target_class.name`."""
+
+        module = snapshot.module_nodes_by_file_path[target_class.file_path]
+        target_idx = next(
+            (i for i, stmt in enumerate(module.body) if stmt is target_class.node),
+            None,
+        )
+        hoisted_idx = next(
+            (i for i, stmt in enumerate(module.body) if stmt is hoisted_class.node),
+            None,
+        )
+        if target_idx is None or hoisted_idx is None:
+            raise ValueError(
+                f"Cannot hoist {hoisted_class.qualname!r} (line {hoisted_class.node.lineno}) "
+                f"onto {target_class.qualname!r} (line {target_class.node.lineno}) in the same "
+                f"module because {hoisted_class.name!r} is declared below {target_class.name!r}"
+            )
+        between_stmts = tuple(module.body[target_idx + 1 : hoisted_idx + 1])
+        between_deps = DeclarationDependencyProjection.from_declarations(between_stmts).names
+        if target_class.name in between_deps:
+            raise ValueError(
+                f"Cannot reorder {target_class.qualname!r} (line {target_class.node.lineno}) "
+                f"below {hoisted_class.qualname!r} (line {hoisted_class.node.lineno}) because "
+                f"declarations between them reference {target_class.name!r}"
+            )
+        declaration = SourceTopLevelDeclarationIndex(
+            source_path=target_class.file_path,
+            module=module,
+        ).required_declaration(target_class.name)
+        moved_block = MovedTopLevelDeclarationSource.from_declaration(
+            declaration,
+            snapshot.sources_by_file_path,
+        )
+        source = snapshot.sources_by_file_path[target_class.file_path]
+        block_start_offset = target_header.geometry.line_anchor_offset(
+            moved_block.source_start_line
+        )
+        _, block_end_offset = target_header.geometry.node_span_offsets(
+            moved_block.declaration.source_spans[-1]
+        )
+        header_rep = target_header.header_replacement(new_target_header)
+        updated_block_source = (
+            source[block_start_offset : header_rep.start_offset]
+            + header_rep.replacement_source
+            + source[header_rep.end_offset : block_end_offset]
+        )
+        relocated_lines = (
+            "\n",
+            "\n",
+            *(f"{line}\n" for line in updated_block_source.splitlines()),
+        )
+        insertion_line = (hoisted_class.node.end_lineno or hoisted_class.node.lineno) + 1
+        rationale = self.rationale_text(
+            f"Hoist shared base {hoisted_class.name!r} onto {target_class.name!r} "
+            f"and place {target_class.name!r} below {hoisted_class.name!r}."
+        )
+        return (
+            *moved_block.deletion_replacements(rationale=rationale),
+            SourceInsertion(
+                file_path=target_class.file_path,
+                insertion_line=insertion_line,
+                inserted_lines=relocated_lines,
+                leading_boundary=SourceInsertionBoundary.TWO_BLANK_LINES,
+                rationale=rationale,
+            ),
+        )
+
     def source_edits_from_snapshot(
         self,
         snapshot: CodemodSourceSnapshot,
@@ -635,15 +721,10 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             raise ValueError(
                 f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create an inheritance cycle"
             )
-        if (
+        needs_same_file_reorder = (
             target_class.file_path == hoisted_class.file_path
             and hoisted_class.node.lineno > target_class.node.lineno
-        ):
-            raise ValueError(
-                f"Cannot hoist {hoisted_class.qualname!r} (line {hoisted_class.node.lineno}) "
-                f"onto {target_class.qualname!r} (line {target_class.node.lineno}) in the same "
-                f"module because {hoisted_class.name!r} is declared below {target_class.name!r}"
-            )
+        )
         target_header = ClassHeaderSpanSourceAuthority(
             target_class.node,
             snapshot.sources_by_file_path[target_class.file_path],
@@ -752,12 +833,22 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             if self.prepend
             else target_header.with_added_base(hoisted_class.name)
         )
-        target_header_edits = target_header.source_edits(
-            new_target_header,
-            file_path=target_class.file_path,
-            rationale=self.rationale_text(
-                f"Hoist shared base {hoisted_class.name!r} onto {target_class.name!r}."
-            ),
+        target_header_edits = (
+            self._same_file_relocation_edits(
+                snapshot,
+                target_class=target_class,
+                hoisted_class=hoisted_class,
+                target_header=target_header,
+                new_target_header=new_target_header,
+            )
+            if needs_same_file_reorder
+            else target_header.source_edits(
+                new_target_header,
+                file_path=target_class.file_path,
+                rationale=self.rationale_text(
+                    f"Hoist shared base {hoisted_class.name!r} onto {target_class.name!r}."
+                ),
+            )
         )
 
         import_cleanup_edits: list[NominalSourceEdit] = []
