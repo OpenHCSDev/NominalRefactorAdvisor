@@ -33,7 +33,7 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
-from nominal_refactor_advisor.observation_families import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 
 
 def _run_git(repo_root: Path, args: Sequence[str]) -> str:

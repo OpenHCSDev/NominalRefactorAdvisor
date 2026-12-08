@@ -10,7 +10,10 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Callable, ClassVar, Generic, TypeVar
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.class_index import (
     ModuleImportBindings,
     ModuleNominalBindingAuthority,
@@ -1530,13 +1533,6 @@ _COERCER_DECORATOR_VALUE_STARTS = {
     CLASS_METHOD_DECORATOR: 1,
     STATIC_METHOD_DECORATOR: 0,
 }
-
-
-class ShallowAstNodeProbe(ast.NodeVisitor):
-    """Single-node AST visitor that never descends into child nodes."""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        del node
 
 
 class _CoercerBoundaryProbe(ShallowAstNodeProbe):

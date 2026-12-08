@@ -16,6 +16,13 @@ from nominal_refactor_advisor.value_expression import (
 
 
 
+class ShallowAstNodeProbe(ast.NodeVisitor):
+    """Single-node AST visitor that never descends into child nodes."""
+
+    def generic_visit(self, node: ast.AST) -> None:
+        del node
+
+
 class ExpressionReference(ForeignAdapter):
     """An expression read as a source-level name reference."""
 
