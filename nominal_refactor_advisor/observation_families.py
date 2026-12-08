@@ -18,6 +18,7 @@ from nominal_refactor_advisor.class_index import (
     ModuleNominalBindingSnapshot,
     module_import_names,
 )
+from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
@@ -39,6 +40,7 @@ from nominal_refactor_advisor.observation_shapes import (
     DynamicMethodInjectionObservation,
     FieldObservation,
     ClassIdentityTestShape,
+    DeclaredNameTestShape,
     ForeignSubject,
     BinaryOperandSubject,
     ForeignUnionSubject,
@@ -1546,7 +1548,8 @@ def _binary_operand_reading(
 
 def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
     """Every type test whose classes resolve: `isinstance`/`issubclass`, a class
-    pattern, `type(x) <op> C`, and `x is C` / `x in (A, B)`."""
+    pattern, `type(x) <op> C`, `x is C` / `x in (A, B)`, and the same tests spelled
+    through declared names, `x == C.declared_name` / `x in (A.declared_name, ...)`."""
 
     index = parsed_module.syntax_index
     resolver = TypeArgumentResolver(parsed_module)
@@ -1574,6 +1577,28 @@ def type_test_shapes(parsed_module: ParsedModule) -> Iterator[TypeTestShape]:
                 comparators=[ast.Name() | ast.Attribute() as kind],
             ):
                 shape_type = ClassIdentityTestShape
+            case ast.Compare(
+                left=subject,
+                ops=[ast.Eq() | ast.NotEq()],
+                comparators=[ast.Attribute(attr=spelling, value=kind)],
+            ) if spelling == DECLARED_NAME:
+                shape_type = DeclaredNameTestShape
+            case ast.Compare(
+                left=ast.Attribute(attr=spelling, value=kind),
+                ops=[ast.Eq() | ast.NotEq()],
+                comparators=[subject],
+            ) if spelling == DECLARED_NAME:
+                shape_type = DeclaredNameTestShape
+            case ast.Compare(
+                left=subject,
+                ops=[ast.In() | ast.NotIn()],
+                comparators=[ast.Tuple(elts=[_, *_] as members)],
+            ) if all(
+                isinstance(member, ast.Attribute) and member.attr == DECLARED_NAME
+                for member in members
+            ):
+                kind = ast.Tuple(elts=[member.value for member in members], ctx=ast.Load())
+                shape_type = DeclaredNameTestShape
             case ast.Compare(
                 left=subject,
                 ops=[ast.In() | ast.NotIn()],

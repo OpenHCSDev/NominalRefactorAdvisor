@@ -927,6 +927,36 @@ class PatternId(IntEnum):
             CapabilityTag.PROVENANCE,
         ),
     )
+    ERASED_DECODE_RECORD = _pattern(
+        stable_id=77,
+        display_name="Erased Decode Record Restating One Read Site",
+        required_relation=(
+            "A module-private dataclass whose every field is typed `object`/`Any` is "
+            "built at exactly one call site from reads of one mapping: it restates "
+            "that site's key set one-for-one and adds no type, so the mapping's shape "
+            "is still unowned while the raw-read detectors no longer see it (BOUND-1 / "
+            "BOUND-2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    COINCIDENT_SPELLING = _pattern(
+        stable_id=78,
+        display_name="Declared-Name Test Across Unrelated Families",
+        required_relation=(
+            "One value is compared with the declared names of members of two or more "
+            "families that share no abstract ancestor: the spellings coincide but the "
+            "identities do not, so the consumer is coupled to a family that does not "
+            "own the value (BOUND-8)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
 
     def __new__(
         cls,

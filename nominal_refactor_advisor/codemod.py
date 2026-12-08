@@ -105,6 +105,9 @@ from nominal_refactor_advisor.refactors.capability_requirement import (
 from nominal_refactor_advisor.refactors.carrier_member import (
     CarrierFieldBecomesMemberOperation as CarrierFieldBecomesMemberOperation,
 )
+from nominal_refactor_advisor.refactors.coincident_spelling import (
+    RealignCoincidentSpellingOperation as RealignCoincidentSpellingOperation,
+)
 from nominal_refactor_advisor.refactors.function_operations import (
     AliasFunctionOperation as AliasFunctionOperation,
     CallExpressionSourcePayload as CallExpressionSourcePayload,

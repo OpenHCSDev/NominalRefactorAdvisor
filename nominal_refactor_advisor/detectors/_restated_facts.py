@@ -56,6 +56,10 @@ from nominal_refactor_advisor.type_checker_session import (
     TypeCheckerSession,
     TypeCheckerSources,
 )
+from nominal_refactor_advisor.refactors.coincident_spelling import (
+    CoincidentSpellingFindingRecipeSynthesizer,
+    RealignCoincidentSpellingOperation,
+)
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.module_move import DissolveModuleOperation
 from nominal_refactor_advisor.refactors.restated_fact_recipes import (
@@ -96,6 +100,8 @@ from nominal_refactor_advisor.observation_shapes import (
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.restated_fact_observations import (
     DeadModuleSiteFamily,
+    ErasedRecordSite,
+    ErasedRecordSiteFamily,
     ExactKeySetSiteFamily,
     ForwardingFacadeSiteFamily,
     ForeignAbsenceSite,
@@ -379,6 +385,136 @@ class OwnTypeTestDetector(
                 tested_symbols=tested_symbols,
             )
         }
+
+
+@dataclass(frozen=True)
+class SpellingFamilies:
+    """What the scan declares, and the families each declared class belongs to:
+    its abstract scanned ancestors. Two members share a family when they share one."""
+
+    scope: DeclaredClassScope
+    index: CompactClassFamilyIndex
+
+    def families_of(self, symbol: str) -> frozenset[str]:
+        classes = self.index.classes_by_symbol
+        return frozenset(
+            ancestor
+            for ancestor in self.index.ancestor_symbols(symbol)
+            if ancestor in classes and classes[ancestor].is_abstract
+        )
+
+    def unrelated_groups(self, symbols: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+        """The members split by family when no abstract ancestor holds them all;
+        empty when one does, or when a member's families do not resolve."""
+
+        families = {symbol: self.families_of(symbol) for symbol in symbols}
+        if len(families) < 2 or not all(families.values()):
+            return ()
+        if frozenset.intersection(*families.values()):
+            return ()
+        groups: list[list[str]] = []
+        for symbol in sorted(families):
+            group = next(
+                (
+                    group
+                    for group in groups
+                    if families[group[0]] & families[symbol]
+                ),
+                None,
+            )
+            if group is None:
+                groups.append([symbol])
+            else:
+                group.append(symbol)
+        return tuple(tuple(group) for group in groups)
+
+
+def _spelling_families(projections_by_family: CompactProjectionGroups) -> SpellingFamilies:
+    return SpellingFamilies(
+        _declared_class_scope(projections_by_family),
+        CompactClassFamilyIndex.from_projection_groups(projections_by_family),
+    )
+
+
+class CoincidentSpellingDetector(
+    JoinedRestatedFactDetector[SpellingFamilies, TypeTestShape],
+    CoincidentSpellingFindingRecipeSynthesizer,
+):
+    """One value compared with declared names of members of unrelated families."""
+
+    module_projection_families = (
+        TypeTestModuleFamily,
+        CompactModuleClassProjectionFamily,
+    )
+    compact_shared_group_context_builder = staticmethod(_spelling_families)
+    restated = RestatedFact(
+        fact="The value is compared with the declared names of members of families that share no abstract ancestor, so at least one comparison names a class only because its spelling coincides with the value's; the consumer is coupled to a family that does not own the value and moves when that family renames.",
+        owner="The owner is the one family that decodes the value: each comparison names that family's member with the same spelling.",
+        factoring="Name the owning family's member in every comparison (its spelling is the same text, so behaviour is unchanged), import it from its own module, then decode the value into that family and ask the member instead of comparing names.",
+        operations=(RealignCoincidentSpellingOperation,),
+    )
+    finding_spec = restated.spec(
+        PatternId.COINCIDENT_SPELLING,
+        "Declared-name test spans unrelated families",
+        "one owning family whose members the value's comparisons name",
+        "one value compared with the declared names of members of two or more families that share no abstract ancestor",
+        (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
+        (ObservationTag.BRANCH_DISPATCH,),
+    )
+
+    def restates(self, site: TypeTestShape, context: SpellingFamilies) -> bool:
+        return bool(site.spelled_type_names(context.scope))
+
+    def admits(self, sites: Sequence[TypeTestShape], context: SpellingFamilies) -> bool:
+        return bool(context.unrelated_groups(self.spelled(sites, context)))
+
+    @staticmethod
+    def spelled(sites: Sequence[TypeTestShape], context: SpellingFamilies) -> tuple[str, ...]:
+        return tuple(
+            sorted({name for site in sites for name in site.spelled_type_names(context.scope)})
+        )
+
+    def describe(self, sites: Sequence[TypeTestShape], context: SpellingFamilies) -> str:
+        groups = context.unrelated_groups(self.spelled(sites, context))
+        return (
+            f"`{sites[0].symbol}` compares one value with the declared names of "
+            f"{_listed(' + '.join(f'`{name}`' for name in group) for group in groups)}, "
+            f"members of {len(groups)} families with no shared abstract ancestor, at "
+            f"{_listed(f'line {site.lineno}' for site in sites)}."
+        )
+
+
+class ErasedDecodeRecordDetector(SingleFamilyRestatedFactDetector):
+    """A module-private record of erased fields built once from one mapping's reads."""
+
+    module_projection_family = ErasedRecordSiteFamily
+    restated = RestatedFact(
+        fact="The record lists exactly the keys its one construction reads, each typed `object`, so it restates that read site's key set one-for-one and models nothing the mapping did not already say; the raw-read detectors stop seeing the reads while the shape stays unowned.",
+        owner="The owner is the family or dataclass that already decodes this mapping (a declared-name family whose root decodes the raw value), or, when none exists, this record with each field typed by what its consumers do with it.",
+        factoring="Decode the mapping through its owning family's decoder at the boundary and ask the decoded member, deleting the record; with no owner, type every field from its consumers and keep one record per shape, built wherever that shape is read.",
+        operations=(),
+    )
+    finding_spec = restated.spec(
+        PatternId.ERASED_DECODE_RECORD,
+        "Erased record restates one read site's keys",
+        "an owner that types the mapping's shape: the decoding family, or a typed record",
+        "a module-private dataclass whose every field is typed object/Any, built at exactly one call site whose every keyword reads one mapping by a literal key",
+        (CapabilityTag.NOMINAL_IDENTITY,),
+        (ObservationTag.PARTIAL_VIEW,),
+    )
+
+    def describe(self, sites: Sequence[ErasedRecordSite], context: None) -> str:
+        site = sites[0]
+        return (
+            f"`{site.group}` (line {site.record_line}) types all {len(site.detail)} of its "
+            f"fields `object` and is built only at line {site.lineno} in {site.symbol}, "
+            f"from reads of keys {_listed(repr(key) for key in site.detail)}."
+        )
+
+    def evidence(
+        self, sites: Sequence[ErasedRecordSite], context: None
+    ) -> tuple[SourceLocation, ...]:
+        return (sites[0].record_location, *(site.location for site in sites))
 
 
 class StringKindDispatchDetector(

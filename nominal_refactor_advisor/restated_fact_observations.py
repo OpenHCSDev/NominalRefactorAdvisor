@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import configparser
+import dataclasses
 import os
 import re
 import sys
@@ -21,7 +22,7 @@ from enum import StrEnum
 from functools import cached_property
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import ClassVar, TypeVar
+from typing import Any, ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
     ParameterAnnotations,
@@ -50,6 +51,7 @@ from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_families import ShapeFamily
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.observation_shapes import AssertedSubject, RestatingSite
 from nominal_refactor_advisor.package_walks import WALKS_RECURSIVELY
 from nominal_refactor_advisor.probe_owner import (
@@ -285,6 +287,130 @@ class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
             case ast.MatchOr(patterns=alternatives):
                 for alternative in alternatives:
                     yield from cls.pattern_literals(alternative)
+
+
+@dataclass(frozen=True)
+class ErasedRecordSite(RestatingSite):
+    """The one construction of an erased record: `group` names the record,
+    `detail` the keys its construction reads, `record_line` its declaration."""
+
+    record_line: int
+
+    @property
+    def record_location(self) -> SourceLocation:
+        return SourceLocation(self.file_path, self.record_line, self.group)
+
+
+class ErasedRecordSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
+    """A module-private dataclass whose every field is typed `object`/`Any`, built at
+    exactly one call site whose every keyword reads one mapping by a literal key.
+
+    Such a record says nothing the read site did not: one key per field, no type.
+    A record built at a second site, or from anything but the reads, consolidates
+    a shape and is not this site. Module-private (`_Name`) is the record's own
+    visibility declaration, so its module holds every construction.
+    """
+
+    item_type = RestatingSiteModule
+    ERASED_ANNOTATIONS: ClassVar[frozenset[str]] = frozenset(
+        {object.__name__, Any.__name__}
+    )
+    DATACLASS_DECORATOR: ClassVar[str] = dataclasses.dataclass.__name__
+    MAPPING_GET: ClassVar[str] = dict.get.__name__
+    PRIVATE_PREFIX: ClassVar[str] = "_"
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        records = {
+            node.name: node
+            for node in parsed_module.module.body
+            if isinstance(node, ast.ClassDef) and cls.is_erased_record(node)
+        }
+        if not records:
+            return
+        index = parsed_module.syntax_index
+        constructions: dict[str, list[tuple[int, ast.Call]]] = defaultdict(list)
+        for node_index, call in index.indexed_nodes_of_type(ast.Call):
+            match call.func:
+                case ast.Name(id=name) if name in records:
+                    constructions[name].append((node_index, call))
+        for name, calls in constructions.items():
+            if len(calls) != 1:
+                continue
+            ((node_index, call),) = calls
+            keys = cls.read_keys(call)
+            if keys is None:
+                continue
+            yield ErasedRecordSite(
+                file_path=parsed_module.file_path,
+                lineno=call.lineno,
+                symbol=index.lexical_symbol(node_index),
+                group=name,
+                detail=keys,
+                record_line=records[name].lineno,
+            )
+
+    @classmethod
+    def is_erased_record(cls, node: ast.ClassDef) -> bool:
+        if not node.name.startswith(cls.PRIVATE_PREFIX):
+            return False
+        if not any(cls.is_dataclass_decorator(decorator) for decorator in node.decorator_list):
+            return False
+        annotations = tuple(
+            statement.annotation
+            for statement in node.body
+            if isinstance(statement, ast.AnnAssign)
+        )
+        return bool(annotations) and all(
+            cls.is_erased(annotation) for annotation in annotations
+        )
+
+    @classmethod
+    def is_dataclass_decorator(cls, decorator: ast.expr) -> bool:
+        match decorator:
+            case ast.Call(func=callee):
+                return cls.is_dataclass_decorator(callee)
+            case ast.Name(id=name) | ast.Attribute(attr=name):
+                return name == cls.DATACLASS_DECORATOR
+        return False
+
+    @classmethod
+    def is_erased(cls, annotation: ast.expr) -> bool:
+        match annotation:
+            case ast.Name(id=name) | ast.Attribute(attr=name):
+                return name in cls.ERASED_ANNOTATIONS
+            case ast.Constant(value=str() as text):
+                return text.rpartition(".")[2] in cls.ERASED_ANNOTATIONS
+        return False
+
+    @classmethod
+    def read_keys(cls, call: ast.Call) -> tuple[str, ...] | None:
+        """The keys the construction reads off one mapping, or None unless every
+        argument is a keyword whose value is such a read."""
+
+        keywords = CallKeywords.of(call.keywords)
+        if call.args or keywords.splats or not keywords.named:
+            return None
+        reads = tuple(cls.mapping_read(value) for value in keywords.by_name.values())
+        if None in reads:
+            return None
+        subjects = {subject for subject, _key in reads}
+        if len(subjects) != 1:
+            return None
+        return tuple(sorted(key for _subject, key in reads))
+
+    @classmethod
+    def mapping_read(cls, value: ast.expr) -> tuple[str, str] | None:
+        match value:
+            case ast.Call(
+                func=ast.Attribute(value=subject, attr=method),
+                args=[ast.Constant(value=str() as key), *defaults],
+                keywords=[],
+            ) if method == cls.MAPPING_GET and len(defaults) <= 1:
+                return ast.unparse(subject), key
+            case ast.Subscript(value=subject, slice=ast.Constant(value=str() as key)):
+                return ast.unparse(subject), key
+        return None
 
 
 def imported_module_names(parsed_module: ParsedModule) -> frozenset[str]:
