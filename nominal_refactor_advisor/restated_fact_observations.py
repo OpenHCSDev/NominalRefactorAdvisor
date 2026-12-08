@@ -211,7 +211,7 @@ def _comprehension_scope_for_subject(
 
 
 class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
-    """One subject compared against several string literals inside one function."""
+    """One subject compared against several string literals across multiple arms inside one function."""
 
     item_type = RestatingSiteModule
 
@@ -222,25 +222,44 @@ class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         arms: dict[tuple[int, int, str], dict[ast.AST, tuple[str, set[str]]]] = (
             defaultdict(dict)
         )
-        for node_index, node in (
-            *index.indexed_nodes_of_type(ast.Compare),
-            *index.indexed_nodes_of_type(ast.Match),
-        ):
-            if isinstance(node, ast.Compare) and _inside_assert(index, node_index):
-                continue
+        branch_counts: dict[ast.AST, int] = {}
+
+        def record(
+            node_index: int,
+            node: ast.AST,
+            pairs: Iterable[tuple[str, str]],
+            branches: int,
+        ) -> None:
             function = index.scopes[
                 index.scope_ids[node_index]
             ].executable_function_index
             if function < 0:
-                continue
+                return
             symbol = index.lexical_symbol(node_index)
-            for subject, literal in cls.arms(node):
+            for subject, literal in pairs:
                 comp_scope = _comprehension_scope_for_subject(index, node_index, subject)
                 _symbol, literals = arms[(function, comp_scope, subject)].setdefault(
                     node, (symbol, set())
                 )
                 literals.add(literal)
+                branch_counts[node] = branches
+
+        for node_index, compare_node in index.indexed_nodes_of_type(ast.Compare):
+            if _inside_assert(index, node_index):
+                continue
+            record(
+                node_index,
+                compare_node,
+                cls.compare_node_arms(compare_node),
+                1,
+            )
+        for node_index, match_node in index.indexed_nodes_of_type(ast.Match):
+            match_arms, matched_cases = cls.match_node_arms(match_node)
+            record(node_index, match_node, match_arms, matched_cases)
+
         for (_function, _comp_scope, subject), nodes in arms.items():
+            if sum(branch_counts[node] for node in nodes) < 2:
+                continue
             if (
                 len(set().union(*(literals for _symbol, literals in nodes.values())))
                 < STRING_DISPATCH_MIN_ARMS
@@ -252,15 +271,31 @@ class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 )
 
     @classmethod
-    def arms(cls, node: ast.AST) -> Iterator[tuple[str, str]]:
-        match node:
-            case ast.Compare(left=left, ops=operators, comparators=comparators):
-                for operator, right in zip(operators, comparators):
-                    yield from cls.compare_arms(left, operator, right)
-            case ast.Match(subject=subject, cases=cases):
-                for case in cases:
-                    for literal in cls.pattern_literals(case.pattern):
-                        yield ast.unparse(subject), literal
+    def compare_node_arms(cls, node: ast.Compare) -> Iterator[tuple[str, str]]:
+        for operator, right in zip(node.ops, node.comparators):
+            yield from cls.compare_arms(node.left, operator, right)
+
+    @classmethod
+    def match_node_arms(
+        cls, node: ast.Match
+    ) -> tuple[tuple[tuple[str, str], ...], int]:
+        """Return `(subject, literal)` pairs and the count of distinct `case` arms
+        with string patterns.
+
+        A single `x in {'a', 'b', 'c'}` or single-case `match` tests one
+        binary membership predicate (every literal yields the same branch),
+        not multi-arm kind dispatch; cross-site rosters belong to
+        `StringKeyedFamilyDetector` and `RestatedIdentityDetector`."""
+
+        subject = ast.unparse(node.subject)
+        pairs: list[tuple[str, str]] = []
+        matched_cases = 0
+        for case in node.cases:
+            literals = tuple(cls.pattern_literals(case.pattern))
+            if literals:
+                matched_cases += 1
+                pairs.extend((subject, literal) for literal in literals)
+        return tuple(pairs), matched_cases
 
     @staticmethod
     def compare_arms(

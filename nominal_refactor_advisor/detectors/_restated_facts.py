@@ -530,7 +530,7 @@ class ErasedDecodeRecordDetector(
 class StringKindDispatchDetector(
     SingleFamilyRestatedFactDetector, LiteralDispatchFindingRecipeSynthesizer
 ):
-    """One subject compared with three or more string literals in one function."""
+    """One subject compared with three or more string literals across at least two arms in one function."""
 
     module_projection_family = StringDispatchSiteFamily
     restated = RestatedFact(
@@ -543,7 +543,7 @@ class StringKindDispatchDetector(
         PatternId.STRING_KIND_DISPATCH,
         "String dispatch restates a kind's family",
         "a class family per kind whose subclasses own the behaviour the string comparisons select",
-        "one subject compared with three or more distinct string literals inside one function",
+        "one subject compared with three or more distinct string literals across at least two comparison or match-case arms inside one function",
         (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
         (ObservationTag.STRING_DISPATCH,),
     )
