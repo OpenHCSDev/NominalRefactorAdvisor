@@ -22,11 +22,15 @@ from nominal_refactor_advisor.product_factorization import (
     ProductFactorizationCandidate,
     product_factorization_candidates,
 )
+from nominal_refactor_advisor.refactors.product_mixins import (
+    ManualProductEnumerationFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
 class ManualProductEnumerationDetector(
     FocusedClassOverlapDetectorBase[ProductFactorizationCandidate],
+    ManualProductEnumerationFindingRecipeSynthesizer,
 ):
     """Three or more classes manually enumerating crossing capability bundles."""
 

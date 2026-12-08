@@ -42,6 +42,7 @@ from nominal_refactor_advisor.models import (
     ConsumerMethodPick,
     DeclaredBasePick,
     DeclaredBasePickMetrics,
+    ProductAxisPick,
     RefactorFinding,
 )
 from nominal_refactor_advisor.owner_candidates import (
@@ -190,15 +191,12 @@ class OwnerPicks:
                         else str(item["hoisted_judgement"])
                     ),
                     consumer_methods=tuple(
-                        ConsumerMethodPick(
-                            line=int(entry["line"]),
-                            name=str(entry["name"]),
-                            judgement=str(entry["judgement"]),
-                            symbol=(
-                                None if entry.get("symbol") is None else str(entry["symbol"])
-                            ),
-                        )
-                        for entry in (item.get("consumer_methods") or ())
+                        ConsumerMethodPick.from_wire_mapping(raw_method)
+                        for raw_method in (item.get("consumer_methods") or ())
+                    ),
+                    product_axes=tuple(
+                        ProductAxisPick.from_wire_mapping(raw_axis)
+                        for raw_axis in (item.get("product_axes") or ())
                     ),
                 )
                 for item in payload["picks"]

@@ -61,10 +61,12 @@ from nominal_refactor_advisor.receipts import (
     ScoredByReceipts,
 )
 from nominal_refactor_advisor.models import (
+    BasePickExtensions,
     ConsumerMethodPick,
     DeclaredBasePick,
     DeclaredBasePickMetrics,
     DefaultSynthesizedBasePick,
+    ProductAxisPick,
     SourceLocation,
 )
 from nominal_refactor_advisor.fresh_names import (
@@ -501,7 +503,7 @@ class OwnerPickOutcome(SemanticRecord):
 
 
 @dataclass(frozen=True)
-class OwnerPick(SemanticRecord):
+class OwnerPick(BasePickExtensions, SemanticRecord):
     """One picker's choice of owner for one finding, with the receipt it rests on
     and, for a new mixin, the class name."""
 
@@ -514,12 +516,6 @@ class OwnerPick(SemanticRecord):
     name: str | None = None
     judgement: str | None = None
     """What the owner is, in one sentence: a new mixin's docstring."""
-    hoisted_name: str | None = None
-    """For a hoisting owner, the class the inherited names are hoisted into."""
-    hoisted_judgement: str | None = None
-    """What that hoisted class is, in one sentence: its docstring."""
-    consumer_methods: tuple[ConsumerMethodPick, ...] = ()
-    """Per-branch method picks when one finding pushes multiple embedded branches."""
 
     def resolved(self, candidates: Sequence[OwnerCandidate]) -> OwnerPickResolution:
         """This pick against one finding's candidates: the one place a picks
@@ -578,6 +574,33 @@ class OwnerPick(SemanticRecord):
                     hoisted_name=self.hoisted_name,
                     hoisted_judgement=self.hoisted_judgement,
                     consumer_methods=self.consumer_methods,
+                ),
+            )
+        if self.product_axes:
+            if any(
+                not axis.members or not axis.name or not axis.judgement
+                for axis in self.product_axes
+            ):
+                return (
+                    OwnerPickOutcome(
+                        finding.stable_id,
+                        'rejected',
+                        'each product axis pick needs members, a mixin name, and one-line judgement',
+                    ),
+                    None,
+                )
+            pick_cls = (
+                DefaultSynthesizedBasePick
+                if self.because == self.DEFAULT_SYNTHESIZED_BECAUSE
+                else DeclaredBasePick
+            )
+            names = ', '.join(axis.name for axis in self.product_axes)
+            return (
+                OwnerPickOutcome(finding.stable_id, 'picked', f'axes `{names}`'),
+                pick_cls(
+                    self.name or self.product_axes[0].name,
+                    self.judgement or self.product_axes[0].judgement,
+                    product_axes=self.product_axes,
                 ),
             )
         if not self.name or not self.judgement:

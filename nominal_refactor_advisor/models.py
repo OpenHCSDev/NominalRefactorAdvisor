@@ -501,6 +501,26 @@ class FindingMetrics(SemanticRecord, ABC):
         del head_site_count
         return False
 
+    def product_factorization_bundles(
+        self,
+    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...]:
+        """Crossing `(classes, members, has_method)` bundles when this finding is a product."""
+
+        return ()
+
+    def product_factorization_family_base(self) -> str:
+        """Owning family base symbol for a crossing product finding, or empty string."""
+
+        return ""
+
+    def base_pick_owner_name(
+        self, evidence: tuple[SourceLocation, ...]
+    ) -> str | None:
+        """Owner class name matched by an explicit base pick, if any."""
+
+        del evidence
+        return None
+
     def aggregate_site_count(self) -> int | None:
         """Aggregate site count when this metrics bag counts sites, else ``None``."""
 
@@ -1123,18 +1143,56 @@ class ConsumerMethodPick(SemanticRecord):
     judgement: str
     symbol: str | None = None
 
+    @classmethod
+    def from_wire_mapping(cls, raw: Mapping[str, object]) -> ConsumerMethodPick:
+        symbol = raw.get("symbol")
+        return cls(
+            line=int(str(raw["line"])),
+            name=str(raw["name"]),
+            judgement=str(raw["judgement"]),
+            symbol=None if symbol is None else str(symbol),
+        )
+
 
 @dataclass(frozen=True)
-class DeclaredBasePick(SemanticRecord):
+class ProductAxisPick(SemanticRecord):
+    """One orthogonal product-mixin axis's chosen class name, docstring, and optional home."""
+
+    members: tuple[str, ...]
+    name: str
+    judgement: str
+    home_module: str | None = None
+
+    @classmethod
+    def from_wire_mapping(cls, raw: Mapping[str, object]) -> ProductAxisPick:
+        raw_members = raw["members"]
+        home_module = raw.get("home_module")
+        return cls(
+            members=tuple(str(member) for member in raw_members),  # type: ignore[attr-defined]
+            name=str(raw["name"]),
+            judgement=str(raw["judgement"]),
+            home_module=None if home_module is None else str(home_module),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BasePickExtensions:
+    """Optional hoist, consumer-method, and orthogonal product-axis pick attachments."""
+
+    hoisted_name: str | None = None
+    hoisted_judgement: str | None = None
+    consumer_methods: tuple[ConsumerMethodPick, ...] = ()
+    product_axes: tuple[ProductAxisPick, ...] = ()
+
+
+@dataclass(frozen=True)
+class DeclaredBasePick(BasePickExtensions, SemanticRecord):
     """A picker's new base for the classes one finding names: its class name and
     the one sentence its docstring says they share. Naming a new identity is the
     picker's decision; where it goes and what moves onto it is proved."""
 
     name: str
     judgement: str
-    hoisted_name: str | None = None
-    hoisted_judgement: str | None = None
-    consumer_methods: tuple[ConsumerMethodPick, ...] = ()
 
     def dispatch_method_selection(
         self, probe_existing: Callable[[], tuple[str, ...]]
@@ -1142,6 +1200,11 @@ class DeclaredBasePick(SemanticRecord):
         """Explicit picker names win directly without probing existing methods."""
         del probe_existing
         return self.name, self.judgement
+
+    def explicit_product_axes(self) -> tuple[ProductAxisPick, ...]:
+        """Return explicit domain product-axis picks supplied by a picker."""
+
+        return self.product_axes
 
 
 @dataclass(frozen=True)
@@ -1156,6 +1219,11 @@ class DefaultSynthesizedBasePick(DeclaredBasePick):
         if existing:
             return existing[0], None
         return self.name, self.judgement
+
+    def explicit_product_axes(self) -> tuple[ProductAxisPick, ...]:
+        """Synthesized default picks never name orthogonal product mixins."""
+
+        return ()
 
 
 def _default_pascal_name(raw: str, fallback: str = "Shared") -> str:
@@ -1186,15 +1254,12 @@ def _clean_pick_docstring(text: str) -> str:
 
 
 @dataclass(frozen=True)
-class DefaultBasePickSpec:
+class DefaultBasePickSpec(BasePickExtensions):
     """Deterministic default pick parameters synthesized by a `DeclaredBasePickMetrics`."""
 
     owner: str
     name: str
     judgement: str
-    hoisted_name: str | None = None
-    hoisted_judgement: str | None = None
-    consumer_methods: tuple[ConsumerMethodPick, ...] = ()
 
 
 @dataclass(frozen=True)

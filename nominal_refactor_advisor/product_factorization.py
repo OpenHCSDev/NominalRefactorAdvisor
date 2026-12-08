@@ -10,7 +10,7 @@ orthogonal mixins composed via multiple inheritance at the owner.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.class_body import ClassBodyDeclarationIdentity
@@ -21,6 +21,8 @@ from nominal_refactor_advisor.class_overlap import (
 )
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import (
+    DeclaredBasePickMetrics,
+    DefaultBasePickSpec,
     FindingMetrics,
     RefactorFinding,
     SourceLocation,
@@ -41,6 +43,15 @@ _MAX_METHOD_HOLDERS = 32
 _FRAMEWORK_ROOT_SUBPACKAGE_SPAN = 4
 
 
+@dataclass(frozen=True, kw_only=True)
+class CrossingGapCertificate:
+    """Certified single-parent ancestry gap for a crossing set of capability axes."""
+
+    crossing_pair_count: int
+    single_parent_gap: int
+    gap_is_exact: bool
+
+
 @dataclass(frozen=True)
 class ProductCapabilityBundle(DataclassJsonReport):
     """One cohesive capability bundle: declarations sharing the exact same declaring classes."""
@@ -55,14 +66,11 @@ class ProductCapabilityBundle(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
-class ProductFactorizationMetrics(FindingMetrics):
+class ProductFactorizationMetrics(DeclaredBasePickMetrics, CrossingGapCertificate):
     """Structured graph-optimization certificate for a crossing capability component."""
 
     classes: tuple[str, ...]
     bundles: tuple[ProductCapabilityBundle, ...]
-    crossing_pair_count: int
-    single_parent_gap: int
-    gap_is_exact: bool
     product_rows: int
     product_cols: int
     restated_declaration_pairs: int
@@ -71,6 +79,28 @@ class ProductFactorizationMetrics(FindingMetrics):
     @property
     def has_cartesian_grid(self) -> bool:
         return self.product_rows >= 2 and self.product_cols >= 2
+
+    def base_pick_owner_name(
+        self, evidence: tuple[SourceLocation, ...]
+    ) -> str | None:
+        if self.shared_base_symbols:
+            return self.shared_base_symbols[0].rpartition(".")[-1]
+        if self.classes:
+            return self.classes[0].rpartition(".")[-1]
+        return evidence[0].subject_name if evidence else None
+
+    def base_pick_owner_label(self) -> str:
+        return "crossing product family"
+
+    def default_base_pick_spec(
+        self,
+        evidence: tuple[SourceLocation, ...],
+        used_names: set[str],
+    ) -> DefaultBasePickSpec | None:
+        del evidence, used_names
+        # Naming orthogonal domain mixins is always an explicit picker decision;
+        # never auto-synthesize attribute-concatenated or numbered mixin names.
+        return None
 
     def finding_identity(
         self,
@@ -87,10 +117,23 @@ class ProductFactorizationMetrics(FindingMetrics):
         return (finding.detector_id, *sorted(self.classes))
 
     def regressed_against(self, base: FindingMetrics) -> bool:
-        return (
-            isinstance(base, ProductFactorizationMetrics)
-            and self.restated_declaration_pairs > base.restated_declaration_pairs
+        return base.has_fewer_sites_than(self.restated_declaration_pairs)
+
+    def has_fewer_sites_than(self, head_site_count: int) -> bool:
+        return self.restated_declaration_pairs < head_site_count
+
+    def product_factorization_bundles(
+        self,
+    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...]:
+        return tuple(
+            (bundle.classes, bundle.members, bundle.has_method)
+            for bundle in self.bundles
         )
+
+    def product_factorization_family_base(self) -> str:
+        if self.shared_base_symbols:
+            return self.shared_base_symbols[0]
+        return self.classes[0] if self.classes else ""
 
     def plan_class_names(self) -> tuple[str, ...]:
         return tuple(sorted({sym.rpartition(".")[-1] for sym in self.classes}))
@@ -348,6 +391,40 @@ def _single_parent_gap(
     return lower_bound, False
 
 
+def certify_crossing_gap(
+    axis_extents: Mapping[str, frozenset[str]],
+) -> CrossingGapCertificate:
+    """Compute the certified single-parent ancestry gap for orthogonal axes."""
+
+    ordered_keys = tuple(sorted(axis_extents))
+    extents = tuple(axis_extents[key] for key in ordered_keys)
+    crossing_extents: list[tuple[frozenset[str], frozenset[str]]] = []
+    for i, first in enumerate(extents):
+        for second in extents[i + 1 :]:
+            if (first & second) and not (first <= second) and not (second <= first):
+                crossing_extents.append((first, second))
+    if not crossing_extents:
+        return CrossingGapCertificate(
+            crossing_pair_count=0,
+            single_parent_gap=0,
+            gap_is_exact=True,
+        )
+    bundles = tuple(
+        ProductCapabilityBundle(
+            classes=tuple(sorted(axis_extents[key])),
+            members=(key,),
+            has_method=True,
+        )
+        for key in ordered_keys
+    )
+    gap, gap_is_exact = _single_parent_gap(bundles, crossing_extents)
+    return CrossingGapCertificate(
+        crossing_pair_count=len(crossing_extents),
+        single_parent_gap=gap,
+        gap_is_exact=gap_is_exact,
+    )
+
+
 def _shared_domain_ancestors(
     verdicts: ClassOverlapVerdicts,
     symbols: Sequence[str],
@@ -580,8 +657,10 @@ def product_factorization_candidates(
 
 
 __all__ = (
+    "CrossingGapCertificate",
     "ProductCapabilityBundle",
     "ProductFactorizationCandidate",
     "ProductFactorizationMetrics",
+    "certify_crossing_gap",
     "product_factorization_candidates",
 )
