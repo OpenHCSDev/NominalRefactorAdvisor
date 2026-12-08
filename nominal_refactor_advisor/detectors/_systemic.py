@@ -7,7 +7,7 @@ axis authority, registration, and other repo-wide architectural smells.
 from __future__ import annotations
 
 import ast
-from abc import ABC
+from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
@@ -572,21 +572,20 @@ def _compact_implicit_self_contract_mixin_candidates(
 
 
 @dataclass(frozen=True)
-class _DataclassNamespaceProjection:
-    file_path: str
-    line: int
-    class_name: str
+class _FieldNamedSourceProjection(SourceLineReference):
     field_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _DataclassNamespaceProjection(_FieldNamedSourceProjection):
+    class_name: str
     namespace_field_names: tuple[str, ...]
     from_namespace_line: int
 
 
 @dataclass(frozen=True)
-class _CliArgumentSpecProjection:
-    file_path: str
+class _CliArgumentSpecProjection(_FieldNamedSourceProjection):
     name: str
-    line: int
-    field_names: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -670,7 +669,7 @@ def _native_dataclass_namespace_cli_projections(
     file_path = source_module.file_path
     try:
         dataclasses: list[_DataclassNamespaceProjection] = []
-        for class_node in syntax_index.top_level_declarations("class"):
+        for class_node in syntax_index.top_level_classes():
             class_source = syntax_index.source_for(class_node)
             decorated_source = syntax_index.decorated_source_for(class_node)
             if b"dataclass" not in decorated_source or b"from_namespace" not in (
@@ -1811,31 +1810,13 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
 _EXPLICIT_CLASS_ORDER_AXIS_NAMES = ("priority", "precedence", "rank", "order")
 
 
-class AutoRegisterExplicitPriorityOrderingDetector(
+class _CompactClassIndexDetectorBase(
     CompactModuleProjectionDetectorMixin[CompactModuleClassProjection],
     IssueDetector,
-    AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer,
 ):
     module_projection_family = CompactModuleClassProjectionFamily
     compact_shared_context_builder = staticmethod(
         CompactClassRepositoryContext.from_projections
-    )
-    detector_id = "autoregister_explicit_priority_ordering"
-    finding_spec = high_confidence_spec(
-        PatternId.AUTO_REGISTER_META,
-        "AutoRegister family uses explicit priority ordering instead of MRO",
-        "An AutoRegisterMeta family whose registered leaves carry a `priority`, `precedence`, `rank`, or `order` class attribute is maintaining a second ordering authority beside the inheritance graph. If ordering is semantic, the nominal hierarchy and MRO should carry it; if ordering is only presentation, it should be a derived view outside the registered family.",
-        "MRO-owned ordering for registered semantic families",
-        "AutoRegisterMeta family declares or consumes a class-level priority-like axis to sort registered implementations",
-        (
-            CapabilityTag.CLASS_LEVEL_REGISTRATION,
-            CapabilityTag.NOMINAL_IDENTITY,
-            CapabilityTag.ENUMERATION,
-        ),
-        (
-            ObservationTag.CLASS_FAMILY,
-            ObservationTag.DATAFLOW_ROOT,
-        ),
     )
 
     def _findings_from_compact_projections(
@@ -1844,8 +1825,10 @@ class AutoRegisterExplicitPriorityOrderingDetector(
         config: DetectorConfig,
     ) -> list[RefactorFinding]:
         del config
-        class_index = build_compact_class_family_index(projections)
-        return self._findings_from_class_index(projections, class_index)
+        return self._findings_from_class_index(
+            projections,
+            build_compact_class_family_index(projections),
+        )
 
     def _findings_from_compact_context(
         self,
@@ -1864,7 +1847,51 @@ class AutoRegisterExplicitPriorityOrderingDetector(
         projections: Sequence[CompactModuleClassProjection],
         class_index: CompactClassFamilyIndex,
     ) -> list[RefactorFinding]:
-        findings: list[RefactorFinding] = []
+        return [
+            self.build_finding(summary, evidence, metrics=metrics)
+            for summary, evidence, metrics in self._finding_entries_from_class_index(
+                projections,
+                class_index,
+            )
+        ]
+
+    @abstractmethod
+    def _finding_entries_from_class_index(
+        self,
+        projections: Sequence[CompactModuleClassProjection],
+        class_index: CompactClassFamilyIndex,
+    ) -> list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]]:
+        raise NotImplementedError
+
+
+class AutoRegisterExplicitPriorityOrderingDetector(
+    _CompactClassIndexDetectorBase,
+    AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer,
+):
+    detector_id = "autoregister_explicit_priority_ordering"
+    finding_spec = high_confidence_spec(
+        PatternId.AUTO_REGISTER_META,
+        "AutoRegister family uses explicit priority ordering instead of MRO",
+        "An AutoRegisterMeta family whose registered leaves carry a `priority`, `precedence`, `rank`, or `order` class attribute is maintaining a second ordering authority beside the inheritance graph. If ordering is semantic, the nominal hierarchy and MRO should carry it; if ordering is only presentation, it should be a derived view outside the registered family.",
+        "MRO-owned ordering for registered semantic families",
+        "AutoRegisterMeta family declares or consumes a class-level priority-like axis to sort registered implementations",
+        (
+            CapabilityTag.CLASS_LEVEL_REGISTRATION,
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.ENUMERATION,
+        ),
+        (
+            ObservationTag.CLASS_FAMILY,
+            ObservationTag.DATAFLOW_ROOT,
+        ),
+    )
+
+    def _finding_entries_from_class_index(
+        self,
+        projections: Sequence[CompactModuleClassProjection],
+        class_index: CompactClassFamilyIndex,
+    ) -> list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]]:
+        entries: list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]] = []
         for indexed_class in sorted(
             class_index.classes_by_symbol.values(), key=lambda item: item.symbol
         ):
@@ -1890,8 +1917,8 @@ class AutoRegisterExplicitPriorityOrderingDetector(
                 for location in locations
             )
             axis_label = _class_order_axis_label(order_axis_names)
-            findings.append(
-                self.build_finding(
+            entries.append(
+                (
                     (
                         f"`{indexed_class.simple_name}` orders registered implementations "
                         f"through explicit class-level {axis_label} values."
@@ -1904,7 +1931,7 @@ class AutoRegisterExplicitPriorityOrderingDetector(
                         ),
                         *evidence_sites,
                     ),
-                    metrics=MappingMetrics(
+                    MappingMetrics(
                         mapping_site_count=len(evidence_sites),
                         field_count=len(evidence_sites),
                         mapping_name=indexed_class.simple_name,
@@ -1912,7 +1939,7 @@ class AutoRegisterExplicitPriorityOrderingDetector(
                     ),
                 )
             )
-        return findings
+        return entries
 
     def _order_axis_sites(
         self,
@@ -1965,14 +1992,7 @@ def _class_order_axis_label(axis_names: tuple[str, ...]) -> str:
     return " / ".join(f"`{axis_name}`" for axis_name in axis_names)
 
 
-class NominalInstanceExplicitOrderingDetector(
-    CompactModuleProjectionDetectorMixin[CompactModuleClassProjection],
-    IssueDetector,
-):
-    module_projection_family = CompactModuleClassProjectionFamily
-    compact_shared_context_builder = staticmethod(
-        CompactClassRepositoryContext.from_projections
-    )
+class NominalInstanceExplicitOrderingDetector(_CompactClassIndexDetectorBase):
     finding_spec = high_confidence_spec(
         PatternId.SHARED_ALGORITHM_AUTHORITY,
         "Nominal declaration catalog uses explicit ordering instead of MRO",
@@ -1990,35 +2010,12 @@ class NominalInstanceExplicitOrderingDetector(
         ),
     )
 
-    def _findings_from_compact_projections(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        return self._findings_from_class_index(
-            projections,
-            build_compact_class_family_index(projections),
-        )
-
-    def _findings_from_compact_context(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        return self._findings_from_class_index(
-            projections,
-            CompactClassRepositoryContext.require(context).class_index,
-        )
-
-    def _findings_from_class_index(
+    def _finding_entries_from_class_index(
         self,
         projections: Sequence[CompactModuleClassProjection],
         class_index: CompactClassFamilyIndex,
-    ) -> list[RefactorFinding]:
-        findings: list[RefactorFinding] = []
+    ) -> list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]]:
+        entries: list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]] = []
         indexed_classes = tuple(class_index.classes_by_symbol.values())
         sorted_key_calls = tuple(
             call for projection in projections for call in projection.sorted_key_calls
@@ -2062,8 +2059,8 @@ class NominalInstanceExplicitOrderingDetector(
                 for location in axis_evidence[axis_name] or ()
             )
             axis_label = _class_order_axis_label(active_axes)
-            findings.append(
-                self.build_finding(
+            entries.append(
+                (
                     (
                         f"`{family_root.simple_name}` declarations are sequenced "
                         f"through explicit {axis_label} instance values."
@@ -2084,7 +2081,7 @@ class NominalInstanceExplicitOrderingDetector(
                         ),
                         *evidence_sites[:6],
                     ),
-                    metrics=MappingMetrics(
+                    MappingMetrics(
                         mapping_site_count=len(evidence_sites),
                         field_count=len(evidence_sites),
                         mapping_name=family_root.simple_name,
@@ -2092,7 +2089,7 @@ class NominalInstanceExplicitOrderingDetector(
                     ),
                 )
             )
-        return findings
+        return entries
 
     @staticmethod
     def _axis_evidence(

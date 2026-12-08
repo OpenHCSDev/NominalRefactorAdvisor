@@ -581,11 +581,11 @@ def _native_registration_shapes(
                 ),
                 *(
                     syntax_index.function_for(node)
-                    for node in syntax_index.top_level_declarations("function")
+                    for node in syntax_index.top_level_functions()
                 ),
                 *(
                     syntax_index.class_for(node)
-                    for node in syntax_index.top_level_declarations("class")
+                    for node in syntax_index.top_level_classes()
                 ),
             ),
         )

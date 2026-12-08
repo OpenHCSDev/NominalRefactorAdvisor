@@ -8,6 +8,7 @@ lossless source projections incrementally without adding family-local parsers.
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -22,13 +23,13 @@ def _python_language() -> Language:
 
 _PYTHON_QUERIES: dict[str, Query] = {}
 _COMMON_PROJECTION_QUERY = """
-(class_definition) @class
-(function_definition) @function
-(if_statement) @if
-(elif_clause) @elif
-(call) @call
-(dictionary) @dictionary
-(assignment) @assignment
+(class_definition) @classes
+(function_definition) @functions
+(if_statement) @ifs
+(elif_clause) @elifs
+(call) @calls
+(dictionary) @dictionaries
+(assignment) @assignments
 """
 
 
@@ -45,6 +46,33 @@ def _python_query(source: str) -> Query:
         query = Query(_python_language(), source)
         _PYTHON_QUERIES[source] = query
     return query
+
+
+@dataclass(frozen=True)
+class CommonSyntaxCaptures:
+    """Typed captures from the shared compact-projection tree-sitter query."""
+
+    classes: tuple[Node, ...] = ()
+    functions: tuple[Node, ...] = ()
+    ifs: tuple[Node, ...] = ()
+    elifs: tuple[Node, ...] = ()
+    calls: tuple[Node, ...] = ()
+    dictionaries: tuple[Node, ...] = ()
+    assignments: tuple[Node, ...] = ()
+
+    @classmethod
+    def from_mapping(
+        cls, raw: Mapping[str, tuple[Node, ...]]
+    ) -> CommonSyntaxCaptures:
+        return cls(
+            classes=raw.get("classes", ()),
+            functions=raw.get("functions", ()),
+            ifs=raw.get("ifs", ()),
+            elifs=raw.get("elifs", ()),
+            calls=raw.get("calls", ()),
+            dictionaries=raw.get("dictionaries", ()),
+            assignments=raw.get("assignments", ()),
+        )
 
 
 @dataclass(frozen=True)
@@ -119,10 +147,12 @@ class NativePythonSyntaxIndex:
         self._captures_by_query[query_source] = frozen
         return frozen
 
-    def common_captures(self) -> dict[str, tuple[Node, ...]]:
+    def common_captures(self) -> CommonSyntaxCaptures:
         """Return the shared event stream for compact source projections."""
 
-        return self.captures(_COMMON_PROJECTION_QUERY)
+        return CommonSyntaxCaptures.from_mapping(
+            self.captures(_COMMON_PROJECTION_QUERY)
+        )
 
     def top_level_assignment_statements(self) -> tuple[Node, ...]:
         """Return module-body assignment statements in lexical order.
@@ -134,7 +164,7 @@ class NativePythonSyntaxIndex:
 
         statements = {
             assignment.parent
-            for assignment in self.common_captures().get("assignment", ())
+            for assignment in self.common_captures().assignments
             if assignment.parent is not None
             and assignment.parent.type == "expression_statement"
             and assignment.parent.parent == self.tree.root_node
@@ -146,12 +176,10 @@ class NativePythonSyntaxIndex:
             )
         )
 
-    def top_level_declarations(self, capture_name: str) -> tuple[Node, ...]:
-        """Return captured class/function declarations owned by the module."""
-
+    def _top_level_nodes(self, nodes: tuple[Node, ...]) -> tuple[Node, ...]:
         declarations = (
             node
-            for node in self.common_captures().get(capture_name, ())
+            for node in nodes
             if node.parent == self.tree.root_node
             or (
                 node.parent is not None
@@ -165,6 +193,16 @@ class NativePythonSyntaxIndex:
                 key=lambda node: (node.start_byte, -node.end_byte),
             )
         )
+
+    def top_level_classes(self) -> tuple[Node, ...]:
+        """Return captured class declarations owned by the module."""
+
+        return self._top_level_nodes(self.common_captures().classes)
+
+    def top_level_functions(self) -> tuple[Node, ...]:
+        """Return captured function declarations owned by the module."""
+
+        return self._top_level_nodes(self.common_captures().functions)
 
     def source_for(self, node: Node) -> bytes:
         return self.source_bytes[node.start_byte : node.end_byte]

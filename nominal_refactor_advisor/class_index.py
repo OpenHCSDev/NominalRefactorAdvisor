@@ -2337,6 +2337,15 @@ class LatentRosterMatch:
     missing_member_names: tuple[str, ...]
     projection_policy_hint: str | None
 
+    @property
+    def projection_policy_suffix(self) -> str:
+        if self.projection_policy_hint is None:
+            return ""
+        return (
+            f" with subset policy `{self.projection_policy_hint}`; "
+            f"missing {self.missing_member_names}"
+        )
+
 
 @dataclass(frozen=True)
 class LatentRosterObservation:

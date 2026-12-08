@@ -1425,7 +1425,7 @@ def _native_environment_module_projection(
         captures = syntax_index.common_captures()
         functions = tuple(
             sorted(
-                captures.get("function", ()),
+                captures.functions,
                 key=lambda node: (node.start_byte, -node.end_byte),
             )
         )
@@ -1435,7 +1435,7 @@ def _native_environment_module_projection(
             if class_node is not None:
                 direct_method_counts[class_node] += 1
         class_assignments: dict[object, list[ast.stmt]] = defaultdict(list)
-        for assignment in captures.get("assignment", ()):
+        for assignment in captures.assignments:
             statement_node = assignment.parent
             if statement_node is None or statement_node.type != "expression_statement":
                 continue

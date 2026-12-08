@@ -1645,6 +1645,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     __skip_if_no_key__ = True
 
     signature: ClassVar[tuple[BuiltinCallName, int]]
+    is_globals: ClassVar[bool] = False
     node: ast.Call
 
     @classmethod
@@ -1663,6 +1664,24 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     @property
     def builtin(self) -> BuiltinCallName:
         return self.signature[0]
+
+    def attribute_access_arguments(self) -> tuple[ast.expr, ast.expr] | None:
+        return None
+
+    def attribute_lookup_arguments(self) -> tuple[ast.expr, ast.expr] | None:
+        return None
+
+    def getattr_arguments(self) -> tuple[ast.expr, ast.expr] | None:
+        return None
+
+    def getattr_without_default_arguments(self) -> tuple[ast.expr, ast.expr] | None:
+        return None
+
+    def namespace_subscript_shape(
+        self, slice_node: ast.AST
+    ) -> tuple[str, str, ast.AST] | None:
+        del slice_node
+        return None
 
     def record_type_setattr_injection(self, observations, parsed_module, node, function):
         """Record a dynamic type setattr observation when applicable."""
@@ -1696,6 +1715,9 @@ class AttributeAccessCall(BuiltinCall):
     def description(self) -> str:
         return self.builtin
 
+    def attribute_access_arguments(self) -> tuple[ast.expr, ast.expr]:
+        return (self.object_argument, self.name_argument)
+
 
 @dataclass(frozen=True)
 class AttributeLookup(AttributeAccessCall):
@@ -1703,17 +1725,29 @@ class AttributeLookup(AttributeAccessCall):
 
     looks_up = True
 
+    def attribute_lookup_arguments(self) -> tuple[ast.expr, ast.expr]:
+        return (self.object_argument, self.name_argument)
+
 
 @dataclass(frozen=True)
 class Getattr(AttributeLookup):
     signature = (BuiltinCallName.GETATTR, 2)
     carries_default: ClassVar[bool] = False
 
+    def getattr_arguments(self) -> tuple[ast.expr, ast.expr]:
+        return (self.object_argument, self.name_argument)
+
+    def getattr_without_default_arguments(self) -> tuple[ast.expr, ast.expr] | None:
+        return (self.object_argument, self.name_argument)
+
 
 @dataclass(frozen=True)
 class GetattrWithDefault(Getattr):
     signature = (BuiltinCallName.GETATTR, 3)
     carries_default = True
+
+    def getattr_without_default_arguments(self) -> None:
+        return None
 
     @property
     def description(self) -> str:
@@ -1752,10 +1786,16 @@ class Delattr(AttributeMutation):
 class NamespaceCall(BuiltinCall):
     """Returns the calling scope's namespace as a dictionary."""
 
+    def namespace_subscript_shape(
+        self, slice_node: ast.AST
+    ) -> tuple[str, str, ast.AST]:
+        return (f"{self.builtin}[]", f"{self.builtin}()", slice_node)
+
 
 @dataclass(frozen=True)
 class Globals(NamespaceCall):
     signature = (BuiltinCallName.GLOBALS, 0)
+    is_globals = True
 
 
 @dataclass(frozen=True)
