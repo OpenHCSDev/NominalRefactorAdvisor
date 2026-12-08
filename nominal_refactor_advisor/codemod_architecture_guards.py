@@ -16,8 +16,6 @@ from enum import StrEnum
 from functools import cached_property
 from typing import (
     ClassVar,
-    Self,
-    cast,
 )
 
 from metaclass_registry import AutoRegisterMeta
@@ -76,16 +74,8 @@ class ArchitectureGuardConstraint(
     __registry_key__ = "constraint_key_value"
     __skip_if_no_key__ = True
     discriminator_field_name: ClassVar[str] = "constraint"
+    discriminator_label: ClassVar[str] = "architecture guard constraint"
     constraint_key_value: ClassVar[str]
-
-    @classmethod
-    def record_type_for_discriminator(cls, discriminator: str) -> type[Self]:
-        constraint_type = cls.__registry__.get(discriminator)
-        if constraint_type is None or not issubclass(constraint_type, cls):
-            raise ValueError(
-                f"Unsupported architecture guard constraint: {discriminator}"
-            )
-        return cast(type[Self], constraint_type)
 
     @classmethod
     def discriminator_key(cls) -> str:

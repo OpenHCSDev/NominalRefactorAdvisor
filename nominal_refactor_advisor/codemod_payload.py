@@ -269,14 +269,18 @@ class RequiredStringPayloadValueCodec(StringPayloadValueCodec[str]):
 class DiscriminatedPayloadRecord(CodemodPayloadRecord):
     """Nominal record family selected by one declaration-owned wire key."""
 
+    __registry__: ClassVar[Mapping[str, type[DiscriminatedPayloadRecord]]]
     discriminator_field_name: ClassVar[str]
+    discriminator_label: ClassVar[str]
 
     @classmethod
-    @abstractmethod
     def record_type_for_discriminator(cls, discriminator: str) -> type[Self]:
         """Resolve a registered nominal descendant for one wire key."""
 
-        raise NotImplementedError
+        record_type = cls.__registry__.get(discriminator)
+        if record_type is None or not issubclass(record_type, cls):
+            raise ValueError(f"Unsupported {cls.discriminator_label}: {discriminator}")
+        return cast(type[Self], record_type)
 
     @classmethod
     @abstractmethod

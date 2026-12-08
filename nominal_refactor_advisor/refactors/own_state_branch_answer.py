@@ -523,11 +523,11 @@ def _bind_ctor_args(
     return bound
 
 
+@dataclass(frozen=True, slots=True)
 class _StaticValue:
     """Marker wrapper separating a known Python constant from unknown expressions."""
 
-    def __init__(self, value: object) -> None:
-        self.value = value
+    value: object
 
 
 def _static_literal(expr: ast.expr) -> _StaticValue | None:

@@ -6,9 +6,7 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from typing import (
     ClassVar,
-    Self,
     TYPE_CHECKING,
-    cast,
 )
 
 from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
@@ -68,6 +66,7 @@ class RefactorRecipeOperation(
     registry_key_suffix: ClassVar[str] = "Operation"
     operation_key_value: ClassVar[str]
     discriminator_field_name: ClassVar[str] = "operation"
+    discriminator_label: ClassVar[str] = "recipe operation"
     omit_none_payload_values: ClassVar[bool] = True
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (
         CodemodSourceDependencyScope.EXPLICIT_TARGETS
@@ -83,13 +82,6 @@ class RefactorRecipeOperation(
     @classmethod
     def operation_key(cls) -> str:
         return cls.operation_key_value
-
-    @classmethod
-    def record_type_for_discriminator(cls, discriminator: str) -> type[Self]:
-        operation_type = cls.__registry__.get(discriminator)
-        if operation_type is None or not issubclass(operation_type, cls):
-            raise ValueError(f"Unsupported recipe operation: {discriminator}")
-        return cast(type[Self], operation_type)
 
     @classmethod
     def discriminator_key(cls) -> str:

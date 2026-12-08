@@ -672,22 +672,24 @@ class MethodKind(ABC):
 
 
 @dataclass(frozen=True)
-class PlainMethodKind(MethodKind):
-    """Plain instance method with no descriptor decorator."""
+class CallableMethodKind(MethodKind):
+    """Non-property callable method that can host a hoisted sibling receipt template."""
 
     def supports_sibling_receipt_template(self) -> bool:
         return True
 
 
 @dataclass(frozen=True)
-class ClassMethodKind(MethodKind):
+class PlainMethodKind(CallableMethodKind):
+    """Plain instance method with no descriptor decorator."""
+
+
+@dataclass(frozen=True)
+class ClassMethodKind(CallableMethodKind):
     """`@classmethod` method whose hook is also a `@classmethod`."""
 
     def hook_decorators(self, abstract_decorators: tuple[str, ...]) -> tuple[str, ...]:
         return ("classmethod", *abstract_decorators)
-
-    def supports_sibling_receipt_template(self) -> bool:
-        return True
 
 
 @dataclass(frozen=True)

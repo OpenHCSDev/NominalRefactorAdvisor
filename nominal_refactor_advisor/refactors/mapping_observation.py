@@ -72,11 +72,11 @@ class RequireDictionaryCopyMappingOperation(SourceReprovedOperation):
         self.selected_calls(snapshot)
         return ()
 
-    def simulation_reports(
+    def reproved_simulation_reports(
         self,
         simulation: CodemodPlanDocumentSimulation,
     ) -> tuple[CodemodOperationPreflightReport, ...]:
-        self.required_reproof(lambda: self.require_mapping(simulation))
+        self.require_mapping(simulation)
         return (
             CodemodOperationPreflightReport(
                 operation=self.operation_key(),

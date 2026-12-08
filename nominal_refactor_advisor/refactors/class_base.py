@@ -4,7 +4,7 @@ import ast
 from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
@@ -415,100 +415,101 @@ class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
             ),
         )
 
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        return (
+            *self.direct_class_base_source_edits(snapshot),
+            *self.post_replacement_edits(snapshot),
+        )
+
+    def post_replacement_edits(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        del snapshot
+        return ()
+
 
 @dataclass(frozen=True, kw_only=True)
 class ReplaceDirectClassBaseOperation(DirectClassBaseReplacementOperationABC):
     """Replace one class authority across its complete direct-child cohort."""
 
-    def source_edits_from_snapshot(
+
+@dataclass(frozen=True, kw_only=True)
+class CollapseClassAuthorityOperationABC(DirectClassBaseReplacementOperationABC):
+    """Replace one displaced class authority, prune obsolete imports, and delete it."""
+
+    collapse_proof_type: ClassVar[
+        type[RedundantClassAuthorityCollapseProof]
+        | type[IntermediateClassAuthorityCollapseProof]
+    ]
+    obsolete_import_rationale: ClassVar[str]
+    delete_target_rationale: ClassVar[str]
+
+    def post_replacement_edits(
         self,
         snapshot: CodemodSourceSnapshot,
     ) -> tuple[NominalSourceEdit, ...]:
-        return self.direct_class_base_source_edits(snapshot)
+        displaced = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        replacement = ResolvedClassTarget.from_rewrite_target(
+            snapshot,
+            self.replacement_base,
+        )
+        proof = self.collapse_proof_type.require(
+            snapshot.parsed_modules,
+            snapshot.required_class_family_index,
+            displaced_symbol=displaced.required_symbol(snapshot),
+            replacement_symbol=replacement.required_symbol(snapshot),
+        )
+        return (
+            *(
+                ModuleImportMutation.remove_names(
+                    file_path=displaced.file_path,
+                    module_name=obsolete_import.module_name,
+                    names=(obsolete_import.imported_name,),
+                    rationale=self.rationale_text(self.obsolete_import_rationale),
+                )
+                for obsolete_import in proof.obsolete_imports
+            ),
+            *DeleteTargetOperation(
+                target=self.target,
+                rationale=self.rationale_text(self.delete_target_rationale),
+            ).source_edits(snapshot),
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseRedundantClassAuthorityOperation(DirectClassBaseReplacementOperationABC):
+class CollapseRedundantClassAuthorityOperation(CollapseClassAuthorityOperationABC):
     """Replace and delete one behaviorally redundant local class authority."""
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        displaced = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        replacement = ResolvedClassTarget.from_rewrite_target(
-            snapshot,
-            self.replacement_base,
-        )
-        proof = RedundantClassAuthorityCollapseProof.require(
-            snapshot.parsed_modules,
-            snapshot.required_class_family_index,
-            displaced_symbol=displaced.required_symbol(snapshot),
-            replacement_symbol=replacement.required_symbol(snapshot),
-        )
-        return (
-            *self.direct_class_base_source_edits(snapshot),
-            *(
-                ModuleImportMutation.remove_names(
-                    file_path=displaced.file_path,
-                    module_name=obsolete_import.module_name,
-                    names=(obsolete_import.imported_name,),
-                    rationale=self.rationale_text(
-                        "Remove an import used only by the displaced class authority."
-                    ),
-                )
-                for obsolete_import in proof.obsolete_imports
-            ),
-            *DeleteTargetOperation(
-                target=self.target,
-                rationale=self.rationale_text(
-                    "Delete the displaced redundant class authority."
-                ),
-            ).source_edits(snapshot),
-        )
+    collapse_proof_type: ClassVar[
+        type[RedundantClassAuthorityCollapseProof]
+        | type[IntermediateClassAuthorityCollapseProof]
+    ] = RedundantClassAuthorityCollapseProof
+    obsolete_import_rationale: ClassVar[str] = (
+        "Remove an import used only by the displaced class authority."
+    )
+    delete_target_rationale: ClassVar[str] = (
+        "Delete the displaced redundant class authority."
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
-class CollapseIntermediateClassAuthorityOperation(
-    DirectClassBaseReplacementOperationABC
-):
+class CollapseIntermediateClassAuthorityOperation(CollapseClassAuthorityOperationABC):
     """Delete one behavior-free class between its children and direct ancestor."""
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        displaced = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        replacement = ResolvedClassTarget.from_rewrite_target(
-            snapshot,
-            self.replacement_base,
-        )
-        proof = IntermediateClassAuthorityCollapseProof.require(
-            snapshot.parsed_modules,
-            snapshot.required_class_family_index,
-            displaced_symbol=displaced.required_symbol(snapshot),
-            replacement_symbol=replacement.required_symbol(snapshot),
-        )
-        return (
-            *self.direct_class_base_source_edits(snapshot),
-            *(
-                ModuleImportMutation.remove_names(
-                    file_path=displaced.file_path,
-                    module_name=obsolete_import.module_name,
-                    names=(obsolete_import.imported_name,),
-                    rationale=self.rationale_text(
-                        "Remove an import used only by the displaced intermediary."
-                    ),
-                )
-                for obsolete_import in proof.obsolete_imports
-            ),
-            *DeleteTargetOperation(
-                target=self.target,
-                rationale=self.rationale_text(
-                    "Delete the behavior-free intermediate class authority."
-                ),
-            ).source_edits(snapshot),
-        )
+    collapse_proof_type: ClassVar[
+        type[RedundantClassAuthorityCollapseProof]
+        | type[IntermediateClassAuthorityCollapseProof]
+    ] = IntermediateClassAuthorityCollapseProof
+    obsolete_import_rationale: ClassVar[str] = (
+        "Remove an import used only by the displaced intermediary."
+    )
+    delete_target_rationale: ClassVar[str] = (
+        "Delete the behavior-free intermediate class authority."
+    )
 
 
 class _RemainingNameReferenceCollector(ast.NodeVisitor):

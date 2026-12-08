@@ -12,7 +12,7 @@ from dataclasses import (
     replace,
 )
 from functools import cached_property
-from typing import Self
+from typing import Generic, Self, TypeVar
 
 from nominal_refactor_advisor.annotation_semantics import StringizedAnnotationSurface
 from nominal_refactor_advisor.ast_tools import (
@@ -668,8 +668,11 @@ class ClassMemberPromotionReplacementPlanABC(ClassMemberPromotionSpec, ABC):
 
     rationale: str
 
-    @abstractmethod
     def promoted_base_source(self, targets: ClassMemberPromotionTargets) -> str:
+        return f"{self.promoted_base_header()}\n{self.promoted_member_source(targets)}"
+
+    @abstractmethod
+    def promoted_base_header(self) -> str:
         raise NotImplementedError
 
     def promoted_member_source(self, targets: ClassMemberPromotionTargets) -> str:
@@ -744,12 +747,8 @@ class LayoutNeutralClassMemberPromotionReplacementPlan(
 ):
     """Promote behavior into a layout-neutral mixin authority."""
 
-    def promoted_base_source(self, targets: ClassMemberPromotionTargets) -> str:
-        return (
-            f"class {self.base_name}:\n"
-            f"    __slots__ = ()\n\n"
-            f"{self.promoted_member_source(targets)}"
-        )
+    def promoted_base_header(self) -> str:
+        return f"class {self.base_name}:\n    __slots__ = ()\n"
 
 
 @dataclass(frozen=True)
@@ -758,12 +757,8 @@ class DataclassFieldPromotionReplacementPlan(ClassMemberPromotionReplacementPlan
 
     decorator_source: str
 
-    def promoted_base_source(self, targets: ClassMemberPromotionTargets) -> str:
-        return (
-            f"@{self.decorator_source}\n"
-            f"class {self.base_name}:\n"
-            f"{self.promoted_member_source(targets)}"
-        )
+    def promoted_base_header(self) -> str:
+        return f"@{self.decorator_source}\nclass {self.base_name}:"
 
 
 @dataclass(frozen=True)
@@ -890,8 +885,14 @@ class _ExactDataclassFieldAuthoritySourceRewrite(
         ).source_edits(self.targets)
 
 
+ComponentT = TypeVar("ComponentT")
+
+
 @dataclass(frozen=True, kw_only=True)
-class FactorNamedClassMemberAuthorityOperationABC(RepositorySourceReprovedOperation):
+class FactorNamedClassMemberAuthorityOperationABC(
+    RepositorySourceReprovedOperation,
+    Generic[ComponentT],
+):
     """Shared execution shell for a newly named, source-reproved member owner."""
 
     base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
@@ -914,17 +915,35 @@ class FactorNamedClassMemberAuthorityOperationABC(RepositorySourceReprovedOperat
     ) -> tuple[AuthorityClaim, ...]:
         return (self._source_rewrite(context.execution_snapshot()).authority_claim,)
 
-    @abstractmethod
     def _source_rewrite(
         self,
         snapshot: CodemodSourceSnapshot,
+    ) -> NamedClassMemberAuthoritySourceRewriteABC:
+        _target_id, target, _node = self.target_node_from_context(snapshot)
+        return self._build_source_rewrite(
+            snapshot, self.required_component_for_target(snapshot, target)
+        )
+
+    @abstractmethod
+    def required_component_for_target(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        target: AstTargetDigest,
+    ) -> ComponentT:
+        raise NotImplementedError
+
+    @abstractmethod
+    def _build_source_rewrite(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        component: ComponentT,
     ) -> NamedClassMemberAuthoritySourceRewriteABC:
         raise NotImplementedError
 
 
 @dataclass(frozen=True, kw_only=True)
 class FactorExactDataclassFieldAuthorityOperation(
-    FactorNamedClassMemberAuthorityOperationABC
+    FactorNamedClassMemberAuthorityOperationABC[ExactDataclassFieldAuthorityComponent]
 ):
     """Re-prove repeated leading fields and give them one dataclass authority."""
 
@@ -934,11 +953,11 @@ class FactorExactDataclassFieldAuthorityOperation(
         super().__post_init__()
         ExactDataclassFieldEvidence(self.evidence_field_name)
 
-    def _source_rewrite(
+    def _build_source_rewrite(
         self,
         snapshot: CodemodSourceSnapshot,
+        component: ExactDataclassFieldAuthorityComponent,
     ) -> _ExactDataclassFieldAuthoritySourceRewrite:
-        component = self.required_component(snapshot)
         return _ExactDataclassFieldAuthoritySourceRewrite.required(
             snapshot,
             component,
@@ -946,11 +965,11 @@ class FactorExactDataclassFieldAuthorityOperation(
             rationale=self.rationale,
         )
 
-    def required_component(
+    def required_component_for_target(
         self,
         snapshot: CodemodSourceSnapshot,
+        target: AstTargetDigest,
     ) -> ExactDataclassFieldAuthorityComponent:
-        _target_id, target, _node = self.target_node_from_context(snapshot)
         return ExactDataclassFieldEvidence(self.evidence_field_name).required_component(
             snapshot,
             target,
@@ -1250,14 +1269,16 @@ class _ExactMethodRoleSourceRewrite(NamedClassMemberAuthoritySourceRewriteABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class FactorExactMethodRoleOperation(FactorNamedClassMemberAuthorityOperationABC):
+class FactorExactMethodRoleOperation(
+    FactorNamedClassMemberAuthorityOperationABC[ExactMethodRoleComponent]
+):
     """Re-prove one exact-method cohort and give it a named MI authority."""
 
-    def _source_rewrite(
+    def _build_source_rewrite(
         self,
         snapshot: CodemodSourceSnapshot,
+        component: ExactMethodRoleComponent,
     ) -> _ExactMethodRoleSourceRewrite:
-        component = self.required_component(snapshot)
         return _ExactMethodRoleSourceRewrite.required(
             snapshot,
             component,
@@ -1265,11 +1286,11 @@ class FactorExactMethodRoleOperation(FactorNamedClassMemberAuthorityOperationABC
             rationale=self.rationale,
         )
 
-    def required_component(
+    def required_component_for_target(
         self,
         snapshot: CodemodSourceSnapshot,
+        target: AstTargetDigest,
     ) -> ExactMethodRoleComponent:
-        _target_id, target, _node = self.target_node_from_context(snapshot)
         target.require_kind(
             AstTargetNodeKind.METHOD,
             "Exact-method role factoring requires a method target",

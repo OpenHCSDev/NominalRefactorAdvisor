@@ -1589,9 +1589,17 @@ class ImportLayout(ABC):
     """How a rendered from-import is laid out. A rewrite keeps the layout of the
     import it rewrites, so a move changes names, not shapes."""
 
-    @abstractmethod
     def render(self, head: str, alias_sources: tuple[str, ...]) -> str:
         """The import `head` (``from x import ``) of these aliases."""
+
+        line = self.one_line(head, alias_sources)
+        if self.fits_one_line(line, alias_sources):
+            return line
+        return self.column(head, alias_sources)
+
+    @abstractmethod
+    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
+        """Whether this layout keeps `line` on one line instead of wrapping to a column."""
 
     @staticmethod
     def one_line(head: str, alias_sources: tuple[str, ...]) -> str:
@@ -1631,26 +1639,23 @@ class ImportLayout(ABC):
 
 
 class OneLineImportLayout(ImportLayout):
-    def render(self, head: str, alias_sources: tuple[str, ...]) -> str:
-        return self.one_line(head, alias_sources)
+    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
+        del line, alias_sources
+        return True
 
 
 @dataclass(frozen=True)
 class FittedImportLayout(ImportLayout):
     line_length: int
 
-    def render(self, head: str, alias_sources: tuple[str, ...]) -> str:
-        line = self.one_line(head, alias_sources)
-        if len(alias_sources) == 1 or len(line) - 1 <= self.line_length:
-            return line
-        return self.column(head, alias_sources)
+    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
+        return len(alias_sources) == 1 or len(line) - 1 <= self.line_length
 
 
 class ColumnImportLayout(ImportLayout):
-    def render(self, head: str, alias_sources: tuple[str, ...]) -> str:
-        if len(alias_sources) == 1:
-            return self.one_line(head, alias_sources)
-        return self.column(head, alias_sources)
+    def fits_one_line(self, line: str, alias_sources: tuple[str, ...]) -> bool:
+        del line
+        return len(alias_sources) == 1
 
 
 @dataclass(frozen=True)

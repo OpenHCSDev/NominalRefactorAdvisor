@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from metaclass_registry import AutoRegisterMeta
 from typing import (
     ClassVar,
-    Self,
-    cast,
 )
 
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
@@ -57,13 +55,7 @@ class CodemodTargetSelector(DiscriminatedPayloadRecord, metaclass=AutoRegisterMe
     registry_key_suffix: ClassVar[str] = "Selector"
     registry_key: ClassVar[str]
     discriminator_field_name: ClassVar[str] = "selector"
-
-    @classmethod
-    def record_type_for_discriminator(cls, discriminator: str) -> type[Self]:
-        selector_type = cls.__registry__.get(discriminator)
-        if selector_type is None or not issubclass(selector_type, cls):
-            raise ValueError(f"Unsupported target selector: {discriminator}")
-        return cast(type[Self], selector_type)
+    discriminator_label: ClassVar[str] = "target selector"
 
     @classmethod
     def discriminator_key(cls) -> str:

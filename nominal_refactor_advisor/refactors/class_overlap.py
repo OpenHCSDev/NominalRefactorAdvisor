@@ -464,9 +464,13 @@ class OverlapClass(ABC):
         return True
 
     @property
-    @abstractmethod
     def dataclass_options_key(self) -> tuple[tuple[str, ...], ...]:
         """The dataclass decorator's arguments, if decorated, for kind comparison."""
+        self._require_single_decorator()
+        return self._checked_dataclass_options_key()
+
+    @abstractmethod
+    def _checked_dataclass_options_key(self) -> tuple[tuple[str, ...], ...]:
         raise NotImplementedError
 
     @abstractmethod
@@ -514,9 +518,7 @@ class OverlapClass(ABC):
 class PlainOverlapClass(OverlapClass):
     """An overlap class with no dataclass decorator."""
 
-    @property
-    def dataclass_options_key(self) -> tuple[tuple[str, ...], ...]:
-        self._require_single_decorator()
+    def _checked_dataclass_options_key(self) -> tuple[tuple[str, ...], ...]:
         if self.node.decorator_list:
             raise NeedsInput(f"`{self.qualname}` has a non-dataclass decorator", NeededInput.PROOF)
         return ()
@@ -572,9 +574,7 @@ class DataclassOverlapClass(OverlapClass):
 
     options: tuple[str, ...]
 
-    @property
-    def dataclass_options_key(self) -> tuple[tuple[str, ...], ...]:
-        self._require_single_decorator()
+    def _checked_dataclass_options_key(self) -> tuple[tuple[str, ...], ...]:
         return (self.options,)
 
     def keyword_only_composed_by(

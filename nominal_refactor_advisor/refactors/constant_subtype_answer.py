@@ -79,6 +79,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     DispatchSite,
     ElifDispatchSite,
     FunctionEnclosure,
+    _GuardedNoTautologicalUnwrap,
     InstanceDispatchKind,
     LoopBoolReturnDispatchSite,
     OrElseGuardedStatementDispatchSite,
@@ -172,7 +173,9 @@ def _fresh_comp_item_name(function: FunctionNode, comp: ComprehensionNode) -> st
 
 
 @dataclass(frozen=True)
-class SumComprehensionDispatchSite(CompOffsetsMixin, DispatchSite):
+class SumComprehensionDispatchSite(
+    CompOffsetsMixin, _GuardedNoTautologicalUnwrap, DispatchSite
+):
     """`sum(elt for ... if [PREFIX and] [not] subject.flag)` replaced by `sum(subject.method(...) for ... [if PREFIX])`."""
 
     comp: ast.GeneratorExp
@@ -187,7 +190,9 @@ class SumComprehensionDispatchSite(CompOffsetsMixin, DispatchSite):
 
 
 @dataclass(frozen=True)
-class ComprehensionFilterDispatchSite(ComprehensionFlatteningRenderMixin, DispatchSite):
+class ComprehensionFilterDispatchSite(
+    ComprehensionFlatteningRenderMixin, _GuardedNoTautologicalUnwrap, DispatchSite
+):
     """Filtered `GeneratorExp`/`ListComp`/`SetComp` replaced by flattening `for _item in subject.method(...)`."""
 
     comp: ComprehensionNode

@@ -313,6 +313,29 @@ class SourceModuleImportGraph:
             None,
         )
 
+    def cycle_for_import(
+        self,
+        *,
+        importing_file_path: str,
+        imported_file_path: str,
+    ) -> tuple[str, ...] | None:
+        """Shortest module cycle closed by importing `imported_file_path` into
+        `importing_file_path`, or None when acyclic."""
+
+        importing_module = self.module_name_for_file_path(importing_file_path)
+        imported_module = self.module_name_for_file_path(imported_file_path)
+        if importing_module is None or imported_module is None:
+            return None
+        back = self.reaching_back(importing_module, imported_module)
+        if back is None:
+            return None
+        path = _shortest_directed_path(
+            self.import_edges_by_module, back, importing_module
+        )
+        if path is None:
+            return (importing_module, back, importing_module)
+        return (importing_module, *path)
+
     def module_name_for_file_path(self, file_path: str) -> str | None:
         source_file = self.source_file_for_path(file_path)
         if source_file is None:
@@ -403,9 +426,14 @@ class SourceModuleImportGraph:
             importing_file_path=importing_file_path,
             imported_file_path=imported_file_path,
         ):
+            cycle = self.cycle_for_import(
+                importing_file_path=importing_file_path,
+                imported_file_path=imported_file_path,
+            )
+            cycle_detail = f": {' -> '.join(cycle)}" if cycle is not None else ""
             raise ValueError(
                 f"Importing module {imported_file_path!r} as {bound_name!r} into "
-                f"{importing_file_path!r} would create a module cycle"
+                f"{importing_file_path!r} would create a module cycle{cycle_detail}"
             )
         module_name = self.module_name_for_file_path(imported_file_path)
         if (
@@ -469,9 +497,14 @@ class SourceModuleImportGraph:
             importing_file_path=importing_file_path,
             imported_file_path=imported_file_path,
         ):
+            cycle = self.cycle_for_import(
+                importing_file_path=importing_file_path,
+                imported_file_path=imported_file_path,
+            )
+            cycle_detail = f": {' -> '.join(cycle)}" if cycle is not None else ""
             raise NeedsInput(
                 f"Importing {imported_name!r} from {imported_file_path!r} into "
-                f"{importing_file_path!r} would create a module cycle",
+                f"{importing_file_path!r} would create a module cycle{cycle_detail}",
                 NeededInput.SOURCE_CHANGE,
             )
         module_reference = self.import_module_reference(

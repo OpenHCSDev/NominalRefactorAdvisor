@@ -14,11 +14,12 @@ the declaration that reads back.
 from __future__ import annotations
 
 import ast
-from abc import ABC
+from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
+from typing import Generic, TypeVar
 
 from nominal_refactor_advisor.ast_field_decoders import end_line_numbers
 from nominal_refactor_advisor.audit.family import snake_case
@@ -176,8 +177,35 @@ class HubPlan(ABC):
         return 0
 
 
+HubOperationT = TypeVar("HubOperationT", bound=RepositorySourceReprovedOperation)
+
+
 @dataclass(frozen=True)
-class HubCut(HubPlan):
+class ExecutableHubPlan(HubPlan, Generic[HubOperationT]):
+    """A hub plan that produces an executable codemod operation."""
+
+    @abstractmethod
+    def operation(self) -> HubOperationT:
+        raise NotImplementedError
+
+    @abstractmethod
+    def recipe_reason(self, operation: HubOperationT) -> str:
+        raise NotImplementedError
+
+    def evaluate_plan_recipe(self, context, owner, finding):
+        operation = self.operation()
+        try:
+            recipe = RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
+                reason=self.recipe_reason(operation),
+            ).with_proved_operation(operation, context)
+        except ValueError as error:
+            return owner.stopped_evaluation(error)
+        return owner.executable_evaluation(recipe)
+
+
+@dataclass(frozen=True)
+class HubCut(ExecutableHubPlan["CutHiddenCycleOperation"]):
     """Move `moved` from the hub to `destination`; every dissolved edge's reader
     then imports `destination` with no cycle."""
 
@@ -196,13 +224,12 @@ class HubCut(HubPlan):
             destination=self.destination,
         )
 
-    def evaluate_plan_recipe(self, context, owner, finding):
-        operation = self.operation()
-        try:
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Moving {len(self.moved)} declaration(s) to `{self.destination}` lets {len(self.dissolved)} hidden import(s) load with no cycle.').with_proved_operation(operation, context)
-        except ValueError as error:
-            return owner.stopped_evaluation(error)
-        return owner.executable_evaluation(recipe)
+    def recipe_reason(self, operation: CutHiddenCycleOperation) -> str:
+        del operation
+        return (
+            f"Moving {len(self.moved)} declaration(s) to `{self.destination}` lets "
+            f"{len(self.dissolved)} hidden import(s) load with no cycle."
+        )
 
     def synthesis_priority(self):
         return 1
@@ -353,7 +380,7 @@ class HubStays(HubPlan):
 
 
 @dataclass(frozen=True)
-class HubRetype(HubPlan):
+class HubRetype(ExecutableHubPlan[RetypeTypeOnlyReadsOperation]):
     """Readers that import the hub's classes only to annotate with them, each
     retyped to a base of the class below it: one batch, so a reader and the
     callee it hands the value to change together."""
@@ -363,13 +390,11 @@ class HubRetype(HubPlan):
     def operation(self) -> RetypeTypeOnlyReadsOperation:
         return RetypeTypeOnlyReadsOperation.of(self.reads)
 
-    def evaluate_plan_recipe(self, context, owner, finding):
-        operation = self.operation()
-        try:
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Annotating with a base below each reader lets {len(self.dissolved)} guarded import(s) load with no cycle: {operation.described}.').with_proved_operation(operation, context)
-        except ValueError as error:
-            return owner.stopped_evaluation(error)
-        return owner.executable_evaluation(recipe)
+    def recipe_reason(self, operation: RetypeTypeOnlyReadsOperation) -> str:
+        return (
+            f"Annotating with a base below each reader lets {len(self.dissolved)} "
+            f"guarded import(s) load with no cycle: {operation.described}."
+        )
 
     def synthesis_priority(self):
         return 2 + len(self.reads)

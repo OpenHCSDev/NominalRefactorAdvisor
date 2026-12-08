@@ -399,16 +399,14 @@ class ConvertManualRegistryToAutoregisterOperation(
         default_factory=DeclaredNativeUseInvariants,
     )
 
-    def simulation_reports(
+    def reproved_simulation_reports(
         self, simulation: CodemodPlanDocumentSimulation
     ) -> tuple[CodemodOperationPreflightReport, ...]:
         """Keep rendered candidates with unproved creator uses out of application."""
-        return self.required_reproof(
-            lambda: tuple(
-                resolution.preflight_report()
-                for resolution in self.supported_execution.resolve(
-                    self.candidate_native_use_requirements(simulation)
-                )
+        return tuple(
+            resolution.preflight_report()
+            for resolution in self.supported_execution.resolve(
+                self.candidate_native_use_requirements(simulation)
             )
         )
 

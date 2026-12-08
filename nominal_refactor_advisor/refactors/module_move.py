@@ -4915,10 +4915,16 @@ class NewModuleCreationOperationABC(DestinationModuleOperationABC):
             directory = directory.parent
         return ()
 
-    @abstractmethod
     def initial_destination_source(self, context: CodemodSelectorContext) -> str:
         """The source this particular operation creates."""
 
+        source_path = self.required_source_path(context, self.operation_key())
+        return self._initial_destination_source_for(context, source_path)
+
+    @abstractmethod
+    def _initial_destination_source_for(
+        self, context: CodemodSelectorContext, source_path: str
+    ) -> str:
         raise NotImplementedError
 
 
@@ -5685,26 +5691,27 @@ class NewModuleSymbolMoveOperationABC(
         default=None,
     )
 
-    def initial_destination_source(self, context: CodemodSelectorContext) -> str:
+    def _initial_destination_source_for(
+        self, context: CodemodSelectorContext, source_path: str
+    ) -> str:
         """Resolve caller source, or the caller's module docstring followed by the
         source module's derived annotation policy."""
 
         if self.destination_source is not None:
             return self.destination_source
-        source_path = self.required_source_path(context, self.operation_key())
         source_module = context.module_nodes_by_file_path[source_path]
         prelude = ModuleAnnotationEvaluationMode.from_module(source_module).new_module_prelude()
         if self.destination_docstring is not None:
             return f'"""{self.destination_docstring}"""\n\n{prelude}'
-        docstring = source_module.body[0] if source_module.body else None
         if (
             self.carries_source_docstring
-            and isinstance(docstring, ast.Expr)
-            and isinstance(docstring.value, ast.Constant)
-            and isinstance(docstring.value.value, str)
             and self.moves_whole_module(context)
+            and ast.get_docstring(source_module) is not None
         ):
-            return f"{ast.get_source_segment(context.sources_by_file_path[source_path], docstring)}\n\n{prelude}"
+            return (
+                f"{ast.get_source_segment(context.sources_by_file_path[source_path], source_module.body[0])}"
+                f"\n\n{prelude}"
+            )
         return prelude
 
 
@@ -5713,8 +5720,9 @@ class RelocateModuleToNewModuleOperation(NewModuleCreationOperationABC, Retained
     """Move an entire ordered module body, including executable statements before
     its first declaration or a script with no declarations at all."""
 
-    def initial_destination_source(self, context: CodemodSelectorContext) -> str:
-        source_path = self.required_source_path(context, self.operation_key())
+    def _initial_destination_source_for(
+        self, context: CodemodSelectorContext, source_path: str
+    ) -> str:
         return context.sources_by_file_path[source_path]
 
     def require_relocation(self, context: CodemodSelectorContext) -> None:

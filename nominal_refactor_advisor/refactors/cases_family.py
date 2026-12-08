@@ -122,30 +122,34 @@ class Comparison(ABC, metaclass=AutoRegisterMeta):
         """The operator applied to two operands."""
 
     @classmethod
-    @abstractmethod
-    def evaluated(cls, left: object, right: object) -> object:
-        """The comparison's value, or UNKNOWN when the operands cannot decide it."""
+    def accepts_operands(cls, left: object, right: object) -> bool:
+        """Whether this comparison can decide the given operands."""
 
-
-class ValueComparison(Comparison):
-    """Decided by the operands' values; operands it cannot compare are UNKNOWN."""
+        del left, right
+        return True
 
     @classmethod
     def evaluated(cls, left: object, right: object) -> object:
+        """The comparison's value, or UNKNOWN when the operands cannot decide it."""
+
+        if not cls.accepts_operands(left, right):
+            return UNKNOWN
         try:
             return cls.apply(left, right)
         except TypeError:
             return UNKNOWN
 
 
+class ValueComparison(Comparison):
+    """Decided by the operands' values; operands it cannot compare are UNKNOWN."""
+
+
 class IdentityComparison(Comparison):
     """``is``/``is not``: decided only between None and bools, which are singletons."""
 
     @classmethod
-    def evaluated(cls, left: object, right: object) -> object:
-        if not all(value is None or isinstance(value, bool) for value in (left, right)):
-            return UNKNOWN
-        return cls.apply(left, right)
+    def accepts_operands(cls, left: object, right: object) -> bool:
+        return all(value is None or isinstance(value, bool) for value in (left, right))
 
 
 class EqualComparison(ValueComparison):
@@ -879,17 +883,9 @@ class CaseModel:
     called: frozenset[str]
     inlined: dict[str, dict[str, ast.Lambda]] = field(default_factory=dict)
 
-    @property
-    def root(self) -> str:
-        return self.enum.name
-
-    @property
-    def members(self) -> tuple[Member, ...]:
-        return self.enum.members
-
     @cached_property
     def class_names(self) -> dict[str, str]:
-        return {member.name: member.class_name for member in self.members}
+        return {member.name: member.class_name for member in self.enum.members}
 
     @property
     def decided_names(self) -> frozenset[str]:
@@ -898,7 +894,7 @@ class CaseModel:
         return frozenset(
             name
             for name in (*(datum.name for datum in self.data), *self.folded)
-            if all(name in self.literals[member.name] for member in self.members)
+            if all(name in self.literals[member.name] for member in self.enum.members)
         )
 
     @property
@@ -1086,7 +1082,7 @@ class CasesFamily(Cases):
         for datum in model.data:
             functions = {
                 member.name: model.expressions[member.name][datum.stored]
-                for member in model.members
+                for member in model.enum.members
             }
             if not all(map(plain_lambda, functions.values())):
                 continue
@@ -1275,7 +1271,7 @@ class CasesFamily(Cases):
                     member.name: self.evaluated(
                         model, member, receiver, returned.value
                     )
-                    for member in model.members
+                    for member in model.enum.members
                 }
                 if any(value is UNKNOWN for value in values.values()):
                     continue
@@ -1352,7 +1348,7 @@ class CasesFamily(Cases):
     ) -> frozenset[str] | None:
         """Members ``node`` names: ``E.X``, ``cls.X`` or ``self.X``, alone or in a literal."""
 
-        return CasesFamily.member_refs_with(model, node, (model.root, receiver, "cls"))
+        return CasesFamily.member_refs_with(model, node, (model.enum.name, receiver, "cls"))
 
     @staticmethod
     def member_refs_with(
@@ -1367,7 +1363,7 @@ class CasesFamily(Cases):
     @staticmethod
     def require_free_class_names(model: CaseModel) -> None:
         bound = module_bound_names(model.enum.module.module)
-        for member in model.members:
+        for member in model.enum.members:
             if member.class_name in bound:
                 raise handback(
                     model.enum.module,
@@ -1407,13 +1403,13 @@ class CasesFamily(Cases):
         parameters = parameter_sources(
             function.args,
             first,
-            lambda node: member_type(model.root, segment(module, node)),
+            lambda node: member_type(model.enum.name, segment(module, node)),
             lambda node: segment(module, node),
         )
         returns = (
             next(
                 (
-                    member_type(model.root, segment(module, declared_annotation))
+                    member_type(model.enum.name, segment(module, declared_annotation))
                     for declared_annotation in declared_annotations(function)
                 ),
                 None,
@@ -1423,7 +1419,7 @@ class CasesFamily(Cases):
             module,
             function,
             first,
-            lambda node: member_type(model.root, segment(module, node)),
+            lambda node: member_type(model.enum.name, segment(module, node)),
         )
         header = [
             *header_decorator,
@@ -1457,7 +1453,7 @@ class CasesFamily(Cases):
             and model.attribute_name(node.func.attr) in model.inlined
         ]
         bodies: dict[str, list[str]] = {}
-        for member in model.members:
+        for member in model.enum.members:
             folding = Folding(
                 module,
                 rewrite,
@@ -1529,7 +1525,7 @@ class CasesFamily(Cases):
                 if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
                     if (
                         is_name(
-                            node.value, [model.root, *([receiver] if receiver else [])]
+                            node.value, [model.enum.name, *([receiver] if receiver else [])]
                         )
                         and node.attr in model.class_names
                     ):
@@ -1552,7 +1548,7 @@ class CasesFamily(Cases):
                 ):
                     parent = parents.get(node)
                     if is_classmethod and self.iterated(node, parent):
-                        renames[id(node)] = f"{model.root}.__subclasses__()"
+                        renames[id(node)] = f"{model.enum.name}.__subclasses__()"
                     elif not is_classmethod and isinstance(node.ctx, ast.Load):
                         if not (
                             isinstance(parent, ast.Attribute) and id(parent) in renames
@@ -1619,7 +1615,7 @@ class CasesFamily(Cases):
                 continue
             names = aliases[module]
             for owner in module.module.body:
-                if not isinstance(owner, ast.ClassDef) or owner.name == model.root:
+                if not isinstance(owner, ast.ClassDef) or owner.name == model.enum.name:
                     continue
                 fields = {
                     statement.target.id: statement
@@ -1806,7 +1802,7 @@ class CasesFamily(Cases):
         rewrite_methods = [method for method in methods if method is not None]
         documentation = docstring(enum.node.body)
         declared = model.declared
-        root: list[str] = [f"class {model.root}({base}):"]
+        root: list[str] = [f"class {model.enum.name}({base}):"]
         annotated = [
             *(
                 (datum.name, datum.annotation)
@@ -1827,24 +1823,24 @@ class CasesFamily(Cases):
             if annotated:
                 root.append("")
         root.extend(
-            f"    {name}: {member_type(model.root, annotation or 'object')}"
+            f"    {name}: {member_type(model.enum.name, annotation or 'object')}"
             for name, annotation in annotated
         )
         for method in rewrite_methods:
             root.append("")
-            root.extend(method.source(method.root_body(model.members), True))
+            root.extend(method.source(method.root_body(model.enum.members), True))
         if len(root) == 1:
             # The declared root carries the value; a root with nothing else is empty.
             root.append("    pass")
         classes = ["\n".join(root)]
-        for member in model.members:
+        for member in model.enum.members:
             value = member.arguments[0]
             assert isinstance(value, ast.Constant) and isinstance(value.value, str)
             keywords, carried = declared.carrier.member(
                 declared.value, member.class_name, value.value, segment(module, value)
             )
             lines = [
-                f"class {member.class_name}({', '.join([model.root, *keywords])}):",
+                f"class {member.class_name}({', '.join([model.enum.name, *keywords])}):",
                 *indented(carried),
             ]
             for datum in model.data:
@@ -1855,7 +1851,7 @@ class CasesFamily(Cases):
             for name in model.folded:
                 lines.append(f"    {name} = {model.literals[member.name][name]!r}")
             for method in rewrite_methods:
-                body = method.override(member, model.members)
+                body = method.override(member, model.enum.members)
                 if body is not None:
                     lines.append("")
                     lines.extend(method.source(body, False))
@@ -1898,7 +1894,7 @@ class CasesFamily(Cases):
         bound = module_bound_names(module.module)
         local_names = set(names.enum)
         if module is model.enum.module:
-            local_names.add(model.root)
+            local_names.add(model.enum.name)
         for node in ast.walk(module.module):
             if id(node) in handled:
                 continue
@@ -1908,8 +1904,8 @@ class CasesFamily(Cases):
                 and isinstance(node.value, str)
             ):
                 text = (
-                    member_type(model.root, node.value)
-                    if model.root in local_names
+                    member_type(model.enum.name, node.value)
+                    if model.enum.name in local_names
                     else node.value
                 )
                 if text != node.value:
@@ -3043,7 +3039,7 @@ class Site:
 
         bound = (
             module_bound_names(model.enum.module.module)
-            | {model.root}
+            | {model.enum.name}
             | set(dir(builtins))
         )
         missing = sorted(loaded_names([ast.parse(annotation, mode="eval")]) - bound)
@@ -3053,7 +3049,7 @@ class Site:
                 self.node,
                 f"annotation {annotation!r} names {missing}, unbound in the family's module",
             )
-        return member_type(model.root, annotation)
+        return member_type(model.enum.name, annotation)
 
     def family_call(self, returns: bool, arguments: list[str], col_offset: int) -> str:
         """The call to the family method; past 88 columns, one argument per line."""
@@ -3241,7 +3237,7 @@ class Block(Site):
             name for name, annotation in parameters.items() if annotation == "bool"
         }
         bodies: dict[str, list[str]] = {}
-        for member in model.members:
+        for member in model.enum.members:
             folding = Folding(
                 module, rewrite, self.literal(model, member), renames, booleans
             )
@@ -3299,7 +3295,7 @@ class Guard(Site):
             raise handback(
                 module, guard, "the rest reads a local bound before the guard"
             )
-        if model.root in loaded_names(rest):
+        if model.enum.name in loaded_names(rest):
             raise handback(module, guard, "the rest reads the enum itself")
         if any(
             statement.name == self.tail
@@ -3315,7 +3311,7 @@ class Guard(Site):
             else self.resolvable(model, ast.unparse(self.function.returns))
         )
         bodies: dict[str, list[str]] = {}
-        for member in model.members:
+        for member in model.enum.members:
             folding = Folding(
                 module, rewrite, self.literal(model, member), {}, frozenset()
             )
