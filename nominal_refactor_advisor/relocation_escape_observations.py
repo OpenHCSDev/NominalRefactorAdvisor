@@ -451,6 +451,11 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
 
     @classmethod
     def aliased_attribute(cls, method: FunctionNode) -> str | None:
+        if any(
+            ast.unparse(decorator).rsplit(".", 1)[-1] == staticmethod.__name__
+            for decorator in method.decorator_list
+        ):
+            return None
         match method.args.args, statements_after_docstring(method.body):
             case [ast.arg(arg=receiver), *_], [ast.Return(value=ast.expr() as value)]:
                 return cls.receiver_attribute(value, receiver)

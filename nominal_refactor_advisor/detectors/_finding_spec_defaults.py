@@ -5,7 +5,13 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, replace
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    NamedKeyword,
+    StatementValues,
+    single_name_targets,
+)
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._base import (
     FindingSpecConstructionCandidate,
@@ -16,7 +22,6 @@ from nominal_refactor_advisor.detectors._base import (
     finding_spec_factory_for_constructor_name,
     finding_spec_factory_for_defaults,
 )
-from nominal_refactor_advisor.ast_projection import StatementValues, single_name_targets
 
 
 @dataclass(frozen=True)
@@ -28,18 +33,22 @@ class FindingSpecSemanticKeyword:
     semantic_value: FindingSpecSemanticValue | None
 
     @classmethod
-    def from_keyword(
+    def from_named_keyword(
         cls,
-        keyword: ast.keyword,
+        keyword: NamedKeyword,
     ) -> FindingSpecSemanticKeyword | None:
-        field = FindingSpecSemanticField.from_keyword_name(keyword.arg)
+        field = FindingSpecSemanticField.from_keyword_name(keyword.name)
         if field is None:
             return None
         value_name = ExpressionReference.decoded(keyword.value).terminal_name
         return cls(
             field=field,
             value_name=value_name,
-            semantic_value=field.semantic_value_from_import_name(value_name),
+            semantic_value=(
+                None
+                if value_name is None
+                else field.semantic_value_from_import_name(value_name)
+            ),
         )
 
     def is_redundant_against(self, defaults: FindingSpecSemanticDefaults) -> bool:
@@ -64,9 +73,11 @@ class FindingSpecSemanticKeywords:
         return cls(
             tuple(
                 semantic_keyword
-                for keyword in keywords
+                for keyword in CallKeywords.of(keywords).named
                 if (
-                    semantic_keyword := FindingSpecSemanticKeyword.from_keyword(keyword)
+                    semantic_keyword := FindingSpecSemanticKeyword.from_named_keyword(
+                        keyword
+                    )
                 )
                 is not None
             )

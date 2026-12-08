@@ -275,9 +275,7 @@ class FindingSpecSemanticField(StrEnum):
         return member
 
     @classmethod
-    def from_keyword_name(cls, keyword_name: str | None) -> Self | None:
-        if keyword_name is None:
-            return None
+    def from_keyword_name(cls, keyword_name: str) -> Self | None:
         try:
             return cls(keyword_name)
         except ValueError:
@@ -285,10 +283,8 @@ class FindingSpecSemanticField(StrEnum):
 
     def semantic_value_from_import_name(
         self,
-        import_name: str | None,
+        import_name: str,
     ) -> FindingSpecSemanticValue | None:
-        if import_name is None:
-            return None
         return next(
             (
                 value
@@ -1160,13 +1156,6 @@ class CompactModuleProjectionDetectorMixin(Generic[CompactProjectionItemT]):
         families = cls.compact_projection_families()
         if len(families) == 1:
             family = families[0]
-            demand = family.report_demand(
-                target_projections_by_family.get(family, ()),
-                config,
-            )
-            if demand is not None and not family.report_demand_includes_context(demand):
-                return False
-        for family in getattr(cls, "compact_report_candidate_anchor_families", ()):
             demand = family.report_demand(
                 target_projections_by_family.get(family, ()),
                 config,
@@ -2204,9 +2193,9 @@ class CrossModuleCandidateDetector(
         modules: ParsedModuleSet,
         config: DetectorConfig,
     ) -> PreparedContextualGlobalAnalysis:
-        if (
-            type(self)._collect_findings
-            is not CrossModuleCandidateDetector._collect_findings
+        if type(self)._collect_findings not in (
+            CrossModuleCandidateDetector._collect_findings,
+            CompactModuleProjectionDetectorMixin._collect_findings,
         ):
             return super().prepare_analysis(modules, config)
         candidates = tuple(self._candidate_items(modules, config))
@@ -2292,23 +2281,12 @@ CompactCandidateContextT = TypeVar("CompactCandidateContextT")
 
 
 class CompactProjectionCandidateDetector(
-    CrossModuleCandidateDetector[CandidateItemT],
     CompactModuleProjectionDetectorMixin[CompactProjectionItemT],
+    CrossModuleCandidateDetector[CandidateItemT],
     Generic[CompactProjectionItemT, CandidateItemT],
     ABC,
 ):
     """Candidate detector derived exclusively from one compact fact family."""
-
-    def detect_with_prepared_projections(
-        self,
-        modules: ParsedModuleSet,
-        projections_by_family: Mapping[type[CollectedFamily], Sequence[object]],
-        shared_contexts: Mapping[Hashable, object],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        return CompactModuleProjectionDetectorMixin.detect_with_prepared_projections(
-            self, modules, projections_by_family, shared_contexts, config
-        )
 
     def _candidate_items(
         self,
@@ -2338,29 +2316,14 @@ class CompactProjectionCandidateDetector(
     ) -> Sequence[CandidateItemT]:
         raise NotImplementedError
 
-    @classmethod
-    def implementation_projection_families(cls):
-        return super(IssueDetector, cls).implementation_projection_families()
-
 
 class CompactMultiProjectionCandidateDetector(
-    CrossModuleCandidateDetector[CandidateItemT],
     CompactMultiModuleProjectionDetectorMixin,
+    CrossModuleCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
     ABC,
 ):
     """Candidate detector joining multiple compact fact families once."""
-
-    def detect_with_prepared_projections(
-        self,
-        modules: ParsedModuleSet,
-        projections_by_family: Mapping[type[CollectedFamily], Sequence[object]],
-        shared_contexts: Mapping[Hashable, object],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        return CompactMultiModuleProjectionDetectorMixin.detect_with_prepared_projections(
-            self, modules, projections_by_family, shared_contexts, config
-        )
 
     def _candidate_items(
         self,
@@ -2397,14 +2360,6 @@ class CompactMultiProjectionCandidateDetector(
         config: DetectorConfig,
     ) -> Sequence[CandidateItemT]:
         raise NotImplementedError
-
-    @classmethod
-    def implementation_projection_families(cls):
-        return super(IssueDetector, cls).implementation_projection_families()
-
-    @classmethod
-    def dirty_pooled_group_context_builder(cls):
-        return super(IssueDetector, cls).dirty_pooled_group_context_builder()
 
 
 class CompactContextCandidateDetector(
@@ -3773,6 +3728,10 @@ class _ModuleConstantBinding:
     line: int
     constructor_name: str | None
 
+    @property
+    def constructor_names(self) -> tuple[str, ...]:
+        return () if self.constructor_name is None else (self.constructor_name,)
+
 
 @dataclass(frozen=True)
 class _SelectionDictCompContext:
@@ -3934,10 +3893,10 @@ def _derived_wrapper_spec_shadow_candidates(
             if len(set(referenced_constant_names)) < 2:
                 continue
             primary_constructor_names = {
-                binding.constructor_name
+                constructor_name
                 for constant_name in referenced_constant_names
                 if (binding := constant_bindings.get(constant_name)) is not None
-                and binding.constructor_name is not None
+                for constructor_name in binding.constructor_names
             }
             if len(primary_constructor_names) != 1:
                 continue
@@ -4196,6 +4155,9 @@ class _KeyedFamilyAxisSpec(_FamilyAxisSpec):
     family_label: str | None
     registry_key_attr_name: str
 
+    def shares_family_label_with(self, other: _KeyedFamilyAxisSpec) -> bool:
+        return self.family_label is not None and self.family_label == other.family_label
+
 
 @dataclass(frozen=True)
 class _ManualSelectorAxisSpec(_FamilyAxisSpec):
@@ -4206,6 +4168,17 @@ class _ManualSelectorAxisSpec(_FamilyAxisSpec):
 class _KeyedTableAxisSpec(_FileAxisCaseSpec):
     table_name: str
     value_shape_name: str | None
+
+    def name_overlap_with(self, family_name: str) -> float:
+        table_overlap = SUPPORT_PROJECTION_AUTHORITY.identifier_name_overlap(
+            self.table_name, family_name
+        )
+        if self.value_shape_name is None:
+            return table_overlap
+        value_overlap = SUPPORT_PROJECTION_AUTHORITY.identifier_name_overlap(
+            self.value_shape_name, family_name
+        )
+        return max(table_overlap, value_overlap)
 
 
 KeyedFamilyAxisSpecsByKey: TypeAlias = dict[str, list[_KeyedFamilyAxisSpec]]
@@ -4334,17 +4307,7 @@ def _parallel_keyed_table_and_family_candidates_from_specs(
             )
             if case_overlap_score < 0.8:
                 continue
-            table_overlap = SUPPORT_PROJECTION_AUTHORITY.identifier_name_overlap(
-                table_spec.table_name, family_spec.family_name
-            )
-            value_overlap = (
-                0.0
-                if table_spec.value_shape_name is None
-                else SUPPORT_PROJECTION_AUTHORITY.identifier_name_overlap(
-                    table_spec.value_shape_name, family_spec.family_name
-                )
-            )
-            if max(table_overlap, value_overlap) < 0.5:
+            if table_spec.name_overlap_with(family_spec.family_name) < 0.5:
                 continue
             key = (
                 table_spec.file_path,
@@ -4391,10 +4354,7 @@ def _parallel_keyed_axis_family_candidates_from_specs(
             )
             if len(shared_case_names) < 2:
                 continue
-            family_label_match = (
-                left_spec.family_label is not None
-                and left_spec.family_label == right_spec.family_label
-            )
+            family_label_match = left_spec.shares_family_label_with(right_spec)
             case_overlap_score = DISPATCH_ALGEBRA_AUTHORITY.case_overlap_ratio(
                 left_spec.case_names, right_spec.case_names
             )
@@ -4889,16 +4849,10 @@ class _RegistryProjectionSurfaceAnalyzer:
             tuple[str, str, str], list[RegistryProjectionSurfaceCandidate]
         ] = defaultdict(list)
         for candidate in surface_candidates:
-            if (
-                candidate.projection_coverage_ratio >= 1.0
-                or candidate.subset_policy_hint is None
-            ):
+            group_key = candidate.subset_policy_group_key()
+            if group_key is None:
                 continue
-            grouped[
-                candidate.registry_class_name,
-                candidate.key_type_name,
-                candidate.subset_policy_hint,
-            ].append(candidate)
+            grouped[group_key].append(candidate)
         candidates: list[RegistryProjectionPolicyAuthorityCandidate] = []
         for (
             registry_class_name,
@@ -6183,19 +6137,16 @@ class SupportProjectionAuthority:
     def module_constant_bindings(
         self, module: ParsedModule
     ) -> dict[str, _ModuleConstantBinding]:
-        bindings: dict[str, _ModuleConstantBinding] = {}
-        for binding in self.module_named_value_bindings(module):
-            if binding.value is None or not _is_upper_snake_identifier(binding.name):
-                continue
-            constructor_name = (
-                ast.unparse(binding.value.func)
-                if isinstance(binding.value, ast.Call)
-                else None
+        return {
+            name: _ModuleConstantBinding(
+                line=line,
+                constructor_name=(
+                    ast.unparse(value.func) if isinstance(value, ast.Call) else None
+                ),
             )
-            bindings[binding.name] = _ModuleConstantBinding(
-                line=binding.line, constructor_name=constructor_name
-            )
-        return bindings
+            for name, (line, value) in self.module_level_named_values(module).items()
+            if _is_upper_snake_identifier(name)
+        }
 
     def module_level_named_sequences(
         self, module: ParsedModule
@@ -6354,6 +6305,24 @@ class ModuleCollectedLineWitnessCandidate(LineWitnessCandidate, ABC):
     @abstractmethod
     def from_module(cls, module: ParsedModule) -> tuple[Self, ...]:
         raise NotImplementedError
+
+
+class ClassDefCollectedLineWitnessCandidate(ModuleCollectedLineWitnessCandidate):
+    """A module-collected line witness aggregated over top-level ``ast.ClassDef`` nodes."""
+
+    @classmethod
+    @abstractmethod
+    def from_class(cls, module: ParsedModule, node: ast.ClassDef) -> tuple[Self, ...]:
+        raise NotImplementedError
+
+    @classmethod
+    def from_module(cls, module: ParsedModule) -> tuple[Self, ...]:
+        return tuple(
+            candidate
+            for node in module.module.body
+            if isinstance(node, ast.ClassDef)
+            for candidate in cls.from_class(module, node)
+        )
 
 
 class WitnessNameAliasMixin(ABC):
@@ -7093,6 +7062,11 @@ class RegistryProjectionSurfaceCandidate(LineWitnessCandidate):
         )
         return numerator / denominator
 
+    def subset_policy_group_key(self) -> tuple[str, str, str] | None:
+        if self.projection_coverage_ratio >= 1.0 or self.subset_policy_hint is None:
+            return None
+        return (self.registry_class_name, self.key_type_name, self.subset_policy_hint)
+
     @property
     def missing_key_names(self) -> tuple[str, ...]:
         return sorted_tuple(
@@ -7376,7 +7350,7 @@ class RepeatedResultAssemblyPipelineCandidate:
 @dataclass(frozen=True)
 class CandidateCollectorBoilerplateCandidate(
     ClassMethodLineWitnessCandidate,
-    ModuleCollectedLineWitnessCandidate,
+    ClassDefCollectedLineWitnessCandidate,
 ):
     collector_declaration_name: ClassVar[str] = "candidate_collector"
 
@@ -7385,18 +7359,6 @@ class CandidateCollectorBoilerplateCandidate(
     candidate_type_source: str
 
     collector_descriptor_type = ConstantProperty[type[staticmethod]](staticmethod)
-
-    @classmethod
-    def from_module(
-        cls,
-        module: ParsedModule,
-    ) -> tuple[CandidateCollectorBoilerplateCandidate, ...]:
-        return tuple(
-            candidate
-            for node in module.module.body
-            if isinstance(node, ast.ClassDef)
-            for candidate in cls.from_class(module, node)
-        )
 
     @classmethod
     def from_class(
@@ -7552,7 +7514,7 @@ class ConcreteCandidateDetectorShape:
 class DirectBuildFindingRendererCandidate(
     PositionalKeywordCallSurface,
     ClassMethodLineWitnessCandidate,
-    ModuleCollectedLineWitnessCandidate,
+    ClassDefCollectedLineWitnessCandidate,
 ):
     base_name: str
     parameter_name: str
@@ -7607,18 +7569,6 @@ class DirectBuildFindingRendererCandidate(
             and method.name == CandidateFindingDetector._finding_for_candidate.__name__
             for call in (cls.build_call(method),)
             if call is not None
-        )
-
-    @classmethod
-    def from_module(
-        cls,
-        module: ParsedModule,
-    ) -> tuple[DirectBuildFindingRendererCandidate, ...]:
-        return tuple(
-            candidate
-            for node in module.module.body
-            if isinstance(node, ast.ClassDef)
-            for candidate in cls.from_class(module, node)
         )
 
 
@@ -7835,30 +7785,15 @@ class DataclassNamespaceCliMirrorCandidate(ClassLineWitnessCandidate):
 
 
 @dataclass(frozen=True)
-class FunctionFamilyLineSurface(FunctionFamilyEvidenceSurface):
-    line_count: int
-
-
-@dataclass(frozen=True)
-class FunctionFamilyEvidenceCompressionSurface(FunctionFamilyEvidenceSurface):
-    compression_certificate: CompressionCertificate
-
-
-@dataclass(frozen=True)
-class FunctionFamilyCompressionSurface(FunctionFamilyLineSurface):
-    compression_certificate: CompressionCertificate
-
-
-@dataclass(frozen=True)
-class FieldFamilyLineSurface:
-    field_names: tuple[str, ...]
-    line_count: int
-
-
-@dataclass(frozen=True)
-class FieldFamilyCompressionSurface(FieldFamilyLineSurface):
+class MethodFamilyLineCompressionSurface:
     line_numbers: tuple[int, ...]
+    line_count: int
     compression_certificate: CompressionCertificate
+
+
+@dataclass(frozen=True)
+class FieldFamilyCompressionSurface(MethodFamilyLineCompressionSurface):
+    field_names: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -7901,13 +7836,6 @@ class MethodFamilyResidueEvidenceCarrier:
 
 
 @dataclass(frozen=True)
-class MethodFamilyLineCompressionSurface:
-    line_numbers: tuple[int, ...]
-    line_count: int
-    compression_certificate: CompressionCertificate
-
-
-@dataclass(frozen=True)
 class MethodFamilyEvidenceSurface(MethodFamilyLineCompressionSurface):
     method_names: tuple[str, ...]
     method_symbols: tuple[str, ...]
@@ -7921,7 +7849,11 @@ class MethodFamilyEvidenceSurface(MethodFamilyLineCompressionSurface):
 
 
 @dataclass(frozen=True)
-class MethodFamilyAggregateEvidenceSurface(MethodFamilyEvidenceSurface):
+class MethodFamilyAggregateEvidenceSurface(
+    MethodFamilyEvidenceSurface,
+    MethodFamilyLatticeMetricsCarrier,
+    MethodFamilyRelationSpecCarrier,
+):
     shared_statement_count: int
     residue_declaration_count: int
     leaf_residue_names: tuple[str, ...]
@@ -7956,8 +7888,6 @@ class SemanticOverlapMethodFamilyCandidate(
     LineWitnessCandidate,
     ClassFamilyWitnessCarrier,
     ResidueHookNamesCarrier,
-    MethodFamilyLatticeMetricsCarrier,
-    MethodFamilyRelationSpecCarrier,
 ):
     shared_to_residue_ratio: float
 
@@ -7967,8 +7897,6 @@ class OverlappingInheritanceFamiliesCandidate(
     MethodFamilyAggregateEvidenceSurface,
     LineWitnessCandidate,
     ClassFamilyWitnessCarrier,
-    MethodFamilyLatticeMetricsCarrier,
-    MethodFamilyRelationSpecCarrier,
 ):
     family_specs: tuple[str, ...]
 

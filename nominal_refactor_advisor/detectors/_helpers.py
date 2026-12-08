@@ -150,6 +150,8 @@ from nominal_refactor_advisor.detectors._base import (
     GuardedDelegatorCandidate,
     GuardedWrapperSpecPair,
     IssueDetector,
+    MethodFamilyLatticeMetricsCarrier,
+    MethodFamilyRelationSpecCarrier,
     NamedFunctionNode,
     NominalAuthorityShape,
     OverlappingInheritanceFamiliesCandidate,
@@ -2669,14 +2671,14 @@ class _MethodPlanEvidenceABC(ABC):
 
 
 @dataclass(frozen=True)
-class _MethodFamilyEvidence(_MethodPlanEvidenceABC):
+class _MethodFamilyEvidence(
+    _MethodPlanEvidenceABC,
+    MethodFamilyLatticeMetricsCarrier,
+    MethodFamilyRelationSpecCarrier,
+):
     """One exact class-family relation and the method plans proving it."""
 
     _method_plans: tuple[_MethodFamilyMethodPlan, ...]
-    strict_subset_family_specs: tuple[str, ...]
-    partial_overlap_family_specs: tuple[str, ...]
-    lattice_node_count: int
-    lattice_edge_count: int
 
     @property
     def method_plans(self) -> tuple[_MethodFamilyMethodPlan, ...]:
