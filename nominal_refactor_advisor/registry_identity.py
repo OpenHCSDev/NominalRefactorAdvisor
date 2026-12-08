@@ -75,6 +75,14 @@ def suffix_trimmed_class_name_registry_key(name: str, cls: type[object]) -> str:
     return class_name_registry_key(name.removesuffix(cls.registry_key_suffix), cls)
 
 
+class RegistryProtocolMixin:
+    """Inheritable AutoRegisterMeta protocol deriving snake-case keys from class names."""
+
+    __registry_key__ = DEFAULT_REGISTRY_KEY_ATTRIBUTE
+    __key_extractor__ = class_name_registry_key
+    __skip_if_no_key__ = True
+
+
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 

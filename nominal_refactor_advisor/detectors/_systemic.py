@@ -76,6 +76,7 @@ from nominal_refactor_advisor.models import (
     RefactorFinding,
     RegistrationMetrics,
     RepeatedMethodMetrics,
+    SourceLineReference,
     SourceLocation,
     WitnessCarrierMetrics,
 )
@@ -195,10 +196,8 @@ class CompactConcreteTypeCaseFunctionFact(CompactModuleIdentity):
 
 
 @dataclass(frozen=True)
-class CompactImplicitSelfMixinFact:
-    file_path: str
+class CompactImplicitSelfMixinFact(SourceLineReference):
     qualname: str
-    line: int
     method_names: tuple[str, ...]
     method_lines: tuple[int, ...]
     cast_type_names: tuple[str, ...]
@@ -1710,14 +1709,14 @@ class ParallelKeyedTableAndFamilyDetector(
     ) -> RefactorFinding:
         return self.build_finding(
             (
-                f"Axis `{table_candidate.key_type_name}` is split between keyed table `{table_candidate.table_name}`"
+                f"Axis `{table_candidate.table.key_type_name}` is split between keyed table `{table_candidate.table.table_name}`"
                 f"{table_candidate.value_shape_clause} and keyed family `{table_candidate.family_name}` across cases "
                 f"{', '.join(table_candidate.shared_case_names[:4])}."
             ),
             table_candidate.evidence,
             metrics=DISPATCH_ALGEBRA_AUTHORITY.axis_dispatch_metrics(
                 table_candidate.shared_case_names,
-                table_candidate.key_type_name,
+                table_candidate.table.key_type_name,
             ),
         )
 
@@ -2874,10 +2873,10 @@ declare_candidate_rule_detector(
         ),
     ),
     summary=lambda candidate: (
-        f"`{candidate.surface_name}` is a manual `{candidate.projection_role}` "
+        f"`{candidate.surface_evidence.surface_name}` is a manual `{candidate.projection_role}` "
         f"`{candidate.surface_kind}` projection "
         f"of injective registry `{candidate.registry_class_name}` over `{candidate.key_type_name}`: "
-        f"keys {candidate.shared_key_names}, types {candidate.shared_type_names}, "
+        f"keys {candidate.surface_evidence.shared_key_names}, types {candidate.surface_evidence.shared_type_names}, "
         f"coverage {candidate.projection_coverage_ratio:.2f}; "
         f"target `{candidate.projection_target_name}`, "
         f"materialization `{candidate.materialization_rule}`, "
@@ -2885,11 +2884,13 @@ declare_candidate_rule_detector(
         + candidate.coverage_note
     ),
     evidence=lambda candidate: (
-        SourceLocation(candidate.file_path, candidate.line, candidate.surface_name),
+        SourceLocation(
+            candidate.file_path, candidate.line, candidate.surface_evidence.surface_name
+        ),
     ),
     metrics=lambda candidate: MappingMetrics.from_field_names(
         mapping_site_count=len(candidate.projected_names),
-        mapping_name=candidate.surface_name,
+        mapping_name=candidate.surface_evidence.surface_name,
         field_names=(
             candidate.registry_class_name,
             candidate.key_type_name,

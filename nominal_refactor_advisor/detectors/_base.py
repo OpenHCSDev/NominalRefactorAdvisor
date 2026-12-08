@@ -75,8 +75,8 @@ from nominal_refactor_advisor.registration_facets import (
     CompactManualSubclassRegistrationSite,
 )
 from nominal_refactor_advisor.registry_identity import (
+    RegistryProtocolMixin,
     DEFAULT_REGISTRY_KEY_ATTRIBUTE,
-    class_name_registry_key,
 )
 from nominal_refactor_advisor.semantic_descent import SemanticDescentGraph
 from nominal_refactor_advisor.semantic_match import (
@@ -240,16 +240,22 @@ def _detector_id_value_from_class_name(name: str) -> str | None:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", stem).lower()
 
 
-def _has_finding_spec_contract(cls: type[object]) -> bool:
-    return any(
-        "finding_spec" in vars(base)
-        or vars(base).get("detector_declaration") is not None
-        for base in cls.__mro__
-    )
+class _DetectorDeclarationContract:
+    """Nominal contract owning optional declarative detector metadata."""
+
+    detector_declaration: ClassVar[DetectorDeclaration[object] | None] = None
+
+    @classmethod
+    def has_finding_spec_contract(cls) -> bool:
+        if cls.detector_declaration is not None:
+            return True
+        return any("finding_spec" in vars(base) for base in cls.__mro__)
 
 
-def _detector_id_from_class_name(name: str, cls: type[object]) -> str | None:
-    if not _has_finding_spec_contract(cls):
+def _detector_id_from_class_name(
+    name: str, cls: type[_DetectorDeclarationContract]
+) -> str | None:
+    if not cls.has_finding_spec_contract():
         return None
     return _detector_id_value_from_class_name(name)
 
@@ -536,7 +542,10 @@ class DetectorCacheGranularity(StrEnum):
 
 
 class IssueDetector(
-    RequiredRelationDeclaration, AnswerDeclaration, metaclass=AutoRegisterMeta
+    _DetectorDeclarationContract,
+    RequiredRelationDeclaration,
+    AnswerDeclaration,
+    metaclass=AutoRegisterMeta,
 ):
     """Metaclass-registered detector base class. The registry imports every module of
     this package on its first read, so no importer has to load the family by hand."""
@@ -551,7 +560,6 @@ class IssueDetector(
     )
     detector_id: ClassVar[str | None] = None
     finding_spec: ClassVar[FindingSpec]
-    detector_declaration: ClassVar[DetectorDeclaration[object] | None] = None
     cache_granularity: ClassVar[DetectorCacheGranularity] = (
         DetectorCacheGranularity.GLOBAL
     )
@@ -651,17 +659,14 @@ class IssueDetector(
     def resolved_detector_declaration(cls) -> DetectorDeclaration[object] | None:
         """Return the generated detector's retained nominal authority, if any."""
 
-        for declaration_type in cls.__mro__:
-            declaration = vars(declaration_type).get("detector_declaration")
-            if declaration is None:
-                continue
-            if not isinstance(declaration, DetectorDeclaration):
-                raise TypeError(
-                    f"{declaration_type.__name__}.detector_declaration must be "
-                    "a DetectorDeclaration"
-                )
-            return declaration
-        return None
+        declaration = cls.detector_declaration
+        if declaration is None:
+            return None
+        if not isinstance(declaration, DetectorDeclaration):
+            raise TypeError(
+                f"{cls.__name__}.detector_declaration must be a DetectorDeclaration"
+            )
+        return declaration
 
     @classmethod
     @lru_cache(maxsize=None)
@@ -1992,14 +1997,17 @@ class CandidateCollectorBaseReference:
             raise ValueError("source does not prove a nominal collector base")
 
 
-class DerivedCandidateCollectorMixin(Generic[CandidateItemT]):
+class DerivedCandidateCollectorMixin(
+    Generic[CandidateItemT],
+    _DetectorDeclarationContract,
+):
     candidate_collector: ClassVar[DetectorCollector[CandidateItemT]]
     collector_scope: ClassVar[CandidateCollectorScope | None] = None
     collector_uses_config: ClassVar[bool] = False
 
     def __init_subclass__(cls) -> None:
         super().__init_subclass__()
-        if _has_finding_spec_contract(cls) and (
+        if cls.has_finding_spec_contract() and (
             "candidate_collector" not in vars(cls) or cls.candidate_collector is None
         ):
             raise TypeError(
@@ -2022,8 +2030,9 @@ class DerivedCandidateCollectorMixin(Generic[CandidateItemT]):
         return sorted_tuple(
             (
                 collector_base
-                for collector_base in cls.__subclasses__()
-                if collector_base.collector_base_shape() is not None
+                for collector_base in loaded_nominal_descendants(cls)
+                if "collector_scope" in vars(collector_base)
+                and collector_base.collector_base_shape() is not None
             ),
             key=lambda item: item.__name__,
         )
@@ -2440,7 +2449,10 @@ class CompactClassRepositoryCandidateDetector(
         return CompactClassRepositoryContext.require(context)
 
 
-class SortedCandidateItemsMixin(Generic[CandidateItemT]):
+class SortedCandidateItemsMixin(
+    DerivedCandidateCollectorMixin[CandidateItemT],
+    Generic[CandidateItemT],
+):
     """Optional class-level sorting for flattened candidate collectors."""
 
     candidate_sort_key: ClassVar[CandidateSortKeyFunction[CandidateItemT] | None] = None
@@ -2457,7 +2469,6 @@ class SortedCandidateItemsMixin(Generic[CandidateItemT]):
 
 class FlattenedModuleCollectorCandidateDetector(
     SortedCandidateItemsMixin[CandidateItemT],
-    DerivedCandidateCollectorMixin[CandidateItemT],
     CrossModuleCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
 ):
@@ -2483,7 +2494,6 @@ class FlattenedModuleCollectorCandidateDetector(
 
 class ConfiguredFlattenedModuleCollectorCandidateDetector(
     SortedCandidateItemsMixin[CandidateItemT],
-    DerivedCandidateCollectorMixin[CandidateItemT],
     CrossModuleCandidateDetector[CandidateItemT],
     Generic[CandidateItemT],
 ):
@@ -2994,69 +3004,6 @@ class CompactFiberCollectedShapeIssueDetector(
             [cast(ShapeT, shape) for group in grouped_shapes for shape in group],
             config,
         )
-
-
-@dataclass(frozen=True)
-class ContextualGlobalShapeSignatureRow:
-    shape_type_name: str
-    structural_observation: StructuralObservation
-    group_key_digest: str
-    shape_digest: str
-
-
-@dataclass(frozen=True)
-class ContextualGlobalShapeSignature:
-    rows: tuple[ContextualGlobalShapeSignatureRow, ...]
-
-    @property
-    def token(self) -> str:
-        return _contextual_global_digest(repr(self))
-
-
-class ContextualGlobalFiberCollectedShapeIssueDetector(
-    FiberCollectedShapeIssueDetector[ShapeT, GroupKeyT],
-    Generic[ShapeT, GroupKeyT],
-):
-    """Global fiber detector whose findings cache by collected shape semantics."""
-
-    @classmethod
-    def context_signature(
-        cls, modules: ParsedModuleSet, config: DetectorConfig
-    ) -> str:
-        detector = cls()
-        rows: list[ContextualGlobalShapeSignatureRow] = []
-        for module in modules:
-            for shape in detector._module_shapes(module):
-                if not detector._include_shape(shape, config):
-                    continue
-                if not isinstance(shape, StructuralObservationCarrier):
-                    continue
-                rows.append(
-                    ContextualGlobalShapeSignatureRow(
-                        shape_type_name=type(shape).__qualname__,
-                        structural_observation=shape.structural_observation,
-                        group_key_digest=_contextual_global_digest(
-                            repr(detector._group_key(shape))
-                        ),
-                        shape_digest=detector._shape_signature_digest(shape),
-                    )
-                )
-        return ContextualGlobalShapeSignature(
-            tuple(
-                sorted(
-                    rows,
-                    key=lambda row: (
-                        row.structural_observation.file_path,
-                        row.structural_observation.line,
-                        row.structural_observation.owner_symbol,
-                        row.shape_type_name,
-                    ),
-                )
-            )
-        ).token
-
-    def _shape_signature_digest(self, shape: ShapeT) -> str:
-        return _contextual_global_digest(repr(shape))
 
 
 CollectedItemT = TypeVar("CollectedItemT")
@@ -4853,7 +4800,11 @@ class _RegistryProjectionSurfaceAnalyzer:
                 continue
             ordered = sorted_tuple(
                 surfaces,
-                key=lambda item: (item.file_path, item.line, item.surface_name),
+                key=lambda item: (
+                    item.file_path,
+                    item.line,
+                    item.surface_evidence.surface_name,
+                ),
             )
             candidates.append(
                 RegistryProjectionPolicyAuthorityCandidate(
@@ -4862,7 +4813,9 @@ class _RegistryProjectionSurfaceAnalyzer:
                     registry_class_name=registry_class_name,
                     key_type_name=key_type_name,
                     policy_hint=policy_hint,
-                    surface_names=tuple((surface.surface_name for surface in ordered)),
+                    surface_names=tuple(
+                        surface.surface_evidence.surface_name for surface in ordered
+                    ),
                     surface_roles=sorted_tuple(
                         {surface.projection_role for surface in ordered}
                     ),
@@ -6274,11 +6227,12 @@ SUPPORT_PROJECTION_AUTHORITY = SupportProjectionAuthority()
 
 
 @dataclass(frozen=True)
-class LineWitnessCandidate(SourceLineReference, ABC, metaclass=AutoRegisterMeta):
-    __registry_key__ = DEFAULT_REGISTRY_KEY_ATTRIBUTE
-    __key_extractor__ = class_name_registry_key
-    __skip_if_no_key__ = True
-
+class LineWitnessCandidate(
+    RegistryProtocolMixin,
+    SourceLineReference,
+    ABC,
+    metaclass=AutoRegisterMeta,
+):
     @property
     def witness_name(self) -> str:
         return type(self).__name__
@@ -6499,11 +6453,11 @@ class StructuralObservationPropertyCandidate(WitnessCarrierCandidate):
 
 
 @dataclass(frozen=True)
-class ClassNameLineNumbersGroup(ABC, metaclass=AutoRegisterMeta):
-    __registry_key__ = DEFAULT_REGISTRY_KEY_ATTRIBUTE
-    __key_extractor__ = class_name_registry_key
-    __skip_if_no_key__ = True
-
+class ClassNameLineNumbersGroup(
+    RegistryProtocolMixin,
+    ABC,
+    metaclass=AutoRegisterMeta,
+):
     class_names: tuple[str, ...]
     line_numbers: tuple[int, ...]
 
@@ -6544,11 +6498,11 @@ class MultiFileClassLineNumbersGroup(ClassNameLineNumbersGroup):
 
 
 @dataclass(frozen=True)
-class ClassMethodFamilyCandidate(ABC, metaclass=AutoRegisterMeta):
-    __registry_key__ = DEFAULT_REGISTRY_KEY_ATTRIBUTE
-    __key_extractor__ = class_name_registry_key
-    __skip_if_no_key__ = True
-
+class ClassMethodFamilyCandidate(
+    RegistryProtocolMixin,
+    ABC,
+    metaclass=AutoRegisterMeta,
+):
     file_path: str
     class_name: str
     method_names: tuple[str, ...]
@@ -6867,40 +6821,26 @@ class ParallelKeyedTableAndFamilyCandidate:
     shared_case_names: tuple[str, ...]
 
     @property
-    def file_path(self) -> str:
-        return self.table.file_path
-
-    @property
-    def key_type_name(self) -> str:
-        return self.table.key_type_name
-
-    @property
-    def table_name(self) -> str:
-        return self.table.table_name
-
-    @property
     def value_shape_clause(self) -> str:
         return self.table.value_shape_clause()
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
         return (
-            SourceLocation(self.file_path, self.table.line, self.table_name),
-            SourceLocation(self.file_path, self.family_line, self.family_name),
+            SourceLocation(
+                self.table.file_path, self.table.line, self.table.table_name
+            ),
+            SourceLocation(self.table.file_path, self.family_line, self.family_name),
         )
 
 
 @dataclass(frozen=True)
-class DerivedQueryIndexCandidate:
+class DerivedQueryIndexCandidate(FunctionFamilyEvidenceSurface):
     file_path: str
-    line_numbers: tuple[int, ...]
-    function_names: tuple[str, ...]
     source_expression: str
     query_key_names: tuple[str, ...]
     return_expressions: tuple[str, ...]
     exception_names: tuple[str, ...]
-
-    evidence = ZippedSourceLocationEvidenceProperty("line_numbers", "function_names")
 
 
 @dataclass(frozen=True)
@@ -7043,18 +6983,6 @@ class RegistryProjectionSurfaceCandidate(LineWitnessCandidate):
     injectivity_proof: InjectiveTypeRegistryProof
 
     @property
-    def surface_name(self) -> str:
-        return self.surface_evidence.surface_name
-
-    @property
-    def shared_key_names(self) -> tuple[str, ...]:
-        return self.surface_evidence.shared_key_names
-
-    @property
-    def shared_type_names(self) -> tuple[str, ...]:
-        return self.surface_evidence.shared_type_names
-
-    @property
     def registry_key_count(self) -> int:
         return len(self.injectivity_proof.key_names)
 
@@ -7093,14 +7021,14 @@ class RegistryProjectionSurfaceCandidate(LineWitnessCandidate):
     def missing_key_names(self) -> tuple[str, ...]:
         return sorted_tuple(
             frozenset(self.injectivity_proof.key_names)
-            - frozenset(self.shared_key_names)
+            - frozenset(self.surface_evidence.shared_key_names)
         )
 
     @property
     def missing_type_names(self) -> tuple[str, ...]:
         return sorted_tuple(
             frozenset(self.injectivity_proof.registered_type_names)
-            - frozenset(self.shared_type_names)
+            - frozenset(self.surface_evidence.shared_type_names)
         )
 
     @property
@@ -7597,7 +7525,7 @@ class DirectBuildFindingRendererCandidate(
 @dataclass(frozen=True)
 class DeclarativeDetectorClassCandidate(
     ClassLineWitnessCandidate,
-    ModuleCollectedLineWitnessCandidate,
+    ClassDefCollectedLineWitnessCandidate,
 ):
     base_name: str
     candidate_type_name: str
@@ -7609,16 +7537,13 @@ class DeclarativeDetectorClassCandidate(
         if node.decorator_list:
             return None
         values: dict[str, ast.expr] = {}
+        allowed_names = DetectorDeclaration.class_shell_field_names()
         for statement in node.body:
             binding = named_value_binding(statement)
-            if (
-                binding is None
-                or binding.value is None
-                or binding.name in values
-                or binding.name not in DetectorDeclaration.class_shell_field_names()
+            if binding is None or not binding.record_unique_allowed_value(
+                values, allowed_names
             ):
                 return None
-            values[binding.name] = binding.value
         required_names = frozenset(
             DetectorDeclaration.required_class_shell_field_names()
         )
@@ -7639,7 +7564,7 @@ class DeclarativeDetectorClassCandidate(
         cls,
         module: ParsedModule,
         node: ast.ClassDef,
-    ) -> DeclarativeDetectorClassCandidate | None:
+    ) -> tuple[DeclarativeDetectorClassCandidate, ...]:
         for end_line in end_line_numbers(node):
             if len(node.bases) == 1:
                 base = ParameterizedBaseSource.from_node(node.bases[0])
@@ -7649,37 +7574,26 @@ class DeclarativeDetectorClassCandidate(
                     or not base.parameter_source.isidentifier()
                     or assignment_values is None
                 ):
-                    return None
+                    return ()
                 reference = CandidateCollectorBaseReference.from_node(
                     module,
                     node.bases[0],
                     line=node.lineno,
                 )
                 if reference is None or not reference.is_candidate:
-                    return None
-                return cls(
-                    file_path=module.file_path,
-                    line=node.lineno,
-                    class_name=node.name,
-                    base_name=base.base_name,
-                    candidate_type_name=base.parameter_source,
-                    assignment_names=tuple(assignment_values),
-                    line_count=end_line - node.lineno + 1,
+                    return ()
+                return (
+                    cls(
+                        file_path=module.file_path,
+                        line=node.lineno,
+                        class_name=node.name,
+                        base_name=base.base_name,
+                        candidate_type_name=base.parameter_source,
+                        assignment_names=tuple(assignment_values),
+                        line_count=end_line - node.lineno + 1,
+                    ),
                 )
-        return None
-
-    @classmethod
-    def from_module(
-        cls,
-        module: ParsedModule,
-    ) -> tuple[DeclarativeDetectorClassCandidate, ...]:
-        return tuple(
-            candidate
-            for node in module.module.body
-            if isinstance(node, ast.ClassDef)
-            for candidate in (cls.from_class(module, node),)
-            if candidate is not None
-        )
+        return ()
 
 
 @dataclass(frozen=True)
@@ -7807,7 +7721,7 @@ class DataclassNamespaceCliMirrorCandidate(ClassLineWitnessCandidate):
 
 
 @dataclass(frozen=True)
-class MethodFamilyLineCompressionSurface:
+class MethodFamilyLineCompressionSurface(LineWitnessCandidate):
     line_numbers: tuple[int, ...]
     line_count: int
     compression_certificate: CompressionCertificate
@@ -7851,14 +7765,27 @@ class MethodFamilyRelationSpecCarrier:
 
 
 @dataclass(frozen=True)
-class MethodFamilyResidueEvidenceCarrier:
-    leaf_residue_names: tuple[str, ...]
+class MethodFamilySharedResidueCarrier:
+    shared_statement_count: int
     residue_declaration_count: int
+    leaf_residue_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MethodFamilyResidueEvidenceCarrier(MethodFamilySharedResidueCarrier):
     shared_to_residue_ratio: float
 
 
 @dataclass(frozen=True)
-class MethodFamilyEvidenceSurface(MethodFamilyLineCompressionSurface):
+class ClassFamilyCompressionSurface(
+    MethodFamilyLineCompressionSurface,
+    ClassFamilyWitnessCarrier,
+):
+    pass
+
+
+@dataclass(frozen=True)
+class MethodFamilyEvidenceSurface(ClassFamilyCompressionSurface):
     method_names: tuple[str, ...]
     method_symbols: tuple[str, ...]
     evidence_locations: ClassVar[MultiFileZippedSourceLocationEvidenceProperty] = (
@@ -7875,24 +7802,20 @@ class MethodFamilyAggregateEvidenceSurface(
     MethodFamilyEvidenceSurface,
     MethodFamilyLatticeMetricsCarrier,
     MethodFamilyRelationSpecCarrier,
+    MethodFamilySharedResidueCarrier,
 ):
-    shared_statement_count: int
-    residue_declaration_count: int
-    leaf_residue_names: tuple[str, ...]
+    pass
 
 
 @dataclass(frozen=True)
 class SemanticOverlapMethodCandidate(
-    MethodFamilyLineCompressionSurface,
-    LineWitnessCandidate,
-    ClassFamilyWitnessCarrier,
+    ClassFamilyCompressionSurface,
     ResidueHookNamesCarrier,
     MethodFamilyRelationSpecCarrier,
     MethodFamilyLatticeMetricsCarrier,
     MethodFamilyResidueEvidenceCarrier,
 ):
     method_name: str
-    shared_statement_count: int
     varying_coordinate_count: int
     family_method_names: tuple[str, ...]
     evidence_locations: ClassVar[MultiFileZippedSourceLocationEvidenceProperty] = (
@@ -7907,18 +7830,15 @@ class SemanticOverlapMethodCandidate(
 @dataclass(frozen=True)
 class SemanticOverlapMethodFamilyCandidate(
     MethodFamilyAggregateEvidenceSurface,
-    LineWitnessCandidate,
-    ClassFamilyWitnessCarrier,
+    MethodFamilyResidueEvidenceCarrier,
     ResidueHookNamesCarrier,
 ):
-    shared_to_residue_ratio: float
+    pass
 
 
 @dataclass(frozen=True)
 class OverlappingInheritanceFamiliesCandidate(
     MethodFamilyAggregateEvidenceSurface,
-    LineWitnessCandidate,
-    ClassFamilyWitnessCarrier,
 ):
     family_specs: tuple[str, ...]
 
@@ -7926,8 +7846,6 @@ class OverlappingInheritanceFamiliesCandidate(
 @dataclass(frozen=True)
 class SemanticOverlapResidueAxisCandidate(
     MethodFamilyEvidenceSurface,
-    LineWitnessCandidate,
-    ClassFamilyWitnessCarrier,
 ):
     residue_kinds: tuple[CompactMethodSemanticCoordinateKind, ...]
     residue_site_count: int
