@@ -44,9 +44,11 @@ from nominal_refactor_advisor.refactor_concepts import (
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactors.sibling_override_block import (
+    NON_INSTANCE_METHOD_DECORATORS,
+)
 
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
-_CLASS_OR_STATIC_DECORATORS = frozenset({"classmethod", "staticmethod"})
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,7 @@ def _decorator_terminal_name(decorator: ast.expr) -> str:
 
 def _is_class_or_static_method(function: FunctionNode) -> bool:
     return any(
-        _decorator_terminal_name(dec) in _CLASS_OR_STATIC_DECORATORS
+        _decorator_terminal_name(dec) in NON_INSTANCE_METHOD_DECORATORS
         for dec in function.decorator_list
     )
 

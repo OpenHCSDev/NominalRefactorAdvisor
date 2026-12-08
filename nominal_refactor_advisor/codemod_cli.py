@@ -39,6 +39,9 @@ from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
 )
 from nominal_refactor_advisor.json_reports import json_report_object
+from nominal_refactor_advisor.refactors.class_base import (
+    HoistSharedBaseOperation,
+)
 from nominal_refactor_advisor.refactors.module_move import (
     DependencyClosureModuleSymbolSelectionOperationABC,
     DestinationRegistrationWiring,
@@ -406,6 +409,64 @@ def dissolve_module(
     )
 
 
+def hoist_shared_base_operation(
+    target_path: str | Path,
+    target_class: str,
+    hoisted_base_path: str | Path,
+    hoisted_base_class: str,
+    *,
+    prepend: bool = False,
+    rationale: str = "",
+) -> HoistSharedBaseOperation:
+    """Build an atomic capability-hoisting operation onto a common ancestor class."""
+
+    return HoistSharedBaseOperation(
+        target=SourceRewriteTarget(
+            file_path=_resolved_posix(target_path),
+            qualname=target_class,
+        ),
+        hoisted_base=SourceRewriteTarget(
+            file_path=_resolved_posix(hoisted_base_path),
+            qualname=hoisted_base_class,
+        ),
+        prepend=prepend,
+        rationale=rationale,
+    )
+
+
+def hoist_shared_base(
+    target_path: str | Path,
+    target_class: str,
+    hoisted_base_path: str | Path,
+    hoisted_base_class: str,
+    *,
+    prepend: bool = False,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Hoist a capability base onto a common ancestor and prune redundant descendant bases."""
+
+    return run_codemod(
+        hoist_shared_base_operation(
+            target_path,
+            target_class,
+            hoisted_base_path,
+            hoisted_base_class,
+            prepend=prepend,
+        ),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        snapshot=snapshot,
+    )
+
+
 def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
     if not values:
         return ()
@@ -549,6 +610,36 @@ class DissolveCodemodVerb(CodemodCliVerb):
             args.source,
             successor_path=args.successor,
             peer_paths=tuple(args.peer),
+        )
+
+
+class HoistBaseCodemodVerb(CodemodCliVerb):
+    verb_name = "hoist-base"
+    help_text = (
+        "Hoist a capability base onto a common ancestor and prune redundant direct "
+        "descendant bases and unused imports"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the common base class")
+        parser.add_argument("target_class", help="Qualname of the common base class")
+        parser.add_argument("base_file", help="Python file declaring the hoisted capability base")
+        parser.add_argument("base_class", help="Qualname of the hoisted capability base")
+        parser.add_argument(
+            "--prepend",
+            action="store_true",
+            help="Prepend the hoisted base before existing bases on the common ancestor",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return hoist_shared_base_operation(
+            args.target_file,
+            args.target_class,
+            args.base_file,
+            args.base_class,
+            prepend=bool(args.prepend),
         )
 
 

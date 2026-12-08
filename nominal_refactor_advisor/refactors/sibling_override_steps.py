@@ -4178,6 +4178,11 @@ class SiblingOverrideStepHoist:
         )
 
 
+def _require_identifier(value: str, label: str) -> None:
+    if not value.isidentifier() or keyword_module.iskeyword(value):
+        raise ValueError(f"{label} must be a Python identifier")
+
+
 @dataclass(frozen=True, kw_only=True)
 class HoistSiblingOverrideStepOperation(RepositorySourceReprovedOperation):
     """Hoist identical leading/trailing step(s) from sibling overrides into their
@@ -4187,12 +4192,8 @@ class HoistSiblingOverrideStepOperation(RepositorySourceReprovedOperation):
     hook_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
     def __post_init__(self) -> None:
-        for field_name, value in (
-            ("member_name", self.member_name),
-            ("hook_name", self.hook_name),
-        ):
-            if not value.isidentifier() or keyword_module.iskeyword(value):
-                raise ValueError(f"{field_name} must be a Python identifier")
+        _require_identifier(self.member_name, "member_name")
+        _require_identifier(self.hook_name, "hook_name")
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

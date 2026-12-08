@@ -137,8 +137,11 @@ class _StaticMethodBinding(_MethodBindingKind):
 
 
 _DECORATOR_BINDINGS: dict[str, _MethodBindingKind] = {
-    cls.decorator_name: cls() for cls in (_ClassMethodBinding, _StaticMethodBinding)
+    cls.decorator_name: cls()
+    for cls in _MethodBindingKind.__subclasses__()
+    if cls.decorator_name
 }
+NON_INSTANCE_METHOD_DECORATORS: frozenset[str] = frozenset(_DECORATOR_BINDINGS)
 
 
 def _method_binding_kind(func: FunctionNode) -> _MethodBindingKind:
