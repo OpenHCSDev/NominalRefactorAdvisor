@@ -616,7 +616,7 @@ def validate_rewritten_lexical_scopes_batch(
             if retired > 0:
                 retired_pool[identity] += retired
 
-    new_entries: list[tuple[str, LexicalScopeIssue]] = []
+    unmatched_entries: list[tuple[str, LexicalScopeIssue]] = []
     for file_path, _, after_issues in after_by_path:
         if not after_issues:
             continue
@@ -629,7 +629,19 @@ def validate_rewritten_lexical_scopes_batch(
             if retired_pool[issue.identity] > 0:
                 retired_pool[issue.identity] -= 1
                 continue
-            new_entries.append((file_path, issue))
+            unmatched_entries.append((file_path, issue))
+    if not unmatched_entries:
+        return
+    retired_undefined_names: Counter[str] = Counter()
+    for (_scope, kind, name), count in retired_pool.items():
+        if kind == "undefined_name" and count > 0:
+            retired_undefined_names[name] += count
+    new_entries: list[tuple[str, LexicalScopeIssue]] = []
+    for file_path, issue in unmatched_entries:
+        if issue.kind == "undefined_name" and retired_undefined_names[issue.name] > 0:
+            retired_undefined_names[issue.name] -= 1
+            continue
+        new_entries.append((file_path, issue))
     if not new_entries:
         return
     details = "; ".join(

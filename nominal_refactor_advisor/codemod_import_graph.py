@@ -634,7 +634,7 @@ class SourceModuleImportGraph:
         Each individual recipe checks acyclicity against the pre-batch graph; two
         individually acyclic recipes in one batch can together close a multi-hop
         top-level import cycle. Re-parsing only changed modules checks the combined
-        post-batch graph in O(|changed| + |E|).
+        post-batch graph in ``O(|changed| + |E|)``.
         """
 
         if not rewritten_sources:

@@ -1381,7 +1381,7 @@ navigation locations rather than complete declaration boundaries.
 .. automodule:: nominal_refactor_advisor.codemod_operations
    :members: RefactorRecipeOperation, SourcePayloadOperation
 
-.. automodule:: nominal_refactor_advisor.codemod_call_declarations
+.. automodule:: nominal_refactor_advisor.refactors.call_declarations
    :members: ModuleCallDeclaration, ModuleCallDeclarationSelector, DeleteModuleCallDeclarationsOperation
 
 .. automodule:: nominal_refactor_advisor.codemod_runtime
@@ -1395,7 +1395,43 @@ and finding evidence without serialising that index. In the CLI,
 does not implicitly request source-index output.
 
 .. automodule:: nominal_refactor_advisor.codemod
-   :members: CreateFileOperation, ModuleImportBinding, ModuleMoveImportDependency, ModuleMoveDependencyReport, MoveSymbolsToModuleOperation, MoveSymbolClosureToModuleOperation, ExtractSymbolsToNewModuleOperation, ExtractSymbolClosureToNewModuleOperation, ReplaceTargetOperation, PatchTargetOperation, InsertBeforeTargetOperation, InsertAfterTargetOperation, DeleteTargetOperation, EraseDeadCompatibilityOperation, DeleteModuleCallDeclarationsOperation, RenameTopLevelBindingAuthorityOperation, RenameTopLevelDeclarationAuthorityOperation, ReplaceDirectClassBaseOperation, CollapseRedundantClassAuthorityOperation, CollapseIntermediateClassAuthorityOperation, PromoteClassMembersToAncestorOperation, CarrierFieldProjection, ReplaceFieldsWithCarrierOperation, FactorExactDataclassFieldAuthorityOperation, PromoteExactDataclassFieldsToExistingAuthorityOperation, FactorExactMethodRoleOperation, PromoteExactLeafMethodsToAncestorOperation, CollapseClosedParameterConveyorOperation, CollapseDeclaredCarrierExpansionOperation, DeriveClassFamilyCollectionOperation, DeriveEnumSubsetOperation, DeriveDataclassPayloadProjectionOperation, DeriveDataclassFieldNameCollectionProjectionOperation, DeriveDataclassKeyValueSequenceProjectionOperation, DeriveDataclassConstructorProjectionOperation
+   :members: ModuleImportBinding, ModuleMoveImportDependency, ModuleMoveDependencyReport, MoveSymbolsToModuleOperation, MoveSymbolClosureToModuleOperation, ExtractSymbolsToNewModuleOperation, ExtractSymbolClosureToNewModuleOperation, ReplaceTargetOperation, PatchTargetOperation, DeleteTargetOperation, DeleteModuleCallDeclarationsOperation, PromoteClassMembersToAncestorOperation, FactorExactDataclassFieldAuthorityOperation, PromoteExactDataclassFieldsToExistingAuthorityOperation, FactorExactMethodRoleOperation, PromoteExactLeafMethodsToAncestorOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.source_insertion
+   :members: CreateFileOperation, InsertBeforeTargetOperation, InsertAfterTargetOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.target_deletion
+   :members: EraseDeadCompatibilityOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.binding_rename
+   :members: RenameTopLevelBindingAuthorityOperation, RenameTopLevelDeclarationAuthorityOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.class_base
+   :members: ReplaceDirectClassBaseOperation, CollapseRedundantClassAuthorityOperation, CollapseIntermediateClassAuthorityOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.carrier_fields
+   :members: CarrierFieldProjection, ReplaceFieldsWithCarrierOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.carrier_collapse
+   :members: CollapseClosedParameterConveyorOperation, CollapseDeclaredCarrierExpansionOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.class_family_collection
+   :members: DeriveClassFamilyCollectionOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.enum_subset
+   :members: DeriveEnumSubsetOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.dataclass_payload_projection
+   :members: DeriveDataclassPayloadProjectionOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.dataclass_field_name_projection
+   :members: DeriveDataclassFieldNameCollectionProjectionOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.dataclass_key_value_projection
+   :members: DeriveDataclassKeyValueSequenceProjectionOperation
+
+.. automodule:: nominal_refactor_advisor.refactors.dataclass_constructor_projection
+   :members: DeriveDataclassConstructorProjectionOperation
 
 .. automodule:: nominal_refactor_advisor.class_authority_collapse
    :members: ClassMethodBehaviorAuthority, ClassAuthorityCollapseProofContext, RedundantClassAuthorityCollapseProof, IntermediateClassAuthorityCollapseProof
