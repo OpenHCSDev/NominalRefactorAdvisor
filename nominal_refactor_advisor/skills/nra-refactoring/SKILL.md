@@ -1,6 +1,6 @@
 ---
 name: nra-refactoring
-description: "Use NominalRefactorAdvisor (`nra` / `nra query`) BEFORE `read` or `grep` whenever exploring, debugging, tracing, editing, or refactoring any Python codebase: sub-second cached static compiler queries (`mro`, `symbol`, `deps`, `external-deps`, `field`, `slice`) with zero runtime import tax, proof-checked repo-wide codemods, and `--diff-base` pre-merge self-audits."
+description: "Use NominalRefactorAdvisor (`nra` / `nra query`) BEFORE `read` or `grep` whenever exploring, debugging, tracing, editing, or refactoring any Python codebase: sub-second cached static compiler queries (`mro`, `symbol`, `deps`, `external-deps`, `field`, `calls`, `slice`) with zero runtime import tax, proof-checked repo-wide codemods, and `--diff-base` pre-merge self-audits."
 ---
 
 # NRA: Reason, Trace, and Edit Python Codebases
@@ -16,7 +16,8 @@ Use this 4-step loop on **every** Python task (bug fix, feature edit, architectu
    nra query mro StageContext /path/to/repo                    # C3 MRO, every override owner, MRO dataclass fields, all subclasses
    nra query symbol StageCheckoutReceipt.resumed_argv /repo    # exact file:line, signature, lexical deps, all cross-repo callers
    nra query symbol StageCheckoutReceipt.resumed_argv --source /repo  # print the exact declaration source directly (no separate read)
-   nra query field stage_dir /repo                             # every cross-repo declaration, write, and read
+   nra query field stage_dir /repo                             # every cross-repo declaration, write, and read (--in, --in-loop)
+   nra query calls item,tolist,nonzero,cpu /repo --in train_offbox/stages --in-loop  # external/tensor calls & dotted probes ranked by loop depth
    nra query deps train_offbox.specs.pbt_spec /repo            # upstream/downstream modules + import cycles
    nra query external-deps train_offbox.specs.pbt_spec /repo   # transitive 3rd-party roots + shortest import chain
    nra query external-deps --pkg keystone /repo                # every module pulling in `keystone` and the exact shortest chain

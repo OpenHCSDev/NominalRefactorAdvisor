@@ -13,10 +13,12 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
+import difflib
 import hashlib
 import json
 import os
 import pickle
+import re
 import sys
 import time
 from abc import ABC, abstractmethod
@@ -36,11 +38,12 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
 )
 
-_QUERY_CACHE_SCHEMA_VERSION = 4
+_QUERY_CACHE_SCHEMA_VERSION = 5
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
 )
+_TOKEN_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+")
 
 # Compact tuple aliases stored inside the incremental pickle cache so warm
 # loads deserialize in tens of milliseconds instead of constructing tens of
@@ -49,7 +52,8 @@ ImportEdgeTuple = tuple[str, tuple[str, ...], int, bool]
 ClassMemberTuple = tuple[str, str, int, str, bool, bool]
 DataclassFieldTuple = tuple[str, str, str]
 ReferenceSiteTuple = tuple[str, int, str, str, str]
-FieldAccessTuple = tuple[str, int, str, str, str]
+FieldAccessTuple = tuple[str, int, str, str, str, int]
+CallSiteTuple = tuple[str, str, int, str, int, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,10 +143,28 @@ class QueryResult:
     exit_code: int = 0
 
     @classmethod
-    def not_found(cls, subject_kind: str, target: str, root: Path) -> QueryResult:
+    def not_found(
+        cls,
+        subject_kind: str,
+        target: str,
+        root: Path,
+        *,
+        suggestions: Sequence[str] = (),
+    ) -> QueryResult:
+        lines = [f"No {subject_kind} matching {target!r} in {root}"]
+        if suggestions:
+            lines.append("Did you mean:")
+            lines.extend(f"  - {item}" for item in suggestions)
+        payload: dict[str, object] = {
+            "error": "not_found",
+            "kind": subject_kind,
+            "target": target,
+        }
+        if suggestions:
+            payload["suggestions"] = list(suggestions)
         return cls(
-            text=f"No {subject_kind} matching {target!r} in {root}",
-            json_payload={"error": "not_found", "kind": subject_kind, "target": target},
+            text="\n".join(lines),
+            json_payload=payload,
             exit_code=1,
         )
 
@@ -180,6 +202,105 @@ def _expr_label(expr: ast.expr) -> str:
     if dotted:
         return dotted
     return ast.unparse(expr)
+
+
+def _compact_expr_label(expr: ast.expr, *, max_len: int = 48) -> str:
+    """Compact single-line receiver label for arbitrary expressions (calls, subscripts, ops)."""
+
+    match expr:
+        case ast.Name(id=ident):
+            return ident
+        case ast.Attribute(value=inner, attr=attr_name):
+            prefix = _compact_expr_label(inner, max_len=max_len)
+            label = f"{prefix}.{attr_name}"
+        case ast.Call(func=func_expr):
+            prefix = _compact_expr_label(func_expr, max_len=max_len)
+            label = f"{prefix}()"
+        case ast.Subscript(value=inner):
+            prefix = _compact_expr_label(inner, max_len=max_len)
+            label = f"{prefix}[...]"
+        case _:
+            raw = " ".join(ast.unparse(expr).split())
+            label = raw
+    if len(label) <= max_len:
+        return label
+    return f"{label[: max_len - 3]}..."
+
+
+def _name_tokens(text: str) -> frozenset[str]:
+    return frozenset(tok.lower() for tok in _TOKEN_SPLIT_RE.findall(text))
+
+
+def _suggest_close_names(
+    query: str,
+    candidates: Iterable[str],
+    *,
+    limit: int = 8,
+) -> tuple[str, ...]:
+    """Rank close-match suggestions combining substring, token overlap, and edit similarity."""
+
+    cleaned_query = query.strip()
+    if not cleaned_query:
+        return ()
+    q_low = cleaned_query.lower()
+    q_tail = q_low.rsplit(".", 1)[-1]
+    q_tokens = _name_tokens(cleaned_query)
+    scored: list[tuple[int, float, int, str]] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        c_low = cand.lower()
+        c_tail = c_low.rsplit(".", 1)[-1]
+        ratio = max(
+            difflib.SequenceMatcher(None, q_low, c_low).ratio(),
+            difflib.SequenceMatcher(None, q_tail, c_tail).ratio(),
+        )
+        c_tokens = _name_tokens(cand)
+        overlap = len(q_tokens & c_tokens)
+        token_coverage = overlap / max(len(q_tokens), 1) if q_tokens else 0.0
+        token_jaccard = (
+            overlap / max(len(q_tokens | c_tokens), 1)
+            if (q_tokens and c_tokens)
+            else 0.0
+        )
+        if c_low == q_low or c_tail == q_tail:
+            scored.append((0, -1.0, len(cand), cand))
+        elif (
+            len(q_tail) >= 3
+            and (
+                q_tail in c_tail
+                or (len(c_tail) >= max(6, len(q_tail) // 2) and c_tail in q_tail)
+            )
+        ):
+            scored.append((1, -(ratio + token_jaccard), abs(len(cand) - len(cleaned_query)), cand))
+        elif (overlap >= 2 and token_coverage >= 0.5) or ratio >= 0.55:
+            scored.append((2, -(token_coverage + token_jaccard + ratio), abs(len(cand) - len(cleaned_query)), cand))
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    return tuple(item[3] for item in scored[:limit])
+
+
+def _normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for raw in subtrees:
+        cleaned = raw.strip().replace("\\", "/")
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        cleaned = cleaned.strip("/")
+        if cleaned:
+            normalized.append(cleaned)
+    return tuple(dict.fromkeys(normalized))
+
+
+def _matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
+    if not subtrees:
+        return True
+    norm_rel = rel_path.replace("\\", "/")
+    for sub in subtrees:
+        if norm_rel == sub or norm_rel.startswith(f"{sub}/"):
+            return True
+    return False
 
 
 def _first_docstring_line(
@@ -550,7 +671,7 @@ def _collect_imports(
 
 
 class _ReferenceAndFieldCollector(ast.NodeVisitor):
-    """Single-pass AST collector for cross-module symbol references and field accesses."""
+    """Single-pass AST collector for cross-module symbol references, field accesses, and call sites."""
 
     def __init__(
         self,
@@ -564,8 +685,10 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._local_top_level = local_top_level
         self._scope_stack: list[str] = []
         self._local_imports: dict[str, str] = {}
+        self._loop_depth: int = 0
         self.references: list[ReferenceSiteTuple] = []
         self.field_accesses: list[FieldAccessTuple] = []
+        self.call_sites: list[CallSiteTuple] = []
 
     def _scope(self) -> str:
         if not self._scope_stack:
@@ -593,8 +716,76 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         owner_hint: str,
     ) -> None:
         self.field_accesses.append(
-            (field_name, line, self._scope(), mode, owner_hint)
+            (field_name, line, self._scope(), mode, owner_hint, self._loop_depth)
         )
+
+    def _add_call(
+        self,
+        callee_leaf: str,
+        callee_dotted: str,
+        *,
+        line: int,
+        expr: str,
+    ) -> None:
+        self.call_sites.append(
+            (callee_leaf, callee_dotted, line, self._scope(), self._loop_depth, expr)
+        )
+
+    def _visit_comprehension(
+        self,
+        generators: Sequence[ast.comprehension],
+        value_nodes: Sequence[ast.expr],
+    ) -> None:
+        for gen in generators:
+            self.visit(gen.iter)
+            self._loop_depth += 1
+            self.visit(gen.target)
+            for cond in gen.ifs:
+                self.visit(cond)
+        for value_node in value_nodes:
+            self.visit(value_node)
+        self._loop_depth -= len(generators)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.visit(node.iter)
+        self._loop_depth += 1
+        self.visit(node.target)
+        for stmt in node.body:
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+        self._loop_depth -= 1
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.visit(node.iter)
+        self._loop_depth += 1
+        self.visit(node.target)
+        for stmt in node.body:
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+        self._loop_depth -= 1
+
+    def visit_While(self, node: ast.While) -> None:
+        self._loop_depth += 1
+        self.visit(node.test)
+        for stmt in node.body:
+            self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+        self._loop_depth -= 1
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_comprehension(node.generators, (node.elt,))
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_comprehension(node.generators, (node.elt,))
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_comprehension(node.generators, (node.elt,))
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_comprehension(node.generators, (node.key, node.value))
 
     def visit_Import(self, node: ast.Import) -> None:
         if self._scope_stack:
@@ -624,6 +815,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                     target = f"{resolved}.{rest}" if sep else resolved
                     self._add_ref(target, line=base.lineno, role="base", expr=dotted)
             self.visit(base)
+        saved_depth = self._loop_depth
+        self._loop_depth = 0
         self._scope_stack.append(node.name)
         for stmt in node.body:
             match stmt:
@@ -651,22 +844,46 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                 case _:
                     self.visit(stmt)
         self._scope_stack.pop()
+        self._loop_depth = saved_depth
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         for dec in node.decorator_list:
             self.visit(dec)
+        saved_depth = self._loop_depth
+        self._loop_depth = 0
         self._scope_stack.append(node.name)
         self.generic_visit(node)
         self._scope_stack.pop()
+        self._loop_depth = saved_depth
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
             self.visit(dec)
+        saved_depth = self._loop_depth
+        self._loop_depth = 0
         self._scope_stack.append(node.name)
         self.generic_visit(node)
         self._scope_stack.pop()
+        self._loop_depth = saved_depth
 
     def visit_Call(self, node: ast.Call) -> None:
+        match node.func:
+            case ast.Name(id=fn_name):
+                self._add_call(
+                    fn_name,
+                    fn_name,
+                    line=node.lineno,
+                    expr=f"{fn_name}(...)",
+                )
+            case ast.Attribute(value=owner_expr, attr=attr_name):
+                owner_label = _compact_expr_label(owner_expr)
+                callee_dotted = f"{owner_label}.{attr_name}"
+                self._add_call(
+                    attr_name,
+                    callee_dotted,
+                    line=node.lineno,
+                    expr=f"{callee_dotted}(...)",
+                )
         match node.func:
             case ast.Name(id="isinstance" | "issubclass") if len(node.args) >= 2:
                 self._record_type_test(node.args[1], node.lineno)
@@ -677,7 +894,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                         attr_name,
                         line=node.lineno,
                         mode="read",
-                        owner_hint=_expr_label(node.args[0]),
+                        owner_hint=_compact_expr_label(node.args[0]),
                     )
             case ast.Name(id="setattr") if len(node.args) >= 2:
                 attr_name = _constant_str(node.args[1])
@@ -686,7 +903,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                         attr_name,
                         line=node.lineno,
                         mode="write",
-                        owner_hint=_expr_label(node.args[0]),
+                        owner_hint=_compact_expr_label(node.args[0]),
                     )
             case ast.Name(id=fn_name):
                 resolved = self._resolve_head(fn_name)
@@ -735,17 +952,18 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         match node.ctx:
             case ast.Store() | ast.Del():
                 mode = "write"
+        owner_hint = _compact_expr_label(node.value)
+        self._add_field(
+            node.attr,
+            line=node.lineno,
+            mode=mode,
+            owner_hint=owner_hint,
+        )
         match node.value:
             case ast.Name() | ast.Attribute():
-                owner_hint = _dotted_name(node.value)
-                if owner_hint:
-                    self._add_field(
-                        node.attr,
-                        line=node.lineno,
-                        mode=mode,
-                        owner_hint=owner_hint,
-                    )
-                    head, sep, rest = owner_hint.partition(".")
+                dotted_owner = _dotted_name(node.value)
+                if dotted_owner:
+                    head, sep, rest = dotted_owner.partition(".")
                     resolved = self._resolve_head(head)
                     if resolved and head not in ("self", "cls"):
                         target = (
@@ -757,7 +975,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                             target,
                             line=node.lineno,
                             role="reference",
-                            expr=f"{owner_hint}.{node.attr}",
+                            expr=f"{dotted_owner}.{node.attr}",
                         )
         self.generic_visit(node)
 
@@ -794,7 +1012,12 @@ def _summarize_module(
     mtime_ns: int,
     byte_size: int,
     repo_roots: frozenset[str],
-) -> tuple[QueryModuleRecord, tuple[ReferenceSiteTuple, ...], tuple[FieldAccessTuple, ...]]:
+) -> tuple[
+    QueryModuleRecord,
+    tuple[ReferenceSiteTuple, ...],
+    tuple[FieldAccessTuple, ...],
+    tuple[CallSiteTuple, ...],
+]:
     source_path = identity.resolved_file_path
     module_name = identity.import_name
     text = identity.path.read_text(encoding="utf-8", errors="replace")
@@ -1031,7 +1254,12 @@ def _summarize_module(
         classes=tuple(classes),
         symbols=tuple(symbols),
     )
-    return record, tuple(collector.references), tuple(collector.field_accesses)
+    return (
+        record,
+        tuple(collector.references),
+        tuple(collector.field_accesses),
+        tuple(collector.call_sites),
+    )
 
 
 def _c3_merge(sequences: list[list[str]]) -> tuple[str, ...] | None:
@@ -1178,8 +1406,10 @@ class RepositoryQueryIndex:
     include_tests: bool
     refs_cache_path: Path
     fields_cache_path: Path
+    calls_cache_path: Path
     _inline_refs: Mapping[str, tuple[ReferenceSiteTuple, ...]] | None = None
     _inline_fields: Mapping[str, tuple[FieldAccessTuple, ...]] | None = None
+    _inline_calls: Mapping[str, tuple[CallSiteTuple, ...]] | None = None
 
     @classmethod
     def load(
@@ -1193,7 +1423,7 @@ class RepositoryQueryIndex:
         t0 = time.perf_counter()
         resolved_root = root.resolve()
         active_cache_dir = cache_dir if cache_dir else default_query_index_cache_dir()
-        core_path, refs_path, fields_path = cls._cache_paths(
+        core_path, refs_path, fields_path, calls_path = cls._cache_paths(
             resolved_root,
             include_tests=include_tests,
             cache_dir=active_cache_dir,
@@ -1240,11 +1470,15 @@ class RepositoryQueryIndex:
 
         deleted_any = len(cached_by_path) != (cache_hits + len(misses))
         dirty = bool(misses) or deleted_any or not (
-            use_cache and refs_path.is_file() and fields_path.is_file()
+            use_cache
+            and refs_path.is_file()
+            and fields_path.is_file()
+            and calls_path.is_file()
         )
 
         inline_refs: dict[str, tuple[ReferenceSiteTuple, ...]] | None = None
         inline_fields: dict[str, tuple[FieldAccessTuple, ...]] | None = None
+        inline_calls: dict[str, tuple[CallSiteTuple, ...]] | None = None
         parsed_count = 0
 
         if misses or not use_cache or (use_cache and dirty):
@@ -1266,11 +1500,28 @@ class RepositoryQueryIndex:
                 if use_cache
                 else {}
             )
+            cached_calls: dict[str, tuple[CallSiteTuple, ...]] = (
+                _load_shard_cache(
+                    calls_path,
+                    resolved_root=resolved_root,
+                    include_tests=include_tests,
+                )
+                if use_cache
+                else {}
+            )
 
             # If a shard file was missing for previously cached modules, reparse them.
-            if use_cache and (not cached_refs or not cached_fields) and modules:
+            if (
+                use_cache
+                and (not cached_refs or not cached_fields or not cached_calls)
+                and modules
+            ):
                 for rec in modules:
-                    if rec.source_path not in cached_refs or rec.source_path not in cached_fields:
+                    if (
+                        rec.source_path not in cached_refs
+                        or rec.source_path not in cached_fields
+                        or rec.source_path not in cached_calls
+                    ):
                         misses.append(
                             (Path(rec.source_path), rec.source_path, rec.mtime_ns, rec.byte_size)
                         )
@@ -1279,9 +1530,12 @@ class RepositoryQueryIndex:
                 cache_hits = len(modules)
 
             if misses:
+                import_root = (
+                    resolved_root.parent if resolved_root.is_file() else resolved_root
+                )
                 miss_identities = [
                     (
-                        PythonModulePathIdentity.from_path(path, resolved_root),
+                        PythonModulePathIdentity.from_path(path, import_root),
                         mtime_ns,
                         byte_size,
                     )
@@ -1298,7 +1552,7 @@ class RepositoryQueryIndex:
                 )
                 for identity, mtime_ns, byte_size in miss_identities:
                     try:
-                        rec, refs, f_accesses = _summarize_module(
+                        rec, refs, f_accesses, c_sites = _summarize_module(
                             identity,
                             mtime_ns=mtime_ns,
                             byte_size=byte_size,
@@ -1309,11 +1563,13 @@ class RepositoryQueryIndex:
                     modules.append(rec)
                     cached_refs[rec.source_path] = refs
                     cached_fields[rec.source_path] = f_accesses
+                    cached_calls[rec.source_path] = c_sites
                     parsed_count += 1
 
             live_paths = {m.source_path for m in modules}
             pruned_refs = {k: v for k, v in cached_refs.items() if k in live_paths}
             pruned_fields = {k: v for k, v in cached_fields.items() if k in live_paths}
+            pruned_calls = {k: v for k, v in cached_calls.items() if k in live_paths}
 
             if use_cache:
                 _write_pickle_atomic(
@@ -1343,9 +1599,19 @@ class RepositoryQueryIndex:
                         pruned_fields,
                     ),
                 )
+                _write_pickle_atomic(
+                    calls_path,
+                    (
+                        _QUERY_CACHE_SCHEMA_VERSION,
+                        str(resolved_root),
+                        include_tests,
+                        pruned_calls,
+                    ),
+                )
             else:
                 inline_refs = pruned_refs
                 inline_fields = pruned_fields
+                inline_calls = pruned_calls
 
         return cls(
             root=resolved_root,
@@ -1356,8 +1622,10 @@ class RepositoryQueryIndex:
             include_tests=include_tests,
             refs_cache_path=refs_path,
             fields_cache_path=fields_path,
+            calls_cache_path=calls_path,
             _inline_refs=inline_refs,
             _inline_fields=inline_fields,
+            _inline_calls=inline_calls,
         )
 
     @staticmethod
@@ -1366,7 +1634,7 @@ class RepositoryQueryIndex:
         *,
         include_tests: bool,
         cache_dir: Path,
-    ) -> tuple[Path, Path, Path]:
+    ) -> tuple[Path, Path, Path, Path]:
         digest = hashlib.sha256(
             f"{resolved_root}::tests={include_tests}".encode("utf-8")
         ).hexdigest()[:20]
@@ -1375,6 +1643,7 @@ class RepositoryQueryIndex:
             cache_dir / f"{prefix}.core.pkl",
             cache_dir / f"{prefix}.refs.pkl",
             cache_dir / f"{prefix}.fields.pkl",
+            cache_dir / f"{prefix}.calls.pkl",
         )
 
     @cached_property
@@ -1397,9 +1666,27 @@ class RepositoryQueryIndex:
             include_tests=self.include_tests,
         )
 
+    @cached_property
+    def call_sites_by_path(self) -> Mapping[str, tuple[CallSiteTuple, ...]]:
+        if self._inline_calls is not None:
+            return self._inline_calls
+        return _load_shard_cache(
+            self.calls_cache_path,
+            resolved_root=self.root,
+            include_tests=self.include_tests,
+        )
+
     def relpath(self, source_path: str) -> str:
+        path = Path(source_path)
+        if self.root.is_file():
+            if path == self.root:
+                return path.name
+            try:
+                return str(path.relative_to(self.root.parent))
+            except ValueError:
+                return source_path
         try:
-            return str(Path(source_path).relative_to(self.root))
+            return str(path.relative_to(self.root))
         except ValueError:
             return source_path
 
@@ -1496,6 +1783,47 @@ class RepositoryQueryIndex:
         if len(matches) == 1:
             return matches[0]
         return None
+
+    def suggest_classes(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
+        candidates: Iterable[str] = (
+            self.classes_by_fqn.keys()
+            if "." in query
+            else self.classes_by_short_name.keys()
+        )
+        return _suggest_close_names(query, candidates, limit=limit)
+
+    def suggest_symbols(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
+        if "." in query:
+            cls_part, _member_part = query.rsplit(".", 1)
+            cls_hits = self.find_classes(cls_part)
+            if cls_hits:
+                member_candidates: list[str] = []
+                for cls_rec in cls_hits:
+                    for anc_fqn in self.c3_mro(cls_rec.fqn):
+                        anc = self.classes_by_fqn.get(anc_fqn)
+                        if anc:
+                            member_candidates.extend(
+                                f"{cls_rec.short_name}.{m[0]}" for m in anc.members
+                            )
+                direct = _suggest_close_names(query, member_candidates, limit=limit)
+                if direct:
+                    return direct
+            return _suggest_close_names(
+                query,
+                (*self.symbols_by_fqn.keys(), *self.classes_by_fqn.keys()),
+                limit=limit,
+            )
+        candidates: list[str] = list(self.symbols_by_short_name.keys())
+        candidates.extend(self.classes_by_short_name.keys())
+        for cls_rec in self.classes_by_fqn.values():
+            candidates.extend(m[0] for m in cls_rec.members)
+        return _suggest_close_names(query, candidates, limit=limit)
+
+    def suggest_modules(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
+        normalized = query.removesuffix(".py").replace("/", ".").strip(".")
+        return _suggest_close_names(
+            normalized or query, self.modules_by_name.keys(), limit=limit
+        )
 
     def c3_mro(self, fqn: str) -> tuple[str, ...]:
         """Compute static C3 MRO for one indexed class."""
@@ -1725,7 +2053,12 @@ class MroQueryVerb(QueryVerb):
     ) -> QueryResult:
         matches = index.find_classes(args.target)
         if not matches:
-            return QueryResult.not_found("class", args.target, index.root)
+            return QueryResult.not_found(
+                "class",
+                args.target,
+                index.root,
+                suggestions=index.suggest_classes(args.target),
+            )
         if len(matches) > 1:
             lines = [f"Multiple classes match {args.target!r}; qualify with module:"]
             for m in matches:
@@ -2079,7 +2412,7 @@ class SymbolQueryVerb(QueryVerb):
         attr_refs: list[tuple[str, int, str, str, str]] = []
         fields_by_path = index.field_accesses_by_path
         for mod in index.modules:
-            for fname, lineno, scope, mode, owner_hint in fields_by_path.get(
+            for fname, lineno, scope, mode, owner_hint, _loop_depth in fields_by_path.get(
                 mod.source_path, ()
             ):
                 if (
@@ -2252,7 +2585,12 @@ class SymbolQueryVerb(QueryVerb):
                     args.target,
                     [(owner_cls, member_row) for _req, owner_cls, member_row in resolved],
                 )
-            return QueryResult.not_found("symbol", args.target, index.root)
+            return QueryResult.not_found(
+                "symbol",
+                args.target,
+                index.root,
+                suggestions=index.suggest_symbols(args.target),
+            )
 
         member_name = args.target
         direct_matches: list[tuple[QueryClassRecord, ClassMemberTuple]] = []
@@ -2270,7 +2608,12 @@ class SymbolQueryVerb(QueryVerb):
             )
         if len(direct_matches) > 1:
             return cls._ambiguous_members_result(index, args.target, direct_matches)
-        return QueryResult.not_found("symbol", args.target, index.root)
+        return QueryResult.not_found(
+            "symbol",
+            args.target,
+            index.root,
+            suggestions=index.suggest_symbols(args.target),
+        )
 
 
 class DepsQueryVerb(QueryVerb):
@@ -2305,7 +2648,12 @@ class DepsQueryVerb(QueryVerb):
     ) -> QueryResult:
         mod = index.find_module(args.target)
         if not mod:
-            return QueryResult.not_found("module", args.target, index.root)
+            return QueryResult.not_found(
+                "module",
+                args.target,
+                index.root,
+                suggestions=index.suggest_modules(args.target),
+            )
 
         upstream, downstream = index.internal_graph(include_local=args.include_local)
         direct_up = upstream.get(mod.import_name, ())
@@ -2410,7 +2758,12 @@ class ExternalDepsQueryVerb(QueryVerb):
 
         mod = index.find_module(args.target)
         if not mod:
-            return QueryResult.not_found("module", args.target, index.root)
+            return QueryResult.not_found(
+                "module",
+                args.target,
+                index.root,
+                suggestions=index.suggest_modules(args.target),
+            )
 
         paths = index.shortest_internal_paths(
             mod.import_name,
@@ -2526,10 +2879,23 @@ class FieldQueryVerb(QueryVerb):
             help="Repository root to query (default: .)",
         )
         parser.add_argument(
+            "--in",
+            dest="in_subtrees",
+            action="append",
+            default=[],
+            metavar="SUBTREE",
+            help="Restrict results to relative file/directory prefix (repeatable)",
+        )
+        parser.add_argument(
+            "--in-loop",
+            action="store_true",
+            help="Only show accesses inside for/async for/while/comprehension loops",
+        )
+        parser.add_argument(
             "--limit",
             type=int,
             default=30,
-            help="Max sites per category (declare/write/read) to print (default: 30)",
+            help="Max sites per category (declare/write/read) to print (default: 30; 0=all)",
         )
 
     @classmethod
@@ -2539,15 +2905,23 @@ class FieldQueryVerb(QueryVerb):
         args: argparse.Namespace,
     ) -> QueryResult:
         field_name = args.target
-        by_mode: dict[str, list[tuple[str, int, str, str]]] = defaultdict(list)
+        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        in_loop_only = bool(args.in_loop)
+        by_mode: dict[str, list[tuple[str, int, str, str, int]]] = defaultdict(list)
 
         fields_by_path = index.field_accesses_by_path
         for mod in index.modules:
-            for fname, lineno, scope, mode, owner_hint in fields_by_path.get(
+            rel_path = index.relpath(mod.source_path)
+            if not _matches_subtrees(rel_path, subtrees):
+                continue
+            for fname, lineno, scope, mode, owner_hint, loop_depth in fields_by_path.get(
                 mod.source_path, ()
             ):
-                if fname == field_name:
-                    by_mode[mode].append((mod.source_path, lineno, scope, owner_hint))
+                if fname != field_name:
+                    continue
+                if in_loop_only and loop_depth <= 0:
+                    continue
+                by_mode[mode].append((mod.source_path, lineno, scope, owner_hint, loop_depth))
 
         categories = tuple(
             (label, sorted(by_mode.get(label, ()), key=lambda s: (s[0], s[1])))
@@ -2558,6 +2932,7 @@ class FieldQueryVerb(QueryVerb):
         lines = [f"FIELD {field_name!r} in {index.root} ({total} sites: {summary_counts})"]
         counts_json: dict[str, int] = {}
         sites_json: dict[str, list[dict[str, object]]] = {}
+        limit = args.limit
         for label, sites in categories:
             counts_json[label] = len(sites)
             sites_json[label] = [
@@ -2566,25 +2941,198 @@ class FieldQueryVerb(QueryVerb):
                     "line": s[1],
                     "scope": s[2],
                     "owner_hint": s[3],
+                    "loop_depth": s[4],
                 }
                 for s in sites
             ]
             if not sites:
                 continue
             lines.append(f"  [{label}] ({len(sites)}):")
-            for s_path, s_line, s_scope, s_owner in sites[: args.limit]:
+            shown = sites if limit <= 0 else sites[:limit]
+            for s_path, s_line, s_scope, s_owner, s_loop in shown:
+                loop_tag = f" [loop={s_loop}]" if s_loop > 0 else ""
                 lines.append(
-                    f"    {index.relpath(s_path)}:{s_line}  in {s_scope}  ({s_owner}.{field_name})"
+                    f"    {index.relpath(s_path)}:{s_line}  in {s_scope}  "
+                    f"({s_owner}.{field_name}){loop_tag}"
                 )
-            if len(sites) > args.limit:
-                lines.append(f"    ... +{len(sites) - args.limit} more")
+            if limit > 0 and len(sites) > limit:
+                lines.append(f"    ... +{len(sites) - limit} more")
 
         return QueryResult(
             text="\n".join(lines),
             json_payload={
                 "field": field_name,
+                "in_subtrees": list(subtrees),
+                "in_loop_only": in_loop_only,
                 "counts": counts_json,
                 "sites": sites_json,
+            },
+        )
+
+
+class CallsQueryVerb(QueryVerb):
+    verb_name = "calls"
+    help_text = (
+        "Cross-repo call sites (including external/tensor methods) & dotted attribute "
+        "probes with loop-depth ranking"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "target",
+            help=(
+                "Comma-separated call/method names or dotted attribute probes "
+                "(e.g. item,tolist,nonzero,cpu or config.hidden_size,config.num_hidden_layers)"
+            ),
+        )
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+        parser.add_argument(
+            "--in",
+            dest="in_subtrees",
+            action="append",
+            default=[],
+            metavar="SUBTREE",
+            help="Restrict results to relative file/directory prefix (repeatable)",
+        )
+        parser.add_argument(
+            "--in-loop",
+            action="store_true",
+            help="Only show sites inside for/async for/while/comprehension loops",
+        )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            default=80,
+            help="Max matching sites to print (default: 80; 0=all)",
+        )
+
+    @staticmethod
+    def _matches_dotted(full_chain: str, token: str) -> bool:
+        return full_chain == token or full_chain.endswith(f".{token}")
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        targets = tuple(
+            dict.fromkeys(part.strip() for part in args.target.split(",") if part.strip())
+        )
+        if not targets:
+            return QueryResult.not_found("call target", args.target, index.root)
+
+        bare_targets = frozenset(tok for tok in targets if "." not in tok)
+        dotted_targets = tuple(tok for tok in targets if "." in tok)
+        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        in_loop_only = bool(args.in_loop)
+
+        hits: list[tuple[str, int, str, str, str, int, str]] = []
+        called_dotted_keys: set[tuple[str, int, str]] = set()
+        calls_by_path = index.call_sites_by_path
+        fields_by_path = index.field_accesses_by_path if dotted_targets else {}
+
+        for mod in index.modules:
+            rel_path = index.relpath(mod.source_path)
+            if not _matches_subtrees(rel_path, subtrees):
+                continue
+            for callee_leaf, callee_dotted, lineno, scope, loop_depth, expr in calls_by_path.get(
+                mod.source_path, ()
+            ):
+                if in_loop_only and loop_depth <= 0:
+                    continue
+                matched_target = ""
+                if callee_leaf in bare_targets:
+                    matched_target = callee_leaf
+                else:
+                    for tok in dotted_targets:
+                        if cls._matches_dotted(callee_dotted, tok):
+                            matched_target = tok
+                            called_dotted_keys.add((rel_path, lineno, callee_dotted))
+                            break
+                if matched_target:
+                    hits.append(
+                        (rel_path, lineno, scope, matched_target, "call", loop_depth, expr)
+                    )
+
+            if dotted_targets:
+                for fname, lineno, scope, mode, owner_hint, loop_depth in fields_by_path.get(
+                    mod.source_path, ()
+                ):
+                    if mode == "declare":
+                        continue
+                    if in_loop_only and loop_depth <= 0:
+                        continue
+                    full_chain = f"{owner_hint}.{fname}"
+                    if (rel_path, lineno, full_chain) in called_dotted_keys:
+                        continue
+                    for tok in dotted_targets:
+                        if cls._matches_dotted(full_chain, tok):
+                            hits.append(
+                                (
+                                    rel_path,
+                                    lineno,
+                                    scope,
+                                    tok,
+                                    f"attr:{mode}",
+                                    loop_depth,
+                                    full_chain,
+                                )
+                            )
+                            break
+
+        hits.sort(key=lambda item: (-item[5], item[0], item[1], item[3], item[6]))
+        in_loop_count = sum(1 for item in hits if item[5] > 0)
+        counts_by_target: dict[str, int] = {tok: 0 for tok in targets}
+        for item in hits:
+            counts_by_target[item[3]] = counts_by_target.get(item[3], 0) + 1
+
+        breakdown = ", ".join(f"{tok}={counts_by_target[tok]}" for tok in targets)
+        scope_note = f" --in {','.join(subtrees)}" if subtrees else ""
+        loop_note = " --in-loop" if in_loop_only else ""
+        lines = [
+            f"CALLS {','.join(targets)!r} in {index.root}{scope_note}{loop_note} "
+            f"({len(hits)} sites, {in_loop_count} in-loop; {breakdown})"
+        ]
+        limit = args.limit
+        shown = hits if limit <= 0 else hits[:limit]
+        for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in shown:
+            loop_tag = f"[loop={loop_depth}]"
+            lines.append(
+                f"  {loop_tag:<8s} {rel_path}:{lineno}  in {scope}  :: {expr}  [{kind}]"
+            )
+        if limit > 0 and len(hits) > limit:
+            lines.append(
+                f"  ... +{len(hits) - limit} more (pass --limit 0 to show all)"
+            )
+
+        return QueryResult(
+            text="\n".join(lines),
+            json_payload={
+                "targets": list(targets),
+                "in_subtrees": list(subtrees),
+                "in_loop_only": in_loop_only,
+                "total": len(hits),
+                "in_loop_count": in_loop_count,
+                "counts_by_target": counts_by_target,
+                "sites": [
+                    {
+                        "file": item[0],
+                        "line": item[1],
+                        "scope": item[2],
+                        "target": item[3],
+                        "kind": item[4],
+                        "loop_depth": item[5],
+                        "expr": item[6],
+                    }
+                    for item in hits
+                ],
             },
         )
 
@@ -2617,7 +3165,12 @@ class SliceQueryVerb(QueryVerb):
     ) -> QueryResult:
         mod = index.find_module(args.target)
         if not mod:
-            return QueryResult.not_found("module", args.target, index.root)
+            return QueryResult.not_found(
+                "module",
+                args.target,
+                index.root,
+                suggestions=index.suggest_modules(args.target),
+            )
 
         sym_by_name: dict[str, QuerySymbolRecord] = {}
         attached_handlers: dict[str, list[QuerySymbolRecord]] = defaultdict(list)
@@ -2770,6 +3323,7 @@ def _build_query_parser() -> argparse.ArgumentParser:
             "  nra query deps train_offbox.specs.pbt_spec .\n"
             "  nra query external-deps --pkg keystone .\n"
             "  nra query field declared_name .\n"
+            "  nra query calls item,tolist,nonzero,cpu . --in train_offbox/stages --in-loop\n"
             "  nra query slice train_offbox.compact_prune_stage ."
         ),
     )
