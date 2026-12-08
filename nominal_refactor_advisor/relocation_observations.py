@@ -18,6 +18,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import ClassVar, cast
 
 from metaclass_registry import AutoRegisterMeta
@@ -32,7 +33,11 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import (
+    AstNameFamily,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import (
     ABSTRACT_METHOD_DECORATOR,
@@ -42,9 +47,9 @@ from nominal_refactor_advisor.class_index import (
     STATIC_METHOD_DECORATOR,
     ModuleNominalBindingAuthority,
     ModuleNominalBindingSnapshot,
+    module_import_aliases,
 )
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_families import (
     ShapeFamily,
@@ -994,6 +999,7 @@ class ConstantAnswerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """A member declaration that answers with one constant: `group` is the member."""
 
     item_type = RestatingSiteModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -1177,6 +1183,7 @@ class OwnStateBoolSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     absence or a kind, and calls nothing but pure builtins."""
 
     item_type = RestatingSiteModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -1233,6 +1240,7 @@ class LambdaFoldSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """A method returning a call of exactly one of its callable parameters."""
 
     item_type = RestatingSiteModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -1251,6 +1259,7 @@ class ChurchDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """A concrete class-family override that only picks/calls a parameter or no-ops."""
 
     item_type = RestatingSiteModule
+    focused_report_local_only = False
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -1630,6 +1639,123 @@ class OptionalParameterThread:
         return None if isinstance(argument, ast.Starred) else argument
 
 
+_BOUNDARY_CALLBACK_DECORATORS = AstNameFamily.from_names(
+    frozenset({"boundary_decoder", "pyqtSlot", "Slot"})
+)
+
+
+class _SignalConnectedSlotCollector(ast.NodeVisitor):
+    """Collect `self.<method>` / `cls.<method>` names passed to `<signal>.connect(...)`."""
+
+    def __init__(self) -> None:
+        self.slots: set[str] = set()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func_chain = ExpressionReference.decoded(node.func).attribute_chain
+        if func_chain and len(func_chain) >= 2 and func_chain[-1] == "connect":
+            for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                arg_chain = ExpressionReference.decoded(arg).attribute_chain
+                if (
+                    arg_chain
+                    and len(arg_chain) == 2
+                    and arg_chain[0] in ("self", "cls")
+                ):
+                    self.slots.add(arg_chain[1])
+        self.generic_visit(node)
+
+
+class _ClassNodeProbe(ShallowAstNodeProbe):
+    """Test whether an owner node is a class body and collect signal-connected slots."""
+
+    def __init__(self) -> None:
+        self.slots: frozenset[str] = frozenset()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        collector = _SignalConnectedSlotCollector()
+        collector.visit(node)
+        self.slots = frozenset(collector.slots)
+
+    def connected_slots_of(self, owner: ast.AST) -> frozenset[str]:
+        self.slots = frozenset()
+        self.visit(owner)
+        return self.slots
+
+
+class _EnclosingFunctionCallbackCollector(ast.NodeVisitor):
+    """Collect calls inside an enclosing function that invoke or pass a nested callback."""
+
+    def __init__(self, target_node: ast.AST, callback_name: str) -> None:
+        self._target_node = target_node
+        self._callback_name = callback_name
+        self.called_directly = False
+        self.callee_chains: list[tuple[str, ...] | None] = []
+
+    def visit(self, node: ast.AST) -> None:
+        if node is self._target_node:
+            return
+        super().visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee_ref = ExpressionReference.decoded(node.func)
+        if callee_ref.identifier == self._callback_name:
+            self.called_directly = True
+        for arg in (*node.args, *(kw.value for kw in node.keywords)):
+            if ExpressionReference.decoded(arg).identifier == self._callback_name:
+                self.callee_chains.append(callee_ref.attribute_chain)
+        self.generic_visit(node)
+
+
+class _EnclosingFunctionProbe(ShallowAstNodeProbe):
+    """Check whether an owner node is an enclosing function."""
+
+    def __init__(self) -> None:
+        self.is_function = False
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        del node
+        self.is_function = True
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        del node
+        self.is_function = True
+
+    def matches(self, owner: ast.AST) -> bool:
+        self.is_function = False
+        self.visit(owner)
+        return self.is_function
+
+
+def _is_external_callee(
+    chain: tuple[str, ...] | None,
+    import_aliases: Mapping[str, str],
+    root_package: str,
+) -> bool:
+    if not chain or chain[0] not in import_aliases:
+        return False
+    resolved = import_aliases[chain[0]]
+    resolved_root = resolved.partition(".")[0]
+    return bool(resolved_root) and resolved_root != root_package
+
+
+def _is_direct_external_callback_closure(
+    definition: ScopedDefinition,
+    import_aliases: Mapping[str, str],
+    root_package: str,
+) -> bool:
+    if not _EnclosingFunctionProbe().matches(definition.owner):
+        return False
+    collector = _EnclosingFunctionCallbackCollector(
+        definition.node, definition.node.name
+    )
+    collector.visit(definition.owner)
+    if collector.called_directly or not collector.callee_chains:
+        return False
+    return all(
+        _is_external_callee(chain, import_aliases, root_package)
+        for chain in collector.callee_chains
+    )
+
+
 class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """An undefaulted `X | None` parameter that its own body compares with None.
 
@@ -1667,8 +1793,27 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         copies = cls.threaded_copies(
             definitions, threads, calls_by_target, optional_params_by_def
         )
+        slot_probe = _ClassNodeProbe()
+        connected_slots_by_owner: dict[int, frozenset[str]] = {}
+        for definition in definitions:
+            owner_id = id(definition.owner)
+            if owner_id not in connected_slots_by_owner:
+                connected_slots_by_owner[owner_id] = slot_probe.connected_slots_of(
+                    definition.owner
+                )
+        import_aliases = module_import_aliases(parsed_module)
+        root_package = parsed_module.module_name.partition(".")[0]
         decided = frozenset(
-            id(definition.node) for definition in definitions if cls.decides(definition)
+            id(definition.node)
+            for definition in definitions
+            if cls.decides(
+                definition,
+                connected_slots=connected_slots_by_owner.get(
+                    id(definition.owner), frozenset()
+                ),
+                import_aliases=import_aliases,
+                root_package=root_package,
+            )
         )
         for definition in definitions:
             if id(definition.node) in decided:
@@ -1691,16 +1836,29 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         )
 
     @staticmethod
-    def decides(definition: ScopedDefinition) -> bool:
+    def decides(
+        definition: ScopedDefinition,
+        *,
+        connected_slots: frozenset[str] = frozenset(),
+        import_aliases: Mapping[str, str] = MappingProxyType({}),
+        root_package: str = "",
+    ) -> bool:
         """Whether the function is where absence is decided, by its own declaration: a
-        dunder, a `@boundary_decoder`, or a Textual callback of a reactive its class declares."""
+        dunder, a `@boundary_decoder` / Qt slot, a signal-connected method, a direct
+        external-library callback closure, or a Textual callback of a reactive its class declares."""
 
         name = definition.node.name
         if name.startswith("__") and name.endswith("__"):
             return True
         if any(
-            ExpressionReference.decoded(decorator).terminal_name == "boundary_decoder"
+            _BOUNDARY_CALLBACK_DECORATORS.matches(decorator)
             for decorator in definition.node.decorator_list
+        ):
+            return True
+        if name in connected_slots:
+            return True
+        if import_aliases and _is_direct_external_callback_closure(
+            definition, import_aliases, root_package
         ):
             return True
         callback = REACTIVE_CALLBACK.fullmatch(name)

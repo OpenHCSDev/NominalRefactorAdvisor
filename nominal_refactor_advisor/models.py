@@ -563,6 +563,12 @@ class FindingMetrics(SemanticRecord, ABC):
         del head_readers
         return ()
 
+    def has_fewer_consumer_locations_than(self, head_count: int) -> bool:
+        """Whether this base consumer-joined finding had strictly fewer consumer sites."""
+
+        del head_count
+        return False
+
 
 def _focused_addition_evidence(
     head_finding: RefactorFinding,
@@ -1521,8 +1527,22 @@ class SilentExceptionFallbackMetrics(FindingMetrics):
         )
 
 
+class ConsumerLocationRegressionMixin(FindingMetrics):
+    """Shared consumer-count regression tracking for consumer-joined findings."""
+
+    consumer_locations: tuple[SourceLocation, ...]
+
+    def has_fewer_consumer_locations_than(self, head_count: int) -> bool:
+        return len(self.consumer_locations) < head_count
+
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        return base.has_fewer_consumer_locations_than(len(self.consumer_locations))
+
+
 @dataclass(frozen=True)
-class ConstantSubtypeAnswerMetrics(DeclaredBasePickMetrics):
+class ConstantSubtypeAnswerMetrics(
+    ConsumerLocationRegressionMixin, DeclaredBasePickMetrics
+):
     """One family's constant subtype answer and its branch-read consumers."""
 
     member_name: str
@@ -1598,7 +1618,9 @@ class ConstantSubtypeAnswerMetrics(DeclaredBasePickMetrics):
 
 
 @dataclass(frozen=True)
-class OwnStateBranchAnswerMetrics(DeclaredBasePickMetrics):
+class OwnStateBranchAnswerMetrics(
+    ConsumerLocationRegressionMixin, DeclaredBasePickMetrics
+):
     """One frozen record's derived bool predicate and its branch-read consumers."""
 
     record_symbol: str
