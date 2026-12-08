@@ -38,6 +38,7 @@ from nominal_refactor_advisor.codemod_runtime import (
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
+from nominal_refactor_advisor.enum_semantics import PythonEnumBaseKind
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -1969,17 +1970,144 @@ class NamespaceReaders(ClassAttributeReaders):
             return False
         return saw_owner_write
 
+    _ENUM_BASE_SYMBOLS: ClassVar[frozenset[str]] = frozenset(
+        kind.qualified_name for kind in PythonEnumBaseKind
+    ) | frozenset({"enum.ReprEnum"})
+    _ENUM_BASE_NAMES: ClassVar[frozenset[str]] = frozenset(
+        symbol.rsplit(".", 1)[-1] for symbol in _ENUM_BASE_SYMBOLS
+    )
+    _BUILTIN_VALUE_BASE_SYMBOLS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "builtins.bool",
+            "builtins.int",
+            "builtins.float",
+            "builtins.complex",
+            "builtins.str",
+            "builtins.bytes",
+            "builtins.bytearray",
+            "builtins.tuple",
+            "builtins.list",
+            "builtins.dict",
+            "builtins.set",
+            "builtins.frozenset",
+            "typing.Protocol",
+            "typing_extensions.Protocol",
+        }
+    )
+
+    def _is_enum_class(self, indexed_cls: CompactIndexedClass) -> bool:
+        if indexed_cls.enum_declaration.identity_reasons:
+            return True
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        classes = class_index.classes_by_symbol
+        seen: set[str] = set()
+        stack: list[CompactIndexedClass] = [indexed_cls]
+        while stack:
+            current = stack.pop()
+            if current.symbol in seen:
+                continue
+            seen.add(current.symbol)
+            for base_symbol in current.resolved_base_symbols:
+                if base_symbol in self._ENUM_BASE_SYMBOLS:
+                    return True
+                parent_cls = classes.get(base_symbol)
+                if parent_cls is not None:
+                    stack.append(parent_cls)
+            for base_name in current.declared_base_names:
+                if base_name.rsplit(".", 1)[-1] in self._ENUM_BASE_NAMES:
+                    return True
+        return False
+
+    def _is_enum_member_expr(self, module: ParsedModule, value: ast.expr) -> bool:
+        match value:
+            case ast.Attribute(value=owner_expr, attr=attr_name) if not attr_name.startswith("_"):
+                pass
+            case _:
+                return False
+        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+            module, owner_expr, line=value.lineno
+        )
+        if witness is None:
+            return False
+        enum_cls = self.snapshot.class_overlap_verdicts.class_index.classes_by_symbol.get(
+            witness.qualified_name
+        )
+        if enum_cls is None or not self._is_enum_class(enum_cls):
+            return False
+        if attr_name in enum_cls.method_names:
+            return False
+        enum_node = self._class_node(enum_cls)
+        if enum_node is None:
+            return False
+        for stmt in enum_node.body:
+            match stmt:
+                case ast.ClassDef(name=nested_name) if nested_name == attr_name:
+                    return False
+                case ast.Assign(targets=targets) if any(
+                    isinstance(t, ast.Name) and t.id == attr_name for t in targets
+                ):
+                    return True
+                case ast.AnnAssign(target=ast.Name(id=bound_name)) if bound_name == attr_name:
+                    return True
+        return False
+
+    def _is_provably_non_type_value(self, module: ParsedModule, value: ast.expr) -> bool:
+        match value:
+            case ast.Constant() | ast.Tuple() | ast.List() | ast.Set() | ast.Dict():
+                return True
+            case ast.Attribute():
+                return self._is_enum_member_expr(module, value)
+        return False
+
+    def _concrete_non_enum_dataclass(
+        self, module: ParsedModule, target_expr: ast.expr
+    ) -> CompactIndexedClass | None:
+        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+            module, target_expr, line=target_expr.lineno
+        )
+        if witness is None:
+            return None
+        class_index = self.snapshot.class_overlap_verdicts.class_index
+        classes = class_index.classes_by_symbol
+        target_cls = classes.get(witness.qualified_name)
+        if (
+            target_cls is None
+            or not target_cls.dataclass_declaration.generates_construction
+            or self._is_enum_class(target_cls)
+        ):
+            return None
+        seen: set[str] = set()
+        stack: list[CompactIndexedClass] = [target_cls]
+        while stack:
+            current = stack.pop()
+            if current.symbol in seen:
+                continue
+            seen.add(current.symbol)
+            if current.metaclass_names or "__subclasshook__" in current.member_binding_names:
+                return None
+            for base_symbol in current.resolved_base_symbols:
+                if (
+                    base_symbol in self._ENUM_BASE_SYMBOLS
+                    or base_symbol in self._BUILTIN_VALUE_BASE_SYMBOLS
+                ):
+                    return None
+                parent_cls = classes.get(base_symbol)
+                if parent_cls is not None:
+                    stack.append(parent_cls)
+        return target_cls
+
     def deleted_are_non_types(
         self, indexed: CompactIndexedClass, deleted: frozenset[str]
     ) -> bool:
-        """Whether every member in `deleted` on `indexed` is either a plain/standard-decorated
-        function/method/property or absent from a straight-line class body (e.g. a newly
-        hoisted step method name checked by `hoist_sibling_override_step`), so never
-        `isinstance(..., type)`."""
+        """Whether every member in `deleted` on `indexed` is a plain/standard-decorated
+        function/method/property, literal constant/container, resolved Enum member, or
+        absent from a straight-line class body (e.g. a newly hoisted step method name),
+        so never `isinstance(..., type)` or an instance of an unrelated concrete dataclass."""
 
         node = self._class_node(indexed)
         if node is None or not deleted:
             return False
+        declaring_module = self.snapshot.parsed_module_for_source_path(indexed.file_path)
         matched: set[str] = set()
         has_dynamic_body = False
         for statement in node.body:
@@ -2005,12 +2133,14 @@ class NamespaceReaders(ClassAttributeReaders):
                         if isinstance(target, ast.Name) and target.id in deleted
                     ]
                     if hit:
-                        if isinstance(value, ast.Constant):
+                        if self._is_provably_non_type_value(declaring_module, value):
                             matched.update(hit)
                         else:
                             return False
                 case ast.AnnAssign(target=ast.Name(id=name), value=value) if name in deleted:
-                    if isinstance(value, ast.Constant):
+                    if value is not None and self._is_provably_non_type_value(
+                        declaring_module, value
+                    ):
                         matched.add(name)
                     else:
                         return False
@@ -2030,24 +2160,46 @@ class NamespaceReaders(ClassAttributeReaders):
                     has_dynamic_body = True
         return matched == deleted or not has_dynamic_body
 
-    @staticmethod
-    def _is_isinstance_type_check(expr: ast.expr, var_name: str) -> bool:
+    def _isinstance_target_excludes_non_types(
+        self, module: ParsedModule, target_expr: ast.expr
+    ) -> bool:
+        match target_expr:
+            case ast.Name(id="type"):
+                witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
+                    module, target_expr, line=target_expr.lineno
+                )
+                return witness is None or witness.qualified_name == "builtins.type"
+            case ast.Name() | ast.Attribute():
+                return self._concrete_non_enum_dataclass(module, target_expr) is not None
+        return False
+
+    def _is_isinstance_non_type_filter(
+        self, module: ParsedModule, expr: ast.expr, var_name: str
+    ) -> bool:
         match expr:
             case ast.Call(
                 func=ast.Name(id="isinstance"),
-                args=[ast.Name(id=checked), ast.Name(id="type")],
+                args=[ast.Name(id=checked), target_expr],
                 keywords=[],
             ) if checked == var_name:
-                return True
+                return self._isinstance_target_excludes_non_types(module, target_expr)
+            case ast.BoolOp(op=ast.And(), values=values):
+                return any(
+                    self._is_isinstance_non_type_filter(module, value, var_name)
+                    for value in values
+                )
         return False
 
-    @classmethod
-    def _skips_non_types(cls, test: ast.expr, var_name: str) -> bool:
+    def _skips_non_types(
+        self, module: ParsedModule, test: ast.expr, var_name: str
+    ) -> bool:
         match test:
             case ast.UnaryOp(op=ast.Not(), operand=operand):
-                return cls._is_isinstance_type_check(operand, var_name)
-            case ast.BoolOp(op=ast.Or(), values=[first, *_]):
-                return cls._skips_non_types(first, var_name)
+                return self._is_isinstance_non_type_filter(module, operand, var_name)
+            case ast.BoolOp(op=ast.Or(), values=values):
+                return any(
+                    self._skips_non_types(module, value, var_name) for value in values
+                )
         return False
 
     @classmethod
@@ -2104,9 +2256,10 @@ class NamespaceReaders(ClassAttributeReaders):
         indexed: CompactIndexedClass,
         deleted: frozenset[str],
     ) -> bool:
-        """`vars(X).values()` or `vars(X).items()` feeds only a loop or worklist that
-        skips every non-`type` value via `isinstance(v, type)`, and every deleted member
-        is a non-`type` method, property, or literal constant."""
+        """`vars(X).values()` / `X.__dict__.values()` or `.items()` feeds only a loop,
+        comprehension, or worklist that filters values via `isinstance(v, type)` or
+        `isinstance(v, ConcreteDataclass)`, and every deleted member is a non-type
+        method, property, literal constant/container, or Enum member."""
 
         iter_kind: str = ""
         match parent, around:
@@ -2128,19 +2281,27 @@ class NamespaceReaders(ClassAttributeReaders):
                     iter=iterated,
                     body=[ast.If(test=test, body=[ast.Continue()], orelse=[]), *_],
                 ) if iterated is around:
-                    return self._skips_non_types(test, elem)
+                    return self._skips_non_types(module, test, elem)
                 case ast.comprehension(
                     target=ast.Tuple(elts=[ast.Name(), ast.Name(id=elem)]),
                     iter=iterated,
                     ifs=[first_if, *_],
                 ) if iterated is around:
-                    return self._is_isinstance_type_check(first_if, elem)
+                    return self._is_isinstance_non_type_filter(module, first_if, elem)
             return False
         match enclosing:
-            case ast.For(target=ast.Name(id=elem), iter=iterated, body=[ast.If(test=test, body=[ast.Continue()], orelse=[]), *_]) if iterated is around:
-                return self._skips_non_types(test, elem)
-            case ast.comprehension(target=ast.Name(id=elem), iter=iterated, ifs=[first_if, *_]) if iterated is around:
-                return self._is_isinstance_type_check(first_if, elem)
+            case ast.For(
+                target=ast.Name(id=elem),
+                iter=iterated,
+                body=[ast.If(test=test, body=[ast.Continue()], orelse=[]), *_],
+            ) if iterated is around:
+                return self._skips_non_types(module, test, elem)
+            case ast.comprehension(
+                target=ast.Name(id=elem),
+                iter=iterated,
+                ifs=[first_if, *_],
+            ) if iterated is around:
+                return self._is_isinstance_non_type_filter(module, first_if, elem)
             case ast.Call(
                 func=ast.Attribute(value=ast.Name(id=worklist), attr="extend"),
                 args=[arg],
@@ -2171,7 +2332,7 @@ class NamespaceReaders(ClassAttributeReaders):
                             ),
                         ) as pop_assign,
                         ast.If(test=test, body=[ast.Continue()], orelse=[]),
-                    ) if popped == worklist and self._skips_non_types(test, elem):
+                    ) if popped == worklist and self._skips_non_types(module, test, elem):
                         return self._worklist_only_feeds_type_filtered_pop(
                             scope, parents, worklist, loop, pop_assign
                         )
