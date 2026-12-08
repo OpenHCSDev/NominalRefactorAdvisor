@@ -2211,11 +2211,15 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                         ops=[ast.Is() | ast.IsNot() as operator],
                         comparators=[ast.Constant(value=None)],
                     ) if pname in copied:
-                        answer = cls.none_answer(
-                            resolver,
-                            definition,
-                            branches.get(id(node)),
-                            isinstance(operator, ast.Is),
+                        answer = (
+                            ""
+                            if (node_branches := branches.get(id(node))) is None
+                            else cls.none_answer(
+                                resolver,
+                                definition,
+                                node_branches,
+                                isinstance(operator, ast.Is),
+                            )
                         )
                         if pname not in probed_answers or answer:
                             probed_answers[pname] = answer
