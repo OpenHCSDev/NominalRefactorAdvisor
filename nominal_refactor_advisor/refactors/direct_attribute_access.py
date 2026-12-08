@@ -18,7 +18,7 @@ import itertools
 import keyword
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -58,6 +58,7 @@ from nominal_refactor_advisor.refactors.dataclass_projection import (
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.refactors.latent_roster import (
     is_effectively_abstract_class,
@@ -884,22 +885,10 @@ class DirectAttributeAccessOperation(_AttributeProbeOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
-class _TypeCheckerPrewarmRecipeSynthesizer(FindingRecipeSynthesizer):
-    """Prewarm the shared type checker before parallel attribute-probe synthesis."""
-
-    @classmethod
-    def prewarm_parallel_synthesis(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        findings: Sequence[RefactorFinding],
-    ) -> None:
-        del findings
-        _ = snapshot.type_checker
-
-
 class NamedAttributeFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
-    _TypeCheckerPrewarmRecipeSynthesizer,
+    PrewarmTypeCheckerMixin,
+    FindingRecipeSynthesizer,
     NamedAttributeConcept,
 ):
     """Synthesize direct-attribute access codemods for provably-present `named_attribute` probes."""

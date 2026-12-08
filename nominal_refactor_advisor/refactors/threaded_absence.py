@@ -3328,20 +3328,73 @@ def _collect_closed_call_args(
                 )
             )
 
-    inferred_receivers = (
-        snapshot.type_checker.receiver_types(
-            tuple(dict.fromkeys(span for _, _, _, span in deferred_checks))
+    def _partial_call_for_ref(
+        mod: ParsedModule, node: ast.Attribute, parent: ast.AST | None
+    ) -> ast.Call | None:
+        if not isinstance(parent, ast.Call):
+            return None
+        if not parent.args or parent.args[0] is not node:
+            return None
+        if not _is_functools_partial_call(bindings, mod, parent):
+            return None
+        return parent
+
+    # Fast fail on definite non-call value references before querying mypy.
+    for mod, node, parent_call in definite_hits:
+        if parent_call is not None:
+            continue
+        node_index = mod.fact(ModuleNodeIndex)
+        parent = node_index.parents.get(node)
+        partial_call = _partial_call_for_ref(mod, node, parent)
+        if partial_call is not None:
+            if (
+                _extract_partial_argument(
+                    partial_call, param_name, call_pos, node_index.parents.get(partial_call)
+                )
+                is not None
+            ):
+                continue
+        grandparent = node_index.parents.get(parent) if parent is not None else None
+        if (
+            _single_param_callback_lambda_name(
+                function, param_name, True, node, parent, grandparent
+            )
+            is not None
+        ):
+            continue
+        raise NeedsInput(
+            f"{mod.file_path}:{node.lineno} references `.{function.name}` as a value; callers are not closed",
+            NeededInput.PROOF,
         )
-        if deferred_checks
-        else {}
-    )
+
     receiver_proof = MethodOwnerReceiverProof(
         snapshot.compact_class_index,
         snapshot.declared_receiver_typing,
         reaching_symbols,
     )
+    unresolved_checks: list[
+        tuple[ParsedModule, ast.Attribute, ast.Call | None, ReceiverSpan]
+    ] = []
+    for item in deferred_checks:
+        mod, node, _parent_call, _span = item
+        if (
+            receiver_proof.declared_verdict(
+                mod, node.value, method_name=function.name
+            )
+            is False
+        ):
+            continue
+        unresolved_checks.append(item)
+
+    inferred_receivers = (
+        snapshot.type_checker.receiver_types(
+            tuple(dict.fromkeys(span for _, _, _, span in unresolved_checks))
+        )
+        if unresolved_checks
+        else {}
+    )
     all_hits = list(definite_hits)
-    for mod, node, parent_call, span in deferred_checks:
+    for mod, node, parent_call, span in unresolved_checks:
         if receiver_proof.reaches(
             inferred_receivers.get(span),
             mod,
@@ -3356,17 +3409,13 @@ def _collect_closed_call_args(
         if parent_call is None:
             node_index = mod.fact(ModuleNodeIndex)
             parent = node_index.parents.get(node)
-            if (
-                isinstance(parent, ast.Call)
-                and parent.args
-                and parent.args[0] is node
-                and _is_functools_partial_call(bindings, mod, parent)
-            ):
+            partial_call = _partial_call_for_ref(mod, node, parent)
+            if partial_call is not None:
                 partial_arg = _extract_partial_argument(
-                    parent,
+                    partial_call,
                     param_name,
                     call_pos,
-                    node_index.parents.get(parent),
+                    node_index.parents.get(partial_call),
                 )
                 if partial_arg is not None:
                     raw_args.append((file_path, partial_arg))

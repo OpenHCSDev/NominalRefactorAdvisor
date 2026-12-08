@@ -1525,49 +1525,58 @@ class BlockOwnerQuestion:
             if covering
             else ()
         )
+        effective = (
+            self._declared_part(declared)
+            if len(declared) < len(self.block) and not inherited_share
+            else self
+        )
         placed: set[str] = set()
         for anchor_module in dict.fromkeys(
-            indexed_class.module_name for indexed_class in self.pair
+            indexed_class.module_name for indexed_class in effective.pair
         ):
-            module_name, kind, imports, cycles, import_receipts = self._placement(
+            module_name, kind, imports, cycles, import_receipts = effective._placement(
                 anchor_module
             )
             if module_name in placed:
                 continue
             placed.add(module_name)
-            restaters = self._co_restaters()
-            anchor = next(
-                indexed_class
-                for symbol in self._composers()
-                if (indexed_class := self.class_for(symbol)) is not None
-                and indexed_class.module_name == anchor_module
+            restaters = effective._co_restaters()
+            composers = effective._composers()
+            anchor = min(
+                (
+                    indexed_class
+                    for symbol in composers
+                    if (indexed_class := effective.class_for(symbol)) is not None
+                    and indexed_class.module_name == anchor_module
+                ),
+                key=lambda indexed_class: indexed_class.line,
             )
-            order_receipts = self._field_order_receipts(
+            order_receipts = effective._field_order_receipts(
                 anchor,
                 tuple(
                     name
                     for name in anchor.own_dataclass_field_names or ()
-                    if name in self.block
+                    if name in effective.block
                 ),
                 keyword_only_route=True,
-                composers=self._composers(),
+                composers=composers,
             )
-            receipts = self.base_regime.with_owner_receipt(
+            receipts = effective.base_regime.with_owner_receipt(
                 (
                     Receipt(
                         OwnerReceiptKind.NEW_CLASS,
                         (
                             kind.declaration_location_phrase(module_name)
                         )
-                        + f" declares the {len(self.block)}-declaration block, "
+                        + f" declares the {len(effective.block)}-declaration block, "
                         f"copied from `{anchor.qualname}`",
                         (),
                     ),
-                    *self._restater_receipts(restaters),
-                    *self._frozenness_receipts(
-                        (self.first.symbol, self.second.symbol),
-                        self._whole_block_restaters(),
-                        self.block,
+                    *effective._restater_receipts(restaters),
+                    *effective._frozenness_receipts(
+                        (effective.first.symbol, effective.second.symbol),
+                        effective._whole_block_restaters(),
+                        effective.block,
                     ),
                     *import_receipts,
                     *order_receipts,
@@ -1576,13 +1585,13 @@ class BlockOwnerQuestion:
             )
             cost = OwnerCost(
                 statements_rewritten=1
-                + len(self.block)
-                + (2 + len(restaters)) * (1 + len(self.block)),
+                + len(effective.block)
+                + (2 + len(restaters)) * (1 + len(effective.block)),
                 imports_added=imports,
                 cycles_created=cycles,
             )
             hoists = self._hoists(declared) if inherited_share else ()
-            composer_modules = self._composer_modules()
+            composer_modules = effective._composer_modules()
             for base, restater, hoisted in hoists:
                 hoist_composers = self._hoist_composers(base, restater, hoisted)
                 hoist_composer_modules = tuple(
@@ -1643,8 +1652,8 @@ class BlockOwnerQuestion:
                     anchor=anchor.symbol,
                     receipts=(*receipts, *inherited_share),
                     cost=cost,
-                    composers=self._composers(),
-                    block=self.block,
+                    composers=composers,
+                    block=effective.block,
                 )
 
     def _declared_part(self, declared: Sequence[str]) -> BlockOwnerQuestion:

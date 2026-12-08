@@ -867,11 +867,15 @@ class DeferredTypeChecker(TypeCheckerSession):
     sources: TypeCheckerSources
     _started: TypeCheckerSession | None = None
 
+    def prewarm(self) -> None:
+        """Start and bind this session once so forked workers share it copy-on-write."""
+        if self._started is None:
+            self._started = TypeCheckerSession.started(self.sources)
+
     def receiver_types(
         self, spans: Iterable[ReceiverSpan]
     ) -> Mapping[ReceiverSpan, ReceiverType]:
-        if self._started is None:
-            self._started = TypeCheckerSession.started(self.sources)
+        self.prewarm()
         return self._started.receiver_types(spans)
 
     def stop(self) -> None:

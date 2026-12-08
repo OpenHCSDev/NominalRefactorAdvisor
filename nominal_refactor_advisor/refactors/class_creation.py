@@ -24,7 +24,7 @@ from __future__ import annotations
 import ast
 import inspect
 import types
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -38,6 +38,7 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
+    ParsedModuleFact,
     ParsedModuleSet,
     ParsedModuleSetFact,
 )
@@ -164,46 +165,85 @@ def namespace_feeds_get_type_hints_localns(
                 return False
 
 
+@dataclass(frozen=True)
+class _ModuleSingleBindingsFact(ParsedModuleFact):
+    """Per-module top-level single-assigned expressions and single `from ... import` bindings."""
+
+    assigned_exprs: Mapping[str, ast.expr]
+    imported_from: Mapping[str, tuple[str, str]]
+
+    @classmethod
+    def derive(cls, parsed: ParsedModule) -> _ModuleSingleBindingsFact:
+        global_names: set[str] = set()
+        for node in ast.walk(parsed.module):
+            if isinstance(node, ast.Global):
+                global_names.update(node.names)
+
+        assign_counts: dict[str, int] = {}
+        assign_exprs: dict[str, ast.expr] = {}
+        import_from_counts: dict[str, int] = {}
+        import_from_targets: dict[str, tuple[str, str]] = {}
+        assign_blocked: set[str] = set(global_names)
+        import_blocked: set[str] = set()
+
+        for statement in parsed.module.body:
+            match statement:
+                case ast.Assign(targets=[ast.Name(id=target)], value=value):
+                    assign_counts[target] = assign_counts.get(target, 0) + 1
+                    assign_exprs[target] = value
+                    import_blocked.add(target)
+                case ast.AnnAssign(target=ast.Name(id=target), value=value) if value is not None:
+                    assign_counts[target] = assign_counts.get(target, 0) + 1
+                    assign_exprs[target] = value
+                    import_blocked.add(target)
+                case ast.ImportFrom(module=str() as mod_name, names=aliases, level=0):
+                    for alias in aliases:
+                        bound = alias.asname or alias.name
+                        import_from_counts[bound] = import_from_counts.get(bound, 0) + 1
+                        import_from_targets[bound] = (mod_name, alias.name)
+                        assign_blocked.add(alias.asname or alias.name.partition(".")[0])
+                case (
+                    ast.FunctionDef(name=name)
+                    | ast.AsyncFunctionDef(name=name)
+                    | ast.ClassDef(name=name)
+                ):
+                    assign_blocked.add(name)
+                    import_blocked.add(name)
+                case _:
+                    for child in ast.walk(statement):
+                        match child:
+                            case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
+                                assign_blocked.add(name)
+                                import_blocked.add(name)
+                            case (
+                                ast.FunctionDef(name=name)
+                                | ast.AsyncFunctionDef(name=name)
+                                | ast.ClassDef(name=name)
+                            ):
+                                assign_blocked.add(name)
+                                import_blocked.add(name)
+                            case ast.alias(name=imported, asname=renamed):
+                                assign_blocked.add(renamed or imported.partition(".")[0])
+
+        return cls(
+            assigned_exprs={
+                name: expr
+                for name, expr in assign_exprs.items()
+                if assign_counts[name] == 1 and name not in assign_blocked
+            },
+            imported_from={
+                name: target
+                for name, target in import_from_targets.items()
+                if import_from_counts[name] == 1 and name not in import_blocked
+            },
+        )
+
+
 def single_assigned_module_expr(parsed: ParsedModule, attr_name: str) -> ast.expr | None:
     """The RHS expression `attr_name` holds in `parsed` when bound once at module top
     level and never rebound, deleted, or declared global."""
 
-    if any(
-        isinstance(node, ast.Global) and attr_name in node.names
-        for node in ast.walk(parsed.module)
-    ):
-        return None
-    found: ast.expr | None = None
-    for statement in parsed.module.body:
-        match statement:
-            case ast.Assign(targets=[ast.Name(id=target)], value=value) if target == attr_name:
-                if found is not None:
-                    return None
-                found = value
-            case ast.AnnAssign(target=ast.Name(id=target), value=value) if (
-                target == attr_name and value is not None
-            ):
-                if found is not None:
-                    return None
-                found = value
-            case _:
-                for child in ast.walk(statement):
-                    match child:
-                        case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == attr_name:
-                            if isinstance(
-                                statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                            ):
-                                break
-                            return None
-                        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(
-                            name=name
-                        ) if name == attr_name:
-                            return None
-                        case ast.alias(name=imported, asname=renamed) if (
-                            renamed or imported.partition(".")[0]
-                        ) == attr_name:
-                            return None
-    return found
+    return parsed.fact(_ModuleSingleBindingsFact).assigned_exprs.get(attr_name)
 
 
 def single_assigned_module_constant_str(parsed: ParsedModule, attr_name: str) -> str | None:
@@ -219,39 +259,20 @@ def resolve_module_expr(
 ) -> tuple[ast.expr, ParsedModule] | None:
     """Resolve a module-level or top-level imported single-assigned expression in `module`."""
 
-    direct = single_assigned_module_expr(module, name)
+    bindings_fact = module.fact(_ModuleSingleBindingsFact)
+    direct = bindings_fact.assigned_exprs.get(name)
     if direct is not None:
         return (direct, module)
-    imported_from: tuple[str, str] | None = None
-    for statement in module.module.body:
-        match statement:
-            case ast.ImportFrom(module=str() as mod_name, names=aliases, level=0):
-                for alias in aliases:
-                    bound = alias.asname or alias.name
-                    if bound == name:
-                        if imported_from is not None:
-                            return None
-                        imported_from = (mod_name, alias.name)
-            case _:
-                for child in ast.walk(statement):
-                    match child:
-                        case ast.Name(id=other, ctx=ast.Store() | ast.Del()) if other == name:
-                            if isinstance(
-                                statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                            ):
-                                break
-                            return None
-                        case ast.FunctionDef(name=other) | ast.AsyncFunctionDef(name=other) | ast.ClassDef(
-                            name=other
-                        ) if other == name:
-                            return None
+    imported_from = bindings_fact.imported_from.get(name)
     if imported_from is None:
         return None
     target_mod, target_attr = imported_from
-    parsed = next(
-        (scanned for scanned in snapshot.parsed_modules if scanned.module_name == target_mod),
-        None,
-    ) or InstalledModule.parsed(target_mod)
+    source_file = snapshot.module_import_graph.unique_source_file_for_module_name(target_mod)
+    parsed = (
+        snapshot.parsed_module_for_source_path(source_file.file_path)
+        if source_file is not None
+        else InstalledModule.parsed(target_mod)
+    )
     if parsed is None:
         return None
     resolved = single_assigned_module_expr(parsed, target_attr)
