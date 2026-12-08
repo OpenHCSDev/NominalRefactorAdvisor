@@ -101,7 +101,7 @@ from nominal_refactor_advisor.codemod_preflight import (
 )
 from nominal_refactor_advisor.codemod_scope_validation import (
     CodemodLexicalScopeError,
-    validate_rewritten_lexical_scopes,
+    validate_rewritten_lexical_scopes_batch,
 )
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteReferences
@@ -776,6 +776,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                         duplicate_source_paths=duplicate_paths,
                         existing_source_paths=existing_paths,
                     ),
+                    needs=(NeededInput.OPERATION,),
                 )
             )
         return self.with_virtual_sources(
@@ -1453,6 +1454,7 @@ class RefactorRecipe(SourceRewriteReferences):
                     "preflight context"
                 ),
                 detail=AuthorityClaimContextPreflightDetail(self.recipe_id),
+                needs=(NeededInput.OPERATION,),
             )
         resolver = AuthorityClaimSourceIndexResolver(
             context.source_index,
@@ -1485,6 +1487,7 @@ class RefactorRecipe(SourceRewriteReferences):
                     for resolution in failed_resolutions
                 ),
             ),
+            needs=(NeededInput.OPERATION,) if failed_resolutions else (),
         )
 
     def declared_authority_claims(
@@ -5738,7 +5741,8 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
 
         sources = dict(self.sources_by_file_path)
         simulated: list[SimulatedSourceRewrite] = []
-        for file_path in sorted({item.target.file_path for item in resolved}):
+        rewritten_paths = tuple(sorted({item.target.file_path for item in resolved}))
+        for file_path in rewritten_paths:
             file_rewrites = tuple(
                 item for item in resolved if item.target.file_path == file_path
             )
@@ -5751,15 +5755,16 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
                 simulated.append(self.apply_resolved_rewrite(lines, resolved_rewrite))
             sources[file_path] = "".join(lines)
             self.backend.validate_source(sources[file_path], file_path)
-            validate_rewritten_lexical_scopes(
-                self.sources_by_file_path[file_path],
-                sources[file_path],
-                file_path,
+        validate_rewritten_lexical_scopes_batch(
+            tuple(
+                (file_path, self.sources_by_file_path[file_path], sources[file_path])
+                for file_path in rewritten_paths
             )
+        )
 
         changed_sources = {
             file_path: sources[file_path]
-            for file_path in sorted({item.target.file_path for item in resolved})
+            for file_path in rewritten_paths
         }
         return CodemodSimulationReport(
             rewrites=sorted_tuple(

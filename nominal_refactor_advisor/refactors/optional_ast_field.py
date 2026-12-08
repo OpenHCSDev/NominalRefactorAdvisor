@@ -2850,8 +2850,9 @@ class ProjectDecoderOwners:
             if namesake.name in names
         ]
         if shadows:
-            raise ValueError(
-                "; ".join(declaration.conflict for declaration in shadows)
+            raise NeedsInput(
+                "; ".join(declaration.conflict for declaration in shadows),
+                NeededInput.SOURCE_CHANGE,
             )
 
     @cached_property
@@ -2952,9 +2953,10 @@ class ProjectDecoderOwners:
         for name in names:
             module = self.declared.get(name, self.generated_module)
             if name not in self.top_level_names.get(module, frozenset()):
-                raise ValueError(
+                raise NeedsInput(
                     f"`{name}` is not declared under `{self.root}`; the recipe "
-                    f"declaring {self.generated_module} routes this function"
+                    f"declaring {self.generated_module} routes this function",
+                    NeededInput.OPERATION,
                 )
             if module != parsed_module.module_name:
                 sources.append(
@@ -3799,7 +3801,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
         start, end = self.geometry.required_node_offsets(node)
         return self.geometry.source[start:end]
 
-    def refusal(self, node: ast.AST, reason: str) -> ValueError:
+    def refusal(self, node: ast.AST, reason: str) -> NeedsInput:
         return handback(self.parsed_module, node, reason)
 
     # sites ----------------------------------------------------------------
@@ -3863,9 +3865,10 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
             raise (
                 refusals[0]
                 if refusals
-                else ValueError(
+                else NeedsInput(
                     f"No probe of {', '.join(sorted(self.decoder.field_names()))} "
-                    f"for {self.decoder.__name__} in {self.function.name!r}"
+                    f"for {self.decoder.__name__} in {self.function.name!r}",
+                    NeededInput.OPERATION,
                 )
             )
         return (
@@ -3885,10 +3888,11 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
                 if not any(start <= line <= end for start, end in spans):
                     if line in refusals_by_line:
                         raise refusals_by_line[line]
-                    raise ValueError(
+                    raise NeedsInput(
                         f"No routable probe of {', '.join(sorted(self.decoder.field_names()))} "
                         f"for {self.decoder.__name__} at {self.parsed_module.path}:{line} "
-                        f"in {self.function.name!r}"
+                        f"in {self.function.name!r}",
+                        NeededInput.OPERATION,
                     )
         return ordered
 
@@ -3903,7 +3907,10 @@ class RouteOptionalAstFieldProbesOperation(SourceReprovedOperation):
     def decoder_type(self) -> type[OptionalAstFieldDecoder]:
         decoder = OptionalAstFieldDecoder.__registry__.get(self.decoder)
         if decoder is None:
-            raise ValueError(f"Unknown optional ast field decoder {self.decoder!r}")
+            raise NeedsInput(
+                f"Unknown optional ast field decoder {self.decoder!r}",
+                NeededInput.OPERATION,
+            )
         return decoder
 
     def owners(self, snapshot: CodemodSourceSnapshot) -> ProjectDecoderOwners:
@@ -4305,7 +4312,8 @@ class OptionalAstFieldDecoderFindingRecipeSynthesizer(
     ) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation(
-                "optional ast field routing requires source context"
+                "optional ast field routing requires source context",
+                (NeededInput.OPERATION,),
             )
         snapshot = context.execution_snapshot()
         operations: dict[tuple[str, str, str], RouteOptionalAstFieldProbesOperation] = (
@@ -4416,7 +4424,9 @@ class OptionalAstFieldDecoderFindingRecipeSynthesizer(
                 f"needs a decoder for fields {', '.join(missing_fields or sorted(probed_fields)) or 'none'}; "
                 f"registered decoders cover {', '.join(registered)}"
                 + (f" ({'; '.join(refusals)})" if refusals else ""),
-                NeededInput.distinct(needs) if refusals else (NeededInput.OPERATION,),
+                NeededInput.distinct((*needs, NeededInput.OPERATION))
+                if refusals
+                else (NeededInput.OPERATION,),
             )
         recipe = RefactorRecipe(
             recipe_id=f"{finding.stable_id}-route-optional-ast-field",

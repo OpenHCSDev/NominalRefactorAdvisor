@@ -267,20 +267,37 @@ class FindingRecipeSynthesisStatus(StrEnum):
         return self._disposition is FindingRecipeSynthesisDisposition.UNCOUNTED
 
 
+def _passed_preflight_needs(
+    needs: tuple[NeededInput, ...],
+) -> tuple[NeededInput, ...]:
+    del needs
+    return ()
+
+
+def _failed_preflight_needs(
+    needs: tuple[NeededInput, ...],
+) -> tuple[NeededInput, ...]:
+    return NeededInput.distinct(needs)
+
+
 class CodemodPreflightStatus(StrEnum):
     """Machine-readable codemod preflight outcome."""
 
-    PASSED = ("passed", True)
-    FAILED = ("failed", False)
+    PASSED = ("passed", True, _passed_preflight_needs)
+    FAILED = ("failed", False, _failed_preflight_needs)
 
     def __new__(
         cls,
         value: str,
         is_passed: bool,
+        needs_normalizer: Callable[
+            [tuple[NeededInput, ...]], tuple[NeededInput, ...]
+        ],
     ) -> "CodemodPreflightStatus":
         member = str.__new__(cls, value)
         member._value_ = value
         member._is_passed = is_passed
+        member._needs_normalizer = needs_normalizer
         return member
 
     @property
@@ -294,3 +311,11 @@ class CodemodPreflightStatus(StrEnum):
         """Whether the checked codemod contract is unsatisfied."""
 
         return not self.is_passed
+
+    def normalize_needs(
+        self,
+        needs: tuple[NeededInput, ...],
+    ) -> tuple[NeededInput, ...]:
+        """Return the typed inputs required for this outcome (`()` when passed)."""
+
+        return self._needs_normalizer(needs)

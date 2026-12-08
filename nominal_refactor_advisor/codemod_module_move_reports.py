@@ -27,6 +27,7 @@ from nominal_refactor_advisor.json_reports import (
     json_report_field,
     json_report_property,
 )
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
 @dataclass(frozen=True)
@@ -160,10 +161,12 @@ class ModuleMoveObstacleKind(StrEnum):
         cls,
         value: str,
         message_label: str,
+        needed_input: NeededInput = NeededInput.SOURCE_CHANGE,
     ) -> ModuleMoveObstacleKind:
         member = str.__new__(cls, value)
         member._value_ = value
         member._message_label = message_label
+        member.needed_input = needed_input
         return member
 
     def message(self, details: tuple[str, ...]) -> str:
@@ -343,10 +346,23 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
             ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE
         )
 
+    @property
+    def needs(self) -> tuple[NeededInput, ...]:
+        if self.is_clean:
+            return ()
+        kinds = [
+            obstacle.kind.needed_input
+            for obstacle in self.obstacles
+            if obstacle.is_present
+        ]
+        if not self.closure_within_budget:
+            kinds.append(NeededInput.SOURCE_CHANGE)
+        return NeededInput.distinct(kinds)
+
     def require_clean(self) -> None:
         if self.is_clean:
             return
-        raise ValueError(self.error_message)
+        raise NeedsInput(self.error_message, *self.needs)
 
     @property
     def error_message(self) -> str:

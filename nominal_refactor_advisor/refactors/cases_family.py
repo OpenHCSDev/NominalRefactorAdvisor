@@ -70,6 +70,7 @@ from nominal_refactor_advisor.descent import (
     TailName,
 )
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
@@ -208,8 +209,13 @@ class IsNotComparison(IdentityComparison):
     apply = staticmethod(operator.is_not)
 
 
-def handback(module: ParsedModule, node: ast.AST, reason: str) -> ValueError:
-    return ValueError(f"handback: {module.file_path}:{node.lineno}: {reason}")
+def handback(
+    module: ParsedModule,
+    node: ast.AST,
+    reason: str,
+    need: NeededInput = NeededInput.OPERATION,
+) -> NeedsInput:
+    return NeedsInput(f"handback: {module.file_path}:{node.lineno}: {reason}", need)
 
 
 ENUM_BODY_STATEMENT_UNMODELED = "enum body statement is neither member, field, nor method"
