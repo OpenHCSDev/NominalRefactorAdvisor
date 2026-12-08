@@ -3859,7 +3859,7 @@ class FastCacheAnswer(ABC):
 
 
 @dataclass(frozen=True)
-class ReusedCacheResult(FastCacheAnswer, ABC):
+class ReusedCacheResult(FastCacheAnswer):
     """Findings the cache serves for the request whose identity it validated."""
 
     cache_status: ClassVar[type[AnalysisCacheStatus]]
@@ -3936,10 +3936,10 @@ class LoadedAnalysisCache(ABC):
         """The holding as the cache-resolution authority consumes it."""
         raise NotImplementedError
 
-    @abstractmethod
     def fast_answer(self, authority: FastCachedPathAnalysisAuthority) -> FastCacheAnswer:
         """What the fast path serves from this holding under `authority`'s policy."""
-        raise NotImplementedError
+        del authority
+        return FAST_CACHE_MISS
 
 
 class DisabledAnalysisCache(LoadedAnalysisCache):
@@ -3948,9 +3948,6 @@ class DisabledAnalysisCache(LoadedAnalysisCache):
     @property
     def cached_result(self) -> CachedAnalysisResult:
         return UnpersistedAnalysisResult([])
-
-    def fast_answer(self, authority: FastCachedPathAnalysisAuthority) -> FastCacheAnswer:
-        return FAST_CACHE_MISS
 
 
 DISABLED_ANALYSIS_CACHE = DisabledAnalysisCache()
@@ -3985,9 +3982,6 @@ class HeldNothingForRequest(LoadedAnalysisCache):
         return PersistedAnalysisResult(
             [], self.cache_status, cache_identity=self.cache_identity
         )
-
-    def fast_answer(self, authority: FastCachedPathAnalysisAuthority) -> FastCacheAnswer:
-        return FAST_CACHE_MISS
 
 
 @dataclass(frozen=True)
@@ -5311,7 +5305,7 @@ class ChangedPathRootAssignment:
 
 
 @dataclass(frozen=True)
-class PathRequestFindings(FastCacheQuestion[list[RefactorFinding]], ABC):
+class PathRequestFindings(FastCacheQuestion[list[RefactorFinding]]):
     """A path request's findings: the cache's when it serves them, else analysed."""
 
     request: CachedPathAnalysisRequest

@@ -86,7 +86,7 @@ RestatingSiteModuleT = TypeVar("RestatingSiteModuleT", bound=RestatingSiteModule
 
 
 class RestatingSiteFamily(
-    FocusedSiteModuleFamilyMixin, ShapeFamily[RestatingSiteModuleT], ABC
+    FocusedSiteModuleFamilyMixin, ShapeFamily[RestatingSiteModuleT]
 ):
     """A family of restating sites; subclasses declare only what they match."""
 
@@ -1041,10 +1041,8 @@ class NamedAttributeSiteFamily(RestatingSiteFamily[NamedAttributeSiteModule]):
         imported = cls.imported_modules(parsed_module)
         resolver = ProbeOwnerResolver.of(parsed_module)
         for node_index, call in index.indexed_nodes_of_type(ast.Call):
-            access = BuiltinCall.decoded(call)
-            if isinstance(access, AttributeAccessCall) and isinstance(
-                call.func, ast.Name
-            ):
+            access = BuiltinCall.decoded(call).as_attribute_access()
+            if access is not None and isinstance(call.func, ast.Name):
                 receiver = access.object_argument
                 if isinstance(receiver, ast.Name) and receiver.id in imported:
                     continue
@@ -2682,9 +2680,7 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
     ) -> Iterator[ClassSelfCallProfile]:
         for qualname, class_node in iter_class_definitions(parsed_module.module.body):
             method_calls: list[tuple[str, tuple[str, ...]]] = []
-            for stmt in class_node.body:
-                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
+            for stmt in FunctionDefinition.within(class_node.body):
                 if stmt.name.startswith("_"):
                     continue
                 first_param = cls._first_param_name(stmt)

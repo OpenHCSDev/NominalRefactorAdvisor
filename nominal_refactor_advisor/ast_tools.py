@@ -793,6 +793,14 @@ class ParsedModule(SourceFileIdentity):
         return python_source_cache_signature(self.source)
 
     @cached_property
+    def resolved_semantic_hash(self) -> str:
+        """Exact structural AST hash, using any precomputed hash or computing once."""
+
+        if self.semantic_hash is not None:
+            return self.semantic_hash
+        return structural_ast_hash(self.module, include_attributes=True)
+
+    @cached_property
     def collected_family_cache(self) -> CollectedFamilyCacheContext:
         return CollectedFamilyCacheContext(
             path=self.path,
@@ -1665,6 +1673,9 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     def builtin(self) -> BuiltinCallName:
         return self.signature[0]
 
+    def as_attribute_access(self) -> AttributeAccessCall | None:
+        return None
+
     def attribute_access_arguments(self) -> tuple[ast.expr, ast.expr] | None:
         return None
 
@@ -1714,6 +1725,9 @@ class AttributeAccessCall(BuiltinCall):
     @property
     def description(self) -> str:
         return self.builtin
+
+    def as_attribute_access(self) -> AttributeAccessCall:
+        return self
 
     def attribute_access_arguments(self) -> tuple[ast.expr, ast.expr]:
         return (self.object_argument, self.name_argument)

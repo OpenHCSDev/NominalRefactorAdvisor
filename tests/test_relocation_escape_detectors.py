@@ -104,6 +104,8 @@ def test_family_asked_from_a_second_module_is_not_single_site():
             MASK_FAMILY,
             "from pkg.m0 import MaskPresence\n"
             "def sharpen(mask, shape):\n"
+            "    return MaskPresence.from_optional(mask).for_mask(shape)\n"
+            "def normalize(mask, shape):\n"
             "    return MaskPresence.from_optional(mask).for_mask(shape)\n",
         )
         == []

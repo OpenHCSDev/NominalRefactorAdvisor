@@ -373,7 +373,7 @@ def _local_symbol_for_file(file_path: str, symbol: str) -> str:
     return symbol
 
 
-class FindingMetrics(SemanticRecord, ABC):
+class FindingMetrics(SemanticRecord):
     """Base class for typed metric bags attached to findings."""
 
     shared_algorithm_sites = ConstantProperty[int](0)
@@ -1277,7 +1277,7 @@ class DefaultBasePickSpec(BasePickExtensions):
 
 
 @dataclass(frozen=True)
-class DeclaredBasePickMetrics(FindingMetrics, ABC):
+class DeclaredBasePickMetrics(FindingMetrics):
     """Finding metrics that can carry a picker's intermediate base choice."""
 
     base_pick: DeclaredBasePick | None = field(default=None, kw_only=True)
@@ -1435,13 +1435,10 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
         )
 
 
-@dataclass(frozen=True)
-class OwnTypeTestMetrics(DeclaredBasePickMetrics):
-    """One type-test site on a scanned class family, ready for a method-name pick when embedded."""
+class ConsumerBasePickMetrics(DeclaredBasePickMetrics):
+    """Declared-base-pick metrics whose owner is a consumer symbol."""
 
     consumer_symbol: str
-    test_line: int
-    tested_symbols: tuple[str, ...] = ()
 
     def base_pick_owner_name(
         self, authority_evidence: SourceLocation | None
@@ -1451,6 +1448,30 @@ class OwnTypeTestMetrics(DeclaredBasePickMetrics):
 
     def base_pick_owner_label(self) -> str:
         return "consumer"
+
+
+class FunctionBasePickMetrics(DeclaredBasePickMetrics):
+    """Declared-base-pick metrics whose owner is a function symbol."""
+
+    function_symbol: str
+
+    def base_pick_owner_name(
+        self, authority_evidence: SourceLocation | None
+    ) -> str | None:
+        del authority_evidence
+        return self.function_symbol
+
+    def base_pick_owner_label(self) -> str:
+        return "function"
+
+
+@dataclass(frozen=True)
+class OwnTypeTestMetrics(ConsumerBasePickMetrics):
+    """One type-test site on a scanned class family, ready for a method-name pick when embedded."""
+
+    consumer_symbol: str
+    test_line: int
+    tested_symbols: tuple[str, ...] = ()
 
     def action_key_child_subject(self) -> str | None:
         if self.tested_symbols:
@@ -1547,7 +1568,7 @@ class ConsumerLocationRegressionMixin(FindingMetrics):
 
 @dataclass(frozen=True)
 class ConstantSubtypeAnswerMetrics(
-    ConsumerLocationRegressionMixin, DeclaredBasePickMetrics
+    ConsumerLocationRegressionMixin, ConsumerBasePickMetrics
 ):
     """One family's constant subtype answer and its branch-read consumers."""
 
@@ -1555,15 +1576,6 @@ class ConstantSubtypeAnswerMetrics(
     declaring_family: str
     consumer_symbol: str
     consumer_locations: tuple[SourceLocation, ...] = ()
-
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
-        return self.consumer_symbol
-
-    def base_pick_owner_label(self) -> str:
-        return "consumer"
 
     def relocated_diff_delta_key(
         self, finding: RefactorFinding
@@ -1678,22 +1690,13 @@ class OwnStateBranchAnswerMetrics(
 
 
 @dataclass(frozen=True)
-class ForeignAbsenceProbeMetrics(DeclaredBasePickMetrics):
+class ForeignAbsenceProbeMetrics(ConsumerBasePickMetrics):
     """One foreign absence probe group on a receiver, ready for a method-name pick when embedded."""
 
     consumer_symbol: str
     subject_source: str
     probe_lines: tuple[int, ...]
     owner_symbol: str | None = None
-
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
-        return self.consumer_symbol
-
-    def base_pick_owner_label(self) -> str:
-        return "consumer"
 
     def action_key_child_subject(self) -> str | None:
         lines = ",".join(str(line) for line in self.probe_lines)
@@ -1737,21 +1740,12 @@ class ForeignAbsenceProbeMetrics(DeclaredBasePickMetrics):
 
 
 @dataclass(frozen=True)
-class ThreadedAbsenceMetrics(DeclaredBasePickMetrics):
+class ThreadedAbsenceMetrics(FunctionBasePickMetrics):
     """One threaded optional parameter and its None-probe lines, ready for a family name pick."""
 
     function_symbol: str
     parameter_name: str
     probe_lines: tuple[int, ...]
-
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
-        return self.function_symbol
-
-    def base_pick_owner_label(self) -> str:
-        return "function"
 
     def action_key_child_subject(self) -> str | None:
         lines = ",".join(str(line) for line in self.probe_lines)
@@ -1776,19 +1770,10 @@ class ThreadedAbsenceMetrics(DeclaredBasePickMetrics):
 
 
 @dataclass(frozen=True)
-class ZeroOneTupleMetrics(DeclaredBasePickMetrics):
+class ZeroOneTupleMetrics(FunctionBasePickMetrics):
     """One function returning `()` or `(x,)`, ready for a present/absent family name pick."""
 
     function_symbol: str
-
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
-        return self.function_symbol
-
-    def base_pick_owner_label(self) -> str:
-        return "function"
 
     def default_base_pick_spec(
         self,

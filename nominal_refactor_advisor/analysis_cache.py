@@ -25,7 +25,6 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     python_source_paths_for_roots,
     semantic_python_source_hash,
-    structural_ast_hash,
 )
 from nominal_refactor_advisor.cache_checkout import (
     CacheCheckoutPathError,
@@ -739,29 +738,8 @@ def _module_source_signature(module_name: str) -> SourceFileSignature:
     return SourceFileSignature(source.path, source.source_signature)
 
 
-_SEMANTIC_MODULE_HASH_ATTRIBUTE = "_nominal_refactor_advisor_semantic_hash"
-
-
 def semantic_module_hash(module: ParsedModule) -> str:
-    if module.semantic_hash is not None:
-        return module.semantic_hash
-    cached_hash = getattr(
-        module.module,
-        _SEMANTIC_MODULE_HASH_ATTRIBUTE,
-        None,
-    )
-    if isinstance(cached_hash, str):
-        return cached_hash
-    semantic_hash = structural_ast_hash(
-        module.module,
-        include_attributes=True,
-    )
-    setattr(
-        module.module,
-        _SEMANTIC_MODULE_HASH_ATTRIBUTE,
-        semantic_hash,
-    )
-    return semantic_hash
+    return module.resolved_semantic_hash
 
 
 @dataclass(frozen=True)
