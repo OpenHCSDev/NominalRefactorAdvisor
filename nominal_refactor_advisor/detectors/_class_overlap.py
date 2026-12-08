@@ -82,7 +82,9 @@ class ClassOverlapDetectorABC(
         candidates = tuple(
             candidate
             for candidate in verdicts.candidates_touching(target_symbols)
-            if candidate.shape is type(self).shape and candidate.offered is None
+            if candidate.shape is type(self).shape
+            and candidate.offered is None
+            and not candidate.python_forbids_inheritance
         )
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
@@ -123,7 +125,9 @@ class ClassOverlapDetectorABC(
         return tuple(
             candidate
             for candidate in verdicts.candidates
-            if candidate.shape is type(self).shape and candidate.offered is None
+            if candidate.shape is type(self).shape
+            and candidate.offered is None
+            and not candidate.python_forbids_inheritance
         )
 
     def _finding_for_candidate(self, candidate: ClassOverlapCandidate) -> RefactorFinding:

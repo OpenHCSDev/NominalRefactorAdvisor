@@ -899,6 +899,48 @@ def common_package(modules: Iterable[str]) -> str:
     return ".".join(shared)
 
 
+class BaseRegimeCompatibility(ABC):
+    """Whether two classes share a Python base-class regime (TypedDict/NamedTuple/regular)."""
+
+    @abstractmethod
+    def with_owner_receipt(
+        self, receipts: tuple[Receipt, ...]
+    ) -> tuple[Receipt, ...]:
+        raise NotImplementedError
+
+
+class CompatibleBaseRegime(BaseRegimeCompatibility):
+    """Both classes inhabit compatible Python base-class regimes."""
+
+    def with_owner_receipt(
+        self, receipts: tuple[Receipt, ...]
+    ) -> tuple[Receipt, ...]:
+        return receipts
+
+
+@dataclass(frozen=True)
+class IncompatibleBaseRegime(BaseRegimeCompatibility):
+    """Python forbids mixing these classes in one MRO (e.g. TypedDict/NamedTuple vs regular/dataclass)."""
+
+    detail: str
+    locations: tuple[SourceLocation, ...]
+
+    def with_owner_receipt(
+        self, receipts: tuple[Receipt, ...]
+    ) -> tuple[Receipt, ...]:
+        return (
+            *receipts,
+            Receipt(
+                OwnerReceiptKind.DIFFERENT_CONSTRUCTION,
+                f"Python forbids sharing a base class across base-class regimes ({self.detail})",
+                self.locations,
+            ),
+        )
+
+
+COMPATIBLE_BASE_REGIME = CompatibleBaseRegime()
+
+
 @dataclass(frozen=True)
 class BlockOwnerQuestion:
     """Where should the block two classes share live?
@@ -938,6 +980,8 @@ class BlockOwnerQuestion:
     field_order_read: Callable[[Iterable[str]], str | None]
     """Where class code reads the field order of one of these classes or a
     descendant (`FieldOrderReads.read_of`); none when nothing does."""
+    base_regime: BaseRegimeCompatibility = COMPATIBLE_BASE_REGIME
+    """Base-class regime compatibility across the overlapping pair."""
     EXISTING_CLASS_LIMIT: ClassVar[int] = 3
     SHARED_BASE_LIMIT: ClassVar[int] = 3
     COVERING_SET_LIMIT: ClassVar[int] = 3
@@ -1508,23 +1552,27 @@ class BlockOwnerQuestion:
                 keyword_only_route=True,
                 composers=self._composers(),
             )
-            receipts = (
-                Receipt(
-                    OwnerReceiptKind.NEW_CLASS,
-                    (
-                        kind.declaration_location_phrase(module_name)
-                    )
-                    + f" declares the {len(self.block)}-declaration block, "
-                    f"copied from `{anchor.qualname}`",
-                    (),
-                ),
-                *self._restater_receipts(restaters),
-                *self._frozenness_receipts(
-                    (self.first.symbol, self.second.symbol), self._whole_block_restaters(), self.block
-                ),
-                *import_receipts,
-                *order_receipts,
-                *owned_elsewhere,
+            receipts = self.base_regime.with_owner_receipt(
+                (
+                    Receipt(
+                        OwnerReceiptKind.NEW_CLASS,
+                        (
+                            kind.declaration_location_phrase(module_name)
+                        )
+                        + f" declares the {len(self.block)}-declaration block, "
+                        f"copied from `{anchor.qualname}`",
+                        (),
+                    ),
+                    *self._restater_receipts(restaters),
+                    *self._frozenness_receipts(
+                        (self.first.symbol, self.second.symbol),
+                        self._whole_block_restaters(),
+                        self.block,
+                    ),
+                    *import_receipts,
+                    *order_receipts,
+                    *owned_elsewhere,
+                )
             )
             cost = OwnerCost(
                 statements_rewritten=1
