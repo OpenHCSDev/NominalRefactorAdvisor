@@ -17,6 +17,7 @@ from nominal_refactor_advisor.detectors._base import (
     CompactProjectionGroups,
     DetectorConfig,
     IssueDetector,
+    NonNestedScopeVisitor,
     ShallowMethodVisitor,
     finding_spec_template,
 )
@@ -113,7 +114,7 @@ class _AttrCallExtractor(ast.NodeVisitor):
         self.method_name = node.attr
 
 
-class _OmittedArgBlockWalker(ast.NodeVisitor):
+class _OmittedArgBlockWalker(NonNestedScopeVisitor):
     """Walk one statement block tracking bound locals/self attrs without AST type switches."""
 
     def __init__(
@@ -230,15 +231,6 @@ class _OmittedArgBlockWalker(ast.NodeVisitor):
                 bound_init_self_attrs=sub_init_self,
                 excluded_self_attrs=sub_excluded_self,
             )
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        return
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        return
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        return
 
     def visit_Delete(self, node: ast.Delete) -> None:
         for target in node.targets:

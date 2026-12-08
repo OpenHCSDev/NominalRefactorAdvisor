@@ -282,7 +282,7 @@ class OwnedSingleDispatchDetector(
         if not any(mod.sites for mod in site_modules):
             return []
         class_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
-        index = CompactClassFamilyIndex.from_projections(class_projections)
+        index = CompactClassFamilyIndex.from_modules(modules)
         resolver = CompactClassReferenceResolver.from_index(class_projections, index)
         candidates = self._candidates_from_sites(site_modules, index, resolver)
         return [self._finding_for_candidate(candidate) for candidate in candidates]

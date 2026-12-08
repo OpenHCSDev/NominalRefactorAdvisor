@@ -51,6 +51,8 @@ from nominal_refactor_advisor.taxonomy import (
     ObservationTag,
 )
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
+from nominal_refactor_advisor.declared_family import DeclaredFamily
 
 
 def _run_git(repo_root: Path, args: Sequence[str]) -> str:
@@ -917,6 +919,357 @@ def _newly_introduced_top_level_cycle_findings(
     return tuple(findings)
 
 
+_CAPABILITY_CLASS_SUFFIXES = ("Capability", "Policy", "Mixin", "Controller")
+_RAW_PARSE_METHOD_NAMES = frozenset(
+    {"parse", "from_str", "from_string", "from_text", "decode_str"}
+)
+
+
+def _decorator_leaf_name(decorator: ast.expr) -> str:
+    text = ast.unparse(decorator).split("(", 1)[0].strip()
+    return text.rsplit(".", 1)[-1]
+
+
+def _return_type_short_names(returns: ast.expr | None) -> frozenset[str]:
+    if not returns:
+        return frozenset()
+    text = ast.unparse(returns)
+    tokens: set[str] = set()
+    cur: list[str] = []
+    for ch in text:
+        if ch.isalnum() or ch == "_":
+            cur.append(ch)
+        else:
+            if cur:
+                tokens.add("".join(cur))
+                cur.clear()
+    if cur:
+        tokens.add("".join(cur))
+    return frozenset(tokens)
+
+
+def _is_dataclass_or_family_class(node: ast.ClassDef) -> bool:
+    for dec in node.decorator_list:
+        if _decorator_leaf_name(dec) == "dataclass":
+            return True
+    for base in node.bases:
+        tail = ast.unparse(base).rsplit(".", 1)[-1]
+        if tail == DeclaredFamily.__name__ or tail.endswith("Family"):
+            return True
+    for kw in node.keywords:
+        if kw.arg in {"affix", "declared_name"}:
+            return True
+    return False
+
+
+def _is_public_concrete_method(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    dec_names: frozenset[str],
+) -> bool:
+    return not fn_node.name.startswith("_") and "abstractmethod" not in dec_names
+
+
+class _ModuleDiffGateFacts(ast.NodeVisitor):
+    """Collect capability methods, owned domain factories, and external attr/name refs per module."""
+
+    def __init__(self, parsed: ParsedModule) -> None:
+        self._module = parsed
+        self._class_stack: list[tuple[str, bool, bool, list[str]]] = []
+        self._scope_stack: list[str] = []
+        self.capability_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
+        self.domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
+        self.producers: dict[
+            tuple[str, str],
+            tuple[str, int, str, str, frozenset[str], frozenset[str]],
+        ] = {}
+        self.attr_and_name_refs: list[tuple[str, str]] = []
+
+    def _current_scope(self) -> str:
+        if not self._scope_stack:
+            return self._module.module_name
+        return f"{self._module.module_name}.{'.'.join(self._scope_stack)}"
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        is_cap = node.name.endswith(_CAPABILITY_CLASS_SUFFIXES) and not node.name.startswith("_")
+        is_domain = _is_dataclass_or_family_class(node) and not node.name.startswith("_")
+        cls_factories: list[str] = []
+        self._class_stack.append((node.name, is_cap, is_domain, cls_factories))
+        self._scope_stack.append(node.name)
+        qualname = ".".join(name for name, _, _, _ in self._class_stack)
+        cls_symbol = f"{self._module.module_name}.{qualname}"
+        for child in node.body:
+            self.visit(child)
+        if is_domain and len(cls_factories) >= 2:
+            self.domain_factories[cls_symbol] = (
+                node.name,
+                self._module.file_path,
+                node.lineno,
+                tuple(sorted(cls_factories)),
+            )
+        self._scope_stack.pop()
+        self._class_stack.pop()
+
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if self._class_stack and len(self._scope_stack) == len(self._class_stack):
+            _cls_name, is_cap, is_domain, cls_factories = self._class_stack[-1]
+            dec_names = frozenset(
+                _decorator_leaf_name(dec) for dec in node.decorator_list
+            )
+            if _is_public_concrete_method(node, dec_names):
+                is_prop = bool(
+                    dec_names & {"property", "cached_property", "setter", "deleter"}
+                )
+                if is_domain and "classmethod" in dec_names:
+                    cls_factories.append(node.name)
+                if is_cap and not is_prop:
+                    qualname = ".".join(name for name, _, _, _ in self._class_stack)
+                    cls_symbol = f"{self._module.module_name}.{qualname}"
+                    self.capability_methods[(cls_symbol, node.name)] = (
+                        self._module.file_path,
+                        node.lineno,
+                        qualname,
+                    )
+        self._scope_stack.append(node.name)
+        enclosing_cls = (
+            f"{self._module.module_name}.{'.'.join(n for n, _, _, _ in self._class_stack)}"
+            if self._class_stack
+            else ""
+        )
+        ret_names = _return_type_short_names(node.returns)
+        if ret_names and not node.name.startswith("_"):
+            body_calls = _CallTargetCollector()
+            for stmt in node.body:
+                body_calls.visit(stmt)
+            fn_qual = ".".join(self._scope_stack)
+            self.producers[(self._module.module_name, fn_qual)] = (
+                self._module.file_path,
+                node.lineno,
+                enclosing_cls,
+                fn_qual,
+                ret_names,
+                frozenset(body_calls.targets),
+            )
+        for child in node.body:
+            self.visit(child)
+        self._scope_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.attr_and_name_refs.append((self._current_scope(), node.attr))
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.attr_and_name_refs.append((self._current_scope(), node.id))
+        self.generic_visit(node)
+
+
+class _CallTargetCollector(ast.NodeVisitor):
+    """Collect simple callee names and `Owner.method` labels inside one function body."""
+
+    def __init__(self) -> None:
+        self.targets: set[str] = set()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        text = ast.unparse(node.func)
+        tail = text.rsplit(".", 1)[-1]
+        self.targets.add(tail)
+        if "." in text:
+            parts = text.split(".")
+            if len(parts) >= 2:
+                self.targets.add(f"{parts[-2]}.{parts[-1]}")
+        self.generic_visit(node)
+
+
+def _newly_introduced_adoption_and_factory_findings(
+    head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_files: Sequence[str],
+) -> tuple[RefactorFinding, ...]:
+    """Gate new 0-caller capability methods and duplicate domain-type factories in `--diff-base`."""
+
+    if not head_modules or not changed_files:
+        return ()
+    resolved_root = repo_root.resolve()
+    changed_paths = frozenset(
+        str((resolved_root / rel_path).resolve())
+        for rel_path in changed_files
+        if not PythonSourcePathPolicy.is_test_path(resolved_root / rel_path)
+    )
+    if not changed_paths:
+        return ()
+
+    head_cap_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
+    base_cap_methods: set[tuple[str, str]] = set()
+    head_domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
+    head_producers: dict[
+        tuple[str, str],
+        tuple[str, int, str, str, frozenset[str], frozenset[str]],
+    ] = {}
+    base_producers: set[tuple[str, str]] = set()
+    refs_by_name: dict[str, set[str]] = defaultdict(set)
+
+    for parsed in head_modules:
+        collector = _ModuleDiffGateFacts(parsed)
+        collector.visit(parsed.module)
+        for ref_scope, ref_name in collector.attr_and_name_refs:
+            refs_by_name[ref_name].add(ref_scope)
+        head_domain_factories.update(collector.domain_factories)
+        if parsed.resolved_file_path in changed_paths:
+            head_cap_methods.update(collector.capability_methods)
+            head_producers.update(collector.producers)
+
+    for parsed in base_modules:
+        if parsed.resolved_file_path not in changed_paths:
+            continue
+        collector = _ModuleDiffGateFacts(parsed)
+        collector.visit(parsed.module)
+        base_cap_methods.update(collector.capability_methods)
+        base_producers.update(collector.producers)
+
+    findings: list[RefactorFinding] = []
+    class_index = CompactClassFamilyIndex.from_modules(head_modules)
+
+    # 1. Newly introduced 0-caller capability methods (suitcases).
+    for (cls_symbol, method_name), (file_path, lineno, qualname) in sorted(
+        head_cap_methods.items()
+    ):
+        if (cls_symbol, method_name) in base_cap_methods:
+            continue
+        # Skip polymorphic leaf overrides whose strict MRO ancestor already declares method_name.
+        ancestors = class_index.ancestor_symbols(cls_symbol)
+        if any(
+            method_name in class_index.classes_by_symbol[anc].method_names
+            for anc in ancestors
+            if anc in class_index.classes_by_symbol
+        ):
+            continue
+        own_prefix = f"{cls_symbol}."
+        ext_refs = [
+            scope
+            for scope in refs_by_name.get(method_name, ())
+            if scope != cls_symbol and not scope.startswith(own_prefix)
+        ]
+        if ext_refs:
+            continue
+        rel_path = _relative_posix(file_path, repo_root)
+        findings.append(
+            RefactorFinding(
+                pattern_id=PatternId.ZERO_CALLER_CAPABILITY_METHOD,
+                detector_id="zero_caller_capability_method",
+                title="Diff introduces a zero-caller suitcase capability method",
+                why=(
+                    "Adding a public method on a capability/policy/mixin class with zero "
+                    "external callers leaves an unused suitcase alongside existing free "
+                    "functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10)."
+                ),
+                capability_gap=(
+                    "wire at least one live consumer to the capability method and delete any parallel copy"
+                ),
+                relation_context=(
+                    "new public non-override capability method added in changed file with 0 external callers"
+                ),
+                confidence=HIGH_CONFIDENCE,
+                certification=CERTIFIED,
+                capability_tags=(
+                    CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+                    CapabilityTag.PROVENANCE,
+                ),
+                observation_tags=(ObservationTag.METHOD_ROLE,),
+                summary=(
+                    f"`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced on a "
+                    f"capability class with 0 external callers across the repository "
+                    "(IMPL-12 / TIME-6); wire consumers to call it or delete the unused suitcase."
+                ),
+                evidence=(SourceLocation(rel_path, lineno, f"{qualname}.{method_name}"),),
+            )
+        )
+
+    # 2. Newly introduced duplicate domain-type factories.
+    domain_by_short: dict[str, list[tuple[str, str, int, tuple[str, ...]]]] = defaultdict(
+        list
+    )
+    for dom_sym, (short_name, dom_file, dom_line, factories) in head_domain_factories.items():
+        domain_by_short[short_name].append((dom_sym, dom_file, dom_line, factories))
+
+    for (mod_name, fn_qual), (
+        file_path,
+        lineno,
+        enclosing_cls,
+        _qual,
+        ret_names,
+        called_targets,
+    ) in sorted(head_producers.items()):
+        if (mod_name, fn_qual) in base_producers:
+            continue
+        for ret_name in sorted(ret_names):
+            entries = domain_by_short.get(ret_name)
+            if not entries or len(entries) != 1:
+                continue
+            dom_sym, dom_file, dom_line, factories = entries[0]
+            if enclosing_cls and (
+                enclosing_cls == dom_sym
+                or dom_sym in class_index.ancestor_symbols(enclosing_cls)
+            ):
+                continue
+            direct_ctor_or_parse = ret_name in called_targets or any(
+                f"{ret_name}.{pm}" in called_targets for pm in _RAW_PARSE_METHOD_NAMES
+            )
+            if not direct_ctor_or_parse:
+                continue
+            non_parse_factories = [
+                f for f in factories if f not in _RAW_PARSE_METHOD_NAMES
+            ]
+            if not non_parse_factories:
+                continue
+            rel_path = _relative_posix(file_path, repo_root)
+            dom_rel = _relative_posix(dom_file, repo_root)
+            factory_list = ", ".join(f"`{name}`" for name in non_parse_factories[:5])
+            findings.append(
+                RefactorFinding(
+                    pattern_id=PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY,
+                    detector_id="duplicate_domain_type_factory",
+                    title="Diff introduces a consumer factory duplicating an owned domain type's factories",
+                    why=(
+                        "Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) "
+                        "inside a new consumer factory when that type already owns parametric "
+                        "`@classmethod` factories duplicates construction authority and hardcodes "
+                        "parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7)."
+                    ),
+                    capability_gap=(
+                        "call or hoist onto the domain type's own `@classmethod` factory family"
+                    ),
+                    relation_context=(
+                        "new consumer function/method returning an owned domain type via direct construction or `.parse` despite existing `@classmethod` factories"
+                    ),
+                    confidence=HIGH_CONFIDENCE,
+                    certification=CERTIFIED,
+                    capability_tags=(
+                        CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+                        CapabilityTag.NOMINAL_IDENTITY,
+                    ),
+                    observation_tags=(ObservationTag.METHOD_ROLE,),
+                    summary=(
+                        f"`{fn_qual}` introduces a new producer returning `{ret_name}` via direct "
+                        f"construction/`.parse`, while `{dom_sym}` already owns structured "
+                        f"`@classmethod` factories ({factory_list}); reuse or hoist onto `{ret_name}` "
+                        "instead of adding a consumer-side copy (IMPL-12 / TIME-7)."
+                    ),
+                    evidence=(
+                        SourceLocation(rel_path, lineno, fn_qual),
+                        SourceLocation(dom_rel, dom_line, ret_name),
+                    ),
+                )
+            )
+    return tuple(findings)
+
+
 def run_diff_base_analysis(
     requested_paths: Sequence[Path],
     *,
@@ -1086,14 +1439,21 @@ def run_diff_base_analysis(
         repo_root=repo_root,
         changed_files=changed_files,
     )
-    if cycle_findings:
-        new_findings = (*new_findings, *cycle_findings)
+    adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
+        head_modules,
+        base_modules,
+        repo_root=repo_root,
+        changed_files=changed_files,
+    )
+    extra_diff_findings = (*cycle_findings, *adoption_gate_findings)
+    if extra_diff_findings:
+        new_findings = (*new_findings, *extra_diff_findings)
     return DiffBaseReport(
         base_ref=base_ref,
         base_commit=base_commit,
         repo_root=str(repo_root),
         changed_files=changed_files,
-        head_finding_count=len(head_findings) + len(cycle_findings) + surviving_unchanged,
+        head_finding_count=len(head_findings) + len(extra_diff_findings) + surviving_unchanged,
         base_finding_count=len(base_findings),
         unchanged_count=unchanged_count,
         new_findings=new_findings,

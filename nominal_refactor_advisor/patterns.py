@@ -1077,6 +1077,47 @@ class PatternId(IntEnum):
             CapabilityTag.NOMINAL_IDENTITY,
         ),
     )
+    FORMAT_THEN_PARSE = _pattern(
+        stable_id=90,
+        display_name="Structured Value Flattened to String Then Parsed Back",
+        required_relation=(
+            "In-memory values are formatted into a string (f-string, `str.join`, `str.format`, "
+            "`%`, or string concatenation) solely to pass straight into a same-repository class's "
+            "`.parse(...)` / `.from_str(...)` / `.from_string(...)` decoder instead of calling a "
+            "structured constructor or parametric factory on that type (Paper1 §2; BOUND-4)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    ZERO_CALLER_CAPABILITY_METHOD = _pattern(
+        stable_id=91,
+        display_name="Zero-Caller Suitcase Capability Method Introduced in Diff",
+        required_relation=(
+            "A newly declared public method on a capability/policy/mixin class has zero external "
+            "callers across the repository, leaving an unused suitcase alongside existing free "
+            "functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10; IMPL-12 / TIME-6)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+    DUPLICATE_DOMAIN_TYPE_FACTORY = _pattern(
+        stable_id=92,
+        display_name="Duplicate Consumer Factory for Owned Domain Type",
+        required_relation=(
+            "A newly declared consumer function or method constructs and returns an owned domain "
+            "dataclass or `DeclaredFamily` type that already declares parametric/structured "
+            "`@classmethod` factories, duplicating construction outside the type's own authority "
+            "(Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
 
     def __new__(
         cls,
