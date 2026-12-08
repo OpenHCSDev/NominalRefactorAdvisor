@@ -54,12 +54,8 @@ from nominal_refactor_advisor.ast_projection import (
     single_name_targets,
 )
 from nominal_refactor_advisor.ast_tools import (
-    AttributeAccessCall,
-    AttributeLookup,
     BuiltinCall,
     BuiltinCallName,
-    Getattr,
-    NamespaceCall,
     SourceModule,
     walk_function_body_nodes,
 )
@@ -112,6 +108,7 @@ from nominal_refactor_advisor.observation_shapes import (
 )
 from nominal_refactor_advisor.semantic_match import (
     as_ast,
+    assigned_named_value_binding,
     attribute_call_match,
     constant_value,
     Maybe,
@@ -1017,8 +1014,8 @@ class MethodProjection:
     ) -> dict[str, str]:
         aliases: dict[str, str] = {}
         for subnode in _walk_nodes(method):
-            binding = named_value_binding(subnode)
-            if binding is None or binding.value is None:
+            binding = assigned_named_value_binding(subnode)
+            if binding is None:
                 continue
             attr_name = None
             if (value_attr_name := _self_attr_name(binding.value)) is not None:
@@ -1147,14 +1144,11 @@ def _reflective_self_attribute_candidates_for_class(
         for subnode in _walk_nodes(statement):
             if not isinstance(subnode, ast.Call):
                 continue
-            match BuiltinCall.decoded(subnode):
-                case Getattr(carries_default=False) as call:
-                    receiver, attribute_name_node = (
-                        call.object_argument,
-                        call.name_argument,
-                    )
-                case _:
-                    continue
+            call = BuiltinCall.decoded(subnode)
+            arguments = call.getattr_without_default_arguments()
+            if arguments is None:
+                continue
+            receiver, attribute_name_node = arguments
             attribute_name = _constant_string(attribute_name_node)
             if not (
                 isinstance(receiver, ast.Name)
@@ -1207,12 +1201,9 @@ def _guarded_wrapper_function_candidates(
         if not isinstance(statement, ast.FunctionDef):
             continue
         body = statements_without_docstring(statement.body)
-        while (
-            body
-            and isinstance(body[0], ast.Assign)
-            and (len(body[0].targets) == 1)
-            and isinstance(body[0].targets[0], ast.Name)
-        ):
+        while body and isinstance(body[0], ast.Assign) and single_assign_target(body[0]) is not None:
+            if not isinstance(body[0].targets[0], ast.Name):
+                break
             body = body[1:]
         if len(body) != 2:
             continue
@@ -1306,11 +1297,11 @@ def _dynamic_self_field_selection_candidates_for_class(
         for subnode in module.syntax_index.function_walks[statement]:
             if not isinstance(subnode, ast.Call):
                 continue
-            match BuiltinCall.decoded(subnode):
-                case AttributeAccessCall() as call:
-                    receiver, selector_node = call.object_argument, call.name_argument
-                case _:
-                    continue
+            call = BuiltinCall.decoded(subnode)
+            arguments = call.attribute_access_arguments()
+            if arguments is None:
+                continue
+            receiver, selector_node = arguments
             if not isinstance(receiver, ast.Name) or receiver.id != "self":
                 continue
             if _constant_string(selector_node) is not None:
@@ -1356,28 +1347,20 @@ def _reflective_lookup_shape(
     node: ast.AST,
 ) -> tuple[str, str, ast.AST] | None:
     if isinstance(node, ast.Call):
-        match BuiltinCall.decoded(node):
-            case Getattr(name_argument=selector_node) as call if (
-                _constant_string(selector_node) is None
-            ):
-                return (call.builtin, ast.unparse(call.object_argument), selector_node)
-        if (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "get"
-            and len(node.args) >= 1
-            and isinstance(node.func.value, ast.Attribute)
-            and node.func.value.attr == "__dict__"
-        ):
+        call = BuiltinCall.decoded(node)
+        getattr_args = call.getattr_arguments()
+        if getattr_args is not None:
+            receiver, selector_node = getattr_args
+            if _constant_string(selector_node) is None:
+                return (call.builtin, ast.unparse(receiver), selector_node)
+        dict_get = attribute_call_match(node, method_name="get", owner_type=ast.Attribute)
+        if dict_get is not None and dict_get.owner.attr == "__dict__" and node.args:
             selector_node = node.args[0]
             if _constant_string(selector_node) is None:
-                return ("dict.get", ast.unparse(node.func.value.value), selector_node)
-    if (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Call)
-        and isinstance(namespace := BuiltinCall.decoded(node.value), NamespaceCall)
-        and (_constant_string(node.slice) is None)
-    ):
-        return (f"{namespace.builtin}[]", f"{namespace.builtin}()", node.slice)
+                return ("dict.get", ast.unparse(dict_get.owner.value), selector_node)
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call):
+        if _constant_string(node.slice) is None:
+            return BuiltinCall.decoded(node.value).namespace_subscript_shape(node.slice)
     return None
 
 
@@ -1547,14 +1530,14 @@ def _concrete_config_field_probe_candidates(
                 if not isinstance(subnode, ast.Call):
                     continue
                 lookup = BuiltinCall.decoded(subnode)
-                if not isinstance(lookup, AttributeLookup):
+                lookup_args = lookup.attribute_lookup_arguments()
+                if lookup_args is None:
                     continue
-                probed_field_name = _constant_string(lookup.name_argument)
+                receiver_node, name_node = lookup_args
+                probed_field_name = _constant_string(name_node)
                 if probed_field_name is None:
                     continue
-                config_attr_name = _receiver_self_attr_name(
-                    lookup.object_argument, aliases
-                )
+                config_attr_name = _receiver_self_attr_name(receiver_node, aliases)
                 if config_attr_name is None:
                     continue
                 config_type_name = concrete_config_attrs.get(config_attr_name)
@@ -3571,8 +3554,12 @@ def _static_typed_observation_detector_candidates(
 ) -> tuple[StaticTypedObservationDetectorCandidate, ...]:
     candidates: list[StaticTypedObservationDetectorCandidate] = []
     for node in module.module.body:
-        if not isinstance(node, ast.ClassDef) or node.end_lineno is None:
+        if not isinstance(node, ast.ClassDef):
             continue
+        end_lines = end_line_numbers(node)
+        if not end_lines:
+            continue
+        end_lineno = end_lines[0]
         if not (
             _STATIC_OBSERVATION_DETECTOR_BASE_NAMES
             & set(CLASS_NODE_AUTHORITY.declared_base_names(node))
@@ -3603,7 +3590,7 @@ def _static_typed_observation_detector_candidates(
                 observation_type_name=observation_type_name,
                 minimum_evidence_count=minimum_evidence,
                 summary_expression=summary_expression,
-                line_count=node.end_lineno - node.lineno + 1,
+                line_count=end_lineno - node.lineno + 1,
             )
         )
     return tuple(candidates)
@@ -3804,12 +3791,8 @@ class HelperSyntaxProjectionAuthority:
     def classvar_assignment_names(self, node: ast.ClassDef) -> tuple[str, ...] | None:
         assigned_names: list[str] = []
         for statement in statements_without_docstring(node.body):
-            binding = named_value_binding(statement)
-            if (
-                binding is None
-                or binding.value is None
-                or (not _is_simple_classvar_value(binding.value))
-            ):
+            binding = assigned_named_value_binding(statement)
+            if binding is None or not _is_simple_classvar_value(binding.value):
                 return None
             assigned_names.append(binding.name)
         return tuple(assigned_names)
@@ -3931,12 +3914,8 @@ class HelperSyntaxProjectionAuthority:
         for statement in statements_without_docstring(node.body):
             if isinstance(statement, ast.Pass):
                 continue
-            binding = named_value_binding(statement)
-            if (
-                binding is None
-                or binding.value is None
-                or (not _is_declarative_class_value(binding.value))
-            ):
+            binding = assigned_named_value_binding(statement)
+            if binding is None or not _is_declarative_class_value(binding.value):
                 return None
             assigned_names.append(binding.name)
         return tuple(assigned_names)
@@ -3973,17 +3952,19 @@ class HelperSyntaxProjectionAuthority:
     def extends_subclasses_queue(
         self, statement: ast.stmt, queue_name: str, current_name: str
     ) -> bool:
-        if (
-            not isinstance(statement, ast.Expr)
-            or not isinstance(statement.value, ast.Call)
-            or (not isinstance(statement.value.func, ast.Attribute))
-            or (statement.value.func.attr != "extend")
-            or (not isinstance(statement.value.func.value, ast.Name))
-            or (statement.value.func.value.id != queue_name)
-            or (len(statement.value.args) != 1)
-        ):
+        if not isinstance(statement, ast.Expr):
             return False
-        return self.subclasses_root_expression(statement.value.args[0]) == current_name
+        call_match = attribute_call_match(
+            statement.value,
+            method_name="extend",
+            owner_type=ast.Name,
+            argument_count=1,
+        )
+        if call_match is None or call_match.owner.id != queue_name:
+            return False
+        return (
+            self.subclasses_root_expression(call_match.call.args[0]) == current_name
+        )
 
     def parameter_receiver_attribute_names(
         self, function: ast.FunctionDef | ast.AsyncFunctionDef, parameter_name: str
@@ -4121,6 +4102,12 @@ class TupleIndexSemanticOpacityCandidateCollector:
     carrier_calls: ClassVar[frozenset[str]] = frozenset(
         {"Maybe.of", "project", "map", "filter", "with_projection", "bind_all"}
     )
+    excluded_root_names: ClassVar[frozenset[str]] = frozenset(
+        {"args", "body", "items"}
+    )
+    pair_root_names: ClassVar[frozenset[str]] = frozenset(
+        {"pair", "pairs", "call_pair"}
+    )
 
     @classmethod
     def collect(
@@ -4175,8 +4162,8 @@ class TupleIndexSemanticOpacityCandidateCollector:
                 for path in (cls.numeric_subscript_path(node),)
                 if path is not None
                 for root, indexes in (path,)
-                if root not in {"args", "body", "items"}
-                if len(indexes) >= 2 or root in {"pair", "pairs", "call_pair"}
+                if root not in cls.excluded_root_names
+                if len(indexes) >= 2 or root in cls.pair_root_names
             }
         )
         candidates: list[TupleIndexSemanticOpacityCandidate] = []

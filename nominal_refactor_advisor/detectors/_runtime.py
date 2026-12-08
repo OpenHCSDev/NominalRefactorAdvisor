@@ -32,7 +32,6 @@ from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.ast_tools import (
     BuiltinCall,
     BuiltinCallName,
-    Globals,
     CollectedFamily,
     LITERAL_DISPATCH_CASE_MATCHER,
     ParsedModule,
@@ -410,7 +409,7 @@ class FormalBoundaryStringRegistryAuthority:
             constant_names = frozenset(constant.target_name for constant in constants)
             calls: list[ast.Call] = []
             for call_node in sorted(
-                syntax_index.common_captures().get("call", ()),
+                syntax_index.common_captures().calls,
                 key=lambda node: (node.start_byte, -node.end_byte),
             ):
                 function = call_node.child_by_field_name("function")
@@ -1146,7 +1145,7 @@ def _call_symbol(node: ast.AST) -> str:
 
 
 def _is_globals_call(node: ast.AST) -> bool:
-    return isinstance(node, ast.Call) and isinstance(BuiltinCall.decoded(node), Globals)
+    return isinstance(node, ast.Call) and BuiltinCall.decoded(node).is_globals
 
 
 def _is_runtime_bridge_namespace_call(node: ast.AST) -> bool:
@@ -1324,16 +1323,16 @@ def _native_repeated_builder_call_shapes(
     try:
         captures = syntax_index.common_captures()
         module_class_names = frozenset(
-            syntax_index.declared_name(node) for node in captures.get("class", ())
+            syntax_index.declared_name(node) for node in captures.classes
         )
         functions = tuple(
             sorted(
-                captures.get("function", ()),
+                captures.functions,
                 key=lambda node: (node.start_byte, -node.end_byte),
             )
         )
         calls_by_function: dict[Node, list[Node]] = defaultdict(list)
-        for call in captures.get("call", ()):
+        for call in captures.calls:
             if not _native_call_may_be_builder(syntax_index, call):
                 continue
             scopes = syntax_index.named_scope_nodes(call)
@@ -2008,12 +2007,7 @@ class LatentImplementationRosterDetector(
         roster = roster_candidate.roster
         match = roster_candidate.match
         key_attr = roster_candidate.key_attr_name or "derived_registry_key"
-        projection_suffix = (
-            f" with subset policy `{match.projection_policy_hint}`; "
-            f"missing {match.missing_member_names}"
-            if match.projection_policy_hint is not None
-            else ""
-        )
+        projection_suffix = match.projection_policy_suffix
         return self.build_finding(
             (
                 f"`{roster.roster_name}` is a `{roster.roster_kind}` roster "

@@ -234,6 +234,22 @@ class NamedValueBinding:
         values[self.name] = self.value
         return True
 
+    def as_assigned(self) -> AssignedNamedValueBinding | None:
+        """Promote this binding when an expression value is present."""
+        if self.value is None:
+            return None
+        return AssignedNamedValueBinding(self.name, self.value, self.line)
+
+
+@dataclass(frozen=True)
+class AssignedNamedValueBinding(NamedValueBinding):
+    """Named binding guaranteed to carry an assigned expression value."""
+
+    value: ast.expr
+
+    def as_assigned(self) -> AssignedNamedValueBinding:
+        return self
+
 
 @dataclass(frozen=True)
 class AstTemplateNameBinding:
@@ -556,14 +572,14 @@ def named_call_assignment(node: ast.Assign) -> NamedCallAssignment | None:
     return NamedCallAssignment(target.id, call)
 
 
-def named_assign_value_binding(node: ast.AST) -> NamedValueBinding | None:
+def named_assign_value_binding(node: ast.AST) -> AssignedNamedValueBinding | None:
     return (
         Maybe.of(as_ast(node, ast.Assign))
         .project(
             lambda assignment: name_id(single_assign_target(assignment)),
         )
         .map(
-            lambda name: NamedValueBinding(
+            lambda name: AssignedNamedValueBinding(
                 name, cast(ast.Assign, node).value, cast(ast.Assign, node).lineno
             )
         )
@@ -584,6 +600,11 @@ def named_ann_assign_value_binding(node: ast.AST) -> NamedValueBinding | None:
         )
         .unwrap_or_none()
     )
+
+
+def assigned_named_value_binding(node: ast.AST) -> AssignedNamedValueBinding | None:
+    binding = named_value_binding(node)
+    return None if binding is None else binding.as_assigned()
 
 
 def named_value_binding(node: ast.AST) -> NamedValueBinding | None:
