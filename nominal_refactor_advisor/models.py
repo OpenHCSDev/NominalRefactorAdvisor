@@ -2149,23 +2149,23 @@ class RefactorFinding(FindingSemantics):
                 f"{self.detector_id!r} must contain SourceLocation records; "
                 f"got {invalid_types}."
             )
-        self.require_declared_evidence_member(
-            self.projection_evidence,
-            field_name="projection_evidence",
-        )
-        self.require_declared_evidence_member(
-            self.authority_evidence,
-            field_name="authority_evidence",
-        )
+        if self.projection_evidence is not None:
+            self.require_declared_evidence_member(
+                self.projection_evidence,
+                field_name="projection_evidence",
+            )
+        if self.authority_evidence is not None:
+            self.require_declared_evidence_member(
+                self.authority_evidence,
+                field_name="authority_evidence",
+            )
 
     def require_declared_evidence_member(
         self,
-        location: SourceLocation | None,
+        location: SourceLocation,
         *,
         field_name: str,
     ) -> None:
-        if location is None:
-            return
         if not isinstance(location, SourceLocation):
             raise TypeError(
                 f"{type(self).__name__}.{field_name} for detector "

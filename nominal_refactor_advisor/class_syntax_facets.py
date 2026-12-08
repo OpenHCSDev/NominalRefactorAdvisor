@@ -358,9 +358,7 @@ def _compact_projection_reference(
     return None
 
 
-def annotation_type_names(node: ast.AST | None) -> tuple[str, ...]:
-    if node is None:
-        return ()
+def annotation_type_names(node: ast.AST) -> tuple[str, ...]:
     if CompactValueExpression.project(cast(ast.expr, node)).value_is_none_literal:
         return ()
     if isinstance(node, ast.Name):

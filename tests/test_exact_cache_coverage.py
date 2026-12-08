@@ -11,12 +11,12 @@ import pytest
 from nominal_refactor_advisor.analysis import (
     AnalysisCacheIdentityAuthority,
     HeldNothingForRequest,
-    analysis_cache_dir_for,
     analyze_compact_roots_with_cache,
     default_detector_types_for_analysis,
     load_analysis_cache_for_roots,
     load_analysis_summary_for_roots,
 )
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.analysis_cache import (
     AnalysisCacheFamilyIdentity,
     AnalysisCacheIdentity,
@@ -184,7 +184,9 @@ def test_cli_full_scan_rejects_subset_aggregate(
     source_root: Path, tmp_path: Path, profile: str
 ) -> None:
     ast_cache = tmp_path / "cache" / "ast"
-    analysis_cache = analysis_cache_dir_for(ast_cache, True)
+    analysis_cache = ParseCacheDirectory(
+        parse_cache_dir=ast_cache, use_parse_cache=True
+    ).analysis_cache_dir
     analyze_compact_roots_with_cache(
         (source_root,),
         detector_types=default_detector_types_for_analysis()[:1],

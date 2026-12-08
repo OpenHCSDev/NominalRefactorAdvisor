@@ -16,6 +16,7 @@ import pytest
 
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_index import (
     ResolvedStarImportOrigin,
     UnresolvedStarImportOrigin,
@@ -6901,8 +6902,7 @@ def test_compact_semantic_detector_does_not_materialize_legacy_graph_cache(
 
     graph_cache_context = SemanticDescentGraphCacheContext.from_parse_cache(
         (package_root,),
-        cache_dir,
-        True,
+        ParseCacheDirectory(parse_cache_dir=cache_dir, use_parse_cache=True),
         None,
     )
     assert graph_cache_context.latest_graph() is None

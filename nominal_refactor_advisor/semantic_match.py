@@ -190,10 +190,18 @@ class SingleCompareEffectStep(AstTypedEffectStep[ast.Compare, U]):
 
 
 @dataclass(frozen=True)
-class AttributeCallMatch(Generic[OwnerT]):
+class _AttributeCallParts:
     call: ast.Call
     attribute: ast.Attribute
+
+
+@dataclass(frozen=True)
+class _AttributeCallOwnedParts(_AttributeCallParts, Generic[OwnerT]):
     owner: OwnerT
+
+
+@dataclass(frozen=True)
+class AttributeCallMatch(_AttributeCallOwnedParts[OwnerT]):
     single_argument: ast.AST | None
 
 
@@ -385,27 +393,14 @@ class CollectionLiteral:
 
 
 @dataclass(frozen=True)
-class _AttributeCallParts:
-    call: ast.Call
-    attribute: ast.Attribute
-
-
-@dataclass(frozen=True)
-class _AttributeCallOwnedParts(Generic[OwnerT]):
-    call: ast.Call
-    attribute: ast.Attribute
-    owner: OwnerT
-
-
-@dataclass(frozen=True)
 class _AttributeCallMethodStep(GuardedEffectStep[ast.Call, _AttributeCallParts]):
-    method_names: frozenset[str] | None
+    method_names: frozenset[str]
 
     def project(self, value: ast.Call) -> _AttributeCallParts | None:
         attribute = as_ast(value.func, ast.Attribute)
         if attribute is None:
             return None
-        if self.method_names is not None and attribute.attr not in self.method_names:
+        if self.method_names and attribute.attr not in self.method_names:
             return None
         return _AttributeCallParts(value, attribute)
 
@@ -795,14 +790,6 @@ def node_has_owner_name(node: ast.AST | None, owner_name: str) -> bool:
     )
 
 
-def attribute_method_names(
-    method_name: str | None, method_names: frozenset[str] | None
-) -> frozenset[str] | None:
-    if method_names is not None:
-        return method_names
-    return None if method_name is None else frozenset({method_name})
-
-
 def call_attribute_name(
     node: ast.AST | None, *, owner_name: str | None = None
 ) -> str | None:
@@ -813,8 +800,8 @@ def call_attribute_name(
 def attribute_call_match(
     call: ast.Call,
     *,
-    method_name: str | None = None,
-    method_names: frozenset[str] | None = None,
+    method_name: str = "",
+    method_names: frozenset[str] = frozenset(),
     owner_type: type[OwnerT],
     owner_name: str | None = None,
     single_argument_name: str | None = None,
@@ -822,11 +809,14 @@ def attribute_call_match(
     argument_count: int | None = None,
     allow_keywords: bool = True,
 ) -> AttributeCallMatch[OwnerT] | None:
+    resolved_method_names = (
+        method_names
+        if method_names
+        else (frozenset({method_name}) if method_name else frozenset())
+    )
     return (
         Maybe.of(call)
-        .bind(
-            _AttributeCallMethodStep(attribute_method_names(method_name, method_names))
-        )
+        .bind(_AttributeCallMethodStep(resolved_method_names))
         .bind(_AttributeCallOwnerStep(owner_type, owner_name))
         .bind(
             _AttributeCallArgumentStep(

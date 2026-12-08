@@ -34,6 +34,20 @@ class ParseCacheDirectory(ParseCachePolicy):
             return None
         return self.parse_cache_dir / "inheritance-amortization"
 
+    @property
+    def analysis_cache_dir(self) -> Path | None:
+        if not self.use_parse_cache:
+            return None
+        if self.parse_cache_dir is not None:
+            return advisor_cache_layout.analysis_sibling(self.parse_cache_dir)
+        return advisor_cache_layout.analysis_cache_dir()
+
+    @property
+    def semantic_descent_cache_dir(self) -> Path | None:
+        if not self.use_parse_cache or self.parse_cache_dir is None:
+            return None
+        return advisor_cache_layout.semantic_descent_sibling(self.parse_cache_dir)
+
 
 @dataclass(frozen=True)
 class AdvisorCacheLayout:

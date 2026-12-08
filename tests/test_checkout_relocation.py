@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from nominal_refactor_advisor.analysis_cache import (
     AnalysisCacheStorage,
+    CheckoutShardedSourceSignatures,
     SourceFileSignatureCache,
 )
 from nominal_refactor_advisor.ast_tools import (
@@ -100,7 +101,9 @@ def test_source_signatures_keep_one_shard_per_checkout(tmp_path: Path) -> None:
     signatures = SourceFileSignatureCache(storage).source_file_signatures(paths)
 
     assert {path.name for path in storage.storage_root.iterdir()} == {
-        storage.source_signature_cache_path(CheckoutRelocation.containing(path)).name
+        storage.source_signature_cache_path(
+            CheckoutShardedSourceSignatures.shard_key(path)
+        ).name
         for path in paths
     }
     assert SourceFileSignatureCache(storage).source_file_signatures(paths) == signatures
