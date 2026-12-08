@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import typing
 from abc import abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
@@ -36,11 +36,51 @@ class ModuleImportBinding:
     def scope(self) -> ModuleImportScope:
         return self.request.scope
 
-    @property
-    def supports_bound_name_removal(self) -> bool:
-        """Return whether this declaration explicitly owns the bound alias."""
+    def register_candidate(
+        self,
+        *,
+        key: tuple[ModuleImportBindingIdentity, ModuleImportScope],
+        identity: ModuleImportBindingIdentity,
+        explicit_by_key: dict[
+            tuple[ModuleImportBindingIdentity, ModuleImportScope],
+            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
+        ],
+        fallback_by_key: dict[
+            tuple[ModuleImportBindingIdentity, ModuleImportScope],
+            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
+        ],
+    ) -> None:
+        """Register an explicit binding, taking precedence over star-projected fallbacks."""
 
-        return True
+        del fallback_by_key
+        explicit_by_key.setdefault(key, (self, identity))
+
+    def requires_source_removal(self, kept_names: Collection[str]) -> bool:
+        """Whether this binding should be removed from its source module when
+        `self.name` is not retained in `kept_names`."""
+
+        return self.name not in kept_names
+
+    def can_prune_unused_binding(
+        self,
+        import_graph: SourceModuleImportGraph,
+        *,
+        file_path: str,
+        bound_name: str,
+        binding_count: int,
+    ) -> bool:
+        """Whether this binding may be removed when `bound_name` has no remaining reads."""
+
+        identity = self.identity(import_graph, file_path)
+        return (
+            identity is not None
+            and identity.module_name != "__future__"
+            and not identity.may_have_import_side_effects(
+                import_graph,
+                bound_name=bound_name,
+                binding_count=binding_count,
+            )
+        )
 
     def identity(
         self,
@@ -134,7 +174,6 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
             asname=None if bound_name == default_bound_name else bound_name,
         )
 
-    @abstractmethod
     def source_for(
         self,
         import_graph: SourceModuleImportGraph,
@@ -145,6 +184,28 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
     ) -> str:
         """Render this binding relative to its new importing module."""
 
+        source_name, default_bound_name = self._alias_source_names()
+        alias = self.alias_for_bound_name(source_name, default_bound_name, bound_name)
+        return self._render_source_for_alias(
+            import_graph,
+            importing_file_path=importing_file_path,
+            scope=scope,
+            alias=alias,
+        )
+
+    @abstractmethod
+    def _alias_source_names(self) -> tuple[str, str]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def _render_source_for_alias(
+        self,
+        import_graph: SourceModuleImportGraph,
+        *,
+        importing_file_path: str,
+        scope: ModuleImportScope,
+        alias: ast.alias,
+    ) -> str:
         raise NotImplementedError
 
     @abstractmethod
@@ -242,20 +303,18 @@ class DirectModuleImportBindingIdentity(ModuleImportBindingIdentity):
             is not None
         )
 
-    def source_for(
+    def _alias_source_names(self) -> tuple[str, str]:
+        return (self.module_name, self.module_name.partition(".")[0])
+
+    def _render_source_for_alias(
         self,
         import_graph: SourceModuleImportGraph,
         *,
         importing_file_path: str,
         scope: ModuleImportScope,
-        bound_name: str,
+        alias: ast.alias,
     ) -> str:
         del import_graph, importing_file_path
-        alias = self.alias_for_bound_name(
-            self.module_name,
-            self.module_name.partition(".")[0],
-            bound_name,
-        )
         return RequestedImportStatement(
             ast.Import(names=[alias]),
             scope=scope,
@@ -337,13 +396,16 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
             == import_graph.module_name_for_file_path(destination_path)
         )
 
-    def source_for(
+    def _alias_source_names(self) -> tuple[str, str]:
+        return (self.imported_name, self.imported_name)
+
+    def _render_source_for_alias(
         self,
         import_graph: SourceModuleImportGraph,
         *,
         importing_file_path: str,
         scope: ModuleImportScope,
-        bound_name: str,
+        alias: ast.alias,
     ) -> str:
         imported_file = import_graph.unique_source_file_for_module_name(
             self.module_name
@@ -358,12 +420,6 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
             )
         return ImportFromSource(
             module_name=module_reference,
-            aliases=(
-                self.alias_for_bound_name(
-                    self.imported_name,
-                    self.imported_name,
-                    bound_name,
-                ),
-            ),
+            aliases=(alias,),
             layout=ImportLayout.fitted(importing_file_path),
         ).source

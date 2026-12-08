@@ -30,7 +30,7 @@ from nominal_refactor_advisor.ast_projection import (
     StatementValues,
 )
 from nominal_refactor_advisor.case_root import Case
-from nominal_refactor_advisor.declared_family import ForeignAdapter
+from nominal_refactor_advisor.declared_family import DeclaredFamily, ForeignAdapter
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.ast_tools import (
@@ -2052,7 +2052,7 @@ _INERT_JIT_DECORATOR_NAMES = frozenset(
 _INERT_MOVE_DECORATOR_SHORT_NAMES = frozenset(
     name.rpartition(".")[2] for name in _INERT_MOVE_DECORATORS
 )
-_REGISTERING_METACLASS_OR_BASE_NAMES = frozenset(("AutoRegisterMeta", "DeclaredFamily"))
+_REGISTERING_METACLASS_OR_BASE_NAMES = frozenset(("AutoRegisterMeta", DeclaredFamily.__name__))
 _SELF_OWNED_METACLASS_NAMES = frozenset(("AutoRegisterMeta",))
 _INERT_REGISTRATION_BASE_NAMES = frozenset(
     (
@@ -3969,24 +3969,15 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             bindings = source_table.import_bindings_by_name[name]
             if not bindings:
                 continue
-            safe_to_prune = True
-            for binding in bindings:
-                if not binding.supports_bound_name_removal:
-                    safe_to_prune = False
-                    break
-                identity = binding.identity(import_graph, source_table.file_path)
-                if (
-                    identity is None
-                    or identity.module_name == "__future__"
-                    or identity.may_have_import_side_effects(
-                        import_graph,
-                        bound_name=name,
-                        binding_count=len(bindings),
-                    )
-                ):
-                    safe_to_prune = False
-                    break
-            if not safe_to_prune:
+            if not all(
+                binding.can_prune_unused_binding(
+                    import_graph,
+                    file_path=source_table.file_path,
+                    bound_name=name,
+                    binding_count=len(bindings),
+                )
+                for binding in bindings
+            ):
                 continue
             for scope in dict.fromkeys(binding.scope for binding in bindings):
                 removals.append((name, scope))
@@ -4534,6 +4525,12 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             moved_names,
             source_dependency_import_names,
         )
+        retained_source_import_names = (
+            sibling_submodule_import_names
+            | remaining_references
+            | source_table.explicit_reexport_bound_names
+            | kept_reexports
+        )
         import_dependencies = tuple(
             ModuleMoveImportDependency(
                 binding=binding,
@@ -4546,12 +4543,8 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                         import_graph=import_graph,
                     )
                 ),
-                source_removal_required=(
-                    binding.supports_bound_name_removal
-                    and name not in sibling_submodule_import_names
-                    and name not in remaining_references
-                    and name not in source_table.explicit_reexport_bound_names
-                    and name not in kept_reexports
+                source_removal_required=binding.requires_source_removal(
+                    retained_source_import_names
                 ),
                 source_scopes=tuple(
                     dict.fromkeys(
@@ -4844,10 +4837,17 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             self.source_path,
             BatchModuleMove.modules(self.batch, context.module_import_graph),
         )
+        local_import_pruner = _RedundantMovedLocalImports.of(
+            self,
+            destination_source,
+            context,
+        )
         moved_source = "\n\n\n".join(
-            self.name_redirect.moved_text(
-                context.module_import_graph,
-                rebase.applied(block.moved_source.strip("\n")),
+            local_import_pruner.pruned(
+                self.name_redirect.moved_text(
+                    context.module_import_graph,
+                    rebase.applied(block.moved_source.strip("\n")),
+                )
             )
             for block in self.source_blocks
         )
@@ -5456,13 +5456,15 @@ class _ModuleSiblingData(ABC):
     the same from any module inside it, and `__package__` is unchanged only beside the
     source. Every other name stays behind, with why, and the move refuses."""
 
+    _LOCATION_NAMES: ClassVar[tuple[str, ...]] = ("__file__", "__package__")
+
     stays: Mapping[str, str]
     """Each location name whose reads change at the destination, with why."""
 
     @property
     def following(self) -> frozenset[str]:
         """The module-context names whose meaning this data lets follow the code."""
-        return frozenset(("__file__", "__package__")) - self.stays.keys()
+        return frozenset(name for name in self._LOCATION_NAMES if name not in self.stays)
 
     @abstractmethod
     def carry(
@@ -7989,3 +7991,494 @@ class _MovedImports:
             for leaf in (home.rpartition(".")[2],)
         )
         return f"from {parents.pop()} import {names}"
+
+
+class _StoreContextProbe(ShallowAstNodeProbe):
+    """Detect whether an AST expression context node is ``ast.Store``."""
+
+    def __init__(self) -> None:
+        self._is_store = False
+
+    def visit_Store(self, node: ast.Store) -> None:
+        del node
+        self._is_store = True
+
+    @classmethod
+    def matches(cls, ctx: ast.expr_context) -> bool:
+        probe = cls()
+        probe.visit(ctx)
+        return probe._is_store
+
+
+@dataclass(frozen=True)
+class _MovedScopeBindings:
+    """Local bindings owned directly by one enclosing function or class scope."""
+
+    non_import_names: frozenset[str]
+    local_import_identities: Mapping[str, tuple[ModuleImportBindingIdentity, ...]]
+
+    def allows_module_binding(
+        self,
+        bound_name: str,
+        identity: ModuleImportBindingIdentity,
+    ) -> bool:
+        if bound_name in self.non_import_names:
+            return False
+        return all(
+            existing.means_same_object(identity)
+            for existing in self.local_import_identities.get(bound_name, ())
+        )
+
+
+class _MovedScopeBindingCollector(ast.NodeVisitor):
+    """Collect direct non-import bindings and local imports within one scope."""
+
+    def __init__(
+        self,
+        root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    ) -> None:
+        self._root = root
+        self._non_import_names: set[str] = set()
+        self._local_import_identities: dict[str, list[ModuleImportBindingIdentity]] = {}
+
+    @classmethod
+    def collect(
+        cls,
+        root: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    ) -> _MovedScopeBindings:
+        collector = cls(root)
+        collector.visit(root)
+        return _MovedScopeBindings(
+            non_import_names=frozenset(collector._non_import_names),
+            local_import_identities={
+                name: tuple(identities)
+                for name, identities in collector._local_import_identities.items()
+            },
+        )
+
+    def _collect_function_root(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        for arg in (
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+        ):
+            self._non_import_names.add(arg.arg)
+        for extra in (node.args.vararg, node.args.kwarg):
+            if extra is not None:
+                self._non_import_names.add(extra.arg)
+        for statement in node.body:
+            self.visit(statement)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if node is self._root:
+            self._collect_function_root(node)
+        else:
+            self._non_import_names.add(node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        if node is self._root:
+            self._collect_function_root(node)
+        else:
+            self._non_import_names.add(node.name)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if node is self._root:
+            for statement in node.body:
+                self.visit(statement)
+        else:
+            self._non_import_names.add(node.name)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        del node
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if _StoreContextProbe.matches(node.ctx):
+            self._non_import_names.add(node.id)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.name:
+            self._non_import_names.add(node.name)
+        self.generic_visit(node)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self._non_import_names.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self._non_import_names.update(node.names)
+
+    def visit_MatchAs(self, node: ast.MatchAs) -> None:
+        if node.name:
+            self._non_import_names.add(node.name)
+        self.generic_visit(node)
+
+    def visit_MatchStar(self, node: ast.MatchStar) -> None:
+        if node.name:
+            self._non_import_names.add(node.name)
+        self.generic_visit(node)
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
+        if node.rest:
+            self._non_import_names.add(node.rest)
+        self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            bound_name = alias.asname or alias.name.partition(".")[0]
+            self._local_import_identities.setdefault(bound_name, []).append(
+                DirectModuleImportBindingIdentity(module_name=alias.name)
+            )
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        module_name = node.module
+        if node.level != 0 or not module_name:
+            return
+        for alias in node.names:
+            if alias.name == "*":
+                continue
+            bound_name = alias.asname or alias.name
+            self._local_import_identities.setdefault(bound_name, []).append(
+                FromModuleImportBindingIdentity(
+                    module_name=module_name,
+                    member_name=alias.name,
+                )
+            )
+
+
+class _RedundantLocalImportVisitor(ast.NodeVisitor):
+    """Find local import statements inside moved declarations already bound at
+    the destination module's runtime top level."""
+
+    def __init__(
+        self,
+        pruner: _RedundantMovedLocalImports,
+        lines: list[str],
+    ) -> None:
+        self._pruner = pruner
+        self._lines = lines
+        self._scope_stack: list[_MovedScopeBindings] = []
+        self._try_depth = 0
+        self._suite_sizes: dict[int, int] = {}
+        self.edits: list[tuple[int, int, tuple[str, ...]]] = []
+
+    def _visit_suite(self, statements: list[ast.stmt]) -> None:
+        suite_size = len(statements)
+        for statement in statements:
+            self._suite_sizes[id(statement)] = suite_size
+        for statement in statements:
+            self.visit(statement)
+
+    def _visit_scoped(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    ) -> None:
+        self._scope_stack.append(_MovedScopeBindingCollector.collect(node))
+        try:
+            self._visit_suite(node.body)
+        finally:
+            self._scope_stack.pop()
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._visit_suite(node.body)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_scoped(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_scoped(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_scoped(node)
+
+    def visit_If(self, node: ast.If) -> None:
+        self._visit_suite(node.body)
+        self._visit_suite(node.orelse)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._visit_suite(node.body)
+        self._visit_suite(node.orelse)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._visit_suite(node.body)
+        self._visit_suite(node.orelse)
+
+    def visit_While(self, node: ast.While) -> None:
+        self._visit_suite(node.body)
+        self._visit_suite(node.orelse)
+
+    def visit_With(self, node: ast.With) -> None:
+        self._visit_suite(node.body)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self._visit_suite(node.body)
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self._try_depth += 1
+        try:
+            self._visit_suite(node.body)
+            for handler in node.handlers:
+                self._visit_suite(handler.body)
+            self._visit_suite(node.orelse)
+            self._visit_suite(node.finalbody)
+        finally:
+            self._try_depth -= 1
+
+    def visit_TryStar(self, node: ast.TryStar) -> None:
+        self._try_depth += 1
+        try:
+            self._visit_suite(node.body)
+            for handler in node.handlers:
+                self._visit_suite(handler.body)
+            self._visit_suite(node.orelse)
+            self._visit_suite(node.finalbody)
+        finally:
+            self._try_depth -= 1
+
+    def visit_Match(self, node: ast.Match) -> None:
+        for case in node.cases:
+            self._visit_suite(case.body)
+
+    def _is_standalone_statement_span(
+        self, node: ast.Import | ast.ImportFrom
+    ) -> bool:
+        start_idx = node.lineno - 1
+        end_idx = node.end_lineno or node.lineno
+        if start_idx < 0 or end_idx > len(self._lines):
+            return False
+        if self._lines[start_idx][: node.col_offset].strip():
+            return False
+        end_col = node.end_col_offset
+        if end_col is not None:
+            trailing = self._lines[end_idx - 1][end_col:].split("#", 1)[0]
+            if trailing.strip():
+                return False
+        return True
+
+    def _alias_is_redundant(
+        self,
+        bound_name: str,
+        identity: ModuleImportBindingIdentity,
+    ) -> bool:
+        return self._pruner.is_bound_at_destination_top_level(
+            bound_name, identity
+        ) and all(
+            scope.allows_module_binding(bound_name, identity)
+            for scope in self._scope_stack
+        )
+
+    @staticmethod
+    def _format_alias(alias: ast.alias) -> str:
+        return next(
+            (
+                f"{alias.name} as {import_alias}"
+                for import_alias in alias_names(alias)
+            ),
+            alias.name,
+        )
+
+    def _should_drop_following_blank_line(self, start_idx: int, end_idx: int) -> bool:
+        if start_idx <= 0 or end_idx >= len(self._lines):
+            return False
+        if self._lines[end_idx].strip():
+            return False
+        previous = self._lines[start_idx - 1]
+        return previous.rstrip().endswith(":") or not previous.strip()
+
+    def _record_import_prune(
+        self,
+        node: ast.Import | ast.ImportFrom,
+        kept_line: str,
+    ) -> None:
+        start_idx = node.lineno - 1
+        end_idx = node.end_lineno or node.lineno
+        indent = " " * node.col_offset
+        if kept_line:
+            replacement: tuple[str, ...] = (f"{indent}{kept_line}\n",)
+        elif self._suite_sizes.get(id(node), 0) == 1:
+            replacement = (f"{indent}pass\n",)
+        else:
+            replacement = ()
+            if self._should_drop_following_blank_line(start_idx, end_idx):
+                end_idx += 1
+        self.edits.append((start_idx, end_idx, replacement))
+
+    def visit_Import(self, node: ast.Import) -> None:
+        if not self._scope_stack or self._try_depth > 0:
+            return
+        if not self._is_standalone_statement_span(node):
+            return
+        kept: list[ast.alias] = []
+        removed = False
+        for alias in node.names:
+            bound_name = alias.asname or alias.name.partition(".")[0]
+            identity = DirectModuleImportBindingIdentity(module_name=alias.name)
+            if self._alias_is_redundant(bound_name, identity):
+                removed = True
+            else:
+                kept.append(alias)
+        if not removed:
+            return
+        kept_line = (
+            f"import {', '.join(self._format_alias(alias) for alias in kept)}"
+            if kept
+            else ""
+        )
+        self._record_import_prune(node, kept_line)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if not self._scope_stack or self._try_depth > 0:
+            return
+        module_name = node.module
+        if node.level != 0 or not module_name or module_name == "__future__":
+            return
+        if not self._is_standalone_statement_span(node):
+            return
+        kept: list[ast.alias] = []
+        removed = False
+        for alias in node.names:
+            if alias.name == "*":
+                kept.append(alias)
+                continue
+            bound_name = alias.asname or alias.name
+            identity = FromModuleImportBindingIdentity(
+                module_name=module_name,
+                member_name=alias.name,
+            )
+            if self._alias_is_redundant(bound_name, identity):
+                removed = True
+            else:
+                kept.append(alias)
+        if not removed:
+            return
+        kept_line = (
+            f"from {module_name} import {', '.join(self._format_alias(alias) for alias in kept)}"
+            if kept
+            else ""
+        )
+        self._record_import_prune(node, kept_line)
+
+
+@dataclass(frozen=True)
+class _RedundantMovedLocalImports:
+    """Prune local imports inside moved declaration bodies that are already
+    bound to the exact same object at the destination module's runtime top
+    level (or declared at destination top level)."""
+
+    destination_runtime_bindings: Mapping[str, ModuleImportBindingIdentity]
+    destination_declared_names: frozenset[str]
+    destination_module_name: str | None
+    source_module_name: str | None
+    moved_symbol_names: frozenset[str]
+
+    @classmethod
+    def of(
+        cls,
+        plan: SourceTopLevelSymbolClosureMovePlan,
+        destination_source: str,
+        context: CodemodSelectorContext,
+    ) -> _RedundantMovedLocalImports:
+        import_graph = context.module_import_graph
+        destination_table = ModuleSymbolTable(
+            file_path=plan.destination_path,
+            source=destination_source,
+            module=context.module_nodes_by_file_path[plan.destination_path],
+        )
+        moved_symbol_names = frozenset(plan.dependency_report.moved_symbol_names)
+        destination_declared_names = (
+            destination_table.declared_names
+            | moved_symbol_names
+            | frozenset(
+                logger.name
+                for logger in plan.dependency_report.synthesized_module_loggers
+            )
+        )
+        runtime_bindings: dict[str, ModuleImportBindingIdentity] = {}
+        for binding in destination_table.import_bindings:
+            if binding.scope is not ModuleImportScope.RUNTIME:
+                continue
+            identity = binding.identity(import_graph, plan.destination_path)
+            if identity is not None:
+                runtime_bindings[binding.name] = identity
+        for dependency in plan.dependency_report.destination_import_dependencies:
+            if dependency.scope is not ModuleImportScope.RUNTIME:
+                continue
+            moved_modules = BatchModuleMove.modules_for(
+                plan.batch, context, dependency.identity
+            )
+            runtime_bindings[dependency.name] = dependency.identity.moved(
+                moved_modules, dependency.name
+            )
+        source_module_name = import_graph.module_name_for_file_path(plan.source_path)
+        if source_module_name is not None:
+            for local_dep in plan.dependency_report.source_local_dependencies:
+                runtime_bindings[local_dep.name] = FromModuleImportBindingIdentity(
+                    module_name=source_module_name,
+                    member_name=local_dep.name,
+                )
+        if plan.dependency_report.synthesized_logger_import_sources:
+            synth_source = "\n".join(
+                plan.dependency_report.synthesized_logger_import_sources
+            )
+            synth_table = ModuleSymbolTable(
+                file_path=plan.destination_path,
+                source=synth_source,
+                module=ast.parse(synth_source),
+            )
+            for binding in synth_table.import_bindings:
+                if binding.scope is not ModuleImportScope.RUNTIME:
+                    continue
+                identity = binding.identity(import_graph, plan.destination_path)
+                if identity is not None:
+                    runtime_bindings[binding.name] = identity
+        for declared_name in destination_declared_names:
+            runtime_bindings.pop(declared_name, None)
+        return cls(
+            destination_runtime_bindings=runtime_bindings,
+            destination_declared_names=destination_declared_names,
+            destination_module_name=import_graph.module_name_for_file_path(
+                plan.destination_path
+            ),
+            source_module_name=source_module_name,
+            moved_symbol_names=moved_symbol_names,
+        )
+
+    def is_bound_at_destination_top_level(
+        self,
+        bound_name: str,
+        identity: ModuleImportBindingIdentity,
+    ) -> bool:
+        dest_identity = self.destination_runtime_bindings.get(bound_name)
+        if dest_identity is not None:
+            return dest_identity.means_same_object(identity)
+        if (
+            identity.imported_name == bound_name
+            and bound_name in self.destination_declared_names
+        ):
+            if (
+                self.destination_module_name is not None
+                and identity.module_name == self.destination_module_name
+            ):
+                return True
+            if (
+                self.source_module_name is not None
+                and identity.module_name == self.source_module_name
+                and bound_name in self.moved_symbol_names
+            ):
+                return True
+        return False
+
+    def pruned(self, block: str) -> str:
+        had_trailing_newline = block.endswith("\n")
+        normalized = block if had_trailing_newline else f"{block}\n"
+        lines = normalized.splitlines(keepends=True)
+        visitor = _RedundantLocalImportVisitor(self, lines)
+        visitor.visit(ast.parse(normalized))
+        if not visitor.edits:
+            return block
+        for start_idx, end_idx, replacement in sorted(
+            visitor.edits, key=lambda item: item[0], reverse=True
+        ):
+            lines[start_idx:end_idx] = replacement
+        result = "".join(lines)
+        return result if had_trailing_newline else result.rstrip("\n")

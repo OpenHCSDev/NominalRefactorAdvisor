@@ -6,7 +6,7 @@ import ast
 import builtins
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import takewhile
@@ -153,10 +153,16 @@ class _ModuleImportDependencyResolution:
                 and identity.module_name == binding.name
             ):
                 bare_package_roots_by_scope[binding.scope].add(binding.name)
-        candidates_by_identity_and_scope: dict[
+        ordered_keys: list[tuple[ModuleImportBindingIdentity, ModuleImportScope]] = []
+        seen_keys: set[tuple[ModuleImportBindingIdentity, ModuleImportScope]] = set()
+        explicit_by_key: dict[
             tuple[ModuleImportBindingIdentity, ModuleImportScope],
-            list[tuple[ModuleImportBinding, ModuleImportBindingIdentity]],
-        ] = defaultdict(list)
+            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
+        ] = {}
+        fallback_by_key: dict[
+            tuple[ModuleImportBindingIdentity, ModuleImportScope],
+            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
+        ] = {}
         for binding, identity in self.candidates:
             if (
                 isinstance(identity, DirectModuleImportBindingIdentity)
@@ -164,19 +170,19 @@ class _ModuleImportDependencyResolution:
                 and identity.module_name.startswith(f"{binding.name}.")
             ):
                 continue
-            candidates_by_identity_and_scope[(identity, binding.scope)].append(
-                (binding, identity)
+            key = (identity, binding.scope)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                ordered_keys.append(key)
+            binding.register_candidate(
+                key=key,
+                identity=identity,
+                explicit_by_key=explicit_by_key,
+                fallback_by_key=fallback_by_key,
             )
         return tuple(
-            next(
-                (
-                    candidate
-                    for candidate in candidates
-                    if candidate[0].supports_bound_name_removal
-                ),
-                candidates[0],
-            )
-            for candidates in candidates_by_identity_and_scope.values()
+            explicit_by_key[key] if key in explicit_by_key else fallback_by_key[key]
+            for key in ordered_keys
         )
 
     @property
@@ -293,8 +299,36 @@ class _ModuleExportBindingAuthority:
 class _StarProjectedModuleImportBinding(ModuleImportBinding):
     """Explicit destination import derived from a proven source star binding."""
 
-    @property
-    def supports_bound_name_removal(self) -> bool:
+    def register_candidate(
+        self,
+        *,
+        key: tuple[ModuleImportBindingIdentity, ModuleImportScope],
+        identity: ModuleImportBindingIdentity,
+        explicit_by_key: dict[
+            tuple[ModuleImportBindingIdentity, ModuleImportScope],
+            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
+        ],
+        fallback_by_key: dict[
+            tuple[ModuleImportBindingIdentity, ModuleImportScope],
+            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
+        ],
+    ) -> None:
+        del explicit_by_key
+        fallback_by_key.setdefault(key, (self, identity))
+
+    def requires_source_removal(self, kept_names: Collection[str]) -> bool:
+        del kept_names
+        return False
+
+    def can_prune_unused_binding(
+        self,
+        import_graph: SourceModuleImportGraph,
+        *,
+        file_path: str,
+        bound_name: str,
+        binding_count: int,
+    ) -> bool:
+        del import_graph, file_path, bound_name, binding_count
         return False
 
 

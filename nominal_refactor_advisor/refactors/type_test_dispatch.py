@@ -40,6 +40,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     PythonSourcePathPolicy,
 )
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     ModuleNominalBindingWitness,
@@ -213,9 +214,7 @@ class InstanceDispatchKind(DispatchKind):
             and isinstance(function.decorator_list[0], ast.Name)
             and function.decorator_list[0].id == "property"
         ):
-            for stmt in base_node.body:
-                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
+            for stmt in FunctionDefinition.within(base_node.body):
                 for dec in stmt.decorator_list:
                     match dec:
                         case ast.Attribute(
@@ -550,10 +549,14 @@ class DispatchSite(ABC):
     def returns_constant_bool(self) -> bool:
         return False
 
-    @property
-    def covers_whole_expression(self) -> bool:
-        """Whether this expression-level dispatch replaces the entire enclosing expression."""
-        return True
+    def trailing_return_merge_parts(
+        self, subject_dump: str, kind: DispatchKind
+    ) -> tuple[tuple[TypeTestArm, ...], tuple[ast.stmt, ...], tuple[ast.AST, ...]] | None:
+        """Arms, default body, and test nodes when this site covers the entire
+        trailing `return` expression and matches the preceding dispatch chain."""
+        if ast.dump(self.subject) != subject_dump or type(self.kind) is not type(kind):
+            return None
+        return (self.arms, self.default_body, self.test_nodes)
 
     @property
     def reassigned_targets(self) -> frozenset[str]:
@@ -651,16 +654,26 @@ class TernaryDispatchSite(DispatchSite):
         return None
 
 
+class _PartialExpressionDispatchSiteMixin:
+    """Expression-level dispatch that covers only part of its enclosing expression."""
+
+    def trailing_return_merge_parts(
+        self, subject_dump: str, kind: DispatchKind
+    ) -> tuple[tuple[TypeTestArm, ...], tuple[ast.stmt, ...], tuple[ast.AST, ...]] | None:
+        del subject_dump, kind
+        return None
+
+
 @dataclass(frozen=True)
-class PrefixGuardedTernaryDispatchSite(_GuardedNoTautologicalUnwrap, TernaryDispatchSite):
+class PrefixGuardedTernaryDispatchSite(
+    _PartialExpressionDispatchSiteMixin,
+    _GuardedNoTautologicalUnwrap,
+    TernaryDispatchSite,
+):
     """Ternary type test preceded by a short-circuiting boolean prefix guard."""
 
     guard_expr: ast.expr
     short_circuit_expr: ast.expr
-
-    @property
-    def covers_whole_expression(self) -> bool:
-        return False
 
 
 @dataclass(frozen=True)
@@ -819,7 +832,10 @@ class BooleanPredicateDispatchSite(DispatchSite):
 
 
 @dataclass(frozen=True)
-class BoolOpSuffixDispatchSite(BooleanPredicateDispatchSite):
+class BoolOpSuffixDispatchSite(
+    _PartialExpressionDispatchSiteMixin,
+    BooleanPredicateDispatchSite,
+):
     """Suffix `isinstance(x, Sub) and/or REST` inside a longer `BoolOp`."""
 
     end_expr: ast.expr
@@ -830,10 +846,6 @@ class BoolOpSuffixDispatchSite(BooleanPredicateDispatchSite):
 
     def with_tautological_conjunction(self) -> DispatchSite:
         return self
-
-    @property
-    def covers_whole_expression(self) -> bool:
-        return False
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         start, _ = geometry.required_node_offsets(self.predicate_expr)
@@ -3338,18 +3350,21 @@ def _extract_if_site(
                         if isinstance(returned, ast.IfExp)
                         else _extract_boolean_expr_site(returned, is_whole_return=False)
                     )
-                    if (
-                        trailing is not None
-                        and trailing.covers_whole_expression
-                        and ast.dump(trailing.subject) == subject_dump
-                        and type(trailing.kind) is type(first_test.kind)
-                    ):
-                        merged_arms.extend(trailing.arms)
-                        merged_test_nodes.extend(trailing.test_nodes)
+                    merge_parts = (
+                        None
+                        if trailing is None
+                        else trailing.trailing_return_merge_parts(
+                            subject_dump, first_test.kind
+                        )
+                    )
+                    if merge_parts is not None:
+                        trailing_arms, trailing_default, trailing_test_nodes = merge_parts
+                        merged_arms.extend(trailing_arms)
+                        merged_test_nodes.extend(trailing_test_nodes)
                         return _build_statement_site(
                             first_test,
                             tuple(merged_arms),
-                            trailing.default_body,
+                            trailing_default,
                             tuple(container[index:]),
                             container is whole_fn_body and index == 0,
                             tuple(merged_test_nodes),
@@ -7089,9 +7104,7 @@ def _matching_existing_dispatch_methods(
         return ()
 
     candidate_names: list[str] = []
-    for stmt in base.node.body:
-        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
+    for stmt in FunctionDefinition.within(base.node.body):
         if stmt.name.startswith("__") and stmt.name.endswith("__"):
             continue
         if isinstance(stmt, ast.AsyncFunctionDef) != is_async:

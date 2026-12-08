@@ -22,6 +22,7 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.class_index import (
     PROPERTY_DECORATORS,
     ModuleNominalBindingAuthority,
@@ -818,9 +819,7 @@ def _collect_closed_constructions(
 
     # Check classmethod `cls(...)` calls inside `record_target.node` and `dataclasses.replace` on `self`.
     record_bindings = ModuleNominalBindingAuthority(record_module)
-    for stmt in record_target.node.body:
-        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
+    for stmt in FunctionDefinition.within(record_target.node.body):
         is_classmethod = any(
             (isinstance(dec, ast.Name) and dec.id == "classmethod")
             or (isinstance(dec, ast.Attribute) and dec.attr == "classmethod")
@@ -828,30 +827,31 @@ def _collect_closed_constructions(
         )
         positional = (*stmt.args.posonlyargs, *stmt.args.args)
         first_name = positional[0].arg if positional else None
-        for node in ast.walk(stmt):
-            if not isinstance(node, ast.Call):
-                continue
-            # Refuse `dataclasses.replace(self, ...)` when it mutates a predicate field.
-            callee_parts = ExpressionReference.decoded(node.func).attribute_chain
-            if (
-                callee_parts is not None
-                and record_bindings.snapshot_before(node.lineno)
-                .reference_for(callee_parts)
-                .has_bound_name("dataclasses.replace")
-                and _replace_call_mutates_predicate_fields(node, predicate_fields)
-            ):
-                raise NeedsInput(
-                    f"{record_target.file_path}:{node.lineno} calls `dataclasses.replace` on predicate field(s) inside `{record_target.qualname}`",
-                    NeededInput.PROOF,
-                )
-            if (
-                is_classmethod
-                and first_name is not None
-                and isinstance(node.func, ast.Name)
-                and node.func.id == first_name
-            ):
-                bound = _bind_ctor_args(node, fields, record_target.file_path)
-                raw_ctors.append((record_target.file_path, node, bound))
+        for body_stmt in stmt.body:
+            for node in ast.walk(body_stmt):
+                if not isinstance(node, ast.Call):
+                    continue
+                # Refuse `dataclasses.replace(self, ...)` when it mutates a predicate field.
+                callee_parts = ExpressionReference.decoded(node.func).attribute_chain
+                if (
+                    callee_parts is not None
+                    and record_bindings.snapshot_before(node.lineno)
+                    .reference_for(callee_parts)
+                    .has_bound_name("dataclasses.replace")
+                    and _replace_call_mutates_predicate_fields(node, predicate_fields)
+                ):
+                    raise NeedsInput(
+                        f"{record_target.file_path}:{node.lineno} calls `dataclasses.replace` on predicate field(s) inside `{record_target.qualname}`",
+                        NeededInput.PROOF,
+                    )
+                if (
+                    is_classmethod
+                    and first_name is not None
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == first_name
+                ):
+                    bound = _bind_ctor_args(node, fields, record_target.file_path)
+                    raw_ctors.append((record_target.file_path, node, bound))
 
     record_short_name = record_target.qualname.rsplit(".", 1)[-1]
     pending_replace_checks: list[tuple[str, ast.Call, ReceiverSpan]] = []

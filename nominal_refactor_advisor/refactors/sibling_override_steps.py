@@ -662,21 +662,43 @@ class MethodKind(ABC):
             return CachedPropertyMethodKind()
         return PlainMethodKind()
 
-    def is_cached_property(self) -> bool:
-        """Whether this method kind is a cached property."""
-        return False
+    def effective_for_siblings(
+        self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool
+    ) -> MethodKind:
+        """Effective template kind when hoisting across `sibling_kinds`."""
+        del sibling_kinds, unanswered
+        return self
 
-    def supports_sibling_receipt_template(self) -> bool:
-        """Whether this method kind can host a hoisted sibling receipt template."""
-        return False
+    def append_template_imports(
+        self,
+        edits: list[NominalSourceEdit],
+        snapshot: CodemodSourceSnapshot,
+        declaring: OverlapClass,
+        declaring_method: FunctionNode,
+        rationale: str,
+    ) -> None:
+        """Append any extra imports the hoisted template method needs on `declaring`."""
+        del edits, snapshot, declaring, declaring_method, rationale
+
+    def sibling_receipt_kind(
+        self, expected_kind: MethodKind | None = None
+    ) -> MethodKind | None:
+        """Return this kind when it can host a hoisted sibling receipt template
+        and matches `expected_kind`, or ``None`` otherwise."""
+        del expected_kind
+        return None
 
 
 @dataclass(frozen=True)
 class CallableMethodKind(MethodKind):
     """Non-property callable method that can host a hoisted sibling receipt template."""
 
-    def supports_sibling_receipt_template(self) -> bool:
-        return True
+    def sibling_receipt_kind(
+        self, expected_kind: MethodKind | None = None
+    ) -> MethodKind | None:
+        if expected_kind is not None and self != expected_kind:
+            return None
+        return self
 
 
 @dataclass(frozen=True)
@@ -695,6 +717,14 @@ class ClassMethodKind(CallableMethodKind):
 @dataclass(frozen=True)
 class PropertyMethodKind(MethodKind):
     """`@property` getter whose per-subclass hook is a plain helper method."""
+
+    def effective_for_siblings(
+        self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool
+    ) -> MethodKind:
+        cached = CachedPropertyMethodKind()
+        if unanswered and sibling_kinds and all(kind == cached for kind in sibling_kinds):
+            return cached
+        return self
 
     def sibling_hook_decorators(self, method: FunctionNode) -> tuple[str, ...]:
         return tuple(
@@ -728,8 +758,33 @@ class CachedPropertyMethodKind(MethodKind):
             if _decorator_terminal_name(dec) != "cached_property"
         )
 
-    def is_cached_property(self) -> bool:
-        return True
+    def append_template_imports(
+        self,
+        edits: list[NominalSourceEdit],
+        snapshot: CodemodSourceSnapshot,
+        declaring: OverlapClass,
+        declaring_method: FunctionNode,
+        rationale: str,
+    ) -> None:
+        if any(
+            _decorator_terminal_name(dec) == "cached_property"
+            for dec in declaring_method.decorator_list
+        ):
+            return
+        declaring_parsed = snapshot.parsed_module_for_source_path(declaring.file_path)
+        declaring_scope = ClassBodyModuleScope.for_lines(
+            declaring_parsed, (declaring.node.lineno,)
+        )[declaring.node.lineno]
+        if declaring_scope.witness_for("cached_property") is not None:
+            return
+        edits.append(
+            ModuleImportMutation.from_source(
+                file_path=declaring.file_path,
+                import_source="from functools import cached_property\n",
+                scope=ModuleImportScope.RUNTIME,
+                rationale=rationale,
+            )
+        )
 
 
 def _forwarded_hook_call(
@@ -2826,14 +2881,9 @@ class SiblingOverrideStepHoist:
             siblings.append(
                 _SiblingMethod(child, method, trimmed, scope, class_bound)
             )
-        effective_kind = declaring_kind
-        if (
-            isinstance(declaring_kind, PropertyMethodKind)
-            and candidate.unanswered
-            and sibling_kinds
-            and all(kind.is_cached_property() for kind in sibling_kinds)
-        ):
-            effective_kind = CachedPropertyMethodKind()
+        effective_kind = declaring_kind.effective_for_siblings(
+            sibling_kinds, unanswered=candidate.unanswered
+        )
         for sibling, child_kind in zip(siblings, sibling_kinds, strict=True):
             if child_kind != effective_kind:
                 raise NeedsInput(
@@ -4137,25 +4187,9 @@ class SiblingOverrideStepHoist:
                 rationale,
             ),
         ]
-        if self.method_kind.is_cached_property() and not any(
-            _decorator_terminal_name(dec) == "cached_property"
-            for dec in self.declaring_method.decorator_list
-        ):
-            declaring_parsed = snapshot.parsed_module_for_source_path(
-                declaring.file_path
-            )
-            declaring_scope = ClassBodyModuleScope.for_lines(
-                declaring_parsed, (declaring.node.lineno,)
-            )[declaring.node.lineno]
-            if declaring_scope.witness_for("cached_property") is None:
-                all_edits.append(
-                    ModuleImportMutation.from_source(
-                        file_path=declaring.file_path,
-                        import_source="from functools import cached_property\n",
-                        scope=ModuleImportScope.RUNTIME,
-                        rationale=rationale,
-                    )
-                )
+        self.method_kind.append_template_imports(
+            all_edits, snapshot, declaring, self.declaring_method, rationale
+        )
         dropped_abstract = self.hook_declaration.obsolete_declaring_decorators(
             self.declaring_method
         )

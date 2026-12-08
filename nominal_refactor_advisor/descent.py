@@ -902,7 +902,7 @@ def _loaded_names(tree: ast.AST) -> frozenset[str]:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Descent(RepositorySourceReprovedOperation, ABC):
+class Descent(RepositorySourceReprovedOperation):
     """Re-prove from current source where a restated fact goes, then move it there."""
 
     names: tuple[str, ...] = codemod_payload_field(
@@ -944,7 +944,7 @@ class Descent(RepositorySourceReprovedOperation, ABC):
         )
 
 
-class Rewritten(Descent, ABC):
+class Rewritten(Descent):
     """A descent whose edits are one ``Rewrite`` of the current source."""
 
     def source_edits_from_snapshot(
@@ -974,7 +974,7 @@ class PreparedEnumRewrite:
         return cls(enum.module, enum.node.name, apply)
 
 
-class Enumerated(Rewritten, ABC):
+class Enumerated(Rewritten):
     """Input forms that read one enum; every end state deletes it.
 
     Member references become the class each member maps to, enum annotations
@@ -1563,7 +1563,7 @@ def _drop_call_argument(
     rewrite.span(module, start, end, "")
 
 
-class Fold(Cases, ABC):
+class Fold(Cases):
     """End state: the enum's sole holder becomes the family; members are its subclasses.
 
     Constructions name the member class, field reads become the instance's type,
@@ -1583,13 +1583,13 @@ class Fold(Cases, ABC):
 
     def holder(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> Holder:
         enum_names_by_module: list[tuple[ParsedModule, frozenset[str]]] = [
-            (enum.module, frozenset({enum.name}))
+            (enum.module, frozenset({enum.node.name}))
         ]
         enum_module_name = enum.module.module_name
         for module in snapshot.parsed_modules:
             if module is enum.module or PythonSourcePathPolicy.is_test_path(module.path):
                 continue
-            visitor = _TopLevelEnumImportVisitor(module, enum_module_name, enum.name)
+            visitor = _TopLevelEnumImportVisitor(module, enum_module_name, enum.node.name)
             for statement in module.module.body:
                 visitor.visit(statement)
             if visitor.names:
@@ -2233,7 +2233,7 @@ def _reads_enum(
     function: ast.FunctionDef, enum: EnumDeclaration, holder: Holder
 ) -> bool:
     return any(
-        (isinstance(node, ast.Attribute) and _is_name(node.value, enum.name))
+        (isinstance(node, ast.Attribute) and _is_name(node.value, enum.node.name))
         or (
             isinstance(node, ast.Attribute)
             and node.attr in enum.data_fields
@@ -2292,7 +2292,7 @@ class KeyedMap:
                 yield node
 
 
-class Keyed(Enumerated, ABC):
+class Keyed(Enumerated):
     """Input form: an enum whose members key one classmethod map onto classes."""
 
     def keyed(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> KeyedMap:
@@ -2384,7 +2384,7 @@ class FamilyRoot:
     qualname: str
 
 
-class Mirror(Descent, ABC):
+class Mirror(Descent):
     """End state: a map keyed one to one by a family restates it; the family replaces it."""
 
     def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]:
@@ -2429,7 +2429,7 @@ def _postponed_annotations(module: ParsedModule) -> bool:
     )
 
 
-class KeyedMirror(Mirror, Keyed, Enumerated, Descent):
+class KeyedMirror(Mirror, Keyed):
     """An enum whose one map pairs each member with a class of one family.
 
     The map, its enum and its key are the family restated: indexing the map
@@ -2625,5 +2625,5 @@ class KeyedMirror(Mirror, Keyed, Enumerated, Descent):
                 )
 
 
-class CasesFold(Fold, Cases, Descent):
+class CasesFold(Fold):
     """An enum held by one class, branched on through member identity or member data."""

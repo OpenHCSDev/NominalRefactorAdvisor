@@ -496,8 +496,9 @@ class _ResolvedAttributeCall(ABC):
     def shadow_checked_builtin(self) -> str | None:
         return None
 
-    @abstractmethod
-    def supports_direct_access(self) -> bool: ...
+    def non_direct_builtin_names(self) -> tuple[str, ...]:
+        """Return the builtin name when this call cannot be rewritten to direct attribute access."""
+        return ()
 
     @abstractmethod
     def validate_direct_access(self, receiver_source: str) -> None: ...
@@ -514,8 +515,8 @@ class _BuiltinAttributeCall(_ResolvedAttributeCall):
     def shadow_checked_builtin(self) -> str | None:
         return self.builtin_name
 
-    def supports_direct_access(self) -> bool:
-        return False
+    def non_direct_builtin_names(self) -> tuple[str, ...]:
+        return (self.builtin_name,)
 
     def validate_direct_access(self, receiver_source: str) -> None:
         raise NeedsInput(
@@ -531,8 +532,8 @@ class _BuiltinAttributeCall(_ResolvedAttributeCall):
 class _GetattrAttributeCall(_BuiltinAttributeCall):
     """`getattr(receiver, 'attr'[, default])`."""
 
-    def supports_direct_access(self) -> bool:
-        return True
+    def non_direct_builtin_names(self) -> tuple[str, ...]:
+        return ()
 
     def validate_direct_access(self, receiver_source: str) -> None:
         if len(self.call_node.args) not in (2, 3):
@@ -560,9 +561,6 @@ class _NamespaceGetAttributeCall(_ResolvedAttributeCall):
     @property
     def shadow_checked_builtin(self) -> str | None:
         return _VARS_BUILTIN if self.uses_vars_builtin else None
-
-    def supports_direct_access(self) -> bool:
-        return True
 
     def validate_direct_access(self, receiver_source: str) -> None:
         if len(self.call_node.args) not in (1, 2):
@@ -746,7 +744,7 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
                 NeededInput.PROOF,
             )
         non_direct = sorted(
-            {call.builtin_name for call in calls if not call.supports_direct_access()}
+            {name for call in calls for name in call.non_direct_builtin_names()}
         )
         if non_direct:
             raise NeedsInput(

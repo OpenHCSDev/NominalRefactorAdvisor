@@ -22,6 +22,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
     PayloadRecordValueCodec,
@@ -2802,9 +2803,7 @@ def _matching_existing_method_names(
             descendant_names.update(desc.member_binding_names)
 
     matches: list[str] = []
-    for stmt in owner_node.body:
-        if not isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
+    for stmt in FunctionDefinition.within(owner_node.body):
         if not dispatch_kind.matches_method_decorators(stmt.decorator_list):
             continue
         if isinstance(stmt, ast.AsyncFunctionDef) != is_async:
