@@ -32,7 +32,7 @@ import hashlib
 import json
 import sys
 import tomllib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from functools import cache
@@ -55,23 +55,156 @@ from nominal_refactor_advisor.receipts import Receipt
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 
+_FRAMEWORK_METACLASS_BASES: frozenset[str] = frozenset({"type", "ABCMeta"})
+_FRAMEWORK_CLASS_BASES: frozenset[str] = frozenset({"object", "ABC", "Generic", "Protocol"})
+
+
+def _base_leaf_name(expr: ast.expr) -> str | None:
+    match expr:
+        case ast.Subscript(value=inner):
+            return _base_leaf_name(inner)
+        case ast.Name(id=name):
+            return name
+        case ast.Attribute(attr=attr):
+            return attr
+    return None
+
+
+def _has_only_framework_bases(node: ast.ClassDef, allowed: frozenset[str]) -> bool:
+    for base in node.bases:
+        leaf = _base_leaf_name(base)
+        if leaf is None or leaf not in allowed:
+            return False
+    return True
+
+
+def _is_empty_mapping_expr(expr: ast.expr | None) -> bool:
+    match expr:
+        case ast.Dict(keys=[]):
+            return True
+        case ast.Call(func=ast.Name(id="dict"), args=[], keywords=[]):
+            return True
+    return False
+
+
+def _allocates_per_class_mapping(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    pos_args = (*func.args.posonlyargs, *func.args.args)
+    if not pos_args:
+        return False
+    receiver = pos_args[0].arg
+    namespace = pos_args[3].arg if len(pos_args) >= 4 else ""
+    for stmt in ast.walk(func):
+        match stmt:
+            case ast.Assign(
+                targets=[ast.Attribute(value=ast.Name(id=owner))],
+                value=value,
+            ) if owner == receiver and _is_empty_mapping_expr(value):
+                return True
+            case ast.Assign(
+                targets=[ast.Subscript(value=ast.Name(id=owner))],
+                value=value,
+            ) if namespace and owner == namespace and _is_empty_mapping_expr(value):
+                return True
+            case ast.Call(
+                func=ast.Name(id="setattr"),
+                args=[ast.Name(id=owner), _, value],
+            ) if owner == receiver and _is_empty_mapping_expr(value):
+                return True
+    return False
+
+
+def _is_reusable_metaclass_owner(node: ast.ClassDef) -> bool:
+    """True when a registering metaclass is a reusable per-family owner rather than
+    a closed domain metaclass writing into a single hardcoded global registry."""
+
+    if not _has_only_framework_bases(node, _FRAMEWORK_METACLASS_BASES):
+        return False
+    for stmt in node.body:
+        match stmt:
+            case ast.FunctionDef(
+                name="__new__" | "__init__",
+                args=ast.arguments(kwarg=ast.arg()),
+            ) | ast.AsyncFunctionDef(
+                name="__new__" | "__init__",
+                args=ast.arguments(kwarg=ast.arg()),
+            ):
+                return True
+            case ast.FunctionDef(name="__new__" | "__init__", args=args) | ast.AsyncFunctionDef(
+                name="__new__" | "__init__", args=args
+            ):
+                pos_count = len(args.posonlyargs) + len(args.args)
+                if pos_count > 4 or args.kwonlyargs:
+                    return True
+                if _allocates_per_class_mapping(stmt):
+                    return True
+    return False
+
+
+def _has_class_or_static_decorator(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for dec in func.decorator_list:
+        match dec:
+            case ast.Name(id="classmethod" | "staticmethod") | ast.Attribute(
+                attr="classmethod" | "staticmethod"
+            ):
+                return True
+    return False
+
+
+def _is_reusable_subclass_hook_owner(node: ast.ClassDef) -> bool:
+    """True when an `__init_subclass__` base is a reusable per-family registration
+    owner rather than a closed domain family storing all subclasses in one shared dict."""
+
+    if not _has_only_framework_bases(node, _FRAMEWORK_CLASS_BASES):
+        return False
+    hook: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    for stmt in node.body:
+        match stmt:
+            case ast.FunctionDef(name="__init_subclass__") | ast.AsyncFunctionDef(
+                name="__init_subclass__"
+            ):
+                hook = stmt
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if (
+                not (name.startswith("__") and name.endswith("__"))
+                and not _has_class_or_static_decorator(stmt)
+            ):
+                return False
+    if hook is None:
+        return False
+    args = hook.args
+    extra_pos = max(len(args.posonlyargs) + len(args.args) - 1, 0)
+    if extra_pos > len(args.defaults):
+        return False
+    if any(default is None for default in args.kw_defaults):
+        return False
+    return _allocates_per_class_mapping(hook)
+
+
 class RegistrationRole(StrEnum):
     """How an owner registers the classes of its family, with how it is said."""
 
     receipt_text: str
     finding_text: str
+    reusability_predicate: Callable[[ast.ClassDef], bool]
 
-    def __new__(cls, value: str, receipt_text: str, finding_text: str) -> RegistrationRole:
+    def __new__(
+        cls,
+        value: str,
+        receipt_text: str,
+        finding_text: str,
+        reusability_predicate: Callable[[ast.ClassDef], bool],
+    ) -> RegistrationRole:
         member = str.__new__(cls, value)
         member._value_ = value
         member.receipt_text = receipt_text
         member.finding_text = finding_text
+        member.reusability_predicate = reusability_predicate
         return member
 
     METACLASS = (
         "metaclass",
         "is a metaclass that stores each class it creates in a mapping",
         "stores each class it creates in a mapping",
+        _is_reusable_metaclass_owner,
     )
     """Its `__new__` or `__init__` stores each class it creates."""
 
@@ -79,8 +212,14 @@ class RegistrationRole(StrEnum):
         "subclass_hook",
         "stores each subclass in a mapping from `__init_subclass__`",
         "stores each subclass in a mapping from `__init_subclass__`",
+        _is_reusable_subclass_hook_owner,
     )
     """Its `__init_subclass__` stores each subclass."""
+
+    def admits_installed_owner(self, node: ast.ClassDef) -> bool:
+        """Whether `node` is a reusable registration owner for this role."""
+
+        return self.reusability_predicate(node)
 
     @classmethod
     def decoded(cls, value: str) -> RegistrationRole:
@@ -300,6 +439,8 @@ class InstalledDistributionOwners:
                 for role in RegistrationRole.played(
                     store.stores_created_class(), store.stores_subclass()
                 )[:1]:
+                    if not role.admits_installed_owner(node):
+                        continue
                     yield InstalledRegistrationOwner(
                         name,
                         version,

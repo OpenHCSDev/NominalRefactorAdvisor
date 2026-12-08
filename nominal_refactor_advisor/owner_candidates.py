@@ -322,7 +322,8 @@ class DeleteAndRedirectOwner(CopySourceOwner):
     its declarations are a subset of the source's, so every read finds a field."""
 
     def describe(self) -> str:
-        return f"delete the copy and use `{self.symbol}`"
+        copier = ", ".join(f"`{name}`" for name in self.composers)
+        return f"delete {copier} and use `{self.symbol}`"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -331,7 +332,8 @@ class HoldSourceOwner(CopySourceOwner):
     block; its readers reach the block through it."""
 
     def describe(self) -> str:
-        return f"hold a `{self.symbol}` instead of the copy"
+        copier = ", ".join(f"`{name}`" for name in self.composers)
+        return f"{copier} holds a `{self.symbol}` instead of the copy"
 
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         base = super().default_pick(finding_id, used_names)

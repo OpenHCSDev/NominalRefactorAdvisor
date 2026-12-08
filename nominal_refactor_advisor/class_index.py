@@ -6332,6 +6332,24 @@ def field_declaration_settled_projections(
     return settled_tuple
 
 
+class CompactInstalledClassHeaderFamily(CollectedFamily[CompactModuleClassHeader]):
+    """Lightweight class/import header projection for installed third-party modules.
+
+    Skips method-body AST unparsing and scan-only syntax facets that no caller of
+    `InstalledClassDeclarations` reads.
+    """
+
+    item_type = CompactModuleClassHeader
+    cache_payload_max_bytes = 3_000_000
+
+    @classmethod
+    def collect(
+        cls,
+        parsed_module: ParsedModule,
+    ) -> list[CompactModuleClassHeader]:
+        return [CompactModuleClassHeader.from_module(parsed_module)]
+
+
 class CompactModuleClassProjectionFamily(CollectedFamily[CompactModuleClassProjection]):
     """Persist class/import facts needed by the global inheritance graph."""
 
@@ -8994,10 +9012,10 @@ class InstalledClassDeclarations:
     @cache
     def _module(
         module_name: str, repo_root: Path | None
-    ) -> CompactModuleClassProjection | None:
+    ) -> CompactModuleClassHeader | None:
         found = InstalledModule.family_items(
             module_name,
-            CompactModuleClassProjectionFamily,
+            CompactInstalledClassHeaderFamily,
             repo_root=repo_root,
         )
         if found is None:
@@ -9008,7 +9026,7 @@ class InstalledClassDeclarations:
     @staticmethod
     def module(
         module_name: str, repo_root: Path | None = None
-    ) -> CompactModuleClassProjection | None:
+    ) -> CompactModuleClassHeader | None:
         effective_root = (
             repo_root if repo_root is not None else InstalledModule.current_repo_root()
         )
@@ -9018,10 +9036,10 @@ class InstalledClassDeclarations:
     @cache
     def _stub(
         module_name: str, repo_root: Path | None
-    ) -> CompactModuleClassProjection | None:
+    ) -> CompactModuleClassHeader | None:
         found = InstalledModule.family_items(
             module_name,
-            CompactModuleClassProjectionFamily,
+            CompactInstalledClassHeaderFamily,
             stub=True,
             repo_root=repo_root,
         )
@@ -9033,7 +9051,7 @@ class InstalledClassDeclarations:
     @staticmethod
     def stub(
         module_name: str, repo_root: Path | None = None
-    ) -> CompactModuleClassProjection | None:
+    ) -> CompactModuleClassHeader | None:
         """What the stub beside the module's `.py` states, for a name the `.py`
         binds only at run time."""
 

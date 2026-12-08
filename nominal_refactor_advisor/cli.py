@@ -2624,6 +2624,16 @@ class CliCommand(CliArguments, ABC, metaclass=AutoRegisterMeta):
         return False
 
     @classmethod
+    def scan_detector_config(
+        cls,
+        args: argparse.Namespace,
+        config: DetectorConfig,
+    ) -> DetectorConfig:
+        """The detector config this command needs for its scan."""
+
+        return config
+
+    @classmethod
     def scan_policy(
         cls,
         args: argparse.Namespace,
@@ -3771,6 +3781,19 @@ class CodemodSynthesisExecutionCliCommand(
 ):
     """Shared execution surface for finding-backed synthesis commands."""
 
+    @classmethod
+    def scan_detector_config(
+        cls,
+        args: argparse.Namespace,
+        config: DetectorConfig,
+    ) -> DetectorConfig:
+        if not args.codemod_goal_detectors:
+            return config
+        return replace(
+            config,
+            included_detector_ids=tuple(sorted(set(args.codemod_goal_detectors))),
+        )
+
     def picked_findings(self) -> tuple[RefactorFinding, ...]:
         explicit = (
             None
@@ -4865,6 +4888,7 @@ def _scan_main(
     )
     source_policy = invocation.source_policy
     if selected_command_type is not None:
+        config = selected_command_type.scan_detector_config(args, config)
         source_policy = selected_command_type.scan_policy(args, source_policy, roots, config)
     semantic_descent_cache_context = SemanticDescentGraphCacheContext.from_parse_cache(
         roots,

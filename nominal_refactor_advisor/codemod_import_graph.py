@@ -37,6 +37,9 @@ class SourceModuleImportGraph:
     _known_targets_cache: dict[str, frozenset[str]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _parsed_edges_cache: dict[tuple[str, str], frozenset[str] | None] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def of_modules(cls, modules: Iterable[ParsedModule]) -> SourceModuleImportGraph:
@@ -550,14 +553,23 @@ class SourceModuleImportGraph:
             source_file = self.source_file_for_path(file_path)
             if source_file is None:
                 continue
-            try:
-                module_node = ast.parse(new_source)
-            except SyntaxError:
-                continue
-            edges: set[str] = set()
-            for stmt in module_node.body:
-                edges.update(self.statement_edges(source_file, stmt))
-            new_set = frozenset(edges)
+            cache_key = (file_path, new_source)
+            if cache_key in self._parsed_edges_cache:
+                cached_edges = self._parsed_edges_cache[cache_key]
+                if cached_edges is None:
+                    continue
+                new_set = cached_edges
+            else:
+                try:
+                    module_node = ast.parse(new_source)
+                except SyntaxError:
+                    self._parsed_edges_cache[cache_key] = None
+                    continue
+                edges: set[str] = set()
+                for stmt in module_node.body:
+                    edges.update(self.statement_edges(source_file, stmt))
+                new_set = frozenset(edges)
+                self._parsed_edges_cache[cache_key] = new_set
             old_set = old_edges.get(source_file.module_name, frozenset())
             added = new_set - old_set
             if added:

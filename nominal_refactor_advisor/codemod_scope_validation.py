@@ -16,6 +16,7 @@ from nominal_refactor_advisor.local_dataflow import (
     pattern_bound_names,
     target_binding_names,
 )
+from nominal_refactor_advisor.scan_cache import ScanCache
 
 _BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | frozenset(
     {
@@ -1183,6 +1184,15 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
     return tuple(issues)
 
 
+@ScanCache.cached
+def _lexical_scope_issues_for_source(
+    source: str,
+    file_path: str,
+) -> tuple[LexicalScopeIssue, ...]:
+    tree = ast.parse(source, filename=file_path)
+    return collect_lexical_scope_issues(tree)
+
+
 def validate_rewritten_lexical_scopes(
     before_source: str,
     after_source: str,
@@ -1190,19 +1200,16 @@ def validate_rewritten_lexical_scopes(
 ) -> None:
     """Refuse any rewrite that introduces new undefined/unbound-local/read-after-del names."""
 
-    after_tree = ast.parse(after_source, filename=file_path)
-    after_issues = collect_lexical_scope_issues(after_tree)
+    after_issues = _lexical_scope_issues_for_source(after_source, file_path)
     if not after_issues:
         return
     if before_source:
         try:
-            before_tree = ast.parse(before_source, filename=file_path)
+            before_issues = _lexical_scope_issues_for_source(before_source, file_path)
         except SyntaxError:
             before_identities: frozenset[tuple[str, str, str]] = frozenset()
         else:
-            before_identities = frozenset(
-                issue.identity for issue in collect_lexical_scope_issues(before_tree)
-            )
+            before_identities = frozenset(issue.identity for issue in before_issues)
     else:
         before_identities = frozenset()
     new_issues = tuple(

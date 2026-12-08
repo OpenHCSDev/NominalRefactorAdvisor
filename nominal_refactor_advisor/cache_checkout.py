@@ -8,7 +8,7 @@ import pickle
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path, PurePath, PurePosixPath
-from typing import BinaryIO, cast
+from typing import BinaryIO
 
 from nominal_refactor_advisor.scan_cache import ScanCache
 
@@ -249,12 +249,15 @@ class CheckoutRelocation:
     def portable_dumps(self, value: object) -> tuple[bytes, bool]:
         """The relocated pickle, or the plain one when relocation leaves the root."""
 
+        raw = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+        if not self.is_mentioned_in(raw) and b"pathlib" not in raw:
+            return raw, True
         buffer = io.BytesIO()
         _RelocatingPickler(buffer, self).dump(value)
         data = buffer.getvalue()
         if not self.is_mentioned_in(data):
             return data, True
-        return pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL), False
+        return raw, False
 
     def load(self, handle: BinaryIO) -> object:
         return _RelocatingUnpickler(handle, self).load()
@@ -270,22 +273,22 @@ class _RelocatingPickler(pickle.Pickler):
         self._extra_roots = roots[1:]
 
     def persistent_id(self, obj: object) -> tuple[object, ...] | None:
-        if type(obj) is str:
-            text = cast(str, obj)
-            root0 = self._root0
-            if text.startswith(root0):
-                root0_len = self._root0_len
-                if len(text) == root0_len or text[root0_len] == "/":
-                    return ("checkout", None, text[root0_len:])
-            if self._extra_roots:
-                for root in self._extra_roots:
-                    if text.startswith(root) and (
-                        len(text) == len(root) or text[len(root)] == "/"
-                    ):
-                        return ("checkout", None, text[len(root) :])
-            return None
-        if isinstance(obj, PurePath):
-            return self._relocation.relative_id(obj)
+        match obj:
+            case str() if type(obj) is str:
+                root0 = self._root0
+                if obj.startswith(root0):
+                    root0_len = self._root0_len
+                    if len(obj) == root0_len or obj[root0_len] == "/":
+                        return ("checkout", None, obj[root0_len:])
+                if self._extra_roots:
+                    for root in self._extra_roots:
+                        if obj.startswith(root) and (
+                            len(obj) == len(root) or obj[len(root)] == "/"
+                        ):
+                            return ("checkout", None, obj[len(root) :])
+                return None
+            case PurePath():
+                return self._relocation.relative_id(obj)
         return None
 
 
