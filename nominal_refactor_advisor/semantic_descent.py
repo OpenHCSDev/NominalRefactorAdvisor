@@ -61,6 +61,7 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     ClassFunctionStackNodeVisitor,
     CollectedFamily,
+    CollectedFamilyDemand,
     CompactModuleIdentity,
     ParsedModule,
     ParsedModuleSet,
@@ -1626,7 +1627,7 @@ class CompactSemanticModuleProjection(CompactModuleIdentity):
 
 
 @dataclass(frozen=True)
-class CompactSemanticProjectionDemand:
+class CompactSemanticProjectionDemand(CollectedFamilyDemand):
     """Focused-scan view that retains authorities but no context reports."""
 
     include_presentations: bool
@@ -3212,6 +3213,28 @@ class SemanticDescentGraph(SemanticDescentGraphSpace):
             class_index=class_index,
         )
 
+    def as_incremental_predecessor(
+        self,
+        identity: SemanticDescentGraphCacheIdentity,
+        current_identity: SemanticDescentGraphCacheIdentity,
+    ) -> SemanticDescentGraph | None:
+        """Return this graph when it can serve as an incremental predecessor or exact match."""
+
+        if self.class_index is None and identity.cache_token != current_identity.cache_token:
+            return None
+        return self
+
+    def overlay_if_supported(
+        self,
+        modules: tuple[ParsedModule, ...],
+        changed_modules: tuple[ParsedModule, ...],
+    ) -> SemanticDescentGraph | None:
+        """Overlay changed modules when this graph retains an AST-backed class index."""
+
+        if self.class_index is None:
+            return None
+        return self.overlay_modules(modules, changed_modules)
+
     def overlay_modules(
         self,
         modules: tuple[ParsedModule, ...],
@@ -3746,6 +3769,25 @@ class SemanticDescentGraphCacheLookup:
         cache.store(identity, graph)
         return graph
 
+    def predecessor_graph(
+        self,
+        current_identity: SemanticDescentGraphCacheIdentity,
+        loaded_graphs: dict[str, SemanticDescentGraph],
+    ) -> SemanticDescentGraph | None:
+        del current_identity, loaded_graphs
+        return None
+
+    def overlay_for_modules(
+        self,
+        modules: ParsedModuleSet,
+        roots: tuple[Path, ...],
+        current_identity: SemanticDescentGraphCacheIdentity,
+        cache: SemanticDescentGraphCache,
+        loaded_graphs: dict[str, SemanticDescentGraph],
+    ) -> SemanticDescentGraph | None:
+        del modules, roots, current_identity, cache, loaded_graphs
+        return None
+
 
 @dataclass(frozen=True)
 class SemanticDescentGraphCacheDisabled(SemanticDescentGraphCacheLookup):
@@ -3763,6 +3805,55 @@ class SemanticDescentGraphCacheHit(SemanticDescentGraphCacheLookup):
 
     graph: SemanticDescentGraph
     identity: SemanticDescentGraphCacheIdentity
+
+    def predecessor_graph(
+        self,
+        current_identity: SemanticDescentGraphCacheIdentity,
+        loaded_graphs: dict[str, SemanticDescentGraph],
+    ) -> SemanticDescentGraph | None:
+        graph = self.graph.as_incremental_predecessor(self.identity, current_identity)
+        if graph is not None:
+            loaded_graphs[self.identity.cache_token] = graph
+        return graph
+
+    def overlay_for_modules(
+        self,
+        modules: ParsedModuleSet,
+        roots: tuple[Path, ...],
+        current_identity: SemanticDescentGraphCacheIdentity,
+        cache: SemanticDescentGraphCache,
+        loaded_graphs: dict[str, SemanticDescentGraph],
+    ) -> SemanticDescentGraph | None:
+        previous_signatures_by_path = {
+            signature.path: signature for signature in self.identity.modules
+        }
+        current_signatures_by_path = {
+            signature.path: signature for signature in current_identity.modules
+        }
+        if not (
+            previous_signatures_by_path.keys() <= current_signatures_by_path.keys()
+        ):
+            return None
+        module_signatures = tuple(
+            SemanticDescentModuleSignature.from_module(module, roots)
+            for module in modules
+        )
+        changed_modules = tuple(
+            module
+            for module, module_signature in zip(
+                modules,
+                module_signatures,
+                strict=True,
+            )
+            if previous_signatures_by_path.get(module_signature.path)
+            != current_signatures_by_path[module_signature.path]
+        )
+        graph = self.graph.overlay_if_supported(tuple(modules), changed_modules)
+        if graph is None:
+            return None
+        cache.store(current_identity, graph)
+        loaded_graphs[current_identity.cache_token] = graph
+        return graph
 
 
 def _rebase_source_location(

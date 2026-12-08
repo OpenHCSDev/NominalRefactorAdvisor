@@ -78,6 +78,7 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     CompactModuleIdentity,
     CollectedFamily,
+    CollectedFamilyDemand,
     LexicalSyntaxScope,
     ModuleAnnotationEvaluationMode,
     ParsedModule,
@@ -1575,15 +1576,9 @@ class CompactIndexedClass(CompactClassHeader):
     def has_class_creation_hook(self) -> bool:
         """Class creation can invoke hooks declared as methods or assigned values."""
 
-        return not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(
-            (
-                *self.method_names,
-                *(
-                    member.name
-                    for member in self.direct_member_declarations
-                    if member.expression is not None
-                ),
-            )
+        return not CLASS_METHOD_OWNERSHIP_HOOK_NAMES.isdisjoint(self.method_names) or any(
+            member.is_assigned_hook_in(CLASS_METHOD_OWNERSHIP_HOOK_NAMES)
+            for member in self.direct_member_declarations
         )
 
     @property
@@ -1593,10 +1588,7 @@ class CompactIndexedClass(CompactClassHeader):
         if not PYTHON_ENUM_BASE_AUTHORITY.matches_any(self.declared_base_names):
             return ()
         return PYTHON_ENUM_BASE_AUTHORITY.declared_member_names(
-            (
-                declaration.name,
-                declaration.expression is not None,
-            )
+            declaration.enum_declaration_entry()
             for declaration in self.direct_member_declarations
         )
 
@@ -1620,11 +1612,10 @@ class CompactIndexedClass(CompactClassHeader):
         self,
     ) -> dict[str, CompactClassMemberDeclaration]:
         """Annotation writes are independent of subsequent unannotated values."""
-        return {
-            declaration.name: declaration
-            for declaration in self.direct_member_declarations
-            if declaration.annotation_expression is not None
-        }
+        writes: dict[str, CompactClassMemberDeclaration] = {}
+        for declaration in self.direct_member_declarations:
+            declaration.record_annotation_write(writes)
+        return writes
 
     @cached_property
     def direct_declared_member_names(self) -> frozenset[str]:
@@ -1660,24 +1651,25 @@ class CompactIndexedClass(CompactClassHeader):
 
     @property
     def direct_value_constructions(self) -> tuple[CompactClassValueConstruction, ...]:
+        parts: list[tuple[str, str, tuple[str, ...], int]] = []
+        for declaration in self.direct_value_writes_by_name.values():
+            declaration.record_value_construction_parts(parts)
         return tuple(
             CompactClassValueConstruction(
-                assigned_name=declaration.name,
-                constructor_name=declaration.constructor_name,
-                keyword_names=declaration.constructor_keyword_names,
-                line=declaration.line,
+                assigned_name=assigned_name,
+                constructor_name=constructor_name,
+                keyword_names=keyword_names,
+                line=line,
             )
-            for declaration in self.direct_value_writes_by_name.values()
-            if declaration.constructor_name is not None
+            for assigned_name, constructor_name, keyword_names, line in parts
         )
 
     @property
     def direct_constant_string_assignments(self) -> tuple[tuple[str, str], ...]:
-        return tuple(
-            (declaration.name, declaration.value.constant_string)
-            for declaration in self.direct_value_writes_by_name.values()
-            if declaration.value.constant_string is not None
-        )
+        pairs: list[tuple[str, str]] = []
+        for declaration in self.direct_value_writes_by_name.values():
+            declaration.record_constant_string(pairs)
+        return tuple(pairs)
 
     @property
     def direct_non_none_assignment_names(self) -> tuple[str, ...]:
@@ -3583,9 +3575,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
                     f"`{declaration.symbol}` defines `__new__`, which sees the arguments as passed",
                     NeededInput.PROOF,
                 )
-        for entry in mro.__mro__:
-            if not isinstance(entry, DeclarationMroType):
-                continue
+        for entry in mro.declared_mro_entries:
             if "__init__" in entry.declaration.member_binding_names:
                 raise NeedsInput(
                     f"`{entry.declaration.symbol}` defines the `__init__` `{symbol}` runs",
@@ -3617,9 +3607,8 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         owner = next(
             (
                 entry
-                for entry in mro.__mro__
-                if isinstance(entry, DeclarationMroType)
-                and entry.declaration.dataclass_declaration.generates_construction
+                for entry in mro.declared_mro_entries
+                if entry.declaration.dataclass_declaration.generates_construction
             ),
             None,
         )
@@ -3635,9 +3624,8 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
                     f"{failure.violation.explanation}"
                 )
         fields: dict[str, CompactDataclassFieldDeclaration] = {}
-        for base in reversed(owner.__mro__[1:]):
-            if isinstance(base, DeclarationMroType):
-                fields.update(self.dataclass_fields(base))
+        for base in reversed(owner.declared_base_entries):
+            fields.update(self.dataclass_fields(base))
         fields.update((field.name, field) for field in declaration.fields)
         return fields
 
@@ -5471,12 +5459,15 @@ def module_star_import_origins(
 
 
 @dataclass(frozen=True)
-class CompactClassProjectionDemand:
+class CompactClassProjectionDemand(CollectedFamilyDemand):
     """Target-correlated filters for expensive class-family facets."""
 
     class_method_names: frozenset[str]
     include_autoregister_references: bool = True
     header_core_only: bool = False
+
+    def with_header_core_only(self) -> Self:
+        return replace(self, header_core_only=True)
 
 
 HEADER_CORE_DEMAND = CompactClassProjectionDemand(frozenset(), header_core_only=True)

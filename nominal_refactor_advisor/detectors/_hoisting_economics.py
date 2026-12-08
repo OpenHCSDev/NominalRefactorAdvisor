@@ -45,6 +45,9 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.class_base import (
+    PartialSiblingCapabilityFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
@@ -364,6 +367,7 @@ def partial_sibling_capability_candidates(
 
 class PartialSiblingCapabilityInheritanceDetector(
     CompactClassRepositoryCandidateDetector[PartialSiblingCapabilityCandidate],
+    PartialSiblingCapabilityFindingRecipeSynthesizer,
 ):
     """Detect under-hoisted behavior-bearing capability mixins repeated on a partial majority of sibling leaves."""
 

@@ -33,6 +33,7 @@ from nominal_refactor_advisor.ast_tools import (
     BuiltinCall,
     BuiltinCallName,
     CollectedFamily,
+    CollectedFamilyDemand,
     LITERAL_DISPATCH_CASE_MATCHER,
     ParsedModule,
     ParsedModuleSet,
@@ -1408,7 +1409,7 @@ def _builder_call_projection_sort_key(
 
 
 @dataclass(frozen=True)
-class RepeatedBuilderCallProjectionDemand:
+class RepeatedBuilderCallProjectionDemand(CollectedFamilyDemand):
     """Exact mapping keys capable of producing a repeated-builder finding."""
 
     exact_mapping_keys: frozenset[tuple[str, str, tuple[str, ...], tuple[str, ...]]]

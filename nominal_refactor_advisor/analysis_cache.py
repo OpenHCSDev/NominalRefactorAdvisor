@@ -444,6 +444,11 @@ class AnalysisCacheRebuildLease:
     lock_fd: int | None = None
     cached_lookup: AnalysisCacheLookup | None = None
 
+    def cached_findings(self) -> list[RefactorFinding] | None:
+        if self.cached_lookup is None:
+            return None
+        return list(self.cached_lookup.findings)
+
     def __enter__(self) -> AnalysisCacheRebuildLease:
         return self
 

@@ -62,6 +62,36 @@ class CompactClassMemberDeclaration(NamedTuple):
     constructor_keyword_names: tuple[str, ...]
     annotation_expression: str | None
 
+    def is_assigned_hook_in(self, hook_names: frozenset[str]) -> bool:
+        return self.expression is not None and self.name in hook_names
+
+    def enum_declaration_entry(self) -> tuple[str, bool]:
+        return (self.name, self.expression is not None)
+
+    def record_annotation_write(
+        self, writes: dict[str, CompactClassMemberDeclaration]
+    ) -> None:
+        if self.annotation_expression is not None:
+            writes[self.name] = self
+
+    def record_value_construction_parts(
+        self, out: list[tuple[str, str, tuple[str, ...], int]]
+    ) -> None:
+        if self.constructor_name is not None:
+            out.append(
+                (
+                    self.name,
+                    self.constructor_name,
+                    self.constructor_keyword_names,
+                    self.line,
+                )
+            )
+
+    def record_constant_string(self, out: list[tuple[str, str]]) -> None:
+        text = self.value.constant_string
+        if text is not None:
+            out.append((self.name, text))
+
     @property
     def annotation_reference_parts(self) -> tuple[str, ...] | None:
         """Project the one nominal type named by this member annotation."""
