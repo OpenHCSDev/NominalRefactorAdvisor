@@ -442,6 +442,59 @@ class FindingMetrics(SemanticRecord, ABC):
             "|".join(sorted(item.subject_key for item in evidence)),
         )
 
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
+        """Stable `--diff-base` matching key for this finding across edits."""
+
+        primary = finding.primary_evidence
+        return (
+            finding.detector_id,
+            str(finding.pattern_id.value),
+            finding.title,
+            "" if primary is None else primary.file_path,
+            "" if primary is None else primary.symbol,
+        )
+
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        """Whether this head finding grew worse than a matched base finding."""
+
+        del base
+        return False
+
+    def has_fewer_sites_than(self, head_site_count: int) -> bool:
+        """Whether this base aggregate had strictly fewer sites than ``head_site_count``."""
+
+        del head_site_count
+        return False
+
+
+@dataclass(frozen=True)
+class ForeignTypeSwitchMetrics(FindingMetrics):
+    """Repo-wide aggregate of type tests targeting one foreign module."""
+
+    foreign_owner: str
+    site_count: int
+    module_count: int
+
+    def finding_identity(
+        self, summary: str, evidence: tuple[SourceLocation, ...]
+    ) -> tuple[str, ...]:
+        del summary, evidence
+        return (f"foreign_owner={self.foreign_owner}",)
+
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
+        return (
+            finding.detector_id,
+            str(finding.pattern_id.value),
+            finding.title,
+            f"foreign_owner={self.foreign_owner}",
+        )
+
+    def regressed_against(self, base: FindingMetrics) -> bool:
+        return base.has_fewer_sites_than(self.site_count)
+
+    def has_fewer_sites_than(self, head_site_count: int) -> bool:
+        return self.site_count < head_site_count
+
 
 @dataclass(frozen=True)
 class SemanticMirrorMetricRelation:

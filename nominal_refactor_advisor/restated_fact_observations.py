@@ -49,6 +49,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.models import SourceLocation
@@ -2285,23 +2286,6 @@ class UnreachedModules:
                 ]
         return cls(frozenset(module.module_name for module in candidates))
 
-    _SKIPPED_REPO_DIRS: ClassVar[frozenset[str]] = frozenset(
-        {
-            ".git",
-            ".venv",
-            "venv",
-            "__pycache__",
-            ".mypy_cache",
-            ".pytest_cache",
-            ".ruff_cache",
-            ".tox",
-            ".eggs",
-            ".cache",
-            "node_modules",
-            "build",
-            "dist",
-        }
-    )
     _WALK_MARKERS: ClassVar[tuple[str, ...]] = (
         "iter_modules",
         "walk_packages",
@@ -2339,14 +2323,15 @@ class UnreachedModules:
                 }
             )
         )
+        repo_policy = PythonSourcePathPolicy(include_tests=True)
         extra: list[ModuleReferenceFacts] = []
         for repo_root in sorted(repo_roots):
             for dirpath, dirnames, filenames in os.walk(repo_root):
                 dirnames[:] = [
                     name
                     for name in dirnames
-                    if name not in cls._SKIPPED_REPO_DIRS
-                    and not name.endswith(".egg-info")
+                    if repo_policy.allows_directory_name(name)
+                    and not os.path.isfile(os.path.join(dirpath, name, "pyvenv.cfg"))
                 ]
                 for filename in filenames:
                     if not filename.endswith(".py"):

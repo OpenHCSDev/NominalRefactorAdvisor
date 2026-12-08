@@ -2562,22 +2562,38 @@ class StableCacheDigest:
         if (
             pickler is not None
             and not pickler.retains_syntax
-            and not pickler.has_unordered
             and not pickler.has_str_subclass_root
         ):
             data = buffer.getvalue()
             portable = relocation is None or not relocation.is_mentioned_in(data)
             if not portable:
                 data = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
-            signature = hashlib.blake2s(
-                b"pickle-v1:" + data, digest_size=16
-            ).hexdigest()
-            return PreSerializedCacheDigest(
-                signature=signature,
-                retains_syntax=False,
-                pickled_items=data,
-                portable=portable,
-            )
+            if not pickler.has_unordered:
+                signature = hashlib.blake2s(
+                    b"pickle-v1:" + data, digest_size=16
+                ).hexdigest()
+                return PreSerializedCacheDigest(
+                    signature=signature,
+                    retains_syntax=False,
+                    pickled_items=data,
+                    portable=portable,
+                )
+            hasher = _StableCacheHasher(relocation if portable else None)
+            hasher.feed(value)
+            if hasher.bound_to_checkout:
+                hasher = _StableCacheHasher(None)
+                hasher.feed(value)
+                if portable:
+                    data = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+                    portable = False
+            if not hasher.retains_syntax:
+                return PreSerializedCacheDigest(
+                    signature=hasher.hexdigest(),
+                    retains_syntax=False,
+                    pickled_items=data,
+                    portable=portable,
+                )
+            return cls(hasher.hexdigest(), True)
         hasher = _StableCacheHasher(relocation)
         hasher.feed(value)
         if hasher.bound_to_checkout:
@@ -2629,18 +2645,17 @@ class _StableDigestPickler(pickle.Pickler):
         obj_type = type(obj)
         if obj_type is str:
             root0 = self._root0
-            if root0:
-                text = cast(str, obj)
-                if text.startswith(root0):
+            if root0 and isinstance(obj, str):
+                if obj.startswith(root0):
                     root0_len = self._root0_len
-                    if len(text) == root0_len or text[root0_len] == "/":
-                        return ("checkout", None, text[root0_len:])
+                    if len(obj) == root0_len or obj[root0_len] == "/":
+                        return ("checkout", None, obj[root0_len:])
                 if self._extra_roots:
                     for root in self._extra_roots:
-                        if text.startswith(root) and (
-                            len(text) == len(root) or text[len(root)] == "/"
+                        if obj.startswith(root) and (
+                            len(obj) == len(root) or obj[len(root)] == "/"
                         ):
-                            return ("checkout", None, text[len(root) :])
+                            return ("checkout", None, obj[len(root) :])
             return None
         if (
             obj_type is int

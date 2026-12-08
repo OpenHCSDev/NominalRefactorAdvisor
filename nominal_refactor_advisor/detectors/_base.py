@@ -461,8 +461,32 @@ class DetectorConfig:
         "Minimum shared substantial regex literals before surfacing a local syntax-authority finding.",
     )
     excluded_pattern_ids: tuple = ()
+    included_detector_ids: tuple[str, ...] = ()
     package_destination_tables: tuple = ()
     """Markdown destination tables, as text, that declare where flat modules go."""
+
+    def selected_detector_types(
+        self,
+        detector_types: tuple[type[IssueDetector], ...],
+    ) -> tuple[type[IssueDetector], ...]:
+        """Filter detector classes by this config's include/exclude policies."""
+
+        selected = detector_types
+        if self.included_detector_ids:
+            included = frozenset(self.included_detector_ids)
+            selected = tuple(
+                detector_type
+                for detector_type in selected
+                if detector_type.detector_id in included
+            )
+        if self.excluded_pattern_ids:
+            excluded = frozenset(self.excluded_pattern_ids)
+            selected = tuple(
+                detector_type
+                for detector_type in selected
+                if detector_type.required_relation_pattern_id() not in excluded
+            )
+        return selected
 
     @classmethod
     def from_namespace(cls, namespace: argparse.Namespace) -> DetectorConfig:

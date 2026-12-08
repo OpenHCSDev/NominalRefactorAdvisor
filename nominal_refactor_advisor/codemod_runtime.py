@@ -4280,7 +4280,6 @@ class FindingRecipePlanBuilder:
                                     continue
                                 if (
                                     isinstance(value, tuple)
-                                    and value
                                     and all(
                                         isinstance(item, (NominalSourceEdit, TextFileChange))
                                         for item in value

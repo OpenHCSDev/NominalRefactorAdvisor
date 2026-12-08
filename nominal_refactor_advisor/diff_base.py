@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC
-from collections import Counter
+from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,43 +64,35 @@ def _normalize_finding_paths(
     )
 
 
-def _finding_delta_key(finding: RefactorFinding) -> tuple[str, str, str, str, str]:
-    primary: SourceLocation | None = finding.primary_evidence
-    return (
-        finding.detector_id,
-        finding.pattern_id.value,
-        finding.title,
-        "" if primary is None else primary.file_path,
-        "" if primary is None else primary.symbol,
-    )
+def _finding_delta_key(finding: RefactorFinding) -> tuple[str, ...]:
+    return finding.metrics.diff_delta_key(finding)
 
 
 def _diff_normalized_findings(
     head_findings: Sequence[RefactorFinding],
     base_findings: Sequence[RefactorFinding],
 ) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...], int]:
-    base_counts = Counter(_finding_delta_key(finding) for finding in base_findings)
-    remaining_base = Counter(base_counts)
+    base_by_key: dict[tuple[str, ...], deque[RefactorFinding]] = defaultdict(deque)
+    for finding in base_findings:
+        base_by_key[_finding_delta_key(finding)].append(finding)
+
     new_findings: list[RefactorFinding] = []
     unchanged_count = 0
     for finding in head_findings:
-        key = _finding_delta_key(finding)
-        if remaining_base[key] > 0:
-            remaining_base[key] -= 1
-            unchanged_count += 1
+        bucket = base_by_key.get(_finding_delta_key(finding))
+        if bucket:
+            base_finding = bucket.popleft()
+            if finding.metrics.regressed_against(base_finding.metrics):
+                new_findings.append(finding)
+            else:
+                unchanged_count += 1
         else:
             new_findings.append(finding)
 
-    head_counts = Counter(_finding_delta_key(finding) for finding in head_findings)
-    remaining_head = Counter(head_counts)
-    gone_findings: list[RefactorFinding] = []
-    for finding in base_findings:
-        key = _finding_delta_key(finding)
-        if remaining_head[key] > 0:
-            remaining_head[key] -= 1
-        else:
-            gone_findings.append(finding)
-    return tuple(new_findings), tuple(gone_findings), unchanged_count
+    gone_findings = tuple(
+        finding for bucket in base_by_key.values() for finding in bucket
+    )
+    return tuple(new_findings), gone_findings, unchanged_count
 
 
 def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:

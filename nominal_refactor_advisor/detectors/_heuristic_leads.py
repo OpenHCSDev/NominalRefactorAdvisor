@@ -18,6 +18,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.models import (
     FindingMetrics,
+    ForeignTypeSwitchMetrics,
     RefactorFinding,
     SourceLocation,
 )
@@ -360,6 +361,11 @@ class ForeignTypeSwitchDetector(
             tuple(
                 SourceLocation(shape.file_path, shape.lineno, shape.symbol)
                 for shape in sites
+            ),
+            metrics=ForeignTypeSwitchMetrics(
+                foreign_owner=owner,
+                site_count=len(sites),
+                module_count=len(modules),
             ),
         )
 
