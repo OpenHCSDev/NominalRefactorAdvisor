@@ -83,8 +83,11 @@ from nominal_refactor_advisor.class_references import (
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, ScoredByReceipts
 from nominal_refactor_advisor.owner_candidates import (
+    COMPATIBLE_BASE_REGIME,
     MINIMUM_SHARED_WEIGHT,
+    BaseRegimeCompatibility,
     BlockOwnerQuestion,
+    IncompatibleBaseRegime,
     ModuleImportGraph,
     OwnerCandidate,
     PickedOwner,
@@ -285,6 +288,18 @@ class ClassOverlapMove(Case):
         return replace(judged, offered=replace(extraction, receipts=(*extraction.receipts, Receipt(OverlapReceiptKind.STRONGER_MOVE_NEEDS, f'`{cls.value}` would need: ' + '; '.join((receipt.detail for receipt in judged.refusals)) + ', so the pair shares a mixin and keeps both identities', tuple((location for receipt in judged.refusals for location in receipt.evidence))))))
 
     @classmethod
+    def checked_construction_classes(
+        cls,
+        first: CompactIndexedClass,
+        second: CompactIndexedClass,
+        owner: CompactIndexedClass,
+    ) -> tuple[CompactIndexedClass, ...]:
+        """Classes whose construction compatibility this move checks."""
+
+        del owner
+        return tuple(dict.fromkeys((first, second)))
+
+    @classmethod
     def overlap_owner_candidates(cls, first, second, caller: ClassOverlapVerdicts, extractable: tuple[SharedClassBodyDeclaration, ...]):
         """Return candidate owner groups for this overlap move."""
         return ()
@@ -332,6 +347,15 @@ class ComposeExisting(ClassOverlapMove):
 
     value = "compose_existing"
     reorders_fields = False
+
+    @classmethod
+    def checked_construction_classes(
+        cls,
+        first: CompactIndexedClass,
+        second: CompactIndexedClass,
+        owner: CompactIndexedClass,
+    ) -> tuple[CompactIndexedClass, ...]:
+        return tuple(dict.fromkeys((first, second, owner)))
 
     @classmethod
     def guarded_classes(
@@ -972,6 +996,8 @@ def _construction(indexed_class: CompactIndexedClass) -> tuple[object, ...]:
 
 
 LITERAL_FORMS = frozenset(("typing.Literal", "typing_extensions.Literal"))
+_TYPED_DICT_BASES = frozenset(("typing.TypedDict", "typing_extensions.TypedDict"))
+_NAMED_TUPLE_BASES = frozenset(("typing.NamedTuple",))
 
 
 def _literal_tags(
@@ -1016,6 +1042,29 @@ class ClassOverlapCandidate(ScoredByReceipts):
     """The rung below a move only its own guards refuse: the extraction that
     shares the block on a mixin and keeps both identities (paper1 Thm 4.8). The
     pair's finding is that rung; a move that asks for this one still finds it."""
+    has_incompatible_base_regime: bool = False
+    """Whether Python forbids mixing the classes' base regimes (e.g. TypedDict/NamedTuple vs regular/dataclass)."""
+
+    @property
+    def python_forbids_inheritance(self) -> bool:
+        """Whether Python's own class-creation rules forbid every inheritance repair
+        on this rung (opposite dataclass frozenness on a field-bearing block, or
+        mixing TypedDict/NamedTuple with a regular/dataclass class)."""
+
+        if self.repairs:
+            return False
+        if not any(
+            receipt.kind is OverlapReceiptKind.DIFFERENT_CONSTRUCTION
+            for receipt in self.refusals
+        ):
+            return False
+        if self.has_incompatible_base_regime:
+            return True
+        frozennesses = {
+            indexed.dataclass_declaration.frozenness
+            for indexed in (self.owner, *self.restating_classes)
+        }
+        return {DataclassFrozenness.FROZEN, DataclassFrozenness.MUTABLE} <= frozennesses
 
     @property
     def rungs(self) -> tuple[ClassOverlapCandidate, ...]:
@@ -2677,6 +2726,7 @@ class ClassOverlapVerdicts(DeclaredC3):
 
         first, second = self.resolved(overlap.first), self.resolved(overlap.second)
         move, owner, restating, co_restating = repair
+        checked_classes = move.checked_construction_classes(first, second, owner)
         return ClassOverlapCandidate(
             shape=shape,
             move=move,
@@ -2684,6 +2734,7 @@ class ClassOverlapVerdicts(DeclaredC3):
             restating=restating,
             overlap=overlap,
             co_restating=co_restating,
+            has_incompatible_base_regime=self._has_incompatible_base_regime(checked_classes),
             owner_candidates=(
                 move.overlap_owner_candidates(first, second, self, extractable)
             ),
@@ -2900,7 +2951,10 @@ class ClassOverlapVerdicts(DeclaredC3):
                 for name in block
                 if block_declarations[name].kind is ClassBodyDeclarationKind.FIELD
             ),
-            block_fields=self.block_fields(first.symbol, block),
+            block_fields=(
+                self.block_fields(first.symbol, block)
+                | self.block_fields(second.symbol, block)
+            ),
             constructions_of=constructions_of,
             positional_constructions_of=lambda symbol: constructions_of(
                 symbol, positional=True
@@ -2914,6 +2968,7 @@ class ClassOverlapVerdicts(DeclaredC3):
             use_locations=self.uses.consumer_locations,
             imports=self.module_imports,
             field_order_read=self.field_order_reads.read_of,
+            base_regime=self._base_regime_compatibility(first, second),
         )
 
     def existing_owner(
@@ -3233,6 +3288,48 @@ class ClassOverlapVerdicts(DeclaredC3):
             ),
         )
 
+    def _closed_base_regime(self, indexed_class: CompactIndexedClass) -> str | None:
+        """Return `'TypedDict'` or `'NamedTuple'` when Python forbids mixing this
+        class in one MRO with classes outside that regime, else `None`."""
+
+        for sym in (
+            indexed_class.symbol,
+            *self.class_index.ancestor_symbols(indexed_class.symbol),
+        ):
+            current = self.class_index.class_for(sym)
+            if current is None:
+                continue
+            for ref in current.base_references:
+                qname = ".".join(ref.resolved_parts)
+                if qname in _TYPED_DICT_BASES:
+                    return "TypedDict"
+                if qname in _NAMED_TUPLE_BASES:
+                    return "NamedTuple"
+        return None
+
+    def _has_incompatible_base_regime(
+        self, checked_classes: Sequence[CompactIndexedClass]
+    ) -> bool:
+        return len({self._closed_base_regime(indexed) for indexed in checked_classes}) > 1
+
+    def _incompatible_base_regime_detail(
+        self, checked_classes: Sequence[CompactIndexedClass]
+    ) -> str:
+        return ", ".join(
+            f"`{indexed.qualname}` is {self._closed_base_regime(indexed) or 'regular class'}"
+            for indexed in checked_classes
+        )
+
+    def _base_regime_compatibility(
+        self, first: CompactIndexedClass, second: CompactIndexedClass
+    ) -> BaseRegimeCompatibility:
+        if not self._has_incompatible_base_regime((first, second)):
+            return COMPATIBLE_BASE_REGIME
+        return IncompatibleBaseRegime(
+            detail=self._incompatible_base_regime_detail((first, second)),
+            locations=(_location(first), _location(second)),
+        )
+
     def _construction_receipts(
         self,
         first: CompactIndexedClass,
@@ -3241,7 +3338,6 @@ class ClassOverlapVerdicts(DeclaredC3):
         owner: CompactIndexedClass | None = None,
         block: Sequence[str] = (),
     ) -> tuple[Receipt, ...]:
-        plain_base = self._plain_base(first, second, move, owner, block)
         checked_classes = tuple(
             dict.fromkeys(
                 (first, second, owner)
@@ -3249,10 +3345,18 @@ class ClassOverlapVerdicts(DeclaredC3):
                 else (first, second)
             )
         )
+        incompatible_regime = self._has_incompatible_base_regime(checked_classes)
+        plain_base = not incompatible_regime and self._plain_base(
+            first, second, move, owner, block
+        )
         frozenness_ok = plain_base or DataclassFrozenness.agree(
             indexed.dataclass_declaration.frozenness for indexed in checked_classes
         )
-        if _construction(first) == _construction(second) and frozenness_ok:
+        if (
+            not incompatible_regime
+            and _construction(first) == _construction(second)
+            and frozenness_ok
+        ):
             return (
                 Receipt(
                     OverlapReceiptKind.SAME_CONSTRUCTION,
@@ -3261,6 +3365,10 @@ class ClassOverlapVerdicts(DeclaredC3):
                 ),
             )
         differences: list[str] = []
+        if incompatible_regime:
+            differences.append(
+                f"base-class regime ({self._incompatible_base_regime_detail(checked_classes)})"
+            )
         if (
             first.dataclass_declaration.runtime_declaration
             != second.dataclass_declaration.runtime_declaration
@@ -3381,6 +3489,8 @@ class ClassOverlapVerdicts(DeclaredC3):
         a plain base with no metaclass/class keywords leaves the composer's creation
         and (when fieldless) dataclass construction alone."""
 
+        if self._has_incompatible_base_regime((base, composer)):
+            return False
         if _construction(base) == _construction(composer):
             return True
         plain_type = not base.metaclass_names and not base.class_keyword_names
