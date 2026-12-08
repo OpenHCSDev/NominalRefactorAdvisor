@@ -29,10 +29,18 @@ from nominal_refactor_advisor.ast_tools import (
     ScanCache,
 )
 from nominal_refactor_advisor.class_overlap import top_subpackage
+from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.taxonomy import (
+    CERTIFIED,
+    HIGH_CONFIDENCE,
+    CapabilityTag,
+    ObservationTag,
+)
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 
 
@@ -675,6 +683,69 @@ class DiffBaseReport(DataclassJsonReport):
         return "\n".join(lines)
 
 
+def _newly_introduced_top_level_cycle_findings(
+    head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_files: Sequence[str],
+) -> tuple[RefactorFinding, ...]:
+    """Detect newly introduced top-level runtime import cycles on changed modules."""
+
+    if not head_modules or not changed_files:
+        return ()
+    resolved_root = repo_root.resolve()
+    target_paths = frozenset(
+        str((resolved_root / rel_path).resolve()) for rel_path in changed_files
+    )
+    changed_modules = frozenset(
+        module.module_name
+        for module in head_modules
+        if module.resolved_file_path in target_paths
+    )
+    if not changed_modules:
+        return ()
+    head_graph = SourceModuleImportGraph.of_modules(head_modules)
+    base_graph = SourceModuleImportGraph.of_modules(base_modules)
+    findings: list[RefactorFinding] = []
+    for importer, file_path, lineno, cycle in head_graph.newly_introduced_cycles_against(
+        base_graph,
+        changed_modules=changed_modules,
+    ):
+        rel_path = _relative_posix(file_path, repo_root)
+        cycle_text = " -> ".join(cycle)
+        findings.append(
+            RefactorFinding(
+                pattern_id=PatternId.HIDDEN_IMPORT_CYCLE,
+                detector_id="top_level_import_cycle",
+                title="Diff introduces a new top-level circular import",
+                why=(
+                    "Promoting a cycle-closing import to module top-level turns a hidden "
+                    "cycle into a live load-time ImportError whenever Python executes "
+                    "an ancestor package or cycle hub before the target finishes initializing."
+                ),
+                capability_gap=(
+                    "a shared lower module below both cycle endpoints that loads neither"
+                ),
+                relation_context=(
+                    "top-level runtime import added in a changed module closing a cycle "
+                    "not mutually reachable at the base revision"
+                ),
+                confidence=HIGH_CONFIDENCE,
+                certification=CERTIFIED,
+                capability_tags=(CapabilityTag.PROVENANCE,),
+                observation_tags=(ObservationTag.PARTIAL_VIEW,),
+                summary=(
+                    f"`{importer}` adds a top-level import closing a runtime import cycle: "
+                    f"`{cycle_text}`. Cut the cycle by moving shared declarations below "
+                    "both modules instead of hoisting a cycle-closing import."
+                ),
+                evidence=(SourceLocation(rel_path, lineno, importer),),
+            )
+        )
+    return tuple(findings)
+
+
 def run_diff_base_analysis(
     requested_paths: Sequence[Path],
     *,
@@ -825,12 +896,20 @@ def run_diff_base_analysis(
         base_findings,
         changed_files=frozenset(changed_files),
     )
+    cycle_findings = _newly_introduced_top_level_cycle_findings(
+        head_modules,
+        base_modules,
+        repo_root=repo_root,
+        changed_files=changed_files,
+    )
+    if cycle_findings:
+        new_findings = (*new_findings, *cycle_findings)
     return DiffBaseReport(
         base_ref=base_ref,
         base_commit=base_commit,
         repo_root=str(repo_root),
         changed_files=changed_files,
-        head_finding_count=len(head_findings),
+        head_finding_count=len(head_findings) + len(cycle_findings),
         base_finding_count=len(base_findings),
         unchanged_count=unchanged_count,
         new_findings=new_findings,

@@ -12,6 +12,7 @@ from dataclasses import (
 )
 from functools import cached_property
 
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_paths import (
     SourcePathCandidateSet,
@@ -25,6 +26,101 @@ from nominal_refactor_advisor.source_index import (
     SourceFileDigest,
     SourceIndex,
 )
+
+
+def _strict_ancestor_packages(module_name: str) -> frozenset[str]:
+    """Return strict ancestor package names for `module_name` (`a.b.c` -> `{'a', 'a.b'}`)."""
+
+    parts = module_name.split(".")
+    if len(parts) <= 1:
+        return frozenset()
+    ancestors: set[str] = set()
+    prefix = parts[0]
+    ancestors.add(prefix)
+    for part in parts[1:-1]:
+        prefix = f"{prefix}.{part}"
+        ancestors.add(prefix)
+    return frozenset(ancestors)
+
+
+def _shortest_directed_path(
+    edges_by_module: Mapping[str, frozenset[str]],
+    start: str,
+    goal: str,
+) -> tuple[str, ...] | None:
+    """Return the shortest path from `start` to `goal` in `edges_by_module`, or `None`."""
+
+    parent: dict[str, str | None] = {start: None}
+    queue = [start]
+    idx = 0
+    while idx < len(queue):
+        current = queue[idx]
+        idx += 1
+        if current == goal:
+            path: list[str] = []
+            cursor: str | None = current
+            while cursor is not None:
+                path.append(cursor)
+                cursor = parent[cursor]
+            path.reverse()
+            return tuple(path)
+        for nxt in sorted(edges_by_module.get(current, ())):
+            if nxt not in parent:
+                parent[nxt] = current
+                queue.append(nxt)
+    return None
+
+
+class _RuntimeStatementEdgesVisitor(ShallowAstNodeProbe):
+    """Collect top-level runtime import dependencies for one statement via AST dispatch."""
+
+    def __init__(
+        self,
+        graph: SourceModuleImportGraph,
+        source_file: SourceFileDigest,
+    ) -> None:
+        self._graph = graph
+        self._source_file = source_file
+        self._importer = source_file.module_name
+        self._ancestors = _strict_ancestor_packages(self._importer)
+        self.edges: set[str] = set()
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self.edges.update(
+                self._graph._runtime_targets_for_reference(
+                    importer_module=self._importer,
+                    importer_ancestors=self._ancestors,
+                    target_module=alias.name,
+                )
+            )
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        resolved_module = (
+            self._source_file.module_path_identity.resolve_import_from_module(
+                imported_module=node.module,
+                level=node.level,
+            )
+        )
+        if resolved_module is None:
+            return
+        known = self._graph.known_module_names
+        for alias in node.names:
+            submodule_target = (
+                f"{resolved_module}.{alias.name}" if alias.name != "*" else ""
+            )
+            explicit_target = (
+                submodule_target
+                if submodule_target and submodule_target in known
+                else resolved_module
+            )
+            self.edges.update(
+                self._graph._runtime_targets_for_reference(
+                    importer_module=self._importer,
+                    importer_ancestors=self._ancestors,
+                    target_module=explicit_target,
+                )
+            )
 
 
 @dataclass(frozen=True)
@@ -609,3 +705,107 @@ class SourceModuleImportGraph:
                             parent[nxt] = current
                             queue.append(nxt)
         return None
+
+    def _runtime_targets_for_reference(
+        self,
+        *,
+        importer_module: str,
+        importer_ancestors: frozenset[str],
+        target_module: str,
+    ) -> frozenset[str]:
+        """Modules newly executed when `importer_module` explicitly imports `target_module`.
+
+        Ancestor packages of `importer_module` are already executing on Python's
+        import stack and are not re-triggered when `importer_module` imports a
+        sibling or cross-package submodule. An explicit import of `target_module`
+        itself (for example `from pkg import sym` inside `pkg.sub`) still depends
+        on `target_module` directly.
+        """
+
+        triggered = set(self.known_import_targets(target_module)) - importer_ancestors
+        if target_module in self.known_module_names:
+            triggered.add(target_module)
+        triggered.discard(importer_module)
+        return frozenset(triggered)
+
+    def runtime_statement_edges(
+        self,
+        source_file: SourceFileDigest,
+        statement: ast.stmt,
+    ) -> frozenset[str]:
+        """Top-level runtime import dependencies for one statement without false ancestor loops."""
+
+        visitor = _RuntimeStatementEdgesVisitor(self, source_file)
+        visitor.visit(statement)
+        return frozenset(visitor.edges)
+
+    def _runtime_edges_and_lines(
+        self,
+    ) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], int]]:
+        edges_by_module: dict[str, frozenset[str]] = {}
+        line_by_edge: dict[tuple[str, str], int] = {}
+        for source_file in self.source_index.files:
+            module_node = self.module_nodes_by_file_path.get(source_file.file_path)
+            if module_node is None:
+                edges_by_module[source_file.module_name] = frozenset()
+                continue
+            edges: set[str] = set()
+            for statement in module_node.body:
+                stmt_edges = self.runtime_statement_edges(source_file, statement)
+                if not stmt_edges:
+                    continue
+                lineno = statement.lineno
+                for target in stmt_edges:
+                    line_by_edge.setdefault((source_file.module_name, target), lineno)
+                edges.update(stmt_edges)
+            edges_by_module[source_file.module_name] = frozenset(edges)
+        return edges_by_module, line_by_edge
+
+    def newly_introduced_cycles_against(
+        self,
+        base_graph: SourceModuleImportGraph,
+        *,
+        changed_modules: frozenset[str],
+    ) -> tuple[tuple[str, str, int, tuple[str, ...]], ...]:
+        """Return `(importer, file_path, lineno, cycle)` for new top-level import cycles.
+
+        Inspects every top-level runtime edge added in `changed_modules` relative
+        to `base_graph`, emitting at most one shortest cycle per offending import
+        statement when the endpoints were not already mutually reachable in
+        `base_graph`.
+        """
+
+        if not changed_modules:
+            return ()
+        head_edges, head_lines = self._runtime_edges_and_lines()
+        base_edges, _ = base_graph._runtime_edges_and_lines()
+        best_by_site: dict[tuple[str, int], tuple[str, str, int, tuple[str, ...]]] = {}
+        for importer in sorted(changed_modules):
+            source_file = self.unique_source_file_for_module_name(importer)
+            if source_file is None:
+                continue
+            added_targets = sorted(
+                head_edges.get(importer, frozenset())
+                - base_edges.get(importer, frozenset())
+            )
+            for target in added_targets:
+                path = _shortest_directed_path(head_edges, target, importer)
+                if path is None:
+                    continue
+                if (
+                    _shortest_directed_path(base_edges, importer, target) is not None
+                    and _shortest_directed_path(base_edges, target, importer) is not None
+                ):
+                    continue
+                lineno = head_lines.get((importer, target), 1)
+                cycle = (importer, *path)
+                site_key = (importer, lineno)
+                previous = best_by_site.get(site_key)
+                if previous is None or len(cycle) < len(previous[3]):
+                    best_by_site[site_key] = (
+                        importer,
+                        source_file.file_path,
+                        lineno,
+                        cycle,
+                    )
+        return tuple(best_by_site[key] for key in sorted(best_by_site))

@@ -357,7 +357,7 @@ class OwnTypeTestDetector(
     restated = RestatedFact(
         fact="The test re-derives at the consumer which class the value is, a fact the class already is; every own class added later must find this site.",
         owner="The owner is the tested class family: a method on the base that answers the default, overridden in each tested class.",
-        factoring="Move each arm's domain work onto its tested class as the override of one base method, keep the else as the base default, and replace the test with the call; foreign values are tested once at the boundary decoder. Never keep the branches at the caller behind a Church-encoded selector (`select_*(a, b)`) or subtype-named callback hook (`when_<Subclass>(action)`): NRA flags those as `church_encoded_dispatch`.",
+        factoring="Move each arm's domain work onto its tested class as the override of one base method, keep the else as the base default, and replace the test with the call; foreign values are tested once at the boundary decoder (annotate genuinely foreign boundary parameters, such as external framework plugin hooks, as `object`). Never keep the branches at the caller behind a Church-encoded selector (`select_*(a, b)`) or subtype-named callback hook (`when_<Subclass>(action)`): NRA flags those as `church_encoded_dispatch`.",
         operations=(PushTypeTestDispatchOperation,),
     )
     finding_spec = restated.spec(

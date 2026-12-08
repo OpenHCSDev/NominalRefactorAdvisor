@@ -1410,14 +1410,28 @@ class OwnTypeTestMetrics(DeclaredBasePickMetrics):
             return f"line:{self.test_line}:{','.join(self.tested_symbols)}"
         return f"line:{self.test_line}"
 
-    def diff_delta_key(self, finding: RefactorFinding) -> tuple[object, ...]:
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
+        if self.tested_symbols:
+            primary = finding.primary_evidence
+            return (
+                finding.detector_id,
+                str(finding.pattern_id.value),
+                "" if primary is None else primary.file_path,
+                "" if primary is None else primary.symbol,
+                *sorted(self.tested_symbols),
+            )
+        return super().diff_delta_key(finding)
+
+    def relocated_diff_delta_key(
+        self, finding: RefactorFinding
+    ) -> tuple[str, ...] | None:
         if self.tested_symbols:
             return (
                 finding.detector_id,
                 str(finding.pattern_id.value),
                 *sorted(self.tested_symbols),
             )
-        return super().diff_delta_key(finding)
+        return super().relocated_diff_delta_key(finding)
 
     def default_base_pick_spec(
         self,
@@ -1452,7 +1466,19 @@ class SilentExceptionFallbackMetrics(FindingMetrics):
 
     handler_signature: str
 
-    def diff_delta_key(self, finding: RefactorFinding) -> tuple[object, ...]:
+    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
+        primary = finding.primary_evidence
+        return (
+            finding.detector_id,
+            str(finding.pattern_id.value),
+            "" if primary is None else primary.file_path,
+            "" if primary is None else primary.symbol,
+            self.handler_signature,
+        )
+
+    def relocated_diff_delta_key(
+        self, finding: RefactorFinding
+    ) -> tuple[str, ...] | None:
         return (
             finding.detector_id,
             str(finding.pattern_id.value),
