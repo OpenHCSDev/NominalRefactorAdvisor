@@ -205,6 +205,7 @@ def extract_symbol_closure_operation(
     stop_at: Iterable[str] = (),
     max_symbols: int = DEFAULT_CLOSURE_MAX_SYMBOLS,
     preserve_exports: bool = False,
+    prune_source_exports: bool = True,
     destination_docstring: str | None = None,
     wire_package_init: bool = False,
     import_destination_from_source: bool = False,
@@ -256,6 +257,7 @@ def extract_symbol_closure_operation(
             maximum_moved_symbol_count=max_symbols,
             stop_at_source_symbols=stop_names,
             registration_wiring=resolved_wiring,
+            prune_source_exports=prune_source_exports,
             rationale=rationale,
         )
     if preserve_exports:
@@ -277,6 +279,7 @@ def extract_symbol_closure_operation(
         stop_at_source_symbols=stop_names,
         destination_docstring=destination_docstring,
         registration_wiring=resolved_wiring,
+        prune_source_exports=prune_source_exports,
         rationale=rationale,
     )
 
@@ -289,6 +292,7 @@ def extract_symbol_closure(
     stop_at: Iterable[str] = (),
     max_symbols: int = DEFAULT_CLOSURE_MAX_SYMBOLS,
     preserve_exports: bool = False,
+    prune_source_exports: bool = True,
     destination_docstring: str | None = None,
     wire_package_init: bool = False,
     import_destination_from_source: bool = False,
@@ -310,6 +314,7 @@ def extract_symbol_closure(
         stop_at=stop_at,
         max_symbols=max_symbols,
         preserve_exports=preserve_exports,
+        prune_source_exports=prune_source_exports,
         destination_docstring=destination_docstring,
         wire_package_init=wire_package_init,
         import_destination_from_source=import_destination_from_source,
