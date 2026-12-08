@@ -390,15 +390,19 @@ def _shared_direct_parent(
     if not answering_symbols:
         return None
     index = verdicts.class_index
+    first_bases = index.classes_by_symbol[answering_symbols[0]].resolved_base_symbols
     shared_direct = [
         symbol
-        for symbol in verdicts.bases(answering_symbols[0])
+        for symbol in first_bases
         if symbol in index.classes_by_symbol
         and (
             symbol == declaring
             or declaring in index.ancestor_symbols(symbol)
         )
-        and all(symbol in verdicts.bases(child) for child in answering_symbols)
+        and all(
+            symbol in index.classes_by_symbol[child].resolved_base_symbols
+            for child in answering_symbols
+        )
     ]
     if not shared_direct:
         return None
@@ -1769,7 +1773,7 @@ class SiblingOverrideLift(SiblingOverrideMove):
             raise NeedsInput(
                 f"{site.source.file_path}:{site.node.lineno} uses `{home.qualname}` directly, "
                 f"which currently inherits `{candidate.declaring.qualname}.{member_name}`",
-                NeededInput.PROOF,
+                NeededInput.OWNER_PICK,
             )
 
     @staticmethod

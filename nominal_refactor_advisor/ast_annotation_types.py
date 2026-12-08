@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
@@ -30,6 +31,34 @@ _BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(
     name
     for name, value in vars(builtins).items()
     if isinstance(value, type)
+)
+_METACLASS_BASES: frozenset[str] = frozenset(
+    {
+        "builtins.type",
+        "typing.Type",
+        "abc.ABCMeta",
+        "enum.EnumMeta",
+        "enum.EnumType",
+        "metaclass_registry.AutoRegisterMeta",
+    }
+)
+_PROTOCOL_BASES: frozenset[str] = frozenset(
+    {
+        "typing.Protocol",
+        "typing_extensions.Protocol",
+    }
+)
+_CLASS_CAPABLE_SYMBOLS: frozenset[str] = (
+    _METACLASS_BASES
+    | _PROTOCOL_BASES
+    | frozenset(
+        {
+            "builtins.object",
+            "typing.Any",
+            "typing.Callable",
+            "collections.abc.Callable",
+        }
+    )
 )
 _ANY_SPELLING_RE = re.compile(r"\b(?:Any|Unknown)\b")
 _DYNAMIC_NAMES: frozenset[str] = frozenset({"Any", "Unknown", "object", "Protocol"})
@@ -237,6 +266,7 @@ class AstAnnotationResolver:
     _external_indices_by_module: dict[str, _AstModuleIndex | None] = field(
         default_factory=dict
     )
+    _non_class_instance_cache: dict[str, bool] = field(default_factory=dict)
     _repo_root: Path | None = None
     _repo_root_checked: bool = False
 
@@ -253,6 +283,7 @@ class AstAnnotationResolver:
         for path in paths:
             self._indices_by_path.pop(path, None)
             self._indices_by_path.pop(os.path.normpath(path), None)
+        self._non_class_instance_cache.clear()
 
     def _get_repo_root(self, file_path: str) -> Path | None:
         if not self._repo_root_checked:
@@ -356,6 +387,81 @@ class AstAnnotationResolver:
             return f"{idx.module_name}.{dotted}"
         return None
 
+    def _resolve_base_symbol(self, dotted: str, idx: _AstModuleIndex) -> str | None:
+        """Resolve a class-base spelling without discarding `Protocol` or `object`."""
+
+        if "." not in dotted:
+            if dotted in idx.classes:
+                return f"{idx.module_name}.{dotted}"
+            if dotted in idx.imports:
+                return idx.imports[dotted]
+            if dotted in _BUILTIN_TYPE_NAMES:
+                return f"builtins.{dotted}"
+            return None
+        head, _, tail = dotted.partition(".")
+        if head in idx.imports:
+            return f"{idx.imports[head]}.{tail}"
+        if head in idx.classes:
+            return f"{idx.module_name}.{dotted}"
+        if head == "builtins":
+            return dotted
+        return None
+
+    def _inherits_metaclass(
+        self, symbol: str, anchor_file_path: str, seen: set[str]
+    ) -> bool:
+        if symbol in _METACLASS_BASES:
+            return True
+        if symbol in seen:
+            return False
+        seen.add(symbol)
+        found = self._find_class(symbol, anchor_file_path)
+        if found is None:
+            return False
+        cls_idx, cls_node = found
+        for base in cls_node.bases:
+            chain = ExpressionReference.decoded(base).attribute_chain
+            if chain is None:
+                continue
+            base_sym = self._resolve_base_symbol(".".join(chain), cls_idx)
+            if base_sym is not None and self._inherits_metaclass(
+                base_sym, cls_idx.file_path, seen
+            ):
+                return True
+        return False
+
+    def _is_non_class_instance_symbol(
+        self, symbol: str, anchor_file_path: str
+    ) -> bool:
+        """Whether every instance of `symbol` is proved not to be a class object.
+
+        Matches `InferredReceiverType.instances`: `type`, `object`, `Any`, `Callable`,
+        metaclasses (transitively inheriting `type`), and `Protocol` classes (PEP 544
+        direct `Protocol` bases) can hold class objects and must answer `False`.
+        """
+
+        if symbol in _CLASS_CAPABLE_SYMBOLS:
+            return False
+        cached = self._non_class_instance_cache.get(symbol)
+        if cached is not None:
+            return cached
+        found = self._find_class(symbol, anchor_file_path)
+        if found is None:
+            self._non_class_instance_cache[symbol] = True
+            return True
+        cls_idx, cls_node = found
+        for base in cls_node.bases:
+            chain = ExpressionReference.decoded(base).attribute_chain
+            if chain is None:
+                continue
+            base_sym = self._resolve_base_symbol(".".join(chain), cls_idx)
+            if base_sym in _PROTOCOL_BASES:
+                self._non_class_instance_cache[symbol] = False
+                return False
+        is_non_class = not self._inherits_metaclass(symbol, anchor_file_path, set())
+        self._non_class_instance_cache[symbol] = is_non_class
+        return is_non_class
+
     def _resolve_annotation(
         self,
         ann: ast.expr,
@@ -408,7 +514,9 @@ class AstAnnotationResolver:
                     return InferredReceiverType(
                         spelled=sym,
                         classes=(sym,),
-                        instances=True,
+                        instances=self._is_non_class_instance_symbol(
+                            sym, idx.file_path
+                        ),
                         families=(),
                     )
             return None
@@ -423,7 +531,10 @@ class AstAnnotationResolver:
         if sym is None:
             return None
         return InferredReceiverType(
-            spelled=sym, classes=(sym,), instances=True, families=()
+            spelled=sym,
+            classes=(sym,),
+            instances=self._is_non_class_instance_symbol(sym, idx.file_path),
+            families=(),
         )
 
     def _merge_union_branches(
@@ -763,7 +874,9 @@ class AstAnnotationResolver:
                 candidate = InferredReceiverType(
                     spelled=called_class_symbol,
                     classes=(called_class_symbol,),
-                    instances=True,
+                    instances=self._is_non_class_instance_symbol(
+                        called_class_symbol, fn_idx.file_path
+                    ),
                     families=(),
                 )
             else:
@@ -884,7 +997,9 @@ class AstAnnotationResolver:
                     return InferredReceiverType(
                         spelled=cls_sym,
                         classes=(cls_sym,),
-                        instances=True,
+                        instances=self._is_non_class_instance_symbol(
+                            cls_sym, idx.file_path
+                        ),
                         families=(),
                     )
             # 2. Explicit parameter annotation
@@ -991,7 +1106,12 @@ class AstAnnotationResolver:
                 if fname in idx.classes:
                     sym = f"{idx.module_name}.{fname}"
                     return InferredReceiverType(
-                        spelled=sym, classes=(sym,), instances=True, families=()
+                        spelled=sym,
+                        classes=(sym,),
+                        instances=self._is_non_class_instance_symbol(
+                            sym, idx.file_path
+                        ),
+                        families=(),
                     )
                 if fname in idx.imports:
                     target = idx.imports[fname]
@@ -999,7 +1119,9 @@ class AstAnnotationResolver:
                         return InferredReceiverType(
                             spelled=target,
                             classes=(target,),
-                            instances=True,
+                            instances=self._is_non_class_instance_symbol(
+                                target, idx.file_path
+                            ),
                             families=(),
                         )
             ret = self._resolve_call_return_annotation(
