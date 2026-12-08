@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC
+import ast
 from collections import defaultdict, deque
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import subprocess
 import time
@@ -21,15 +22,18 @@ from nominal_refactor_advisor.analysis import (
     parse_python_module_roots,
 )
 from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
     ParsedModuleSet,
     ParsedModuleSourceProjection,
     PythonSourcePathPolicy,
     ScanCache,
 )
+from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.observation_families import ShallowAstNodeProbe
 
 
 def _run_git(repo_root: Path, args: Sequence[str]) -> str:
@@ -406,6 +410,210 @@ def _project_base_modules(
     return ParsedModuleSet.of(projected)
 
 
+class _AstPredicateProbe(ShallowAstNodeProbe):
+    """Shallow single-node boolean predicate over an AST node without type switches."""
+
+    def __init__(self) -> None:
+        self.matched = False
+
+    def matches(self, node: ast.AST) -> bool:
+        self.matched = False
+        self.visit(node)
+        return self.matched
+
+
+class _IdentityOpProbe(_AstPredicateProbe):
+    """Detect `is` / `is not` comparison operators."""
+
+    def visit_Is(self, node: ast.Is) -> None:
+        del node
+        self.matched = True
+
+    def visit_IsNot(self, node: ast.IsNot) -> None:
+        del node
+        self.matched = True
+
+
+class _NoneLiteralProbe(_AstPredicateProbe):
+    """Detect literal `None` AST nodes."""
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.matched = node.value is None
+
+
+class _TypeCheckCalleeProbe(_AstPredicateProbe):
+    """Detect direct `isinstance` / `issubclass` / `type` call targets."""
+
+    _NAMES: ClassVar[frozenset[str]] = frozenset({"isinstance", "issubclass", "type"})
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.matched = node.id in self._NAMES
+
+
+class _ChangedModuleStructureVisitor(ast.NodeVisitor):
+    """Count real structural-coupling signals on one changed Python module."""
+
+    def __init__(self, module_name: str) -> None:
+        self._module_name = module_name
+        self._root_package = module_name.partition(".")[0]
+        self._source_subpackage = top_subpackage(module_name)
+        self._identity_op = _IdentityOpProbe()
+        self._none_literal = _NoneLiteralProbe()
+        self._type_callee = _TypeCheckCalleeProbe()
+        self.class_defs = 0
+        self.none_checks = 0
+        self.type_checks = 0
+        self.cross_subpackage_edges: set[str] = set()
+
+    def _record_import_target(self, target_module: str) -> None:
+        if not target_module or target_module.partition(".")[0] != self._root_package:
+            return
+        target_subpackage = top_subpackage(target_module)
+        if (
+            self._source_subpackage == self._root_package
+            or target_subpackage == self._root_package
+            or target_subpackage == self._source_subpackage
+        ):
+            return
+        self.cross_subpackage_edges.add(
+            f"{self._source_subpackage} -> {target_subpackage}"
+        )
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.class_defs += 1
+        self.generic_visit(node)
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        left: ast.expr = node.left
+        for operator, comparator in zip(node.ops, node.comparators, strict=True):
+            if self._identity_op.matches(operator) and (
+                self._none_literal.matches(left)
+                or self._none_literal.matches(comparator)
+            ):
+                self.none_checks += 1
+            left = comparator
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._type_callee.matches(node.func):
+            self.type_checks += 1
+        self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            self._record_import_target(alias.name)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level == 0:
+            self._record_import_target(node.module or "")
+
+
+def _measure_changed_modules(
+    modules: ParsedModuleSet,
+    target_paths: frozenset[str],
+) -> tuple[int, int, int, frozenset[str]]:
+    class_defs = 0
+    none_checks = 0
+    type_checks = 0
+    edges: set[str] = set()
+    for module in modules:
+        if module.resolved_file_path not in target_paths:
+            continue
+        visitor = _ChangedModuleStructureVisitor(module.module_name)
+        visitor.visit(module.module)
+        class_defs += visitor.class_defs
+        none_checks += visitor.none_checks
+        type_checks += visitor.type_checks
+        edges.update(visitor.cross_subpackage_edges)
+    return class_defs, none_checks, type_checks, frozenset(edges)
+
+
+@dataclass(frozen=True)
+class StructuralCouplingDelta(DataclassJsonReport):
+    """Honest structural-coupling deltas on changed files alongside NEW/GONE counts."""
+
+    class_delta: int = 0
+    none_check_delta: int = 0
+    type_check_delta: int = 0
+    new_cross_package_edges: tuple[str, ...] = ()
+    removed_cross_package_edges: tuple[str, ...] = ()
+
+    @classmethod
+    def from_module_sets(
+        cls,
+        head_modules: ParsedModuleSet,
+        base_modules: ParsedModuleSet,
+        *,
+        repo_root: Path,
+        changed_files: Sequence[str],
+    ) -> StructuralCouplingDelta:
+        resolved_root = repo_root.resolve()
+        target_paths = frozenset(
+            str((resolved_root / rel_path).resolve()) for rel_path in changed_files
+        )
+        head_classes, head_none, head_type, head_edges = _measure_changed_modules(
+            head_modules, target_paths
+        )
+        base_classes, base_none, base_type, base_edges = _measure_changed_modules(
+            base_modules, target_paths
+        )
+        return cls(
+            class_delta=head_classes - base_classes,
+            none_check_delta=head_none - base_none,
+            type_check_delta=head_type - base_type,
+            new_cross_package_edges=tuple(sorted(head_edges - base_edges)),
+            removed_cross_package_edges=tuple(sorted(base_edges - head_edges)),
+        )
+
+    def shows_class_inflation(self, *, gone_count: int) -> bool:
+        """Whether findings dropped while class count grew without reducing raw checks."""
+
+        return (
+            gone_count > 0
+            and self.class_delta >= 3
+            and self.none_check_delta >= 0
+            and self.type_check_delta >= 0
+        )
+
+    def format_lines(self, *, gone_count: int) -> tuple[str, ...]:
+        edge_delta = len(self.new_cross_package_edges) - len(
+            self.removed_cross_package_edges
+        )
+        summary = (
+            f"Structure: classes {self.class_delta:+d} | "
+            f"is-None {self.none_check_delta:+d} | "
+            f"type-checks {self.type_check_delta:+d} | "
+            f"cross-pkg edges {edge_delta:+d}"
+        )
+        if self.new_cross_package_edges:
+            shown = ", ".join(self.new_cross_package_edges[:4])
+            extra = (
+                f" (+{len(self.new_cross_package_edges) - 4} more)"
+                if len(self.new_cross_package_edges) > 4
+                else ""
+            )
+            summary = f"{summary} (added: {shown}{extra})"
+        out = [summary]
+        relocation_signals: list[str] = []
+        if self.shows_class_inflation(gone_count=gone_count):
+            relocation_signals.append(
+                f"classes grew by {self.class_delta:+d} while is-None ({self.none_check_delta:+d}) "
+                f"and type-checks ({self.type_check_delta:+d}) did not drop"
+            )
+        if self.new_cross_package_edges:
+            relocation_signals.append(
+                f"introduced {len(self.new_cross_package_edges)} new cross-subpackage import edge(s)"
+            )
+        if relocation_signals:
+            out.append(
+                "Proxy check: "
+                + "; ".join(relocation_signals)
+                + " — verify this couples real shared states at their owning type/mixin "
+                "instead of relocating checks into wrappers or coupling unrelated packages."
+            )
+        return tuple(out)
+
+
 @dataclass(frozen=True)
 class DiffBaseReport(DataclassJsonReport):
     """Delta of NRA findings between working tree and a git base revision."""
@@ -422,6 +630,9 @@ class DiffBaseReport(DataclassJsonReport):
     head_seconds: float
     base_seconds: float
     total_seconds: float
+    structural_delta: StructuralCouplingDelta = field(
+        default_factory=StructuralCouplingDelta
+    )
 
     def format_markdown(self) -> str:
         lines = [
@@ -440,6 +651,9 @@ class DiffBaseReport(DataclassJsonReport):
             lines.append("")
             lines.append("No changed Python files to analyze.")
             return "\n".join(lines)
+        lines.extend(
+            self.structural_delta.format_lines(gone_count=len(self.gone_findings))
+        )
         if self.new_findings:
             lines.append("")
             lines.append(f"## NEW ({len(self.new_findings)})")
@@ -571,6 +785,7 @@ def run_diff_base_analysis(
 
             t_base = time.perf_counter()
             if base_scope is None:
+                base_modules = ParsedModuleSet.of(())
                 base_findings: tuple[RefactorFinding, ...] = ()
             else:
                 base_modules = _project_base_modules(
@@ -599,6 +814,12 @@ def run_diff_base_analysis(
                 )
             base_seconds = round(time.perf_counter() - t_base, 3)
 
+    structural_delta = StructuralCouplingDelta.from_module_sets(
+        head_modules,
+        base_modules,
+        repo_root=repo_root,
+        changed_files=changed_files,
+    )
     new_findings, gone_findings, unchanged_count = _diff_normalized_findings(
         head_findings,
         base_findings,
@@ -617,4 +838,5 @@ def run_diff_base_analysis(
         head_seconds=head_seconds,
         base_seconds=base_seconds,
         total_seconds=round(time.perf_counter() - t_start, 3),
+        structural_delta=structural_delta,
     )

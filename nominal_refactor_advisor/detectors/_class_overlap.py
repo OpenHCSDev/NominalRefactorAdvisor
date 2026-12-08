@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC
 from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequence
 from pathlib import Path
-from typing import ClassVar, cast
+from typing import ClassVar, TypeVar, cast
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
@@ -53,41 +53,16 @@ def _focused_class_overlap_verdicts(
     return context, ClassOverlapVerdicts(tuple(context.projections), context.class_index)
 
 
-class ClassOverlapDetectorABC(
-    CompactClassRepositoryCandidateDetector[ClassOverlapCandidate],
-    ClassOverlapFindingRecipeSynthesizer,
-    ABC,
-):
-    """One #68 shape read off the scan's shared class-overlap verdicts."""
+_OverlapCandidateT = TypeVar("_OverlapCandidateT")
 
-    shape: ClassVar[ClassOverlapShape]
+
+class FocusedClassOverlapDetectorBase(
+    CompactClassRepositoryCandidateDetector[_OverlapCandidateT],
+):
+    """Shared base for detectors reading one scan's `ClassOverlapVerdicts`."""
+
     compact_class_projection_fact = ModuleClassOverlapProjection
     supports_focused_report_scope = True
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        context, verdicts = _focused_class_overlap_verdicts(modules, config)
-        target_symbols = frozenset(
-            cls_info.symbol
-            for projection in context.projections
-            if includes_path(Path(projection.file_path))
-            for cls_info in projection.classes
-        )
-        if not target_symbols:
-            return []
-        candidates = tuple(
-            candidate
-            for candidate in verdicts.candidates_touching(target_symbols)
-            if candidate.shape is type(self).shape
-            and candidate.offered is None
-            and not candidate.python_forbids_inheritance
-            and not candidate.is_disconnected_package_coincidence
-        )
-        return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     @classmethod
     def prebuild_in_memory_shared_context(
@@ -107,11 +82,51 @@ class ClassOverlapDetectorABC(
             CompactClassRepositoryContext,
             shared_contexts[CompactProjectionContextCacheKey(family, builder)],
         )
-        verdicts = context.cached(
-            ClassOverlapVerdicts,
-            lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
-        )
+        verdicts = cls._verdicts_for_compact_context(context)
         _ = verdicts.candidates
+
+    @staticmethod
+    def _verdicts_for_compact_context(
+        context: CompactClassRepositoryContext,
+    ) -> ClassOverlapVerdicts:
+        return context.cached(
+            ClassOverlapVerdicts,
+            lambda: ClassOverlapVerdicts(
+                tuple(context.projections), context.class_index
+            ),
+        )
+
+
+class ClassOverlapDetectorABC(
+    FocusedClassOverlapDetectorBase[ClassOverlapCandidate],
+    ClassOverlapFindingRecipeSynthesizer,
+    ABC,
+):
+    """One #68 shape read off the scan's shared class-overlap verdicts."""
+
+    shape: ClassVar[ClassOverlapShape]
+
+    def detect_focused_report_scope(
+        self,
+        modules: ParsedModuleSet,
+        config: DetectorConfig,
+        includes_path: Callable[[Path], bool],
+    ) -> list[RefactorFinding]:
+        context, verdicts = _focused_class_overlap_verdicts(modules, config)
+        target_symbols = frozenset(
+            cls_info.symbol
+            for projection in context.projections
+            if includes_path(Path(projection.file_path))
+            for cls_info in projection.classes
+        )
+        if not target_symbols:
+            return []
+        candidates = tuple(
+            candidate
+            for candidate in verdicts.reportable_candidates_touching(target_symbols)
+            if candidate.shape is type(self).shape
+        )
+        return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     def _candidates_from_compact_context(
         self,
@@ -119,17 +134,11 @@ class ClassOverlapDetectorABC(
         config: DetectorConfig,
     ) -> tuple[ClassOverlapCandidate, ...]:
         del config
-        verdicts = context.cached(
-            ClassOverlapVerdicts,
-            lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
-        )
+        verdicts = self._verdicts_for_compact_context(context)
         return tuple(
             candidate
-            for candidate in verdicts.candidates
+            for candidate in verdicts.reportable_candidates
             if candidate.shape is type(self).shape
-            and candidate.offered is None
-            and not candidate.python_forbids_inheritance
-            and not candidate.is_disconnected_package_coincidence
         )
 
     def _finding_for_candidate(self, candidate: ClassOverlapCandidate) -> RefactorFinding:
@@ -199,5 +208,6 @@ class MissingMixinDetector(ClassOverlapDetectorABC):
 __all__ = (
     "ClassOverlapDetectorABC",
     "DuplicateClassDetector",
+    "FocusedClassOverlapDetectorBase",
     "MissingMixinDetector",
 )

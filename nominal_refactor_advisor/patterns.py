@@ -1015,6 +1015,21 @@ class PatternId(IntEnum):
             CapabilityTag.NOMINAL_IDENTITY,
         ),
     )
+    MANUAL_PRODUCT_ENUMERATION = _pattern(
+        stable_id=86,
+        display_name="Manually Enumerated Crossing Capability Product",
+        required_relation=(
+            "Three or more classes in a connected component manually re-declare crossing "
+            "capability bundles (positive single-parent ancestry gap d_down > 0) instead "
+            "of declaring each orthogonal capability mixin once at the owner and letting "
+            "multiple inheritance derive the product automatically "
+            "(Paper1 Proposition 4.2, Theorem 4.5, Corollary 4.12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.MRO_ORDERING,
+        ),
+    )
 
     def __new__(
         cls,

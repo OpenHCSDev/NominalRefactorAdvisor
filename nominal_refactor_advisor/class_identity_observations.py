@@ -1189,12 +1189,17 @@ class ClassNameOwners:
                 return False
             if caller in self.reachable_internal(target):
                 continue
+            target_internal = self.reachable_internal(target)
             target_external = self.transitive_external(target)
+            if not caller_reachable and target_internal:
+                continue
             if is_module_spelling:
                 if not target_external.issubset(caller_external):
                     continue
                 return False
             if not caller_external and target_external:
+                continue
+            if not caller_reachable and not target_external.issubset(caller_external):
                 continue
             return False
         return True
