@@ -7,7 +7,10 @@ from abc import (
 )
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import (
+    ROOT_NAME_PROJECTION,
+    ParsedModule,
+)
 from nominal_refactor_advisor.class_authority_collapse import (
     IntermediateClassAuthorityCollapseProof,
     RedundantClassAuthorityCollapseProof,
@@ -16,6 +19,10 @@ from nominal_refactor_advisor.class_families.parsed_index import (
     ModuleClassReferenceResolver,
 )
 from nominal_refactor_advisor.class_index import declared_nominal_base_count
+from nominal_refactor_advisor.class_mro import NativeMroBase
+from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
+from nominal_refactor_advisor.needed_input import NeedsInput
+from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
 from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_declaration_source import (
@@ -24,6 +31,7 @@ from nominal_refactor_advisor.codemod_declaration_source import (
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
+    BooleanPayloadValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
@@ -486,4 +494,318 @@ class CollapseIntermediateClassAuthorityOperation(
                     "Delete the behavior-free intermediate class authority."
                 ),
             ).source_edits(snapshot),
+        )
+
+
+class _RemainingNameReferenceCollector(ast.NodeVisitor):
+    """Collect references to `target_names` outside import statements and removed base nodes."""
+
+    def __init__(
+        self,
+        *,
+        target_names: frozenset[str],
+        excluded_node_ids: frozenset[int],
+    ) -> None:
+        self._target_names = target_names
+        self._excluded_node_ids = excluded_node_ids
+        self.remaining: set[str] = set()
+
+    def visit(self, node: ast.AST) -> None:
+        if id(node) in self._excluded_node_ids:
+            return
+        super().visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        return
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        return
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id in self._target_names:
+            self.remaining.add(node.id)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node.value in self._target_names:
+            self.remaining.add(str(node.value))
+
+
+@dataclass(frozen=True, kw_only=True)
+class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
+    """Hoist a capability base onto a common ancestor and prune redundant direct
+    descendant bases and now-unused imports atomically (edit location = 1)."""
+
+    hoisted_base: SourceRewriteTarget = codemod_payload_field(
+        PayloadRecordValueCodec(SourceRewriteTarget)
+    )
+    prepend: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=False)
+
+    def current_source_authority_claims(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[AuthorityClaim, ...]:
+        snapshot = context.execution_snapshot()
+        self.source_edits_from_snapshot(snapshot)
+        hoisted = ResolvedClassTarget.from_rewrite_target(snapshot, self.hoisted_base)
+        return (
+            AstTargetAuthorityClaim.from_target(
+                hoisted.target,
+                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
+            ),
+        )
+
+    def _prove_c3_order(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        target_symbol: str,
+        hoisted_symbol: str,
+        pruned_descendant_symbols: frozenset[str],
+        all_descendant_symbols: tuple[str, ...],
+    ) -> None:
+        verdicts = snapshot.class_overlap_verdicts
+        try:
+            current_target_bases = verdicts.bases(target_symbol)
+            _ = verdicts.linearized(target_symbol)
+            _ = verdicts.linearized(hoisted_symbol)
+        except NeedsInput:
+            return
+        kept_target_bases = tuple(
+            base
+            for base in current_target_bases
+            if base != NativeMroBase.OBJECT.value
+        )
+        new_target_bases = (
+            (hoisted_symbol, *kept_target_bases)
+            if self.prepend
+            else (*kept_target_bases, hoisted_symbol)
+        )
+        overrides: dict[str, tuple[str, ...]] = {target_symbol: new_target_bases}
+        verifiable_descendants: list[str] = []
+        for desc_symbol in all_descendant_symbols:
+            try:
+                _ = verdicts.linearized(desc_symbol)
+                desc_bases = verdicts.bases(desc_symbol)
+            except NeedsInput:
+                continue
+            verifiable_descendants.append(desc_symbol)
+            if desc_symbol in pruned_descendant_symbols:
+                overrides[desc_symbol] = tuple(
+                    base for base in desc_bases if base != hoisted_symbol
+                ) or (NativeMroBase.OBJECT.value,)
+        for check_symbol in (target_symbol, *verifiable_descendants):
+            try:
+                _ = verdicts.linearized_with(check_symbol, overrides)
+            except (NeedsInput, ValueError) as exc:
+                hint = (
+                    " (try prepend=True if the hoisted base shares an ancestor with the target)"
+                    if not self.prepend
+                    else ""
+                )
+                raise ValueError(
+                    f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} breaks C3/class "
+                    f"creation for {check_symbol!r}: {exc}{hint}"
+                ) from exc
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        hoisted_class = ResolvedClassTarget.from_rewrite_target(
+            snapshot,
+            self.hoisted_base,
+        )
+        target_symbol = target_class.required_symbol(snapshot)
+        hoisted_symbol = hoisted_class.required_symbol(snapshot)
+        if target_symbol == hoisted_symbol:
+            raise ValueError("Hoisting a base onto itself is invalid")
+        if "." in hoisted_class.qualname:
+            raise ValueError("Hoisted base class must be a top-level declaration")
+        if hoisted_symbol in BASES_READ_AT_CREATION:
+            raise ValueError(
+                f"Cannot hoist creation-time direct base {hoisted_symbol!r} onto {target_symbol!r}"
+            )
+        family_index = snapshot.required_class_family_index
+        if hoisted_symbol in family_index.ancestor_symbols(target_symbol):
+            raise ValueError(
+                f"{target_symbol!r} already inherits {hoisted_symbol!r}"
+            )
+        if hoisted_symbol in family_index.descendant_symbols(target_symbol):
+            raise ValueError(
+                f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create an inheritance cycle"
+            )
+        if (
+            target_class.file_path == hoisted_class.file_path
+            and hoisted_class.node.lineno > target_class.node.lineno
+        ):
+            raise ValueError(
+                f"Cannot hoist {hoisted_class.qualname!r} (line {hoisted_class.node.lineno}) "
+                f"onto {target_class.qualname!r} (line {target_class.node.lineno}) in the same "
+                f"module because {hoisted_class.name!r} is declared below {target_class.name!r}"
+            )
+        target_header = ClassHeaderSpanSourceAuthority(
+            target_class.node,
+            snapshot.sources_by_file_path[target_class.file_path],
+        )
+        if not target_header.can_rewrite:
+            raise ValueError(
+                f"Class header for {target_class.qualname!r} is not reconstructible"
+            )
+        import_source = ClassAuthorityReferenceProof.from_context(
+            snapshot,
+            hoisted_class,
+            target_class.file_path,
+        ).required_import_source(snapshot)
+        if import_source is not None and snapshot.module_import_graph.import_would_create_cycle(
+            importing_file_path=target_class.file_path,
+            imported_file_path=hoisted_class.file_path,
+        ):
+            raise ValueError(
+                f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create a runtime "
+                f"import cycle between {target_class.file_path!r} and {hoisted_class.file_path!r}; "
+                f"move {hoisted_class.name!r} below {target_class.name!r} first"
+            )
+
+        all_descendants = tuple(sorted(family_index.descendant_symbols(target_symbol)))
+        descendant_target_ids = ClassFamilyTargetSelector.target_ids_for_symbols(
+            snapshot.source_index,
+            family_index,
+            all_descendants,
+        )
+        pruned_descendant_symbols: set[str] = set()
+        pruned_header_edits: list[NominalSourceEdit] = []
+        removed_base_node_ids_by_file: dict[str, set[int]] = {}
+        removed_root_names_by_file: dict[str, set[str]] = {}
+        for desc_target_id in descendant_target_ids:
+            desc_target = snapshot.source_index.target_by_id[desc_target_id]
+            desc_class = ResolvedClassTarget.from_rewrite_target(
+                snapshot,
+                SourceRewriteTarget(
+                    file_path=desc_target.file_path,
+                    qualname=desc_target.qualname,
+                ),
+            )
+            desc_node = desc_class.node
+            desc_symbol = snapshot.source_index.symbol_for_target(desc_target)
+            resolver = snapshot.class_reference_resolver_for_source_path(
+                desc_target.file_path
+            )
+            matching_bases = tuple(
+                base
+                for base in desc_node.bases
+                if resolver.symbol_for_reference(base) == hoisted_symbol
+            )
+            if not matching_bases:
+                continue
+            desc_header = ClassHeaderSpanSourceAuthority(
+                desc_node,
+                snapshot.sources_by_file_path[desc_target.file_path],
+            )
+            if not desc_header.can_rewrite:
+                raise ValueError(
+                    f"Descendant class header for {desc_target.qualname!r} is not reconstructible"
+                )
+            pruned_descendant_symbols.add(desc_symbol)
+            kept_base_items = desc_header.base_items
+            for base in matching_bases:
+                removed_spelling = ast.unparse(base)
+                kept_base_items = tuple(
+                    item for item in kept_base_items if item != removed_spelling
+                )
+                removed_base_node_ids_by_file.setdefault(desc_target.file_path, set()).add(
+                    id(base)
+                )
+                removed_root_names_by_file.setdefault(desc_target.file_path, set()).update(
+                    ROOT_NAME_PROJECTION.root_names(base)
+                )
+            pruned_header_edits.extend(
+                desc_header.source_edits(
+                    desc_header.with_base_items(kept_base_items),
+                    file_path=desc_target.file_path,
+                    rationale=self.rationale_text(
+                        f"Remove redundant direct base {hoisted_class.name!r} now inherited "
+                        f"through {target_class.name!r}."
+                    ),
+                )
+            )
+
+        self._prove_c3_order(
+            snapshot,
+            target_symbol=target_symbol,
+            hoisted_symbol=hoisted_symbol,
+            pruned_descendant_symbols=frozenset(pruned_descendant_symbols),
+            all_descendant_symbols=all_descendants,
+        )
+
+        target_import_edits = (
+            ()
+            if import_source is None
+            else self.required_import_mutations(
+                target_class.file_path,
+                import_source=import_source,
+                default_rationale=f"Import hoisted base {hoisted_class.name!r}.",
+            )
+        )
+        new_target_header = (
+            target_header.with_prepended_base(hoisted_class.name)
+            if self.prepend
+            else target_header.with_added_base(hoisted_class.name)
+        )
+        target_header_edits = target_header.source_edits(
+            new_target_header,
+            file_path=target_class.file_path,
+            rationale=self.rationale_text(
+                f"Hoist shared base {hoisted_class.name!r} onto {target_class.name!r}."
+            ),
+        )
+
+        import_cleanup_edits: list[NominalSourceEdit] = []
+        for desc_path in sorted(removed_root_names_by_file):
+            if desc_path in (target_class.file_path, hoisted_class.file_path):
+                continue
+            desc_module = snapshot.module_nodes_by_file_path[desc_path]
+            desc_table = ModuleSymbolTable(
+                file_path=desc_path,
+                source=snapshot.sources_by_file_path[desc_path],
+                module=desc_module,
+            )
+            candidate_names = frozenset(removed_root_names_by_file[desc_path])
+            collector = _RemainingNameReferenceCollector(
+                target_names=candidate_names,
+                excluded_node_ids=frozenset(removed_base_node_ids_by_file[desc_path]),
+            )
+            collector.visit(desc_module)
+            public_export = ModulePublicExportSourceAuthority.from_module(desc_module)
+            for bound_name in sorted(candidate_names):
+                if (
+                    bound_name in collector.remaining
+                    or bound_name in desc_table.explicit_reexport_bound_names
+                    or (
+                        public_export is not None
+                        and bool(public_export.name_references(bound_name))
+                    )
+                ):
+                    continue
+                bindings = desc_table.import_bindings_by_name.get(bound_name, ())
+                if not bindings:
+                    continue
+                for scope in dict.fromkeys(binding.scope for binding in bindings):
+                    import_cleanup_edits.append(
+                        ModuleImportMutation.remove_bound_names(
+                            file_path=desc_path,
+                            names=(bound_name,),
+                            scope=scope,
+                            rationale=self.rationale_text(
+                                f"Remove unused import {bound_name!r} after hoisting "
+                                f"{hoisted_class.name!r} onto {target_class.name!r}."
+                            ),
+                        )
+                    )
+
+        return (
+            *target_import_edits,
+            *target_header_edits,
+            *pruned_header_edits,
+            *import_cleanup_edits,
         )

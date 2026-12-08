@@ -154,6 +154,8 @@ class InsertedImportsRewrite(SpanRewrite):
 class DeclarationReferenceOperation(SourceReprovedOperation, ABC):
     """Rewrite one file's spelled declarations as references, from its current source."""
 
+    position_tags: ClassVar[frozenset[str]] = frozenset()
+
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
     ) -> tuple[NominalSourceEdit, ...]:
@@ -562,14 +564,18 @@ class DeclarationReferenceFindingRecipeSynthesizer(
     and a finding with no rewritable site is rejected.
     """
 
-    reference_operations: tuple[type[DeclarationReferenceOperation], ...] = (
-        UnquoteResolvedTypeNamesOperation,
-        ReferenceImportedModuleOperation,
-        ReferenceClassNameOperation,
-        ReferenceEnumMemberOperation,
-        ReferenceLookedUpMemberOperation,
-        ReferenceMemberSpellingOperation,
-    )
+    @classmethod
+    def reference_operations(cls) -> tuple[type[DeclarationReferenceOperation], ...]:
+        collected: list[type[DeclarationReferenceOperation]] = []
+        pending: list[type[DeclarationReferenceOperation]] = list(
+            DeclarationReferenceOperation.__subclasses__()
+        )
+        while pending:
+            candidate = pending.pop(0)
+            if candidate.position_tags:
+                collected.append(candidate)
+            pending.extend(candidate.__subclasses__())
+        return tuple(collected)
 
     @classmethod
     def prewarm_parallel_synthesis(
@@ -599,7 +605,7 @@ class DeclarationReferenceFindingRecipeSynthesizer(
         return tuple(
             (operation, files)
             for kind, files in self.reference_metrics(finding).carried_rewrites
-            for operation in self.reference_operations
+            for operation in self.reference_operations()
             if kind in operation.position_tags
         )
 
