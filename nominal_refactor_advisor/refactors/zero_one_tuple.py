@@ -111,13 +111,11 @@ def _extract_zero_one_element_type(returns: ast.expr) -> ast.expr:
     )
 
 
+@dataclass(frozen=True)
 class _ZeroOneReturnRewrite(ABC):
     """One `return ()` or `return (expr,)` rewrite inside the producer function."""
 
-    @property
-    @abstractmethod
-    def tuple_node(self) -> ast.Tuple:
-        raise NotImplementedError
+    node: ast.Tuple
 
     @abstractmethod
     def replacement_text(
@@ -137,12 +135,6 @@ class _ZeroOneReturnRewrite(ABC):
 class _AbsentTupleReturn(_ZeroOneReturnRewrite):
     """`return ()` -> `return AbsentFamily()`."""
 
-    node: ast.Tuple
-
-    @property
-    def tuple_node(self) -> ast.Tuple:
-        return self.node
-
     def replacement_text(
         self,
         source_geometry: SourceTextGeometry,
@@ -160,12 +152,7 @@ class _AbsentTupleReturn(_ZeroOneReturnRewrite):
 class _HeldTupleReturn(_ZeroOneReturnRewrite):
     """`return (expr,)` -> `return HeldFamily(expr)`."""
 
-    node: ast.Tuple
     item_expr: ast.expr
-
-    @property
-    def tuple_node(self) -> ast.Tuple:
-        return self.node
 
     def replacement_text(
         self,
@@ -258,7 +245,7 @@ class _HierarchyOverrideMember:
                 )
             )
         for rw in self.return_rewrites:
-            t_start, t_end = geometry.required_node_offsets(rw.tuple_node)
+            t_start, t_end = geometry.required_node_offsets(rw.node)
             reps.append(
                 SourceTextSpanReplacement(
                     start_offset=t_start,
@@ -1690,7 +1677,6 @@ class ZeroOneTupleFindingRecipeSynthesizer(
     PrewarmTypeCheckerMixin,
     FindingRecipeSynthesizer,
     ZeroOneTupleFamilyConcept,
-    ABC,
 ):
     """Turn a proved 0/1 tuple finding into an owner-picked Held/Absent family codemod."""
 
@@ -1711,10 +1697,7 @@ class ZeroOneTupleFindingRecipeSynthesizer(
             )
         metrics = finding.metrics
         snapshot = context.execution_snapshot()
-        primary = finding.evidence[0]
-        target = SourceRewriteTarget(
-            file_path=primary.file_path, qualname=primary.symbol
-        )
+        target = self.primary_evidence_target(finding)
         pick = metrics.picked_base
         if pick is None:
             try:

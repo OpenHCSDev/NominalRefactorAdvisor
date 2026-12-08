@@ -1565,7 +1565,7 @@ class RefactorRecipe(SourceRewriteReferences):
         )
 
 
-class CodemodPlanRoot(JsonReport, ABC):
+class CodemodPlanRoot(JsonReport):
     """Declared sum boundary for one plan document or staged plan sequence."""
 
     @classmethod
@@ -3385,7 +3385,7 @@ class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DeclaredRecipeEvaluation(FindingRecipeEvaluation, ABC):
+class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
     """Evaluation outcome owned by one nominal evaluation declaration."""
 
     evaluation_declaration_type: type[object]
@@ -3695,7 +3695,7 @@ class CurrentSnapshotBatchCandidateEvaluation(ExecutableRecipeEvaluation):
 
 
 @dataclass(frozen=True, kw_only=True)
-class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation, ABC):
+class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation):
     """Evaluated executable recipe excluded from the emitted plan."""
 
     @property

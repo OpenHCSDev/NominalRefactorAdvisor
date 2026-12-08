@@ -3574,7 +3574,6 @@ def _module_imports_ast(module: ast.Module) -> bool:
 class ForeignAbsenceProbeFindingRecipeSynthesizer(
     OptionalAstFieldDecoderFindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
-    ABC,
 ):
     """Route optional AST field probes through boundary decoders, or push scanned-class absence branches onto their owner."""
 

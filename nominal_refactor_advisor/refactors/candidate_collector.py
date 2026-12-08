@@ -379,7 +379,6 @@ class DeriveCandidateCollectorOperation(
 class SourceReprovedLineWitnessFindingRecipeSynthesizer(
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
-    ABC,
 ):
     """Compile evidence into an operation that owns current-source reproof."""
 
@@ -433,7 +432,6 @@ class SourceReprovedLineWitnessFindingRecipeSynthesizer(
 @dataclass(frozen=True, kw_only=True)
 class CollectorDeclarationOperation(
     LineWitnessSourceReprovedOperation[SourceRecipeCandidateT, SourceRecipeNodeT],
-    ABC,
 ):
     """Derive a declaration rewrite and its import from current collector source."""
 

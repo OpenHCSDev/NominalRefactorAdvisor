@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import (
@@ -90,7 +87,7 @@ class SourceReproofDiagnostic(SourceRewriteTargetPreflightDetail):
 
 
 @dataclass(frozen=True, kw_only=True)
-class SourceReprovedOperation(RefactorRecipeOperation, ABC):
+class SourceReprovedOperation(RefactorRecipeOperation):
     """Operation whose physical edits must be re-derived from current source."""
 
     def source_edits(
@@ -183,7 +180,7 @@ class SourceReprovedOperation(RefactorRecipeOperation, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class RepositorySourceReprovedOperation(SourceReprovedOperation, ABC):
+class RepositorySourceReprovedOperation(SourceReprovedOperation):
     """Source-reproved operation whose proof requires repository-wide context."""
 
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (

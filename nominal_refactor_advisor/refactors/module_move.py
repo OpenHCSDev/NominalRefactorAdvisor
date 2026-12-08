@@ -4549,7 +4549,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
 
 
 @dataclass(frozen=True, kw_only=True)
-class RetainedCallOperation(RepositorySourceReprovedOperation, ABC):
+class RetainedCallOperation(RepositorySourceReprovedOperation):
     """A module operation that rewrites strings naming the module, except in the
     claim of a call named in `retained_calls`: its first positional argument
     records the module's old identity on purpose (evidence that the path is gone,
@@ -4628,7 +4628,7 @@ class BatchModuleMove(CodemodPayloadRecord):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DestinationModuleOperationABC(RepositorySourceReprovedOperation, ABC):
+class DestinationModuleOperationABC(RepositorySourceReprovedOperation):
     """A module operation whose destination has one source path."""
 
     creates_destination_module: ClassVar[bool] = False
@@ -4642,7 +4642,7 @@ class DestinationModuleOperationABC(RepositorySourceReprovedOperation, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class NewModuleCreationOperationABC(DestinationModuleOperationABC, ABC):
+class NewModuleCreationOperationABC(DestinationModuleOperationABC):
     """Create a module and its missing package declarations atomically."""
 
     creates_destination_module: ClassVar[bool] = True
@@ -4702,7 +4702,7 @@ class NewModuleCreationOperationABC(DestinationModuleOperationABC, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
+class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
     """Repository-proved destination contract for module-symbol moves."""
 
     batch: tuple[BatchModuleMove, ...] = codemod_payload_field(
@@ -5029,7 +5029,7 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation, ABC):
+class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
     """Operation whose payload explicitly selects every moved declaration."""
 
     symbol_qualnames: tuple[str, ...] = codemod_payload_field(
@@ -5052,10 +5052,7 @@ class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation, ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DependencyClosureModuleSymbolSelectionOperationABC(
-    ModuleSymbolMoveOperation,
-    ABC,
-):
+class DependencyClosureModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
     """Operation deriving a complete movable closure from semantic roots."""
 
     root_symbol_qualnames: tuple[str, ...] = codemod_payload_field(
@@ -5086,7 +5083,7 @@ class DependencyClosureModuleSymbolSelectionOperationABC(
 
 
 @dataclass(frozen=True, kw_only=True)
-class ExistingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation, ABC):
+class ExistingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation):
     """Module move whose destination already belongs to the source index."""
 
     def source_file_creations(
@@ -5386,7 +5383,8 @@ class _SiblingFileReads:
 
 @dataclass(frozen=True, kw_only=True)
 class NewModuleSymbolMoveOperationABC(
-    NewModuleCreationOperationABC, ModuleSymbolMoveOperation, ABC
+    NewModuleCreationOperationABC,
+    ModuleSymbolMoveOperation,
 ):
     """Module move whose destination source is created atomically."""
 
@@ -5561,10 +5559,7 @@ class RelocateModuleToNewModuleOperation(NewModuleCreationOperationABC, Retained
 
 
 @dataclass(frozen=True, kw_only=True)
-class SourceBindingPreservingModuleSymbolMoveOperationABC(
-    ModuleSymbolMoveOperation,
-    ABC,
-):
+class SourceBindingPreservingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation):
     """Move declarations while preserving public or locally required bindings."""
 
     def source_local_dependency_resolution(
@@ -5617,10 +5612,7 @@ class SourceBindingPreservingModuleSymbolMoveOperationABC(
 
 
 @dataclass(frozen=True, kw_only=True)
-class SourceBindingRelocatingModuleSymbolMoveOperationABC(
-    ModuleSymbolMoveOperation,
-    ABC,
-):
+class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation):
     """Move declarations only when their former bindings can be removed."""
 
     prune_source_exports: bool = codemod_payload_field(

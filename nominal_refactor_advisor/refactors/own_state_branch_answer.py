@@ -1120,129 +1120,53 @@ class _ConstantFalseAncestorDecl(_AncestorMemberDecl):
         return ()
 
 
-class _MemberDisposition(ABC):
-    """How the original `-> bool` predicate declaration is updated after pushing its branch consumers."""
-
-    @abstractmethod
-    def apply_with_appended(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        record_target: ResolvedClassTarget,
-        member_stmt: ast.FunctionDef,
-        ancestor_decl: _AncestorMemberDecl,
-        record_methods_to_append: Sequence[tuple[str, str]],
-        ancestor_methods_to_append: Sequence[tuple[str, str]],
-        geometry,
-        add_span,
-        dropped_by_file: dict[str, list[ast.AST]],
-    ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
-        """Apply member deletion/constantization, returning remaining `(record_methods, ancestor_methods)` to append."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def subtype_override_method(self, member_name: str, is_property: bool) -> str | None:
-        raise NotImplementedError
-
-    @abstractmethod
-    def summary_verb(self) -> str:
-        raise NotImplementedError
-
-
-@dataclass(frozen=True)
-class _DeleteOwnStateMember(_MemberDisposition):
-    """Zero remaining reads: delete `member_name` from `Record` (and constant-False ancestor if any)."""
-
-    def apply_with_appended(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        record_target: ResolvedClassTarget,
-        member_stmt: ast.FunctionDef,
-        ancestor_decl: _AncestorMemberDecl,
-        record_methods_to_append: Sequence[tuple[str, str]],
-        ancestor_methods_to_append: Sequence[tuple[str, str]],
-        geometry,
-        add_span,
-        dropped_by_file: dict[str, list[ast.AST]],
-    ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
-        rem_record = tuple(record_methods_to_append)
-        if rem_record:
-            line_start, end, indent = _statement_full_line_span(
-                geometry(record_target.file_path), member_stmt
-            )
+def _apply_delete_own_state_member(
+    snapshot: CodemodSourceSnapshot,
+    record_target: ResolvedClassTarget,
+    member_stmt: ast.FunctionDef,
+    ancestor_decl: _AncestorMemberDecl,
+    record_methods_to_append: Sequence[tuple[str, str]],
+    ancestor_methods_to_append: Sequence[tuple[str, str]],
+    geometry,
+    add_span,
+    dropped_by_file: dict[str, list[ast.AST]],
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
+    rem_record = tuple(record_methods_to_append)
+    if rem_record:
+        line_start, end, indent = _statement_full_line_span(
+            geometry(record_target.file_path), member_stmt
+        )
+        add_span(
+            record_target.file_path,
+            line_start,
+            end,
+            _indent_methods([r for _n, r in rem_record], indent),
+        )
+        dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
+        rem_record = ()
+    else:
+        deletion = StatementDeletionSource(
+            source=snapshot.sources_by_file_path[record_target.file_path],
+            node=record_target.node,
+            file_path=record_target.file_path,
+        )
+        for span_repl in deletion.replacements_for_statements((member_stmt,)):
             add_span(
                 record_target.file_path,
-                line_start,
-                end,
-                _indent_methods([r for _n, r in rem_record], indent),
+                span_repl.start_offset,
+                span_repl.end_offset,
+                span_repl.replacement_source,
             )
-            dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
-            rem_record = ()
-        else:
-            deletion = StatementDeletionSource(
-                source=snapshot.sources_by_file_path[record_target.file_path],
-                node=record_target.node,
-                file_path=record_target.file_path,
-            )
-            for span_repl in deletion.replacements_for_statements((member_stmt,)):
-                add_span(
-                    record_target.file_path,
-                    span_repl.start_offset,
-                    span_repl.end_offset,
-                    span_repl.replacement_source,
-                )
-            dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
+        dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
 
-        rem_anc = ancestor_decl.apply_delete(
-            snapshot,
-            tuple(ancestor_methods_to_append),
-            geometry,
-            add_span,
-            dropped_by_file,
-        )
-        return rem_record, rem_anc
-
-    def subtype_override_method(self, member_name: str, is_property: bool) -> str | None:
-        del member_name, is_property
-        return None
-
-    def summary_verb(self) -> str:
-        return "deletes"
-
-
-@dataclass(frozen=True)
-class _ConstantizeOwnStateMember(_MemberDisposition):
-    """Non-branching data reads remain: replace probing body with constant `False` / `True`."""
-
-    def apply_with_appended(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        record_target: ResolvedClassTarget,
-        member_stmt: ast.FunctionDef,
-        ancestor_decl: _AncestorMemberDecl,
-        record_methods_to_append: Sequence[tuple[str, str]],
-        ancestor_methods_to_append: Sequence[tuple[str, str]],
+    rem_anc = ancestor_decl.apply_delete(
+        snapshot,
+        tuple(ancestor_methods_to_append),
         geometry,
         add_span,
-        dropped_by_file: dict[str, list[ast.AST]],
-    ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
-        rem_record = ancestor_decl.apply_constantize_on_record(
-            snapshot,
-            record_target,
-            member_stmt,
-            tuple(record_methods_to_append),
-            geometry,
-            add_span,
-            dropped_by_file,
-        )
-        return rem_record, tuple(ancestor_methods_to_append)
-
-    def subtype_override_method(self, member_name: str, is_property: bool) -> str | None:
-        if is_property:
-            return f"@property\ndef {member_name}(self) -> bool:\n    return True"
-        return f"def {member_name}(self) -> bool:\n    return True"
-
-    def summary_verb(self) -> str:
-        return "constantizes"
+        dropped_by_file,
+    )
+    return rem_record, rem_anc
 
 
 class _SwapNamesTransformer(ast.NodeTransformer):
@@ -1895,7 +1819,7 @@ class OwnStateBranchAnswerProof:
     factory_name: str
     ctor_rewrites: tuple[_CtorRewrite, ...]
     consumers: tuple[_OwnStateConsumerProof, ...]
-    disposition: _MemberDisposition
+    delete_member: bool
 
     @classmethod
     def proved(
@@ -2078,9 +2002,6 @@ class OwnStateBranchAnswerProof:
             member_name,
             consumed_ids,
         )
-        disposition: _MemberDisposition = (
-            _DeleteOwnStateMember() if can_delete else _ConstantizeOwnStateMember()
-        )
 
         return cls(
             record_symbol=record_symbol,
@@ -2099,15 +2020,16 @@ class OwnStateBranchAnswerProof:
             factory_name=factory_name,
             ctor_rewrites=ctor_rewrites,
             consumers=tuple(proved_consumers),
-            disposition=disposition,
+            delete_member=can_delete,
         )
 
     def rationale(self) -> str:
         methods = ", ".join(f"`{c.method_name}`" for c in self.consumers)
+        verb = "deletes" if self.delete_member else "constantizes"
         return (
             f"Splits `{self.record_target.qualname}` via `{self.subtype_name}`, "
             f"pushes `{self.member_name}` branch(es) onto {methods}, "
-            f"and {self.disposition.summary_verb()} `{self.member_name}`."
+            f"and {verb} `{self.member_name}`."
         )
 
     def _render_factory_method(self, future_ann: bool) -> str:
@@ -2201,10 +2123,12 @@ class OwnStateBranchAnswerProof:
             subtype_methods.extend(sub_rendered)
             extra_edits.extend(imports)
 
-        const_override = self.disposition.subtype_override_method(
-            self.member_name, self.is_property
-        )
-        if const_override is not None:
+        if not self.delete_member:
+            const_override = (
+                f"@property\ndef {self.member_name}(self) -> bool:\n    return True"
+                if self.is_property
+                else f"def {self.member_name}(self) -> bool:\n    return True"
+            )
             subtype_methods.insert(0, const_override)
 
         # Rewrite closed construction sites and add cross-module imports for static-True callers.
@@ -2265,19 +2189,31 @@ class OwnStateBranchAnswerProof:
             ancestor_methods_to_append = list(base_methods_to_append)
 
         dropped_by_file: dict[str, list[ast.AST]] = {}
-        remaining_record_methods, remaining_ancestor_methods = (
-            self.disposition.apply_with_appended(
+        if self.delete_member:
+            remaining_record_methods, remaining_ancestor_methods = (
+                _apply_delete_own_state_member(
+                    snapshot,
+                    self.record_target,
+                    self.member_stmt,
+                    self.ancestor_decl,
+                    record_methods_to_append,
+                    ancestor_methods_to_append,
+                    geometry,
+                    add_span,
+                    dropped_by_file,
+                )
+            )
+        else:
+            remaining_record_methods = self.ancestor_decl.apply_constantize_on_record(
                 snapshot,
                 self.record_target,
                 self.member_stmt,
-                self.ancestor_decl,
-                record_methods_to_append,
-                ancestor_methods_to_append,
+                tuple(record_methods_to_append),
                 geometry,
                 add_span,
                 dropped_by_file,
             )
-        )
+            remaining_ancestor_methods = tuple(ancestor_methods_to_append)
 
         rec_geom = geometry(self.record_target.file_path)
         _, rec_end = rec_geom.required_node_offsets(self.record_target.node)
@@ -2415,7 +2351,6 @@ class OwnStateBranchAnswerFindingRecipeSynthesizer(
     PrewarmTypeCheckerMixin,
     FindingRecipeSynthesizer,
     OwnStateBranchAnswerConcept,
-    ABC,
 ):
     """Turn a proved own-state branch answer finding into an owner-picked subtype split codemod."""
 

@@ -2565,6 +2565,15 @@ class NewBasePlacement(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def _placement_lines(self) -> tuple[int, int]:
+        """Return `(indentation_line, insertion_line)` (1-based) for the new base class."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def _wrap_class_lines(self, class_lines: tuple[str, ...]) -> tuple[str, ...]:
+        """Wrap rendered class lines with separating blank lines for this placement."""
+        raise NotImplementedError
+
     def insertion_edit(
         self,
         snapshot: CodemodSourceSnapshot,
@@ -2577,7 +2586,28 @@ class NewBasePlacement(ABC):
         rationale: str,
         annotation_plan: HeaderAnnotationPlan = HeaderAnnotationPlan(),
     ) -> SourceInsertion:
-        raise NotImplementedError
+        source = snapshot.sources_by_file_path[self.file_path]
+        lines = source.splitlines(keepends=True)
+        indent_line, insertion_line = self._placement_lines()
+        header = lines[indent_line - 1]
+        indentation = header[: len(header) - len(header.lstrip())]
+        class_lines = _rendered_class_lines(
+            snapshot,
+            indentation,
+            base_name,
+            parent_spelling,
+            creation_keywords,
+            docstring,
+            first,
+            documentation,
+            annotation_plan,
+        )
+        return SourceInsertion(
+            file_path=self.file_path,
+            insertion_line=insertion_line,
+            inserted_lines=self._wrap_class_lines(class_lines),
+            rationale=rationale,
+        )
 
     @abstractmethod
     def extra_imports(
@@ -2632,43 +2662,15 @@ class SameModuleBeforeFirstSibling(NewBasePlacement):
     def anchor(self) -> OverlapClass:
         return self.first_sibling
 
-    def insertion_edit(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        base_name: str,
-        parent_spelling: str,
-        creation_keywords: tuple[str, ...],
-        docstring: str,
-        first: RestatedDeclarations,
-        documentation: KeptDocumentation,
-        rationale: str,
-        annotation_plan: HeaderAnnotationPlan = HeaderAnnotationPlan(),
-    ) -> SourceInsertion:
-        source = snapshot.sources_by_file_path[self.file_path]
-        lines = source.splitlines(keepends=True)
+    def _placement_lines(self) -> tuple[int, int]:
         first_line = min(
             (dec.lineno for dec in self.first_sibling.node.decorator_list),
             default=self.first_sibling.node.lineno,
         )
-        header = lines[first_line - 1]
-        indentation = header[: len(header) - len(header.lstrip())]
-        class_lines = _rendered_class_lines(
-            snapshot,
-            indentation,
-            base_name,
-            parent_spelling,
-            creation_keywords,
-            docstring,
-            first,
-            documentation,
-            annotation_plan,
-        )
-        return SourceInsertion(
-            file_path=self.file_path,
-            insertion_line=first_line,
-            inserted_lines=(*class_lines, "\n\n"),
-            rationale=rationale,
-        )
+        return first_line, first_line
+
+    def _wrap_class_lines(self, class_lines: tuple[str, ...]) -> tuple[str, ...]:
+        return (*class_lines, "\n\n")
 
     def extra_imports(
         self,
@@ -2723,40 +2725,12 @@ class ParentModuleAfterParent(NewBasePlacement):
     def anchor(self) -> OverlapClass:
         return self.parent
 
-    def insertion_edit(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        base_name: str,
-        parent_spelling: str,
-        creation_keywords: tuple[str, ...],
-        docstring: str,
-        first: RestatedDeclarations,
-        documentation: KeptDocumentation,
-        rationale: str,
-        annotation_plan: HeaderAnnotationPlan = HeaderAnnotationPlan(),
-    ) -> SourceInsertion:
-        source = snapshot.sources_by_file_path[self.file_path]
-        lines = source.splitlines(keepends=True)
+    def _placement_lines(self) -> tuple[int, int]:
         end_line = self.parent.node.end_lineno or self.parent.node.lineno
-        header = lines[self.parent.node.lineno - 1]
-        indentation = header[: len(header) - len(header.lstrip())]
-        class_lines = _rendered_class_lines(
-            snapshot,
-            indentation,
-            base_name,
-            parent_spelling,
-            creation_keywords,
-            docstring,
-            first,
-            documentation,
-            annotation_plan,
-        )
-        return SourceInsertion(
-            file_path=self.file_path,
-            insertion_line=end_line + 1,
-            inserted_lines=("\n\n", *class_lines),
-            rationale=rationale,
-        )
+        return self.parent.node.lineno, end_line + 1
+
+    def _wrap_class_lines(self, class_lines: tuple[str, ...]) -> tuple[str, ...]:
+        return ("\n\n", *class_lines)
 
     def extra_imports(
         self,

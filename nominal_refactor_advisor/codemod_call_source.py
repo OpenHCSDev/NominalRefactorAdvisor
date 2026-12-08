@@ -149,7 +149,7 @@ class DeclaredCallArgumentsRewrite(DeclaredCallRewriteABC):
 
 
 @dataclass(frozen=True)
-class DeclaredCallExpressionRewriteABC(DeclaredCallRewriteABC, ABC):
+class DeclaredCallExpressionRewriteABC(DeclaredCallRewriteABC):
     """Share authored expression validation and precedence across call regions."""
 
     @cached_property

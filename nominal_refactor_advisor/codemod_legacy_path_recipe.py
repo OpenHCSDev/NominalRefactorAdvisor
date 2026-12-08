@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-from abc import ABC
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
@@ -125,7 +124,6 @@ class LegacyPathErasureFindingRecipeSynthesizer(
     PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     LegacyPathErasureConcept,
-    ABC,
 ):
     """Erase the function or class a finding marks, and forbid residual calls to it.
 

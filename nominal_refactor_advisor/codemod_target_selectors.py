@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 from metaclass_registry import AutoRegisterMeta
@@ -50,11 +47,7 @@ from nominal_refactor_advisor.source_index import (
 
 
 @dataclass(frozen=True)
-class CodemodTargetSelector(
-    DiscriminatedPayloadRecord,
-    ABC,
-    metaclass=AutoRegisterMeta,
-):
+class CodemodTargetSelector(DiscriminatedPayloadRecord, metaclass=AutoRegisterMeta):
     """Semantic selector that resolves to source-index target ids."""
 
     __registry__: ClassVar[dict[str, type[CodemodTargetSelector]]] = {}

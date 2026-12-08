@@ -173,7 +173,6 @@ class CodemodSourceContextCacheEntry:
         if (
             self.identity == identity
             and self.schema == codemod_source_context_cache_schema
-            and isinstance(self.context, CodemodSourceContext)
             and self.context.covers_identity(identity)
         ):
             return self.context

@@ -101,7 +101,7 @@ from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 
 @dataclass(frozen=True, kw_only=True)
-class FunctionMutationOperationABC(DeclarationMutationOperationABC, ABC):
+class FunctionMutationOperationABC(DeclarationMutationOperationABC):
     """Mutation family whose source authorities require a function declaration."""
 
     source_authority: ClassVar[type[FunctionRegionSourceAuthority]]
@@ -211,7 +211,8 @@ class PrependFunctionBodyOperation(
 
 @dataclass(frozen=True, kw_only=True)
 class DeclaredCallMutationOperationABC(
-    DeclaredCallSelection, RepositorySourceReprovedOperation, ABC
+    DeclaredCallSelection,
+    RepositorySourceReprovedOperation,
 ):
     """Re-prove declaration-selected calls before deriving one authored mutation."""
 
@@ -282,7 +283,7 @@ class ReplaceDeclaredCallTargetOperation(
 
 
 @dataclass(frozen=True, kw_only=True)
-class FunctionBindingProjectionOperationABC(SourceReprovedOperation, ABC):
+class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
     """Rewrite owned reads through the selected lexical binding authority."""
 
     projection_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())

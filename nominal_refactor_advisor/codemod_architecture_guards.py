@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from collections.abc import (
     Iterable,
     Mapping,
@@ -71,7 +68,6 @@ class ArchitectureGuardMatch:
 @dataclass(frozen=True)
 class ArchitectureGuardConstraint(
     DiscriminatedPayloadRecord,
-    ABC,
     metaclass=AutoRegisterMeta,
 ):
     """Registered owner of one architecture invariant and its AST evidence."""
@@ -122,10 +118,7 @@ class ArchitectureGuardConstraint(
 
 
 @dataclass(frozen=True)
-class ForbiddenNameArchitectureGuardConstraint(
-    ArchitectureGuardConstraint,
-    ABC,
-):
+class ForbiddenNameArchitectureGuardConstraint(ArchitectureGuardConstraint):
     """Shared declared source names for call and attribute constraints."""
 
     names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())

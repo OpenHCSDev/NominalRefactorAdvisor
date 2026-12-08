@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import keyword as keyword_module
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_payload import (
@@ -23,10 +20,7 @@ from nominal_refactor_advisor.declaration_authority_rename import (
 
 
 @dataclass(frozen=True, kw_only=True)
-class RenameTopLevelBindingAuthorityOperationABC(
-    RepositorySourceReprovedOperation,
-    ABC,
-):
+class RenameTopLevelBindingAuthorityOperationABC(RepositorySourceReprovedOperation):
     """Rename one top-level binding across its proved repository consumers."""
 
     new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())

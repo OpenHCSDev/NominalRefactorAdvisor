@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -151,7 +148,7 @@ class InsertedImportsRewrite(SpanRewrite):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DeclarationReferenceOperation(SourceReprovedOperation, ABC):
+class DeclarationReferenceOperation(SourceReprovedOperation):
     """Rewrite one file's spelled declarations as references, from its current source."""
 
     position_tags: ClassVar[frozenset[str]] = frozenset()
@@ -368,7 +365,7 @@ class ReferenceImportedModuleOperation(DeclarationReferenceOperation):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReferenceNamedClassOperation(DeclarationReferenceOperation, ABC):
+class ReferenceNamedClassOperation(DeclarationReferenceOperation):
     """Write each rewritable site of the operation's position as an expression on a class, importing the class where needed.
 
     Each site names its class and replacement (`named`) and how the file comes
@@ -553,7 +550,8 @@ class ReferenceMemberSpellingOperation(ReferenceNamedClassOperation):
 
 
 class DeclarationReferenceFindingRecipeSynthesizer(
-    FindingRecipeSynthesizer, DeclarationReferenceConcept, ABC
+    FindingRecipeSynthesizer,
+    DeclarationReferenceConcept,
 ):
     """One recipe per scan-wide rewrite, offered on the finding the detector names as its carrier.
 

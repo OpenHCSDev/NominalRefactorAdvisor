@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import abstractmethod
 from dataclasses import dataclass
 from typing import (
     ClassVar,
@@ -52,7 +49,6 @@ if TYPE_CHECKING:
 class RefactorRecipeOperation(
     SourceRewritePlanItem,
     DiscriminatedPayloadRecord,
-    ABC,
     metaclass=AutoRegisterMeta,
 ):
     """Agent-authored codemod operation compiled through source-index geometry.
@@ -215,7 +211,7 @@ class RefactorRecipeOperation(
 
 
 @dataclass(frozen=True, kw_only=True)
-class SourcePayloadOperation(RefactorRecipeOperation, ABC):
+class SourcePayloadOperation(RefactorRecipeOperation):
     """Recipe operation whose declaration owns required Python source text."""
 
     source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
