@@ -12,6 +12,7 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import (
     CallKeywords,
+    CallNodeCollector,
     ExpressionReference,
     LoadContextProbe,
     ShallowAstNodeProbe,
@@ -38,10 +39,12 @@ from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.package_walks import _TopLevelClassCollector
+from nominal_refactor_advisor.refactors.answered_method import bound_constant_string
 from nominal_refactor_advisor.refactors.module_move_redirects import (
     FilesReachingModule,
     _RunOnlyImports,
 )
+from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 
 _INERT_MOVE_DECORATORS = frozenset(
@@ -604,7 +607,20 @@ class _HookTargetWrite(ShallowAstNodeProbe):
             self.probe.escape_through(node.value)
 
 
-class _InitSubclassEscapeProbe(ast.NodeVisitor):
+class _SkipsNestedScopes(ast.NodeVisitor):
+    """A visitor of one scope's own statements: a nested function or lambda runs later."""
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        return
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        return
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        return
+
+
+class _InitSubclassEscapeProbe(_SkipsNestedScopes):
     """Whether a class-creation hook leaves anything behind outside the new class.
 
     The new class (`cls`) owns what the hook binds on it directly (`cls.x = ...`),
@@ -723,15 +739,6 @@ class _InitSubclassEscapeProbe(ast.NodeVisitor):
         handed = (*node.args, *(keyword.value for keyword in node.keywords))
         if any(self.hands_owned(argument) for argument in handed):
             self.escape_opaquely()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        return
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        return
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        return
 
     @classmethod
     def _hook_probes(
@@ -1257,7 +1264,7 @@ def _destination_is_existing_runtime_owner(
     return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _RegistryRead:
     """One read of a registered family's registry: `Base.registry` at a module's line."""
 
@@ -1266,6 +1273,22 @@ class _RegistryRead:
     module_name: str
     reference: str
     family_module_name: str
+    scope: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef
+    """The function (or module) the read runs in: what it runs above the read runs first."""
+    scope_name: str
+
+    def preceding_calls(self) -> tuple[ast.Call, ...]:
+        """Every call in the statements of `scope` that end above the read, in order."""
+
+        probe = _CallsProbe()
+        for statement in self.scope.body:
+            if (statement.end_lineno or statement.lineno) < self.line:
+                probe.visit(statement)
+        return tuple(probe.calls)
+
+
+class _CallsProbe(_SkipsNestedScopes, CallNodeCollector):
+    """Every call under the visited nodes, in source order; nested definitions run later."""
 
 
 class _RegistryReadProbe(ast.NodeVisitor):
@@ -1283,6 +1306,7 @@ class _RegistryReadProbe(ast.NodeVisitor):
         self.module = context.parsed_module_for_source_path(file_path)
         self.family = family
         self.scope: list[str] = []
+        self.functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         self.reads: list[_RegistryRead] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -1292,6 +1316,15 @@ class _RegistryReadProbe(ast.NodeVisitor):
         self.scope.append(node.name)
         self.generic_visit(node)
         self.scope.pop()
+
+    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.scope.append(node.name)
+        self.functions.append(node)
+        self.generic_visit(node)
+        self.functions.pop()
+        self.scope.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = _function
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr in self.family.registry_attributes and LoadContextProbe.is_load_context(
@@ -1308,6 +1341,8 @@ class _RegistryReadProbe(ast.NodeVisitor):
                         module_name=self.module.module_name,
                         reference=ast.unparse(node),
                         family_module_name=self.family.module_by_symbol[witness.qualified_name],
+                        scope=self.functions[-1] if self.functions else self.module.module,
+                        scope_name=".".join(self.scope) or self.module.module_name,
                     )
                 )
         self.generic_visit(node)
@@ -1398,6 +1433,172 @@ class _RegisteredFamily:
         return tuple(reads)
 
 
+_STRING_IMPORT_CALL_NAMES = frozenset(("import_module", "__import__"))
+
+
+@dataclass(frozen=True, eq=False)
+class _StringImport:
+    """One `import_module(<expr>)` call and the module names its first argument can spell:
+    a literal, a module constant or class attribute bound once to one
+    (`bound_constant_string`), or, read off an instance, every class attribute or
+    field default of that name in the snapshot. Empty when none resolves."""
+
+    file_path: str
+    call: ast.Call
+    module_names: frozenset[str]
+
+    @classmethod
+    def resolved(
+        cls, context: CodemodSelectorContext, file_path: str, call: ast.Call
+    ) -> _StringImport:
+        return cls(
+            file_path=file_path,
+            call=call,
+            module_names=frozenset(
+                name
+                for argument in call.args[:1]
+                for name in _string_module_names(context, file_path, argument)
+            ),
+        )
+
+    @property
+    def site(self) -> str:
+        return f"{self.file_path}:{self.call.lineno} `{ast.unparse(self.call)}`"
+
+
+def _string_module_names(
+    context: CodemodSelectorContext, file_path: str, argument: ast.expr
+) -> frozenset[str]:
+    literal = CompactValueExpression.project(argument).constant_string
+    if literal is not None:
+        return frozenset((literal,))
+    snapshot = context.execution_snapshot()
+    bound = bound_constant_string(snapshot, file_path, argument)
+    if bound is not None:
+        return frozenset((bound,))
+    chain = ExpressionReference.decoded(argument).attribute_chain or ()
+    if len(chain) < 2:
+        return frozenset()
+    return frozenset(
+        value
+        for declared in snapshot.compact_class_index.classes_by_symbol.values()
+        if (value := declared.constant_string_assignment(chain[-1])) is not None
+    )
+
+
+def _is_string_import(call: ast.Call) -> bool:
+    return ExpressionReference.decoded(call.func).terminal_name in _STRING_IMPORT_CALL_NAMES
+
+
+class _StringImportLoaderProbe(ast.NodeVisitor):
+    """Each function of one module that calls `import_module(...)`, by qualified name."""
+
+    def __init__(self, module_name: str) -> None:
+        self.scope = [module_name]
+        self.calls_by_function: dict[str, list[ast.Call]] = {}
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = _function
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if _is_string_import(node) and len(self.scope) > 1:
+            self.calls_by_function.setdefault(".".join(self.scope), []).append(node)
+        self.generic_visit(node)
+
+
+@dataclass(frozen=True)
+class _StringAnchorLoaders:
+    """The functions in the snapshot whose `import_module(...)` loads an anchor by its
+    dotted name, read from a string rather than an import statement."""
+
+    imports_by_function: Mapping[str, tuple[_StringImport, ...]]
+
+    @classmethod
+    def of(cls, context: CodemodSelectorContext, anchor_modules: tuple[str, ...]) -> _StringAnchorLoaders:
+        imports_by_function: dict[str, tuple[_StringImport, ...]] = {}
+        for source_file in context.source_index.files:
+            source = context.sources_by_file_path.get(source_file.file_path, "")
+            if "import_module" not in source and "__import__" not in source:
+                continue
+            probe = _StringImportLoaderProbe(source_file.module_name)
+            probe.visit(context.parsed_module_for_source_path(source_file.file_path).module)
+            for function, calls in probe.calls_by_function.items():
+                loads = tuple(
+                    string_import
+                    for call in calls
+                    if (
+                        string_import := _StringImport.resolved(
+                            context, source_file.file_path, call
+                        )
+                    ).module_names
+                    & frozenset(anchor_modules)
+                )
+                if loads:
+                    imports_by_function[function] = loads
+        return cls(imports_by_function=imports_by_function)
+
+    def sites(self) -> str:
+        return "; ".join(
+            f"{function} at {string_import.site}"
+            for function, imports in sorted(self.imports_by_function.items())
+            for string_import in imports
+        )
+
+
+def _callee_symbol(context: CodemodSelectorContext, file_path: str, call: ast.Call) -> str | None:
+    """The qualified name a call's callee spells (`Owner.method` through its import)."""
+
+    chain = ExpressionReference.decoded(call.func).attribute_chain
+    if not chain:
+        return None
+    head = ast.copy_location(ast.Name(id=chain[0], ctx=ast.Load()), call.func)
+    witness = context.execution_snapshot().module_binding_proof.reference_witness_at(
+        context.parsed_module_for_source_path(file_path), head, line=call.lineno
+    )
+    return None if witness is None else ".".join((witness.qualified_name, *chain[1:]))
+
+
+def _string_load_refusal(
+    context: CodemodSelectorContext,
+    read: _RegistryRead,
+    anchor_modules: tuple[str, ...],
+    loaders: _StringAnchorLoaders,
+) -> str | None:
+    """None when the read's scope, above the read, loads an anchor by string: an
+    `import_module(...)` naming it, or a call to a function that makes one. Else why
+    not: an `import_module` whose argument resolves to no anchor is named."""
+
+    unresolved: list[_StringImport] = []
+    for call in read.preceding_calls():
+        if _is_string_import(call):
+            string_import = _StringImport.resolved(context, read.file_path, call)
+            if string_import.module_names & frozenset(anchor_modules):
+                return None
+            unresolved.append(string_import)
+        elif _callee_symbol(context, read.file_path, call) in loaders.imports_by_function:
+            return None
+    if unresolved:
+        return (
+            f"; {', '.join(string_import.site for string_import in unresolved)} runs first, "
+            "but its argument does not resolve to the anchor's dotted name"
+        )
+    if loaders.imports_by_function:
+        return (
+            f"; the anchor is loaded by string in {loaders.sites()}, but `{read.scope_name}` "
+            f"calls none of them above line {read.line}"
+        )
+    return ""
+
+
 def _require_anchor_loaded_before_registry_reads(
     context: CodemodSelectorContext,
     anchor_modules: tuple[str, ...],
@@ -1406,16 +1607,24 @@ def _require_anchor_loaded_before_registry_reads(
     destination_path: str,
 ) -> None:
     """Prove every reader of the moved declarations' registry loads a registration
-    anchor first: the reader is an anchor, or loading the reader's module runtime-imports
-    one. A reader that loads none would stop seeing the moved declarations."""
+    anchor first: the reader is an anchor, loading the reader's module runtime-imports
+    one, or the reader's function, above the read, loads one by string
+    (`import_module(<name>)`, directly or through a function that makes that call). A
+    reader that loads none would stop seeing the moved declarations."""
 
     import_graph = context.module_import_graph
     family = _RegisteredFamily.of(context, moved_class_symbols)
+    loaders: _StringAnchorLoaders | None = None
     for read in family.reads(context, excluded_paths=frozenset((destination_path,))):
         if read.module_name in anchor_modules or any(
             import_graph.runtime_load_chain(read.module_name, anchor) is not None
             for anchor in anchor_modules
         ):
+            continue
+        if loaders is None:
+            loaders = _StringAnchorLoaders.of(context, anchor_modules)
+        string_load = _string_load_refusal(context, read, anchor_modules, loaders)
+        if string_load is None:
             continue
         family_chain = import_graph.runtime_load_chain(
             read.module_name, read.family_module_name
@@ -1425,8 +1634,8 @@ def _require_anchor_loaded_before_registry_reads(
             f"registration anchor {anchors} is not loaded before "
             f"{read.file_path}:{read.line} reads `{read.reference}`: loading "
             f"`{read.module_name}` reaches the registry through "
-            f"{' -> '.join(family_chain)} and never imports {anchors}, so it would stop "
-            "seeing the moved declarations",
+            f"{' -> '.join(family_chain)} and never imports {anchors}{string_load}, so it "
+            "would stop seeing the moved declarations",
             NeededInput.SOURCE_CHANGE,
         )
 

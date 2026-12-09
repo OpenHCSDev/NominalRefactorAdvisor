@@ -13,6 +13,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import (
+    CallNodeCollector,
     CallKeywords,
     ExpressionReference,
     ShallowAstNodeProbe,
@@ -253,17 +254,6 @@ def overriding_declarations(
     return tuple(found)
 
 
-class _CallNodeCollector(ast.NodeVisitor):
-    """Collects all `ast.Call` nodes in a module."""
-
-    def __init__(self) -> None:
-        self.calls: list[ast.Call] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.calls.append(node)
-        self.generic_visit(node)
-
-
 class DirectCallProbe(ShallowAstNodeProbe):
     """Checks whether a parent node is an `ast.Call` whose `func` is `expected_func`."""
 
@@ -333,7 +323,7 @@ def _top_level_function_call_replacements(
 ) -> None:
     for parsed in snapshot.parsed_modules:
         authority = ModuleNominalBindingAuthority(parsed)
-        collector = _CallNodeCollector()
+        collector = CallNodeCollector()
         collector.visit(parsed.module)
         for node in collector.calls:
             resolved = authority.qualified_name_at(node.func, line=node.lineno)
