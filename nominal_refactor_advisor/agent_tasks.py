@@ -41,7 +41,7 @@ UNDERSTAND = AgentTaskSection(
         AgentTask("Where is X, who calls it, show its source", "nra query symbol Class.method --source"),
         AgentTask("Who reads or writes this field?", "nra query field name --receiver ClassName"),
         AgentTask("Does something already do this?", 'nra query owners "group items by twin key"'),
-        AgentTask("Which tests can my change reach?", "nra query affected . --diff-base origin/main --in tests"),
+        AgentTask("Which tests can my change reach?", "nra query affected . --diff-base origin/main --include-tests --in tests"),
         AgentTask("What does this module drag in?", "nra query closure pkg.mod | deps pkg.mod | external-deps --pkg torch"),
         AgentTask("Reads of members that no longer exist", "nra query stale-members ."),
         AgentTask("Where is the biggest payoff in this repo?", "nra query leverage ."),

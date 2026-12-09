@@ -18,7 +18,7 @@ NRA is a cached static compiler for Python repositories. It never imports the co
 | Where is X, who calls it, show its source | `nra query symbol Class.method --source` |
 | Who reads or writes this field? | `nra query field name --receiver ClassName` |
 | Does something already do this? | `nra query owners "group items by twin key"` |
-| Which tests can my change reach? | `nra query affected . --diff-base origin/main --in tests` |
+| Which tests can my change reach? | `nra query affected . --diff-base origin/main --include-tests --in tests` |
 | What does this module drag in? | `nra query closure pkg.mod`, `deps pkg.mod`, `external-deps --pkg torch` |
 | Reads of members that no longer exist | `nra query stale-members .` |
 | Where is the biggest payoff in this repo? | `nra query leverage .` |
