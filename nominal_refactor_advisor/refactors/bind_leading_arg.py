@@ -175,9 +175,7 @@ class _BoundMethod:
             scope.visit(statement)
         stores = [node for node in scope.binding_nodes.get(name, ()) if node not in discarded]
         localized = any(normalizing is None or node is not normalizing.targets[0] for node in stores)
-        for parameters in _Parameters.within(ast.walk(method)):
-            if parameters is method.args:
-                continue
+        for parameters in _Parameters.within(node for statement in method.body for node in ast.walk(statement)):
             if any(argument.arg == name for argument in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs)):
                 raise NeedsInput(f"{where} has a nested scope taking its own `{name}`", NeededInput.SOURCE_CHANGE)
         if localized:
