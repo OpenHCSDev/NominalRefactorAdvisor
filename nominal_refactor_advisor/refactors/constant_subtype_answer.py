@@ -17,6 +17,7 @@ from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import Final
 
 from nominal_refactor_advisor.ast_projection import ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
@@ -130,6 +131,8 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _upgrade_dispatch_site_to_assigning,
     _with_loop_fallback_return,
 )
+
+_SEQUENCE_COMPREHENSION_NODES: Final = (ast.GeneratorExp, ast.ListComp, ast.SetComp)
 from nominal_refactor_advisor.relocation_observations import (
     ClassBodyReading,
     declares_abstract,
@@ -1698,7 +1701,7 @@ def find_answer_dispatch_site(
     comp_ifs = {
         id(if_expr)
         for node in ast.walk(function)
-        if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp))
+        if isinstance(node, _SEQUENCE_COMPREHENSION_NODES)
         for gen in node.generators
         for if_expr in gen.ifs
     }
@@ -1708,7 +1711,7 @@ def find_answer_dispatch_site(
             if extracted is not None and _subject_allowed_for_site(extracted.dispatch):
                 return extracted
     for node in ast.walk(function):
-        if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+        if isinstance(node, _SEQUENCE_COMPREHENSION_NODES):
             extracted = _extract_comprehension_filter(
                 function, node, test_line, member_name, kind
             )

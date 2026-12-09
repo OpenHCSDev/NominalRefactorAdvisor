@@ -1281,16 +1281,16 @@ class DataclassAuthorityMappingRecipeBuilder(
         field_names = frozenset(self.finding.metrics.plan_field_names)
         return (
             Maybe.of(self.resolved_authority_target(seed))
-            .filter(
-                lambda resolved_target: (self.resolved_target_is_exhaustive_dataclass)(
-                    resolved_target,
-                    field_names,
-                )
-            )
             .map(
                 lambda resolved_target: DataclassPayloadAuthorityTarget(
                     target=resolved_target.target,
                     node=resolved_target.node,
+                )
+            )
+            .filter(
+                lambda authority: self.authority_is_exhaustive_dataclass(
+                    authority,
+                    field_names,
                 )
             )
             .unwrap_or_none()
@@ -1309,20 +1309,14 @@ class DataclassAuthorityMappingRecipeBuilder(
             authority_name,
         )
 
-    def resolved_target_is_exhaustive_dataclass(
+    def authority_is_exhaustive_dataclass(
         self,
-        resolved_target: ResolvedClassTarget,
+        authority: DataclassPayloadAuthorityTarget,
         field_names: frozenset[str],
     ) -> bool:
-        authority = DataclassPayloadAuthorityTarget(
-            target=resolved_target.target,
-            node=resolved_target.node,
-        )
-        if (
-            not authority.is_dataclass
-            or field_names != frozenset(authority.field_names)
-            or not authority.field_names
-        ):
+        if not authority.is_dataclass or not authority.field_names:
+            return False
+        if field_names != frozenset(authority.field_names):
             return False
         try:
             authority.require_complete_owned_schema(self)

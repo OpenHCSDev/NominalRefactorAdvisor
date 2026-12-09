@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from abc import ABC, abstractmethod
-from typing import ClassVar, NoReturn
+from typing import ClassVar, Final, NoReturn
 from importlib import import_module
 
 from metaclass_registry.core import AutoRegisterMeta
@@ -69,6 +69,9 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
+
+
+_ITERATING_LOOP_NODES: Final = (ast.For, ast.comprehension)
 
 
 @dataclass(frozen=True)
@@ -2325,7 +2328,7 @@ class CreationReads:
         parent = self.parents.get(node)
         if isinstance(parent, ast.Call) and node in parent.args and self.is_super_call(parent):
             return
-        if isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node:
+        if isinstance(parent, _ITERATING_LOOP_NODES) and parent.iter is node:
             return
         role.require(self, node, parent)
 
@@ -2455,7 +2458,7 @@ class CreationReads:
                     and call.func is parent
                     and not call.args
                     and not call.keywords
-                    and isinstance(loop, (ast.For, ast.comprehension))
+                    and isinstance(loop, _ITERATING_LOOP_NODES)
                     and loop.iter is call
                     and self._is_type_filtered_namespace_loop(loop, view)
                 ):
@@ -3861,7 +3864,7 @@ class OrderPreservingReads(CreationReads):
                 case _:
                     break
             walked, around = around, self.parents.get(around)
-        if isinstance(around, (ast.For, ast.comprehension)) and around.iter is walked and isinstance(
+        if isinstance(around, _ITERATING_LOOP_NODES) and around.iter is walked and isinstance(
             around.target, ast.Name
         ):
             return around
@@ -4170,7 +4173,7 @@ class BaseDropReads(OrderPreservingReads):
             target, loop, items = loop, self.parents.get(loop), True
         else:
             items = False
-        if not isinstance(loop, (ast.For, ast.comprehension)) or loop.target is not target:
+        if not isinstance(loop, _ITERATING_LOOP_NODES) or loop.target is not target:
             return False
         walked = loop.iter
         match walked:
@@ -4244,7 +4247,7 @@ class BaseDropReads(OrderPreservingReads):
                     and call.func is parent
                     and not call.args
                     and not call.keywords
-                    and isinstance(loop, (ast.For, ast.comprehension))
+                    and isinstance(loop, _ITERATING_LOOP_NODES)
                     and loop.iter is call
                     and (self.skips_header_bases(loop, view) or self.finds_no_header_bases(loop))
                 )

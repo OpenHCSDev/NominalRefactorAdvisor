@@ -2949,6 +2949,15 @@ class FindingRecipeCandidateBatchEnumeration:
     candidate_index_batches: tuple[tuple[int, ...], ...]
     truncated: bool
 
+    @classmethod
+    def from_batches(
+        cls,
+        batches: Iterable[tuple[int, ...]],
+        *,
+        truncated: bool,
+    ) -> FindingRecipeCandidateBatchEnumeration:
+        return cls(candidate_index_batches=tuple(batches), truncated=truncated)
+
 
 @dataclass(frozen=True)
 class CurrentSnapshotRecipeConflictEvidence(DataclassJsonReport):
@@ -4814,9 +4823,8 @@ class CurrentSnapshotRecipeBatchEvaluation:
         while pending_batches:
             candidate_batch, remaining_indices = pending_batches.pop()
             if len(batches) == self.frontier_budget.max_candidate_batches:
-                return FindingRecipeCandidateBatchEnumeration(
-                    candidate_index_batches=tuple(batches),
-                    truncated=True,
+                return FindingRecipeCandidateBatchEnumeration.from_batches(
+                    batches, truncated=True
                 )
             batches.append(candidate_batch)
             compatible_extensions = tuple(
@@ -4837,9 +4845,8 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 )
                 for position, candidate_index in reversed(compatible_extensions)
             )
-        return FindingRecipeCandidateBatchEnumeration(
-            candidate_index_batches=tuple(batches),
-            truncated=False,
+        return FindingRecipeCandidateBatchEnumeration.from_batches(
+            batches, truncated=False
         )
 
     @cached_property
@@ -4865,8 +4872,8 @@ class CurrentSnapshotRecipeBatchEvaluation:
         batches: list[tuple[int, ...]] = []
         for combination in product(*choices):
             if len(batches) == self.frontier_budget.max_candidate_batches:
-                return FindingRecipeCandidateBatchEnumeration(
-                    candidate_index_batches=tuple(batches), truncated=True
+                return FindingRecipeCandidateBatchEnumeration.from_batches(
+                    batches, truncated=True
                 )
             batches.append(
                 tuple(
@@ -4876,8 +4883,8 @@ class CurrentSnapshotRecipeBatchEvaluation:
                     )
                 )
             )
-        return FindingRecipeCandidateBatchEnumeration(
-            candidate_index_batches=tuple(batch for batch in batches if batch),
+        return FindingRecipeCandidateBatchEnumeration.from_batches(
+            (batch for batch in batches if batch),
             truncated=False,
         )
 

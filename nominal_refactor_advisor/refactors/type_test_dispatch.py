@@ -4746,6 +4746,10 @@ class CapturedArgument:
     call_expr: str
     param_name: str
 
+    @classmethod
+    def passthrough(cls, name: str) -> CapturedArgument:
+        return cls(call_expr=name, param_name=name)
+
 
 @dataclass(frozen=True)
 class OuterReceiverAlias:
@@ -5021,7 +5025,7 @@ def _analyze_arm_bodies(
                         and name not in seen_captured
                     ):
                         seen_captured.add(name)
-                        captured.append(CapturedArgument(call_expr=name, param_name=name))
+                        captured.append(CapturedArgument.passthrough(name))
                     case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == receiver:
                         raise NeedsInput(
                             f"`{function.name}` rebinds the tested subject `{ast.unparse(site.subject)}`",
@@ -5818,7 +5822,7 @@ def _forward_unimportable_consumer_globals(
         *(names_loaded_in(body) for body in stripped_bodies)
     )
     extra_captures = tuple(
-        CapturedArgument(call_expr=name, param_name=name)
+        CapturedArgument.passthrough(name)
         for name in sorted(forwarded_names)
         if name in remaining_loads
         and name not in existing_params
@@ -7575,7 +7579,7 @@ class InPlaceBaseDispatchMethod(DispatchMethodTarget):
         )
         all_sig_params = _function_signature_param_names(proof.function.args)
         sig_captured = tuple(
-            CapturedArgument(call_expr=name, param_name=name)
+            CapturedArgument.passthrough(name)
             for name in all_sig_params
         )
         method_annotations = ResolvedMethodAnnotations.for_push(

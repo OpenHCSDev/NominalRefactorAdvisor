@@ -18,6 +18,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nominal_refactor_advisor.ast_field_decoders import (
+    end_column_offsets,
+    end_line_numbers,
+)
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.probe_owner import (
@@ -224,21 +228,13 @@ class _AstModuleIndex:
                 fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...],
             ) -> None:
                 if isinstance(node, ast.expr):
-                    lineno = getattr(node, "lineno", None)
-                    col = getattr(node, "col_offset", None)
-                    end_lineno = getattr(node, "end_lineno", None)
-                    end_col = getattr(node, "end_col_offset", None)
-                    if (
-                        lineno is not None
-                        and col is not None
-                        and end_lineno is not None
-                        and end_col is not None
-                    ):
-                        spans[(lineno, col, end_lineno, end_col)] = (
-                            node,
-                            cls_stack,
-                            fn_stack,
-                        )
+                    for end_lineno in end_line_numbers(node):
+                        for end_col in end_column_offsets(node):
+                            spans[(node.lineno, node.col_offset, end_lineno, end_col)] = (
+                                node,
+                                cls_stack,
+                                fn_stack,
+                            )
                 next_cls = (*cls_stack, node) if isinstance(node, ast.ClassDef) else cls_stack
                 next_fn = (
                     (*fn_stack, node)
@@ -1019,7 +1015,7 @@ class AstAnnotationResolver:
             best_assign: tuple[ast.expr, int | None] | None = None
             best_line = -1
             for stmt in _iter_local_stmts_before(fn.body, before_line):
-                stmt_line: int = getattr(stmt, "lineno", 0) or 0
+                stmt_line = stmt.lineno
                 if stmt_line < best_line:
                     continue
                 if (
@@ -1074,7 +1070,7 @@ class AstAnnotationResolver:
             name = expr.id
             if fn_stack:
                 local = self._resolve_local_binding(
-                    name, getattr(expr, "lineno", 0), idx, cls_stack, fn_stack, depth
+                    name, expr.lineno, idx, cls_stack, fn_stack, depth
                 )
                 if local is not None:
                     return local
@@ -1161,8 +1157,7 @@ def _iter_local_stmts_before(
     nested defs/classes) that start strictly before `before_line`."""
 
     for stmt in body:
-        lineno = getattr(stmt, "lineno", 0)
-        if lineno >= before_line:
+        if stmt.lineno >= before_line:
             break
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue

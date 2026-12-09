@@ -538,6 +538,12 @@ class _IterableProtocolConsumer(_ZeroOneConsumer):
     file_path: str
     line: int
 
+    @classmethod
+    def for_node(
+        cls, caller_mod: ParsedModule, node: ast.stmt | ast.expr
+    ) -> _IterableProtocolConsumer:
+        return cls(file_path=caller_mod.file_path, line=node.lineno)
+
     def requires_iter(self) -> bool:
         return True
 
@@ -725,7 +731,7 @@ def _try_build_pushed_for_loop(
 ) -> _ZeroOneConsumer:
     """Push `for x in fn(...): <body>` onto the family when sound; otherwise fall back to `__iter__`."""
 
-    fallback = _IterableProtocolConsumer(file_path=caller_mod.file_path, line=for_stmt.lineno)
+    fallback = _IterableProtocolConsumer.for_node(caller_mod, for_stmt)
     if (
         for_stmt.orelse
         or not isinstance(for_stmt.target, ast.Name)
@@ -814,6 +820,44 @@ def _try_build_pushed_for_loop(
     )
 
 
+def _is_iterable_protocol_context(
+    caller_node_index: ModuleNodeIndex,
+    parent: ast.AST | None,
+    consumer_expr: ast.expr,
+) -> bool:
+    """Whether `parent` consumes `consumer_expr` purely via Python's iteration protocol."""
+
+    if isinstance(parent, ast.Starred) and parent.value is consumer_expr:
+        return True
+    if isinstance(parent, ast.comprehension) and parent.iter is consumer_expr:
+        return True
+    if isinstance(parent, ast.YieldFrom) and parent.value is consumer_expr:
+        return True
+    if isinstance(parent, ast.IfExp) and (
+        parent.body is consumer_expr or parent.orelse is consumer_expr
+    ):
+        grandparent = caller_node_index.parents.get(parent)
+        return (
+            (isinstance(grandparent, ast.Starred) and grandparent.value is parent)
+            or (isinstance(grandparent, ast.For) and grandparent.iter is parent)
+            or (isinstance(grandparent, ast.comprehension) and grandparent.iter is parent)
+            or (isinstance(grandparent, ast.YieldFrom) and grandparent.value is parent)
+        )
+    if isinstance(parent, ast.Call):
+        kw = CallKeywords.of(parent.keywords)
+        if kw.named or kw.splats:
+            return False
+        if parent.args == [consumer_expr]:
+            return (
+                isinstance(parent.func, ast.Name)
+                and parent.func.id in _PURE_ITER_BUILTINS
+            ) or (
+                isinstance(parent.func, ast.Attribute)
+                and parent.func.attr == "extend"
+            )
+    return False
+
+
 def _classify_consumer_use(
     caller_mod: ParsedModule,
     caller_node_index: ModuleNodeIndex,
@@ -840,42 +884,8 @@ def _classify_consumer_use(
         return _try_build_pushed_for_loop(
             caller_mod, caller_node_index, parent, consumer_expr, source_path
         )
-    if isinstance(parent, ast.Starred) and parent.value is consumer_expr:
-        return _IterableProtocolConsumer(file_path=caller_mod.file_path, line=call_node.lineno)
-    if isinstance(parent, ast.comprehension) and parent.iter is consumer_expr:
-        return _IterableProtocolConsumer(file_path=caller_mod.file_path, line=call_node.lineno)
-    if isinstance(parent, ast.YieldFrom) and parent.value is consumer_expr:
-        return _IterableProtocolConsumer(file_path=caller_mod.file_path, line=call_node.lineno)
-    if isinstance(parent, ast.IfExp) and (
-        parent.body is consumer_expr or parent.orelse is consumer_expr
-    ):
-        grandparent = caller_node_index.parents.get(parent)
-        if (
-            (isinstance(grandparent, ast.Starred) and grandparent.value is parent)
-            or (isinstance(grandparent, ast.For) and grandparent.iter is parent)
-            or (isinstance(grandparent, ast.comprehension) and grandparent.iter is parent)
-            or (isinstance(grandparent, ast.YieldFrom) and grandparent.value is parent)
-        ):
-            return _IterableProtocolConsumer(
-                file_path=caller_mod.file_path, line=call_node.lineno
-            )
-    if isinstance(parent, ast.Call):
-        kw = CallKeywords.of(parent.keywords)
-        if not kw.named and not kw.splats and parent.args == [consumer_expr]:
-            if (
-                isinstance(parent.func, ast.Name)
-                and parent.func.id in _PURE_ITER_BUILTINS
-            ):
-                return _IterableProtocolConsumer(
-                    file_path=caller_mod.file_path, line=call_node.lineno
-                )
-            if (
-                isinstance(parent.func, ast.Attribute)
-                and parent.func.attr == "extend"
-            ):
-                return _IterableProtocolConsumer(
-                    file_path=caller_mod.file_path, line=call_node.lineno
-                )
+    if _is_iterable_protocol_context(caller_node_index, parent, consumer_expr):
+        return _IterableProtocolConsumer.for_node(caller_mod, call_node)
 
     parent_name = type(parent).__name__ if parent is not None else "None"
     raise NeedsInput(

@@ -1593,6 +1593,17 @@ class ReturningExprHookBody(SiblingHookBody):
     prep: tuple[ast.stmt, ...]
     return_expr: ast.expr
 
+    @classmethod
+    def from_pairs(
+        cls,
+        preps: Sequence[tuple[ast.stmt, ...]],
+        exprs: Sequence[ast.expr],
+    ) -> tuple[ReturningExprHookBody, ...]:
+        return tuple(
+            cls(prep=prep, return_expr=expr)
+            for prep, expr in zip(preps, exprs, strict=True)
+        )
+
     def render_body(
         self,
         source: str,
@@ -3252,15 +3263,10 @@ class SiblingOverrideStepHoist:
         hook_bodies = tuple(LoopBodyHookBody(body=body) for body in bodies)
         return template, hook_bodies, needed_extra
 
-    @classmethod
-    def _detect_return_call_template(
-        cls,
-        siblings: tuple[_SiblingMethod, ...],
+    @staticmethod
+    def _extract_uniform_call_middles(
         raw_middles: tuple[tuple[ast.stmt, ...], ...],
-        prefix_locals: frozenset[str],
-        receiver_name: str,
-        restated_calls: frozenset[str],
-    ) -> tuple[ReturnCallTemplate, tuple[SiblingHookBody, ...]] | None:
+    ) -> tuple[list[ast.Call], list[tuple[ast.stmt, ...]], type[ast.stmt], bool] | None:
         calls: list[ast.Call] = []
         wrappers: list[tuple[type[ast.stmt], bool]] = []
         preps: list[tuple[ast.stmt, ...]] = []
@@ -3273,8 +3279,7 @@ class SiblingOverrideStepHoist:
             ):
                 return None
             preps.append(prep)
-            last = middle[-1]
-            match last:
+            match middle[-1]:
                 case ast.Return(value=ast.Await(value=ast.Call() as call)):
                     calls.append(call)
                     wrappers.append((ast.Return, True))
@@ -3291,6 +3296,22 @@ class SiblingOverrideStepHoist:
                     return None
         if len(set(wrappers)) != 1:
             return None
+        wrapper_cls, is_await = wrappers[0]
+        return calls, preps, wrapper_cls, is_await
+
+    @classmethod
+    def _detect_return_call_template(
+        cls,
+        siblings: tuple[_SiblingMethod, ...],
+        raw_middles: tuple[tuple[ast.stmt, ...], ...],
+        prefix_locals: frozenset[str],
+        receiver_name: str,
+        restated_calls: frozenset[str],
+    ) -> tuple[ReturnCallTemplate, tuple[SiblingHookBody, ...]] | None:
+        extracted = cls._extract_uniform_call_middles(raw_middles)
+        if extracted is None:
+            return None
+        calls, preps, _, _ = extracted
         first_call = calls[0]
         if _receiver_call_path(first_call.func, receiver_name) not in restated_calls:
             return None
@@ -3414,10 +3435,7 @@ class SiblingOverrideStepHoist:
             import_checked_stmt=ast.Expr(value=sanitized_call),
             hoist_var_name=hoist_var_name,
         )
-        hook_bodies = tuple(
-            ReturningExprHookBody(prep=prep, return_expr=slot_expr)
-            for prep, slot_expr in zip(preps, slot_exprs, strict=True)
-        )
+        hook_bodies = ReturningExprHookBody.from_pairs(preps, slot_exprs)
         return template, hook_bodies
 
     @classmethod
@@ -3429,36 +3447,10 @@ class SiblingOverrideStepHoist:
         receiver_name: str,
         restated_calls: frozenset[str],
     ) -> tuple[VariadicReturnCallTemplate, tuple[SiblingHookBody, ...]] | None:
-        calls: list[ast.Call] = []
-        wrappers: list[tuple[type[ast.stmt], bool]] = []
-        preps: list[tuple[ast.stmt, ...]] = []
-        for middle in raw_middles:
-            if not middle:
-                return None
-            prep = middle[:-1]
-            if _has_return_statement(prep) or _contains_node_type(
-                prep, (ast.Yield, ast.YieldFrom)
-            ):
-                return None
-            preps.append(prep)
-            last = middle[-1]
-            match last:
-                case ast.Return(value=ast.Await(value=ast.Call() as call)):
-                    calls.append(call)
-                    wrappers.append((ast.Return, True))
-                case ast.Return(value=ast.Call() as call):
-                    calls.append(call)
-                    wrappers.append((ast.Return, False))
-                case ast.Expr(value=ast.Await(value=ast.Call() as call)):
-                    calls.append(call)
-                    wrappers.append((ast.Expr, True))
-                case ast.Expr(value=ast.Call() as call):
-                    calls.append(call)
-                    wrappers.append((ast.Expr, False))
-                case _:
-                    return None
-        if len(set(wrappers)) != 1:
+        extracted = cls._extract_uniform_call_middles(raw_middles)
+        if extracted is None:
             return None
+        calls, preps, wrapper_cls, is_await = extracted
         first_call = calls[0]
         if _receiver_call_path(first_call.func, receiver_name) not in restated_calls:
             return None
@@ -3515,7 +3507,6 @@ class SiblingOverrideStepHoist:
             )
             if hoist_var_name is None:
                 return None
-        wrapper_cls, is_await = wrappers[0]
         sanitized_call = ast.Call(
             func=first_call.func,
             args=[],
@@ -3705,10 +3696,7 @@ class SiblingOverrideStepHoist:
                     return None
                 local_names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt_a,)))
         template = TrailingGuardedStepTemplate(guarded_body=first_body)
-        hook_bodies = tuple(
-            ReturningExprHookBody(prep=prep, return_expr=cond)
-            for prep, cond in zip(preps, conditions, strict=True)
-        )
+        hook_bodies = ReturningExprHookBody.from_pairs(preps, conditions)
         return template, hook_bodies
 
     @classmethod
@@ -3788,10 +3776,7 @@ class SiblingOverrideStepHoist:
             early_return_body=first_early,
             shared_tail=shared_tail,
         )
-        hook_bodies = tuple(
-            ReturningExprHookBody(prep=prep, return_expr=cond)
-            for prep, cond in zip(preps, conditions, strict=True)
-        )
+        hook_bodies = ReturningExprHookBody.from_pairs(preps, conditions)
         return template, hook_bodies
 
     @staticmethod
