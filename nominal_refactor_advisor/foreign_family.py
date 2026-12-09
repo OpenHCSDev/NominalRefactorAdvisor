@@ -113,6 +113,30 @@ class NameExpression(ForeignFamily):
     id: str
 
 
+class NestedScope(ForeignFamily):
+    """A function, class or lambda: a scope of its own, whose names and `return`s are not
+    its enclosing block's."""
+
+    members = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+class ReturnStatement(ForeignFamily):
+    """`return value`, or a bare `return`."""
+
+    members = (ast.Return,)
+
+    value: ast.expr | None
+
+
+class BooleanOperation(ForeignFamily):
+    """`a and b`, `a or b`: one operator over two or more operands."""
+
+    members = (ast.BoolOp,)
+
+    op: ast.boolop
+    values: list[ast.expr]
+
+
 class StarredArgument(ForeignFamily):
     """A `*args` splat among positional arguments."""
 

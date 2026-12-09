@@ -253,6 +253,7 @@ from nominal_refactor_advisor.codemod_cli import (
     rebase_class as rebase_class,
     bind_leading_arg_operation as bind_leading_arg_operation,
     inline_forwarder_operation as inline_forwarder_operation,
+    merge_fact_pair_operation as merge_fact_pair_operation,
     method_to_classvar_operation as method_to_classvar_operation,
     fold_keywords_operation as fold_keywords_operation,
     require_param_operation as require_param_operation,

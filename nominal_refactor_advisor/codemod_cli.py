@@ -52,6 +52,7 @@ from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
+from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
 from nominal_refactor_advisor.refactors.method_to_classvar import MethodToClassVarOperation
 from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
 from nominal_refactor_advisor.refactors.require_param import RequireParameterOperation
@@ -1096,6 +1097,25 @@ def bind_leading_arg_operation(
     )
 
 
+def merge_fact_pair_operation(
+    target_path: str | Path,
+    target_class: str,
+    strict: str,
+    lenient: str,
+    new_name: str,
+    *,
+    rationale: str = "",
+) -> MergeFactPairOperation:
+    """Build an atomic operation stating a strict getter and its lenient view as one known/unknown fact."""
+
+    return MergeFactPairOperation(
+        target=_qualified_rewrite_target(target_path, f"{target_class}.{lenient}"),
+        strict=strict,
+        new_name=new_name,
+        rationale=rationale,
+    )
+
+
 def inline_forwarder_operation(
     target_path: str | Path,
     target_class: str,
@@ -1888,6 +1908,28 @@ class BindLeadingArgCodemodVerb(SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return bind_leading_arg_operation(args.target_file, args.target_class, args.parameter)
+
+
+class MergeFactPairCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "merge-fact-pair"
+    help_text = (
+        "State a strict getter and its lenient view (the value, or a sentinel when unknown) as one "
+        "fact: a Known/Unknown state family, one method returning it, `h.lenient(x)` -> `h.new(x).view()`"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the family base")
+        parser.add_argument("target_class", help="Qualname of the family base")
+        parser.add_argument("strict", help="The getter that returns the fact or raises")
+        parser.add_argument("lenient", help="The view returning the fact's value or a sentinel")
+        parser.add_argument("new_name", help="The fact's method name; its state family is its PascalCase")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return merge_fact_pair_operation(
+            args.target_file, args.target_class, args.strict, args.lenient, args.new_name
+        )
 
 
 class InlineForwarderCodemodVerb(SingleOperationCodemodVerb):

@@ -134,7 +134,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope
 from nominal_refactor_advisor.json_reports import json_report_field
 from nominal_refactor_advisor.models import (
     MappingMetrics,
@@ -2253,7 +2253,7 @@ def _collect_function_returns(body: Sequence[ast.stmt]) -> tuple[ast.Return, ...
     def walk(node: ast.AST) -> None:
         if isinstance(
             node,
-            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+            NestedScope.members,
         ):
             return
         if isinstance(node, ast.Return):

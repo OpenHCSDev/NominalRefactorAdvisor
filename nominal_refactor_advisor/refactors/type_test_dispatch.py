@@ -50,7 +50,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     PythonSourcePathPolicy,
 )
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     ModuleNominalBindingWitness,
@@ -4654,7 +4654,7 @@ def _function_declared_outer_scope_names(
     stack: list[ast.AST] = list(function.body)
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        if isinstance(node, NestedScope.members):
             continue
         match node:
             case ast.Global(names=names):
@@ -6139,7 +6139,7 @@ def _function_has_yield(function: FunctionNode) -> bool:
         if isinstance(node, YIELD_EXPRESSION_NODES):
             return True
         if isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            node, NestedScope.members
         ):
             continue
         stack.extend(ast.iter_child_nodes(node))

@@ -19,7 +19,7 @@ from typing import ClassVar
 
 from metaclass_registry.mro_dispatch import MroDispatch, handles
 
-from nominal_refactor_advisor.foreign_family import ClassDefinition
+from nominal_refactor_advisor.foreign_family import BooleanOperation, ClassDefinition
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.findings import Package, RawShape
@@ -773,7 +773,7 @@ class LongBooleanChain(OccurrenceMeasure, Headline):
     """A chain of four or more terms joined by one boolean operator."""
 
     weight = 5
-    node_types = (ast.BoolOp,)
+    node_types = BooleanOperation.members
     minimum_terms: typing.ClassVar[int] = 4
 
     @staticmethod
@@ -788,7 +788,7 @@ class BooleanChainTerms(PerFileOccurrenceMeasure, NodeCount):
     """Terms in chains of four or more: an eleven-term chain weighs eleven, not one (IMPL-14)."""
 
     weight = 1
-    node_types = (ast.BoolOp,)
+    node_types = BooleanOperation.members
 
     @staticmethod
     def occurrences(node: ast.AST) -> int:
