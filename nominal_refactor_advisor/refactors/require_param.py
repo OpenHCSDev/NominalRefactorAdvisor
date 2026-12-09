@@ -41,6 +41,10 @@ from nominal_refactor_advisor.refactors.parameter_rename import parameter_body_n
 from nominal_refactor_advisor.relocation_observations import spells_none
 
 
+_NO_DEFAULT: ast.expr = ast.Constant(value=Ellipsis)
+"""Stands in for the default a parameter does not declare."""
+
+
 class _IdentityOperator(ForeignAdapter):
     """A comparison operator read as a test of `None` identity."""
 
@@ -352,28 +356,28 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
 
         arguments = function.args
         positional = (*arguments.posonlyargs, *arguments.args)
-        defaults = (None,) * (len(positional) - len(arguments.defaults)) + tuple(arguments.defaults)
+        defaults = (_NO_DEFAULT,) * (len(positional) - len(arguments.defaults)) + tuple(arguments.defaults)
         for index, (argument, default) in enumerate(zip(positional, defaults)):
             if argument.arg == self.parameter_name:
-                if any(value is not None for value in defaults[index + 1 :]):
+                if any(value is not _NO_DEFAULT for value in defaults[index + 1 :]):
                     raise NeedsInput(
                         f"{where} needs {self.parameter_name!r} keyword-only or moved after "
                         "the positional parameters that keep defaults",
                         NeededInput.SOURCE_CHANGE,
                     )
                 return _PositionalSlot(index), argument, self._none_default(default, where)
-        for argument, default in zip(arguments.kwonlyargs, arguments.kw_defaults):
+        for argument, keyword_default in zip(arguments.kwonlyargs, arguments.kw_defaults):
             if argument.arg == self.parameter_name:
-                return _KeywordOnlySlot(), argument, self._none_default(default, where)
+                return _KeywordOnlySlot(), argument, self._none_default(keyword_default or _NO_DEFAULT, where)
         raise NeedsInput(f"{where} declares no parameter {self.parameter_name!r}", NeededInput.SOURCE_CHANGE)
 
-    def _none_default(self, default: ast.expr | None, where: str) -> ast.expr:
-        if default is None or not spells_none(default):
+    def _none_default(self, default: ast.expr, where: str) -> ast.expr:
+        if not spells_none(default):
             raise NeedsInput(
                 f"{where}: {self.parameter_name!r} has no `= None` default to remove",
                 NeededInput.SOURCE_CHANGE,
             )
-        return cast(ast.expr, default)
+        return default
 
     def _signature_edit(self, file_path: str, source: str, argument: ast.arg, default: ast.expr) -> NominalSourceEdit:
         """`p: X | None = None` becomes `p: X`."""
