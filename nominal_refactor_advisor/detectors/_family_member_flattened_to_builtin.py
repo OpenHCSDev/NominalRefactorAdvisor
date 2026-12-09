@@ -24,7 +24,7 @@ from nominal_refactor_advisor.detectors._base import (
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
@@ -59,13 +59,18 @@ def _class_leaf(annotation: ast.expr | None) -> str:
     return ""
 
 
-def _literal(node: ast.expr | None) -> tuple[Literal, ...]:
-    """The scalar a class body binds, or nothing for any other value."""
+@dataclass(frozen=True)
+class Scalar:
+    """A scalar a class body binds to an attribute."""
 
+    value: Literal
+
+
+def _scalar(node: ast.expr | None) -> Scalar | None:
     match node:
         case ast.Constant(value=bool() | int() | float() | str() | None as value):
-            return (value,)
-    return ()
+            return Scalar(value)
+    return None
 
 
 def _classvar_kinds(annotation: ast.expr) -> tuple[str, ...]:
@@ -87,27 +92,31 @@ def _union_names(node: ast.expr) -> Iterator[str]:
 
 
 @dataclass(frozen=True)
-class FamilyValueSite(RestatingSite):
-    """A class body that binds `name` to a literal, or annotates it as a union of builtin kinds."""
+class FamilyAttributeSite(DetailNamedSite, RestatingSite):
+    """A class body that declares attribute `name` for its family."""
 
     class_symbol: str
-    literal: tuple[Literal, ...]
-    kinds: tuple[str, ...]
-
-    @property
-    def name(self) -> str:
-        return self.detail[0]
 
 
 @dataclass(frozen=True)
-class TypedFieldSite(RestatingSite):
+class FamilyLiteralSite(FamilyAttributeSite):
+    """A class body that binds `name` to a scalar."""
+
+    value: Literal
+
+
+@dataclass(frozen=True)
+class FamilyKindsSite(FamilyAttributeSite):
+    """A class body that annotates `name` as `ClassVar` of a union of builtin kinds."""
+
+    kinds: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TypedFieldSite(DetailNamedSite, RestatingSite):
     """A class body that annotates attribute `name` as holding class `class_leaf` or its type."""
 
     class_leaf: str
-
-    @property
-    def name(self) -> str:
-        return self.detail[0]
 
 
 @dataclass(frozen=True)
@@ -125,9 +134,10 @@ class CoercionSite(RestatingSite):
 
 @dataclass(frozen=True)
 class FlatteningModule(RestatingSiteModule):
-    """Family values, typed fields and builtin coercions of attributes from one module."""
+    """Family literals and kinds, typed fields and builtin coercions from one module."""
 
-    sites: tuple[FamilyValueSite, ...]
+    sites: tuple[FamilyLiteralSite, ...]
+    kinds: tuple[FamilyKindsSite, ...]
     fields: tuple[TypedFieldSite, ...]
     coercions: tuple[CoercionSite, ...]
 
@@ -161,98 +171,70 @@ class _FunctionScope:
         return None
 
 
-class FlatteningProjectionFamily(RestatingSiteFamily[FlatteningModule]):
-    """Per-module projection of family literals, typed attributes and builtin coercions."""
+class _ModuleProjection:
+    """One module's walk, accumulating its family attributes, typed fields and coercions."""
 
-    item_type = FlatteningModule
+    def __init__(self, parsed_module: ParsedModule) -> None:
+        self.parsed_module = parsed_module
+        self.literals: list[FamilyLiteralSite] = []
+        self.kinds: list[FamilyKindsSite] = []
+        self.fields: list[TypedFieldSite] = []
+        self.coercions: list[CoercionSite] = []
+        self.walk(parsed_module.module.body, ())
 
-    @classmethod
-    def build_module(
-        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
-    ) -> FlatteningModule:
-        del sites
-        values: list[FamilyValueSite] = []
-        fields: list[TypedFieldSite] = []
-        coercions: list[CoercionSite] = []
-        cls._walk(parsed_module, parsed_module.module.body, (), values, fields, coercions)
+    def module(self) -> FlatteningModule:
         return FlatteningModule(
-            module_name=parsed_module.module_name,
-            sites=tuple(values),
-            fields=tuple(fields),
-            coercions=tuple(coercions),
+            module_name=self.parsed_module.module_name,
+            sites=tuple(self.literals),
+            kinds=tuple(self.kinds),
+            fields=tuple(self.fields),
+            coercions=tuple(self.coercions),
         )
 
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        return iter(())
+    def symbol(self, qualname: tuple[str, ...]) -> str:
+        return f"{self.parsed_module.module_name}.{'.'.join(qualname)}"
 
-    @classmethod
-    def _walk(
-        cls,
-        parsed_module: ParsedModule,
-        body: Sequence[ast.stmt],
-        qualname: tuple[str, ...],
-        values: list[FamilyValueSite],
-        fields: list[TypedFieldSite],
-        coercions: list[CoercionSite],
-    ) -> None:
+    def walk(self, body: Sequence[ast.stmt], qualname: tuple[str, ...]) -> None:
         for statement in body:
             match statement:
                 case ast.ClassDef(name=name, body=class_body):
-                    cls._class_body(parsed_module, statement, (*qualname, name), values, fields)
-                    cls._walk(parsed_module, class_body, (*qualname, name), values, fields, coercions)
+                    self.class_body(class_body, (*qualname, name))
+                    self.walk(class_body, (*qualname, name))
                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                    cls._coercions(parsed_module, statement, (*qualname, name), coercions)
+                    self.function(statement, (*qualname, name))
 
-    @classmethod
-    def _class_body(
-        cls,
-        parsed_module: ParsedModule,
-        node: ast.ClassDef,
-        qualname: tuple[str, ...],
-        values: list[FamilyValueSite],
-        fields: list[TypedFieldSite],
-    ) -> None:
-        class_symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
-        for statement in node.body:
+    def class_body(self, body: Sequence[ast.stmt], qualname: tuple[str, ...]) -> None:
+        class_symbol = self.symbol(qualname)
+        file_path = self.parsed_module.file_path
+        for statement in body:
             match statement:
-                case ast.Assign(targets=[ast.Name(id=name)], value=value) if _literal(value):
-                    values.append(FamilyValueSite(
-                        parsed_module.file_path, statement.lineno, f"{class_symbol}.{name}",
-                        class_symbol, (name,), class_symbol, _literal(value), (),
+                case ast.Assign(targets=[ast.Name(id=name)], value=value) if (scalar := _scalar(value)):
+                    self.literals.append(FamilyLiteralSite(
+                        file_path, statement.lineno, f"{class_symbol}.{name}",
+                        class_symbol, (name,), class_symbol, scalar.value,
                     ))
                 case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=value):
-                    literal = _literal(value)
+                    location = (file_path, statement.lineno, f"{class_symbol}.{name}", class_symbol, (name,))
+                    scalar = _scalar(value)
                     kinds = _classvar_kinds(annotation)
-                    if literal or kinds:
-                        values.append(FamilyValueSite(
-                            parsed_module.file_path, statement.lineno, f"{class_symbol}.{name}",
-                            class_symbol, (name,), class_symbol, literal, kinds,
-                        ))
-                    elif leaf := _class_leaf(annotation):
-                        fields.append(TypedFieldSite(
-                            parsed_module.file_path, statement.lineno, f"{class_symbol}.{name}",
-                            class_symbol, (name,), leaf,
-                        ))
+                    if scalar is not None:
+                        self.literals.append(FamilyLiteralSite(*location, class_symbol, scalar.value))
+                    if kinds:
+                        self.kinds.append(FamilyKindsSite(*location, class_symbol, kinds))
+                    if scalar is None and not kinds and (leaf := _class_leaf(annotation)):
+                        self.fields.append(TypedFieldSite(*location, leaf))
 
-    @classmethod
-    def _coercions(
-        cls,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        qualname: tuple[str, ...],
-        coercions: list[CoercionSite],
-    ) -> None:
+    def function(self, function: ast.FunctionDef | ast.AsyncFunctionDef, qualname: tuple[str, ...]) -> None:
         scope = _FunctionScope(function)
-        symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
+        symbol = self.symbol(qualname)
 
         def coerced(builtin: str, node: ast.expr) -> None:
             match node:
                 case ast.Attribute(value=receiver, attr=attr):
                     resolved = scope.receiver(receiver)
                     if resolved is not None:
-                        coercions.append(CoercionSite(
-                            parsed_module.file_path, node.lineno, symbol, symbol,
+                        self.coercions.append(CoercionSite(
+                            self.parsed_module.file_path, node.lineno, symbol, symbol,
                             (builtin, attr), builtin, attr, *resolved,
                         ))
 
@@ -269,6 +251,23 @@ class FlatteningProjectionFamily(RestatingSiteFamily[FlatteningModule]):
                         coerced("bool", operand)
 
 
+class FlatteningProjectionFamily(RestatingSiteFamily[FlatteningModule]):
+    """Per-module projection of family literals, typed attributes and builtin coercions."""
+
+    item_type = FlatteningModule
+
+    @classmethod
+    def build_module(
+        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
+    ) -> FlatteningModule:
+        del sites
+        return _ModuleProjection(parsed_module).module()
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        return iter(())
+
+
 @dataclass(frozen=True)
 class CollapsedMembers:
     """Members of one family whose distinct values one builtin maps to one value."""
@@ -276,22 +275,22 @@ class CollapsedMembers:
     site: CoercionSite
     root: str
     result: Literal
-    members: tuple[FamilyValueSite, ...]
+    members: tuple[FamilyLiteralSite, ...]
 
 
 def _member_values(
     class_index: CompactClassFamilyIndex,
-    value_sites: dict[tuple[str, str], FamilyValueSite],
+    literals: dict[tuple[str, str], FamilyLiteralSite],
     root: str,
     attr: str,
-) -> Iterator[FamilyValueSite]:
+) -> Iterator[FamilyLiteralSite]:
     """Each concrete member's literal for `attr`, the nearest one its MRO binds."""
 
     authority = class_index.declared_mro_authority
     for member in (root, *class_index.descendant_symbols(root)):
         for owner in authority.lookup_prefix(member):
-            site = value_sites.get((owner.symbol, attr))
-            if site is not None and site.literal:
+            site = literals.get((owner.symbol, attr))
+            if site is not None:
                 if owner.symbol == member:
                     yield site
                 break
@@ -300,14 +299,15 @@ def _member_values(
 def _collapses(
     class_index: CompactClassFamilyIndex, modules: Sequence[FlatteningModule]
 ) -> Iterator[CollapsedMembers]:
-    value_sites = {(site.class_symbol, site.name): site for module in modules for site in module.sites}
+    literals = {(site.class_symbol, site.name): site for module in modules for site in module.sites}
+    declared = {*literals, *((site.class_symbol, site.name) for module in modules for site in module.kinds)}
     authority = class_index.declared_mro_authority
     roots: dict[str, list[str]] = defaultdict(list)
-    for (class_symbol, attr), site in sorted(value_sites.items()):
+    for class_symbol, attr in sorted(declared):
         if class_symbol not in class_index.classes_by_symbol:
             continue
         inherited = any(
-            (ancestor.symbol, attr) in value_sites
+            (ancestor.symbol, attr) in declared
             for ancestor in authority.lookup_prefix(class_symbol)[1:]
         )
         if not inherited:
@@ -331,15 +331,15 @@ def _collapses(
                 family = {root, *class_index.descendant_symbols(root)}
                 if not receivers & family:
                     continue
-                buckets: dict[tuple[type, Literal], list[FamilyValueSite]] = defaultdict(list)
-                for member in _member_values(class_index, value_sites, root, coercion.attr):
+                buckets: dict[tuple[type, Literal], list[FamilyLiteralSite]] = defaultdict(list)
+                for member in _member_values(class_index, literals, root, coercion.attr):
                     try:
-                        result = _COERCIONS[coercion.builtin](member.literal[0])
+                        result = _COERCIONS[coercion.builtin](member.value)
                     except (TypeError, ValueError):
                         continue
                     buckets[(type(result), result)].append(member)
                 for (_, result), members in sorted(buckets.items(), key=lambda item: repr(item[0])):
-                    if len({type(member.literal[0]) for member in members}) > 1:
+                    if len({type(member.value) for member in members}) > 1:
                         yield CollapsedMembers(coercion, root, result, tuple(members))
 
 
@@ -377,7 +377,7 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
         findings: list[RefactorFinding] = []
         for collapse in _collapses(class_index, modules):
             spelled = ", ".join(
-                f"`{member.class_symbol.rpartition('.')[2]}` ({member.literal[0]!r})"
+                f"`{member.class_symbol.rpartition('.')[2]}` ({member.value!r})"
                 for member in collapse.members
             )
             findings.append(self.build_finding(

@@ -24,15 +24,16 @@ from nominal_refactor_advisor.detectors._base import (
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.restated_fact_observations import (
+    COMPREHENSION_NODES,
     RestatingSiteFamily,
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-_COMPREHENSIONS = (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
+_OWN_RECEIVERS = frozenset({"cls", "self"})
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,7 @@ def _reads(node: ast.AST) -> Iterator[str]:
 
 
 @dataclass(frozen=True)
-class FunctionCallsSite(RestatingSite):
+class FunctionCallsSite(DetailNamedSite, RestatingSite):
     """One function, the class that declares it, its calls, and the queries it filters.
 
     `filters` names every method whose result this function iterates itself, so it already
@@ -91,10 +92,6 @@ class FunctionCallsSite(RestatingSite):
                     derived.add(target)
                     changed = True
         return frozenset(derived)
-
-    @property
-    def name(self) -> str:
-        return self.detail[0]
 
 
 @dataclass(frozen=True)
@@ -158,31 +155,25 @@ def _named_method(node: ast.expr) -> Iterator[tuple[str, str]]:
             yield (receiver, method)
 
 
-def _filtered_methods(node: ast.AST) -> Iterator[str]:
-    """Methods of `cls`/`self` whose result a comprehension iterates under an `if` clause."""
-
-    if isinstance(node, _COMPREHENSIONS):
-        for generator in node.generators:
-            if generator.ifs and isinstance(generator.iter, ast.Call):
-                for receiver, method in _named_method(generator.iter.func):
-                    if receiver in {"cls", "self"}:
-                        yield method
-
-
-def _iterated_methods(node: ast.AST) -> Iterator[str]:
-    """Methods of `cls`/`self` whose result a `for` statement or comprehension iterates."""
+def _iterations(node: ast.AST) -> Iterator[tuple[str, bool]]:
+    """Each `cls`/`self` method whose result a `for` statement or comprehension iterates,
+    with whether an `if` clause filters it."""
 
     match node:
         case ast.For(iter=ast.Call(func=func)) | ast.AsyncFor(iter=ast.Call(func=func)):
             for receiver, method in _named_method(func):
-                if receiver in {"cls", "self"}:
-                    yield method
-    if isinstance(node, _COMPREHENSIONS):
+                if receiver in _OWN_RECEIVERS:
+                    yield (method, False)
+    if isinstance(node, COMPREHENSION_NODES):
         for generator in node.generators:
             if isinstance(generator.iter, ast.Call):
                 for receiver, method in _named_method(generator.iter.func):
-                    if receiver in {"cls", "self"}:
-                        yield method
+                    if receiver in _OWN_RECEIVERS:
+                        yield (method, bool(generator.ifs))
+
+
+def _filtered_methods(node: ast.AST) -> Iterator[str]:
+    return (method for method, filtered in _iterations(node) if filtered)
 
 
 def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[str] = frozenset()) -> Iterator[str]:
@@ -212,7 +203,7 @@ def _filters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[st
         if isinstance(target, ast.Name)
         for name, value in ((target.id, node.value),)
     }
-    filters = {method for node in ast.walk(function) for method in _iterated_methods(node)}
+    filters = {method for node in ast.walk(function) for method, _ in _iterations(node)}
     subset = {
         method
         for node in ast.walk(function)
@@ -257,15 +248,34 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
 
 @dataclass(frozen=True)
 class SiblingQueryRead:
-    """A function that reads `filtered` and, directly or through `via`, its source `query`,
-    with one result feeding the other call's arguments."""
+    """A function that reads `filtered` and its source `query`, with one result feeding the
+    other call's arguments."""
 
     reader: FunctionCallsSite
     filtered: FunctionCallsSite
     query: FunctionCallsSite
     filtered_call: MethodCall
     query_call: MethodCall
-    via: FunctionCallsSite | None
+
+    def through(self) -> str:
+        return ""
+
+    def sites(self) -> tuple[FunctionCallsSite, ...]:
+        return (self.reader, self.filtered, self.query)
+
+
+@dataclass(frozen=True)
+class WrappedSiblingQueryRead(SiblingQueryRead):
+    """The unfiltered query reached through `wrapper`, a method that reads it and not the
+    filtered sibling."""
+
+    wrapper: FunctionCallsSite
+
+    def through(self) -> str:
+        return f" through `{self.wrapper.symbol}`"
+
+    def sites(self) -> tuple[FunctionCallsSite, ...]:
+        return (*super().sites(), self.wrapper)
 
 
 class _MethodResolver:
@@ -280,7 +290,7 @@ class _MethodResolver:
             self.by_leaf[symbol.rpartition(".")[2]].append(symbol)
 
     def resolve(self, caller: FunctionCallsSite, call: MethodCall) -> FunctionCallsSite | None:
-        if call.receiver in {"cls", "self"}:
+        if call.receiver in _OWN_RECEIVERS:
             receiver = caller.class_symbol
         else:
             candidates = self.by_leaf.get(call.receiver, [])
@@ -316,18 +326,22 @@ def _sibling_reads(
             filtered_call = next((call for call, method in resolved if method == filtered), None)
             if filtered_call is None:
                 continue
-            candidates: list[tuple[MethodCall, FunctionCallsSite | None]] = [
-                (call, None) for call, method in resolved if method == query
+            candidates: list[SiblingQueryRead] = [
+                SiblingQueryRead(reader, filtered, query, filtered_call, call)
+                for call, method in resolved
+                if method == query
             ]
             for call, wrapper in resolved:
                 if wrapper in (filtered, query):
                     continue
                 inner = [resolver.resolve(wrapper, inner_call) for inner_call in wrapper.calls]
                 if query in inner and filtered not in inner:
-                    candidates.append((call, wrapper))
-            for query_call, via in candidates:
-                if _gates(reader, filtered_call, query_call):
-                    yield SiblingQueryRead(reader, filtered, query, filtered_call, query_call, via)
+                    candidates.append(
+                        WrappedSiblingQueryRead(reader, filtered, query, filtered_call, call, wrapper)
+                    )
+            for read in candidates:
+                if _gates(reader, read.filtered_call, read.query_call):
+                    yield read
                     break
 
 
@@ -372,16 +386,11 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
         modules = FunctionCallsProjectionFamily.modules_in(projections_by_family)
         findings: list[RefactorFinding] = []
         for read in _sibling_reads(class_index, modules):
-            through = f" through `{read.via.symbol}`" if read.via is not None else ""
             findings.append(self.build_finding(
                 f"`{read.reader.symbol}` reads `{read.filtered.symbol}` (line "
-                f"{read.filtered_call.lineno}) and{through} `{read.query.symbol}` (line "
+                f"{read.filtered_call.lineno}) and{read.through()} `{read.query.symbol}` (line "
                 f"{read.query_call.lineno}), the unfiltered query it filters: two answers to one "
                 "question that disagree on every member the filter drops.",
-                tuple(
-                    site.location
-                    for site in (read.reader, read.filtered, read.query, read.via)
-                    if site is not None
-                ),
+                tuple(site.location for site in read.sites()),
             ))
         return findings
