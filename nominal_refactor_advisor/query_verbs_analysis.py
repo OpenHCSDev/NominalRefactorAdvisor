@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import statistics
 import re
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
@@ -959,8 +960,90 @@ class _MotifClusterRow(QueryReportRow):
     member_count: int
     shared_ops: tuple[str, ...]
     shared_loop_ops: tuple[str, ...]
+    sole_loop_kernels: tuple[str, ...]
     members: tuple[tuple[str, str, tuple[str, ...]], ...]
     codemod_hint: str
+
+
+@dataclass(frozen=True)
+class _MotifEdge:
+    """One Phase-1 similarity edge between two callable-scope motif profiles."""
+
+    score: float
+    shared_count: int
+    idx_a: int
+    idx_b: int
+    crosses_modules: bool
+    sole_loop_kernel: str = ""
+
+    def seed_order(self) -> tuple[bool, float, int, int, int]:
+        """Sole-in-loop-kernel edges seed first: they are categorical evidence, not a score."""
+        return (
+            not self.sole_loop_kernel,
+            -self.score,
+            -self.shared_count,
+            self.idx_a,
+            self.idx_b,
+        )
+
+
+class _MotifEdgeScope(ABC, metaclass=AutoRegisterMeta):
+    """Which Phase-1 edges may seed and grow Track B clusters."""
+
+    __registry__: ClassVar[dict[str, type[_MotifEdgeScope]]]
+    __registry_key__: ClassVar[str] = "scope_name"
+    scope_name: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def admits(cls, edge: _MotifEdge) -> bool: ...
+
+
+class _AnyModuleEdgeScope(_MotifEdgeScope):
+    scope_name = "any_module"
+
+    @classmethod
+    def admits(cls, edge: _MotifEdge) -> bool:
+        return True
+
+
+class _CrossModuleEdgeScope(_MotifEdgeScope):
+    scope_name = "cross_module"
+
+    @classmethod
+    def admits(cls, edge: _MotifEdge) -> bool:
+        return edge.crosses_modules
+
+
+_MIN_SHARED_LOOP_OPS = 3
+
+
+def _sole_loop_kernel_pairs(
+    index: RepositoryQueryIndex,
+    profiles: Sequence[_ScopeMotifProfile],
+    callers_by_op: Mapping[str, Sequence[int]],
+) -> dict[tuple[int, int], str]:
+    """Pairs of scopes in different modules that are a kernel's only callers and both call it in a loop.
+
+    Two chunk loops wrapping the same private kernel are parallel copies even when the code
+    around each loop differs enough to sink their whole-body motif score.
+    """
+
+    pairs: dict[tuple[int, int], str] = {}
+    for op, scope_ids in sorted(callers_by_op.items()):
+        if len(scope_ids) != 2:
+            continue
+        idx_a, idx_b = sorted(scope_ids)
+        prof_a, prof_b = profiles[idx_a], profiles[idx_b]
+        if (
+            prof_a.rel_file != prof_b.rel_file
+            and op in prof_a.loop_ops
+            and op in prof_b.loop_ops
+            and len(prof_a.loop_ops & prof_b.loop_ops) >= _MIN_SHARED_LOOP_OPS
+            and not _are_mro_related_overrides(index, prof_a, prof_b)
+        ):
+            pairs.setdefault((idx_a, idx_b), op)
+    return pairs
 
 
 def _non_trivial_mro_ancestors(
@@ -1313,8 +1396,14 @@ def _score_motif_pair(
     norm_a: float,
     norm_b: float,
     min_ops: int,
+    distinctive_norm_sq: float,
 ) -> tuple[float, int]:
-    """Compute blended IDF-cosine + ordered-bigram + gated-containment motif similarity."""
+    """Compute blended IDF-cosine + ordered-bigram + gated-containment motif similarity.
+
+    Containment credits only a contained side whose IDF mass reaches `distinctive_norm_sq`
+    (the corpus median): a helper built from generic tensor ops is "contained" in every large
+    orchestrator, which turned orchestrators into hubs that split genuine twins apart.
+    """
 
     shared = prof_a.op_set & prof_b.op_set
     shared_count = len(shared)
@@ -1331,9 +1420,13 @@ def _score_motif_pair(
 
     contain_score = 0.0
     min_set_len = min(len(prof_a.op_set), len(prof_b.op_set))
-    if shared_count >= max(min_ops, 4) and shared_bg >= 2:
+    smaller_norm_sq = min(norm_a * norm_a, norm_b * norm_b)
+    if (
+        shared_count >= max(min_ops, 4)
+        and shared_bg >= 2
+        and smaller_norm_sq >= distinctive_norm_sq
+    ):
         if min_set_len > 0:
-            smaller_norm_sq = min(norm_a * norm_a, norm_b * norm_b)
             idf_contain = dot / smaller_norm_sq if smaller_norm_sq > 0.0 else 0.0
             min_bg_len = min(len(prof_a.bigrams), len(prof_b.bigrams))
             bg_contain = shared_bg / min_bg_len if min_bg_len > 0 else 0.0
@@ -1351,6 +1444,7 @@ def _find_parallel_motif_clusters(
     min_similarity: float,
     min_cluster: int,
     convergent_only: bool,
+    edge_scope: type[_MotifEdgeScope],
 ) -> list[_MotifClusterRow]:
     """Track B: Phase-1 inverted-index IDF motif clustering + Phase-2 caller disambiguation."""
 
@@ -1372,6 +1466,7 @@ def _find_parallel_motif_clusters(
         math.sqrt(sum(idf[op] * idf[op] for op in prof.op_set))
         for prof in profiles
     ]
+    distinctive_norm_sq = statistics.median(norm * norm for norm in norms)
 
     max_df = max(90, n_scopes // 8)
     postings: dict[str, list[int]] = defaultdict(list)
@@ -1379,6 +1474,12 @@ def _find_parallel_motif_clusters(
         for op in prof.op_set:
             if df[op] <= max_df or target_filter:
                 postings[op].append(idx)
+
+    callers_by_op: dict[str, list[int]] = defaultdict(list)
+    for idx, prof in enumerate(profiles):
+        for op in prof.op_set:
+            callers_by_op[op].append(idx)
+    sole_kernel_pairs = _sole_loop_kernel_pairs(index, profiles, callers_by_op)
 
     target_lower = target_filter.lower()
     target_indices: set[int] = set()
@@ -1411,10 +1512,15 @@ def _find_parallel_motif_clusters(
                 for pos_b in range(pos_a + 1, len(scope_ids)):
                     pair_shared_rare[(sid_a, scope_ids[pos_b])] += 1
 
-    scored_edges: list[tuple[float, int, int, int]] = []
+    for pair in sole_kernel_pairs:
+        if not target_indices or target_indices.intersection(pair):
+            pair_shared_rare.setdefault(pair, 0)
+
+    scored_edges: list[_MotifEdge] = []
     adj: dict[int, dict[int, float]] = defaultdict(dict)
     for (idx_a, idx_b), rare_count in pair_shared_rare.items():
-        if rare_count < 2:
+        sole_kernel = sole_kernel_pairs.get((idx_a, idx_b), "")
+        if rare_count < 2 and not sole_kernel:
             continue
         prof_a = profiles[idx_a]
         prof_b = profiles[idx_b]
@@ -1427,19 +1533,29 @@ def _find_parallel_motif_clusters(
             norm_a=norms[idx_a],
             norm_b=norms[idx_b],
             min_ops=min_ops,
+            distinctive_norm_sq=distinctive_norm_sq,
         )
-        if score >= min_similarity:
-            scored_edges.append((score, shared_cnt, idx_a, idx_b))
-            adj[idx_a][idx_b] = score
-            adj[idx_b][idx_a] = score
+        edge = _MotifEdge(
+            score=max(score, min_similarity) if sole_kernel else score,
+            shared_count=shared_cnt,
+            idx_a=idx_a,
+            idx_b=idx_b,
+            crosses_modules=prof_a.rel_file != prof_b.rel_file,
+            sole_loop_kernel=sole_kernel,
+        )
+        if edge.score >= min_similarity and edge_scope.admits(edge):
+            scored_edges.append(edge)
+            adj[idx_a][idx_b] = edge.score
+            adj[idx_b][idx_a] = edge.score
 
     if not scored_edges:
         return []
 
-    scored_edges.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+    scored_edges.sort(key=_MotifEdge.seed_order)
     assigned: set[int] = set()
     raw_clusters: list[tuple[float, list[int]]] = []
-    for edge_score, _shared_cnt, seed_a, seed_b in scored_edges:
+    for seed_edge in scored_edges:
+        edge_score, seed_a, seed_b = seed_edge.score, seed_edge.idx_a, seed_edge.idx_b
         if seed_a in assigned or seed_b in assigned:
             continue
         members_idx = [seed_a, seed_b]
@@ -1461,9 +1577,18 @@ def _find_parallel_motif_clusters(
                 break
             if cand in assigned:
                 continue
-            # Join if connected to both seeds or strongly connected to either seed.
+            # Join if connected to both seeds, strongly connected to either seed,
+            # or the sole in-loop co-caller of a kernel with either seed.
             strong_edge = max(adj[cand].get(seed_a, 0.0), adj[cand].get(seed_b, 0.0))
-            if candidates[cand] >= 2 or strong_edge >= min_similarity + 0.08:
+            shares_sole_kernel = any(
+                (min(cand, seed), max(cand, seed)) in sole_kernel_pairs
+                for seed in (seed_a, seed_b)
+            )
+            if (
+                candidates[cand] >= 2
+                or strong_edge >= min_similarity + 0.08
+                or shares_sole_kernel
+            ):
                 members_idx.append(cand)
                 assigned.add(cand)
         if len(members_idx) >= min_cluster:
@@ -1502,6 +1627,16 @@ def _find_parallel_motif_clusters(
         shared_loop_ops = tuple(
             sorted(op for op, cnt in loop_op_counts.items() if cnt >= quorum)[:8]
         )
+        member_set = frozenset(member_indices)
+        sole_loop_kernels = tuple(
+            sorted(
+                {
+                    kernel
+                    for pair, kernel in sole_kernel_pairs.items()
+                    if member_set.issuperset(pair)
+                }
+            )
+        )
         member_rows: list[tuple[str, str, tuple[str, ...]]] = []
         for prof in sorted(member_profs, key=lambda item: (item.rel_file, item.line)):
             c_list = tuple(
@@ -1532,6 +1667,7 @@ def _find_parallel_motif_clusters(
                 member_count=len(member_profs),
                 shared_ops=shared_ops,
                 shared_loop_ops=shared_loop_ops,
+                sole_loop_kernels=sole_loop_kernels,
                 members=tuple(member_rows),
                 codemod_hint=codemod_hint,
             )
@@ -1609,6 +1745,14 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             help="Suppress DISJOINT clusters and show only convergent-caller / sibling-stage clusters",
         )
         parser.add_argument(
+            "--cross-module",
+            dest="edge_scope",
+            action="store_const",
+            const=_CrossModuleEdgeScope,
+            default=_AnyModuleEdgeScope,
+            help="Track B: drop same-module motif edges so clusters only join copies living in different modules",
+        )
+        parser.add_argument(
             "--limit",
             type=int,
             default=20,
@@ -1627,6 +1771,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         min_similarity = float(args.min_similarity)
         min_cluster = max(int(args.min_cluster), 2)
         convergent_only = bool(args.convergent_only)
+        edge_scope: type[_MotifEdgeScope] = args.edge_scope
         limit = int(args.limit)
 
         method_clusters = _find_parallel_method_contracts(
@@ -1643,6 +1788,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             min_similarity=min_similarity,
             min_cluster=min_cluster,
             convergent_only=convergent_only,
+            edge_scope=edge_scope,
         )
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
@@ -1653,7 +1799,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             (
                 f"  summary: unrooted_method_contracts={len(method_clusters)} | "
                 f"motif_clusters={len(motif_clusters)} (convergent={convergent_count}) | "
-                f"min_ops={min_ops} min_sim={min_similarity:.2f}"
+                f"min_ops={min_ops} min_sim={min_similarity:.2f} edges={edge_scope.scope_name}"
             ),
         ]
 
@@ -1699,6 +1845,10 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 f"members={mrow.member_count}  score={mrow.score:.2f}{loop_tag}"
             )
             lines.append(f"    shared ops: {', '.join(mrow.shared_ops)}")
+            if mrow.sole_loop_kernels:
+                lines.append(
+                    f"    sole in-loop callers of: {', '.join(mrow.sole_loop_kernels[:5])}"
+                )
             for scope_fqn, loc, callers in mrow.members:
                 caller_str = f"  <- {', '.join(callers)}" if callers else ""
                 lines.append(f"    - {scope_fqn} ({loc}){caller_str}")
@@ -1716,6 +1866,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 "target_filter": target_filter,
                 "min_ops": min_ops,
                 "min_similarity": min_similarity,
+                "edge_scope": edge_scope.scope_name,
                 "unrooted_method_contracts": [r.to_payload() for r in method_clusters],
                 "motif_clusters": [r.to_payload() for r in motif_clusters],
             },
@@ -1859,6 +2010,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
             min_similarity=0.40,
             min_cluster=2,
             convergent_only=True,
+            edge_scope=_AnyModuleEdgeScope,
         )
         bypasses = _find_impl13_mro_bypasses(index, subtrees)
         monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)

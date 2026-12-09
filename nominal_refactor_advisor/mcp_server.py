@@ -343,6 +343,7 @@ class _NraQueryToolArgs:
     min_similarity: float | None
     min_cluster: int | None
     convergent_only: bool
+    cross_module: bool
     output_format: type[_McpOutputFormat]
 
     def to_argv(self) -> list[str]:
@@ -410,6 +411,8 @@ class _NraQueryToolArgs:
             argv.extend(("--min-cluster", str(self.min_cluster)))
         if self.convergent_only:
             argv.append("--convergent-only")
+        if self.cross_module:
+            argv.append("--cross-module")
         return argv
 
 
@@ -481,6 +484,7 @@ def _decode_query_args(
         min_similarity=_optional_float(raw, "min_similarity"),
         min_cluster=_optional_int(raw, "min_cluster"),
         convergent_only=_optional_bool(raw, "convergent_only", False),
+        cross_module=_optional_bool(raw, "cross_module", False),
         output_format=output_format,
     )
 
@@ -687,6 +691,11 @@ def _query_item_properties(
             "type": "boolean",
             "default": False,
             "description": "Show only convergent-caller / sibling-stage clusters for `parallel-paths`.",
+        },
+        "cross_module": {
+            "type": "boolean",
+            "default": False,
+            "description": "Track B of `parallel-paths`: join only motif copies living in different modules.",
         },
         "format": {
             "type": "string",
