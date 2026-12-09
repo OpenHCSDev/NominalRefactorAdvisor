@@ -91,7 +91,7 @@ class SiblingOverrideBlockSite:
     occurrences: tuple[SiblingBlockOccurrenceSpec, ...]
 
 
-class _MethodBindingKind:
+class MethodBindingKind:
     """Nominal method binding style (instance, classmethod, staticmethod) for extracted helpers."""
 
     decorator_name: ClassVar[str] = ""
@@ -110,14 +110,14 @@ class _MethodBindingKind:
         return receiver_name
 
 
-class _ClassMethodBinding(_MethodBindingKind):
+class _ClassMethodBinding(MethodBindingKind):
     decorator_name = "classmethod"
 
     def decorator_lines(self) -> tuple[str, ...]:
         return ("@classmethod",)
 
 
-class _StaticMethodBinding(_MethodBindingKind):
+class _StaticMethodBinding(MethodBindingKind):
     decorator_name = "staticmethod"
 
     def decorator_lines(self) -> tuple[str, ...]:
@@ -136,20 +136,20 @@ class _StaticMethodBinding(_MethodBindingKind):
         return owner_name
 
 
-_DECORATOR_BINDINGS: dict[str, _MethodBindingKind] = {
+_DECORATOR_BINDINGS: dict[str, MethodBindingKind] = {
     cls.decorator_name: cls()
-    for cls in _MethodBindingKind.__subclasses__()
+    for cls in MethodBindingKind.__subclasses__()
     if cls.decorator_name
 }
 NON_INSTANCE_METHOD_DECORATORS: frozenset[str] = frozenset(_DECORATOR_BINDINGS)
 
 
-def _method_binding_kind(func: FunctionNode) -> _MethodBindingKind:
+def _method_binding_kind(func: FunctionNode) -> MethodBindingKind:
     for dec in func.decorator_list:
         chain = ExpressionReference.decoded(dec).attribute_chain
         if chain and chain[-1] in _DECORATOR_BINDINGS:
             return _DECORATOR_BINDINGS[chain[-1]]
-    return _MethodBindingKind()
+    return MethodBindingKind()
 
 
 def _strip_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
@@ -501,7 +501,7 @@ def _prepend_base_edit(
 
 def _render_helper_method_lines(
     *,
-    binding: _MethodBindingKind,
+    binding: MethodBindingKind,
     helper_name: str,
     receiver_name: str,
     non_receiver_params: tuple[str, ...],
@@ -851,6 +851,7 @@ class SiblingOverrideBlockFindingRecipeSynthesizer(
 
 __all__ = (
     "ExtractSiblingOverrideBlockOperation",
+    "MethodBindingKind",
     "SiblingBlockOccurrenceSpec",
     "SiblingOverrideBlockFindingRecipeSynthesizer",
     "SiblingOverrideBlockSite",

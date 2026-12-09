@@ -30,15 +30,16 @@ from nominal_refactor_advisor.detectors._sibling_family_duplication import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
 from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
+    ModuleBuiltSiteFamily,
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _OWN_RECEIVERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
-_BINDING_DECORATORS = frozenset({"classmethod", "staticmethod"})
+_BINDING_DECORATORS = frozenset(kind.decorator_name for kind in MethodBindingKind.__subclasses__())
 _EMPTY_RESULTS: tuple[object, ...] = (None, False, 0, "", ())
 
 
@@ -104,7 +105,7 @@ class MethodDefinitionModule(RestatingSiteModule):
     calls: tuple[HookCallSite, ...]
 
 
-def _own_call(node: ast.AST) -> str:
+def _own_call(node: ast.Call) -> str:
     """The method a call reaches through its own class: `cls.m`, `self.m` or `super().m`."""
 
     match node:
@@ -115,7 +116,7 @@ def _own_call(node: ast.AST) -> str:
     return ""
 
 
-class MethodDefinitionProjectionFamily(RestatingSiteFamily[MethodDefinitionModule]):
+class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionModule]):
     """Per-module projection of method definitions and the own-class calls into them."""
 
     item_type = MethodDefinitionModule
@@ -146,15 +147,12 @@ class MethodDefinitionProjectionFamily(RestatingSiteFamily[MethodDefinitionModul
                         calls.extend(
                             HookCallSite(parsed_module.file_path, inner.lineno, symbol, class_symbol, (method,), class_symbol)
                             for inner in ast.walk(statement)
-                            if (method := _own_call(inner))
+                            if isinstance(inner, ast.Call) and (method := _own_call(inner))
                         )
         return MethodDefinitionModule(
             module_name=parsed_module.module_name, sites=tuple(definitions), calls=tuple(calls)
         )
 
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        return iter(())
 
     @classmethod
     def _classes(
