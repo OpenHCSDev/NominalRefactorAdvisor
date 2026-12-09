@@ -94,7 +94,7 @@ class StaleMemberRead(_MemberRead):
 
     title = "Diff writes a read of a member no class of its receiver declares"
     why = (
-        "No class the receiver can be declares the member, so the read raises "
+        "No class the receiver can be an instance of declares the member, so the read raises "
         "`AttributeError` when it runs, and no test that skips it can tell "
         "(Paper1 Theorem 4.7, Corollary 4.10)."
     )
@@ -107,8 +107,8 @@ class StaleMemberRead(_MemberRead):
     @property
     def summary(self) -> str:
         return (
-            f"`{self.expression}` in `{self.scope}` reads `{self.member}`, which no class "
-            f"`{self.receiver}` can be declares (its MRO and its subclasses)."
+            f"`{self.expression}` in `{self.scope}` reads `{self.member}`, which neither "
+            f"`{self.receiver}` nor any class in its MRO or among its subclasses declares."
         )
 
 
@@ -247,15 +247,16 @@ class StaleReferences:
             for cls in (receiver, *(record.fqn for record in index.all_subclasses(receiver)))
             for ancestor in index.c3_mro(cls)
         }
+        scanned = related & index.classes_by_fqn.keys()
+        if any(index.gains_members_outside_body(cls) for cls in scanned):
+            return _FamilyMembers(frozenset(), open_ended=True)
         external = {
             base
-            for cls in related & index.classes_by_fqn.keys()
+            for cls in scanned
             for base in index.classes_by_fqn[cls].resolved_bases
             if base not in index.classes_by_fqn
         }
-        names: set[str] = {
-            name for cls in related & index.classes_by_fqn.keys() for name in self._own_names(cls)
-        }
+        names: set[str] = {name for cls in scanned for name in self._own_names(cls)}
         for cls in external:
             declared = self._external_names(cls)
             if declared is None:

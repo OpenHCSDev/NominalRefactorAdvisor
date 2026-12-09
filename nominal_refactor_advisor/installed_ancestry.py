@@ -114,7 +114,8 @@ def installed_external_ancestry(
     unscanned: CompactRepositoryPublicExposureIndex,
     cache: dict[str, InstalledAncestry | None],
 ) -> InstalledAncestry | None:
-    """Resolve and cache an installed external class's ancestry and declared members."""
+    """Resolve and cache an installed external class's ancestry and declared members; None
+    when any ancestor's source cannot be read, since its members are then unknown."""
 
     if qualified_name in cache:
         return cache[qualified_name]
@@ -141,8 +142,10 @@ def installed_external_ancestry(
                 continue
             seen.add(base_name)
             resolved_base = InstalledClassDeclarations.declaration(base_name, unscanned)
-            if resolved_base is not None:
-                pending.append(resolved_base)
+            if resolved_base is None:
+                cache[qualified_name] = None
+                return None
+            pending.append(resolved_base)
     ancestry = InstalledAncestry(frozenset(seen), frozenset(members))
     cache[qualified_name] = ancestry
     return ancestry
