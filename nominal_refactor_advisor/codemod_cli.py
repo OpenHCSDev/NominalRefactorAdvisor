@@ -71,6 +71,7 @@ from nominal_refactor_advisor.refactors.class_base import (
 from nominal_refactor_advisor.refactors.expression_pattern import (
     ReplaceExpressionPatternOperation,
 )
+from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOperation
 from nominal_refactor_advisor.refactors.member_rename import (
     RenameClassMemberOperation,
 )
@@ -1178,6 +1179,22 @@ def rename_class_member_operation(
     )
 
 
+def delete_class_member_operation(
+    target_path: str | Path,
+    target_class: str,
+    member_name: str,
+    *,
+    rationale: str = "",
+) -> DeleteClassMemberOperation:
+    """Build an atomic operation deleting a class member across its family and its dataclass kwargs."""
+
+    return DeleteClassMemberOperation(
+        target=_qualified_rewrite_target(target_path, target_class),
+        member_name=member_name,
+        rationale=rationale,
+    )
+
+
 def rename_class_member(
     target_path: str | Path,
     target_class: str,
@@ -2025,6 +2042,25 @@ class RenameMemberCodemodVerb(SingleOperationCodemodVerb):
             new_annotation=args.annotation,
             add_import=args.add_import,
         )
+
+
+class DeleteMemberCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "delete-member"
+    help_text = (
+        "Delete a class member across its family, with the comment block above each declaration "
+        "and, for a dataclass field, its keyword at every proved construction; refuses, naming "
+        "every site, while anything still reads it"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the class")
+        parser.add_argument("target_class", help="Qualname of the declaring class (or a subclass)")
+        parser.add_argument("member_name", help="The member to delete")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return delete_class_member_operation(args.target_file, args.target_class, args.member_name)
 
 
 class RenameParamCodemodVerb(SingleOperationCodemodVerb):

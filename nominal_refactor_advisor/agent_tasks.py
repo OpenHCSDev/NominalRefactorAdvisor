@@ -61,6 +61,7 @@ CHANGE = AgentTaskSection(
     "Change every site at once, proved first (dry run by default; add --apply):",
     (
         AgentTask("Rename a member: family, typed callers, getattr", "nra codemod rename-member FILE Class old new"),
+        AgentTask("Delete a member nothing reads, kwargs too", "nra codemod delete-member FILE Class member"),
         AgentTask("Rename a module-level class/function/name", "nra codemod rename FILE old new"),
         AgentTask("Rename a parameter, overrides and keyword calls", "nra codemod rename-param FILE func old new"),
         AgentTask("Make an `= None` parameter required", "nra codemod require-param FILE func param"),
