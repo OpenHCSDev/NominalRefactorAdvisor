@@ -48,7 +48,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.package_child import PackageChild
+from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
@@ -2950,7 +2950,7 @@ class TypeErrors:
             input=request,
             capture_output=True,
             check=False,
-            env=PackageChild.environment(),
+            env=ChildSearchPath.this_package().environment(),
         )
         if child.returncode != 0:
             raise RuntimeError(

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import time
 
-from nominal_refactor_advisor.package_child import PackageChild
+from nominal_refactor_advisor.child_search_path import ChildSearchPath
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -170,7 +170,7 @@ class AdvisorCacheRetention:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-            env=PackageChild.environment(),
+            env=ChildSearchPath.this_package().environment(),
         )
 
     def sweep(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
@@ -366,7 +366,7 @@ class AdvisorCacheRetention:
         return True
 
 
-# The detached sweep imports the same package copy as its parent (`PackageChild`), so it is right
+# The detached sweep imports the same package copy as its parent (`ChildSearchPath.this_package`), so it is right
 # under `nra --from CHECKOUT` too.
 _SWEEP_IN_CHILD = """
 import sys

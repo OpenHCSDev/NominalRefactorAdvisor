@@ -47,7 +47,7 @@ from zmqruntime.messages import (
 from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
-from nominal_refactor_advisor.package_child import PackageChild
+from nominal_refactor_advisor.child_search_path import ChildSearchPath
 
 
 class HeavyRun:
@@ -268,7 +268,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                env=PackageChild.environment(),
+                env=ChildSearchPath.this_package().environment(),
                 start_new_session=True,
             )
 
