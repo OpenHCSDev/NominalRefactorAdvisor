@@ -38,6 +38,8 @@ from nominal_refactor_advisor.query_report_rows import (
 from nominal_refactor_advisor.query_verbs_structure import (
     QueryVerb,
     _BatchTargetQueryVerb,
+    _OptionalTargetQueryVerb,
+    _RootOnlyQueryVerb,
 )
 from nominal_refactor_advisor.role_suffixes import (
     EXTERNAL_NON_FAMILY_BASES,
@@ -73,7 +75,25 @@ class CapabilityAdoptionRow(CapabilityReportRow):
         return {**super().to_payload(), "adopted_count": self.adopted_count}
 
 
-class AdoptionMatrixQueryVerb(QueryVerb):
+@dataclass(frozen=True, slots=True)
+class AdoptionMatrixSnapshot:
+    """Typed adoption-matrix calculation shared by `adoption-matrix` and `leverage`."""
+
+    unit_mode: str
+    cap_globs: tuple[str, ...]
+    consumer_prefixes: tuple[str, ...]
+    consumer_unit_names: tuple[str, ...]
+    capability_count: int
+    hops: int
+    zero_caller_rows: tuple[ZeroCallerCapabilityMethod, ...]
+    partial_rows: tuple[CapabilityAdoptionRow, ...]
+    full_rows: tuple[CapabilityAdoptionRow, ...]
+    unadopted_rows: tuple[CapabilityAdoptionRow, ...]
+    cell_rows: tuple[AdoptionCells, ...]
+    hand_wired_rows: tuple[AdoptionCells, ...]
+
+
+class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
     verb_name = "adoption-matrix"
     help_text = (
         "Capability x Consumer adoption skew matrix and 0-caller suitcase capability methods"
@@ -152,11 +172,6 @@ class AdoptionMatrixQueryVerb(QueryVerb):
             help="Max rows per section to print (default: 40; 0=all)",
         )
 
-    @classmethod
-    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
-        del targets
-        return [cls.verb_name, root]
-
     @staticmethod
     def _normalize_consumer_prefixes(
         raw_values: Sequence[str],
@@ -194,11 +209,11 @@ class AdoptionMatrixQueryVerb(QueryVerb):
         return ""
 
     @classmethod
-    def execute(
+    def analyze(
         cls,
         index: RepositoryQueryIndex,
         args: argparse.Namespace,
-    ) -> QueryResult:
+    ) -> AdoptionMatrixSnapshot:
         cap_globs = tuple(
             dict.fromkeys(
                 part.strip()
@@ -458,54 +473,6 @@ class AdoptionMatrixQueryVerb(QueryVerb):
 
         partial_rows.sort(key=lambda row: (-row.adopted_count, row.capability))
 
-        limit = int(args.limit)
-        lines = [
-            f"ADOPTION-MATRIX root={index.root} mode={unit_mode}",
-            (
-                f"  capabilities={len(capability_classes)} (globs={','.join(cap_globs)}) "
-                f"| consumer_units={total_units} ({', '.join(consumer_unit_names[:12])}"
-                f"{' ...' if total_units > 12 else ''})"
-            ),
-            (
-                f"  summary: zero_caller_methods={len(zero_caller_rows)} | "
-                f"partial_adoption={len(partial_rows)} | full_adoption={len(full_rows)} | "
-                f"unadopted={len(unadopted_rows)}"
-            ),
-        ]
-
-        lines.append("")
-        lines.append(f"ZERO-CALLER CAPABILITY METHODS (SUITCASES) ({len(zero_caller_rows)}):")
-        shown_zero = zero_caller_rows if limit <= 0 else zero_caller_rows[:limit]
-        for zero_row in shown_zero:
-            lines.append(
-                f"  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, "
-                f"inherited_by={zero_row.subclass_count}, external_callers=0)"
-            )
-        if limit > 0 and len(zero_caller_rows) > limit:
-            lines.append(
-                f"  ... +{len(zero_caller_rows) - limit} more (pass --limit 0 to expand)"
-            )
-
-        lines.append("")
-        lines.append(f"PARTIAL-ADOPTION SKEW ({len(partial_rows)}):")
-        shown_partial = partial_rows if limit <= 0 else partial_rows[:limit]
-        for adopt_row in shown_partial:
-            adopted_str = ", ".join(adopt_row.adopted_units[:6])
-            missing_str = ", ".join(adopt_row.missing_units[:6])
-            missing_more = (
-                f" (+{len(adopt_row.missing_units) - 6})"
-                if len(adopt_row.missing_units) > 6
-                else ""
-            )
-            lines.append(
-                f"  {adopt_row.adopted_count}/{adopt_row.total_units}  {adopt_row.capability} "
-                f"({adopt_row.location})  has=[{adopted_str}]  missing=[{missing_str}{missing_more}]"
-            )
-        if limit > 0 and len(partial_rows) > limit:
-            lines.append(
-                f"  ... +{len(partial_rows) - limit} more (pass --limit 0 to expand)"
-            )
-
         # 3. Inherited-versus-hand-wired cells (Capability x Consumer unit, by reach).
         named_in_module: dict[str, set[str]] = defaultdict(set)
         named_in_class: dict[str, set[str]] = defaultdict(set)
@@ -566,11 +533,88 @@ class AdoptionMatrixQueryVerb(QueryVerb):
             (row for row in cell_rows if row.is_hand_wired_beside_inheritors),
             key=lambda row: (-len(row.hand_wired_units), row.capability),
         )
+        return AdoptionMatrixSnapshot(
+            unit_mode=unit_mode,
+            cap_globs=cap_globs,
+            consumer_prefixes=consumer_prefixes,
+            consumer_unit_names=consumer_unit_names,
+            capability_count=len(capability_classes),
+            hops=hops,
+            zero_caller_rows=tuple(zero_caller_rows),
+            partial_rows=tuple(partial_rows),
+            full_rows=tuple(full_rows),
+            unadopted_rows=tuple(unadopted_rows),
+            cell_rows=tuple(cell_rows),
+            hand_wired_rows=tuple(hand_wired_rows),
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        snap = cls.analyze(index, args)
+        limit = int(args.limit)
+        total_units = len(snap.consumer_unit_names)
+        lines = [
+            f"ADOPTION-MATRIX root={index.root} mode={snap.unit_mode}",
+            (
+                f"  capabilities={snap.capability_count} (globs={','.join(snap.cap_globs)}) "
+                f"| consumer_units={total_units} ({', '.join(snap.consumer_unit_names[:12])}"
+                f"{' ...' if total_units > 12 else ''})"
+            ),
+            (
+                f"  summary: zero_caller_methods={len(snap.zero_caller_rows)} | "
+                f"partial_adoption={len(snap.partial_rows)} | full_adoption={len(snap.full_rows)} | "
+                f"unadopted={len(snap.unadopted_rows)}"
+            ),
+        ]
+
         lines.append("")
         lines.append(
-            f"INHERITED BY SOME, WIRED BY HAND BY OTHERS ({len(hand_wired_rows)}, hops={hops}):"
+            f"ZERO-CALLER CAPABILITY METHODS (SUITCASES) ({len(snap.zero_caller_rows)}):"
         )
-        shown_hand_wired = hand_wired_rows if limit <= 0 else hand_wired_rows[:limit]
+        shown_zero = (
+            snap.zero_caller_rows if limit <= 0 else snap.zero_caller_rows[:limit]
+        )
+        for zero_row in shown_zero:
+            lines.append(
+                f"  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, "
+                f"inherited_by={zero_row.subclass_count}, external_callers=0)"
+            )
+        if limit > 0 and len(snap.zero_caller_rows) > limit:
+            lines.append(
+                f"  ... +{len(snap.zero_caller_rows) - limit} more (pass --limit 0 to expand)"
+            )
+
+        lines.append("")
+        lines.append(f"PARTIAL-ADOPTION SKEW ({len(snap.partial_rows)}):")
+        shown_partial = snap.partial_rows if limit <= 0 else snap.partial_rows[:limit]
+        for adopt_row in shown_partial:
+            adopted_str = ", ".join(adopt_row.adopted_units[:6])
+            missing_str = ", ".join(adopt_row.missing_units[:6])
+            missing_more = (
+                f" (+{len(adopt_row.missing_units) - 6})"
+                if len(adopt_row.missing_units) > 6
+                else ""
+            )
+            lines.append(
+                f"  {adopt_row.adopted_count}/{adopt_row.total_units}  {adopt_row.capability} "
+                f"({adopt_row.location})  has=[{adopted_str}]  missing=[{missing_str}{missing_more}]"
+            )
+        if limit > 0 and len(snap.partial_rows) > limit:
+            lines.append(
+                f"  ... +{len(snap.partial_rows) - limit} more (pass --limit 0 to expand)"
+            )
+
+        lines.append("")
+        lines.append(
+            f"INHERITED BY SOME, WIRED BY HAND BY OTHERS ({len(snap.hand_wired_rows)}, hops={snap.hops}):"
+        )
+        shown_hand_wired = (
+            snap.hand_wired_rows if limit <= 0 else snap.hand_wired_rows[:limit]
+        )
         for cell_row in shown_hand_wired:
             lines.append(
                 f"  {cell_row.capability} ({cell_row.location})  "
@@ -578,52 +622,73 @@ class AdoptionMatrixQueryVerb(QueryVerb):
                 f"by_hand=[{', '.join(cell_row.hand_wired_units)}]  "
                 f"missing=[{', '.join(cell_row.missing_units)}]"
             )
-        if limit > 0 and len(hand_wired_rows) > limit:
+        if limit > 0 and len(snap.hand_wired_rows) > limit:
             lines.append(
-                f"  ... +{len(hand_wired_rows) - limit} more (pass --limit 0 to expand)"
+                f"  ... +{len(snap.hand_wired_rows) - limit} more (pass --limit 0 to expand)"
             )
         if args.html_path:
             html_path = Path(args.html_path)
             html_path.write_text(
                 AdoptionMatrixPage(
-                    root=str(index.root), globs=cap_globs, hops=hops, rows=cell_rows
+                    root=str(index.root),
+                    globs=snap.cap_globs,
+                    hops=snap.hops,
+                    rows=list(snap.cell_rows),
                 ).render(),
                 encoding="utf-8",
             )
             lines.append("")
             lines.append(f"matrix page written to {html_path}")
 
-        if unadopted_rows:
+        if snap.unadopted_rows:
             lines.append("")
-            lines.append(f"UNADOPTED IN CONSUMERS ({len(unadopted_rows)}):")
+            lines.append(f"UNADOPTED IN CONSUMERS ({len(snap.unadopted_rows)}):")
             shown_unadopted = (
-                unadopted_rows if limit <= 0 else unadopted_rows[: min(limit, 20)]
+                snap.unadopted_rows
+                if limit <= 0
+                else snap.unadopted_rows[: min(limit, 20)]
             )
             for unadopted_row in shown_unadopted:
                 lines.append(
                     f"  0/{unadopted_row.total_units}  {unadopted_row.capability} ({unadopted_row.location})"
                 )
-            if len(unadopted_rows) > len(shown_unadopted):
+            if len(snap.unadopted_rows) > len(shown_unadopted):
                 lines.append(
-                    f"  ... +{len(unadopted_rows) - len(shown_unadopted)} more (pass --limit 0 to expand)"
+                    f"  ... +{len(snap.unadopted_rows) - len(shown_unadopted)} more (pass --limit 0 to expand)"
+                )
+
+        if snap.hand_wired_rows or snap.zero_caller_rows:
+            lines.append("")
+            if snap.hand_wired_rows:
+                sample_cap = snap.hand_wired_rows[0]
+                lines.append(
+                    f"Next (by-hand wiring): nra codemod adopt-mixin --base "
+                    f"{sample_cap.capability_fqn.rsplit('.', 1)[0]}:{sample_cap.capability} "
+                    f"--targets <file:Class ...> [--apply]  |  nra codemod hoist-base"
+                )
+            if snap.zero_caller_rows:
+                sample_zero = snap.zero_caller_rows[0]
+                lines.append(
+                    f"Next (suitcase check): nra query symbol "
+                    f"{sample_zero.capability}.{sample_zero.method} . --include-tests"
                 )
 
         return QueryResult.from_lines(
             lines,
             {
                 "root": str(index.root),
-                "mode": unit_mode,
-                "capability_globs": list(cap_globs),
-                "consumer_prefixes": list(consumer_prefixes),
-                "consumer_units": list(consumer_unit_names),
-                "capability_count": len(capability_classes),
-                "zero_caller_methods": [r.to_payload() for r in zero_caller_rows],
-                "partial_adoption": [r.to_payload() for r in partial_rows],
-                "full_adoption": [r.to_payload() for r in full_rows],
-                "unadopted": [r.to_payload() for r in unadopted_rows],
-                "hops": hops,
-                "adoption_cells": [row.to_payload() for row in cell_rows if row.holders],
-                "hand_wired_beside_inheritors": [row.to_payload() for row in hand_wired_rows],
+                "mode": snap.unit_mode,
+                "capability_globs": list(snap.cap_globs),
+                "consumer_prefixes": list(snap.consumer_prefixes),
+                "consumer_units": list(snap.consumer_unit_names),
+                "capability_count": snap.capability_count,
+                "zero_caller_methods": [r.to_payload() for r in snap.zero_caller_rows],
+                "partial_adoption": [r.to_payload() for r in snap.partial_rows],
+                "full_adoption": [r.to_payload() for r in snap.full_rows],
+                "unadopted": [r.to_payload() for r in snap.unadopted_rows],
+                "hops": snap.hops,
+                "adoption_cells": [row.to_payload() for row in snap.cell_rows if row.holders],
+                "hand_wired_beside_inheritors": [row.to_payload() for row in snap.hand_wired_rows],
             },
         )
 
@@ -1393,7 +1458,7 @@ class _ArgvBuilderHit(QueryReportRow):
     matched_reasons: tuple[str, ...]
 
 
-class ArgvBuildersQueryVerb(QueryVerb):
+class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
     verb_name = "argv-builders"
     help_text = (
         "Find hand-built CLI argv lists/tuples and shell/f-string commands "
@@ -1451,31 +1516,6 @@ class ArgvBuildersQueryVerb(QueryVerb):
             default=40,
             help="Max builder sites to print (default: 40; 0=all)",
         )
-
-    @classmethod
-    def _split_target_and_root(cls, args: argparse.Namespace) -> tuple[str, Path]:
-        raw_target = str(args.target or "").strip()
-        root_override = str(args.root_override or "").strip()
-        if root_override:
-            return raw_target, Path(root_override)
-        raw_root = str(args.root or ".").strip() or "."
-        if raw_target and raw_root == ".":
-            if Path(raw_target).is_dir():
-                return "", Path(raw_target)
-        return raw_target, Path(raw_root)
-
-    @classmethod
-    def resolve_root(cls, args: argparse.Namespace) -> Path:
-        _target, root_path = cls._split_target_and_root(args)
-        return root_path
-
-    @classmethod
-    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
-        argv = [cls.verb_name]
-        if targets:
-            argv.append(targets[0])
-        argv.extend(("--root", root))
-        return argv
 
     @staticmethod
     def _normalize_flag(raw: str) -> str:

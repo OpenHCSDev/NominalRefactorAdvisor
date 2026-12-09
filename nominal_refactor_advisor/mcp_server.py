@@ -70,6 +70,9 @@ class _JsonValueAdapter(ForeignValueAdapter):
     def as_optional_int(self, key: str) -> int | None:
         raise ValueError(f"Parameter {key!r} must be an integer")
 
+    def as_optional_float(self, key: str) -> float | None:
+        raise ValueError(f"Parameter {key!r} must be a number")
+
     def as_str_tuple(self, key: str) -> tuple[str, ...]:
         raise ValueError(f"Parameter {key!r} must be a string or list of strings")
 
@@ -118,6 +121,9 @@ class _NoneJsonAdapter(_RpcIdJsonAdapter):
     def as_optional_int(self, key: str) -> int | None:
         return None
 
+    def as_optional_float(self, key: str) -> float | None:
+        return None
+
     def as_str_tuple(self, key: str) -> tuple[str, ...]:
         return ()
 
@@ -161,7 +167,19 @@ class _IntJsonAdapter(_RpcIdJsonAdapter):
     def as_optional_int(self, key: str) -> int | None:
         return self.value
 
+    def as_optional_float(self, key: str) -> float | None:
+        return float(self.value)
+
     def as_exit_code(self) -> int:
+        return self.value
+
+
+@dataclass(frozen=True)
+class _FloatJsonAdapter(_JsonValueAdapter):
+    adapts = float
+    value: float
+
+    def as_optional_float(self, key: str) -> float | None:
         return self.value
 
 
@@ -319,6 +337,12 @@ class _NraQueryToolArgs:
     consumer_bases: tuple[str, ...]
     consumer_entries: tuple[str, ...]
     hops: int | None
+    to: str
+    max_depth: int | None
+    min_ops: int | None
+    min_similarity: float | None
+    min_cluster: int | None
+    convergent_only: bool
     output_format: type[_McpOutputFormat]
 
     def to_argv(self) -> list[str]:
@@ -374,6 +398,18 @@ class _NraQueryToolArgs:
             argv.extend(("--consumer-entry", entry))
         if self.hops is not None:
             argv.extend(("--hops", str(self.hops)))
+        if self.to:
+            argv.extend(("--to", self.to))
+        if self.max_depth is not None:
+            argv.extend(("--max-depth", str(self.max_depth)))
+        if self.min_ops is not None:
+            argv.extend(("--min-ops", str(self.min_ops)))
+        if self.min_similarity is not None:
+            argv.extend(("--min-similarity", str(self.min_similarity)))
+        if self.min_cluster is not None:
+            argv.extend(("--min-cluster", str(self.min_cluster)))
+        if self.convergent_only:
+            argv.append("--convergent-only")
         return argv
 
 
@@ -387,6 +423,10 @@ def _optional_bool(params: Mapping[str, object], key: str, default: bool = False
 
 def _optional_int(params: Mapping[str, object], key: str) -> int | None:
     return _JsonValueAdapter.decode(params.get(key)).as_optional_int(key)
+
+
+def _optional_float(params: Mapping[str, object], key: str) -> float | None:
+    return _JsonValueAdapter.decode(params.get(key)).as_optional_float(key)
 
 
 def _optional_str_tuple(params: Mapping[str, object], key: str) -> tuple[str, ...]:
@@ -435,6 +475,12 @@ def _decode_query_args(
         consumer_bases=_optional_str_tuple(raw, "consumer_bases"),
         consumer_entries=_optional_str_tuple(raw, "consumer_entries"),
         hops=_optional_int(raw, "hops"),
+        to=_optional_str(raw, "to", "").strip(),
+        max_depth=_optional_int(raw, "max_depth"),
+        min_ops=_optional_int(raw, "min_ops"),
+        min_similarity=_optional_float(raw, "min_similarity"),
+        min_cluster=_optional_int(raw, "min_cluster"),
+        convergent_only=_optional_bool(raw, "convergent_only", False),
         output_format=output_format,
     )
 
@@ -495,8 +541,9 @@ def _query_item_properties(
             "type": "string",
             "enum": list(verb_names),
             "description": (
-                "Query verb: mro, symbol, field, family-keys, file-context, "
-                "deps, external-deps, slice, producers, calls, adoption-matrix."
+                "Query verb: leverage, mro, symbol, field, family-keys, file-context, "
+                "deps, external-deps, slice, producers, calls, sinks, parallel-paths, "
+                "argv-builders, adoption-matrix."
             ),
         },
         "targets": {
@@ -616,6 +663,31 @@ def _query_item_properties(
             "type": "integer",
             "description": "Class-reference reach hops for `adoption-matrix`.",
         },
+        "to": {
+            "type": "string",
+            "description": "Side-effect sink category (`disk`, `cuda`, `proc`, `net`, `all`) for `sinks`.",
+        },
+        "max_depth": {
+            "type": "integer",
+            "description": "Max inter-procedural call hops for `sinks`.",
+        },
+        "min_ops": {
+            "type": "integer",
+            "description": "Minimum shared non-plumbing call ops per motif pair for `parallel-paths`.",
+        },
+        "min_similarity": {
+            "type": "number",
+            "description": "Minimum IDF-cosine / containment motif score in [0, 1] for `parallel-paths`.",
+        },
+        "min_cluster": {
+            "type": "integer",
+            "description": "Minimum members per cluster for `parallel-paths`.",
+        },
+        "convergent_only": {
+            "type": "boolean",
+            "default": False,
+            "description": "Show only convergent-caller / sibling-stage clusters for `parallel-paths`.",
+        },
         "format": {
             "type": "string",
             "enum": list(format_names),
@@ -656,11 +728,12 @@ class _NraQueryToolHandler(_McpToolHandler):
             "name": cls.tool_name,
             "description": (
                 "Fast warm static Python query (<15ms, zero import tax). Use BEFORE "
-                "read_file/grep to inspect classes, MRO overrides, cross-module typed "
-                "callers/receivers, family-key rosters, hand-built CLI argv-builders, "
-                "file-context, import deps, and monolith slice SCCs. Supports batch "
-                "`targets` on mro, symbol, field, file-context, and family-keys, "
-                "polymorphic bare-method resolution on `symbol`, and uniform `in_subtrees`."
+                "read_file/grep to run `leverage` (1-shot blast-radius levers), `mro`, "
+                "`symbol` (polymorphic + `--all-sources`), `sinks` (inter-procedural "
+                "in-loop vs outside-loop disk/cuda/proc/net chains), `parallel-paths` "
+                "(unrooted contracts + convergent motif clusters), `adoption-matrix`, "
+                "`family-keys`, `argv-builders`, `file-context` (with MRO alerts), "
+                "`deps`, `external-deps`, and `slice`."
             ),
             "inputSchema": {
                 "type": "object",

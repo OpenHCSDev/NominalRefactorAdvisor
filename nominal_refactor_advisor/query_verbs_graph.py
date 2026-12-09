@@ -165,6 +165,23 @@ class DepsQueryVerb(QueryVerb):
             for target_mod in transitive_up:
                 lines.append(f"    {' -> '.join(paths[target_mod])}")
 
+        lines.append("")
+        if cycle_scc:
+            lines.append(
+                f"Next: nra query slice {mod.import_name} . --min-lines 40  |  "
+                f"nra codemod extract {rel_file} <dest.py> --roots <LeafSym> [--apply]"
+            )
+        else:
+            pkg_dir = Path(rel_file).parent.as_posix()
+            pkg_hint = (
+                f"  |  nra codemod move-package {pkg_dir} <dest_dir> [--apply]"
+                if pkg_dir and pkg_dir != "."
+                else ""
+            )
+            lines.append(
+                f"Next: nra codemod move {rel_file} <dest.py> [--apply]{pkg_hint}"
+            )
+
         payload: dict[str, object] = {
             "module": mod.import_name,
             "file": rel_file,
