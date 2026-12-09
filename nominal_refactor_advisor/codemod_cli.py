@@ -20,6 +20,8 @@ from typing import ClassVar, cast
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis import AnalysisPathScope
+from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
     PythonSourcePathPolicy,
@@ -324,8 +326,13 @@ def run_codemod(
             exclude_paths=exclude_paths,
         )
     )
+    # The proof reads bases installed outside the scan through the repository's venv, as a
+    # scan does; without its root an editable dependency's classes are never found.
+    first = next(iter(resolved_snapshot.parsed_modules), None)
+    repo_root = None if first is None else DeclaredRoot.enclosing_repo_root(first.path.resolve())
     try:
-        simulation = sequence.simulate(resolved_snapshot)
+        with InstalledModule.cached_if_unset(None, repo_root=repo_root):
+            simulation = sequence.simulate(resolved_snapshot)
     except CodemodLexicalScopeError as error:
         hint = _undefined_name_import_hints(resolved_snapshot, error.undefined_names)
         if hint:

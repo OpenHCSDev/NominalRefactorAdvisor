@@ -180,11 +180,28 @@ class InstalledModule:
                 continue
             for site_packages in sorted(venv_lib.glob("python*/site-packages")):
                 if site_packages.is_dir():
-                    text = str(site_packages)
-                    if text not in seen:
-                        seen.add(text)
-                        found.append(text)
+                    for directory in (site_packages, *InstalledModule._pth_directories(site_packages)):
+                        text = str(directory)
+                        if text not in seen:
+                            seen.add(text)
+                            found.append(text)
         return tuple(found)
+
+    @staticmethod
+    def _pth_directories(site_packages: Path) -> Iterator[Path]:
+        """The directories a site-packages' `.pth` files add to the import path, as
+        `site.addpackage` reads them but without running their `import` lines: an
+        editable install (`_editable_impl_agent_comms.pth` naming `…/src`) is only
+        such a line, so `PathFinder` over site-packages alone never reaches it."""
+
+        for pth in sorted(site_packages.glob("*.pth")):
+            for line in pth.read_text(encoding="utf-8", errors="replace").splitlines():
+                entry = line.strip()
+                if not entry or entry.startswith(("#", "import ", "import\t")):
+                    continue
+                directory = site_packages / entry
+                if directory.is_dir():
+                    yield directory.resolve()
 
     @staticmethod
     def source_path(module_name: str, repo_root: Path | None = None) -> Path | None:
