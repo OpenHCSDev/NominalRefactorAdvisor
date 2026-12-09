@@ -67,6 +67,9 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     PrewarmTypeCheckerMixin,
 )
 from nominal_refactor_advisor.refactors.threaded_absence import (
+    NewNominalFamilyMethodSpecMixin,
+    NewNominalFamilyOperationABC,
+    _ResolvedFamilyHierarchyMixin,
     _is_abstract_or_stub_body,
     _locate_class_method,
     _module_exports_name,
@@ -74,6 +77,7 @@ from nominal_refactor_advisor.refactors.threaded_absence import (
     _top_level_enclosing_stmt,
 )
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
+    EnclosedFunctionMixin,
     FunctionEnclosure,
     FunctionNode,
     InstanceDispatchKind,
@@ -258,16 +262,18 @@ class _HierarchyOverrideMember:
         return tuple(reps)
 
 
-@dataclass(frozen=True)
-class _ResolvedZeroOneHierarchy:
-    """Connected single-function or overriding-method hierarchy proved pure 0/1."""
+@dataclass(frozen=True, kw_only=True)
+class _ZeroOneHierarchySpecMixin:
+    """Shared target file, element type, and override members for a 0/1 tuple hierarchy."""
 
     family_file_path: str
-    family_anchor_line: int
     element_type: ast.expr
     members: tuple[_HierarchyOverrideMember, ...]
-    reaching_symbols: frozenset[str]
-    owner_qualnames_by_file: Mapping[str, frozenset[str]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ResolvedZeroOneHierarchy(_ZeroOneHierarchySpecMixin, _ResolvedFamilyHierarchyMixin):
+    """Connected single-function or overriding-method hierarchy proved pure 0/1."""
 
 
 class _QuotedAnnotationUnwrapper(ast.NodeVisitor):
@@ -1265,22 +1271,15 @@ def _collect_closed_consumers(
     return tuple(consumers)
 
 
-@dataclass(frozen=True)
-class ZeroOneTupleProof:
+@dataclass(frozen=True, kw_only=True)
+class ZeroOneTupleProof(
+    EnclosedFunctionMixin, _ZeroOneHierarchySpecMixin, NewNominalFamilyMethodSpecMixin
+):
     """A 0/1 tuple producer (or overriding hierarchy) proved safe to replace with a Held/Absent family."""
 
-    family_file_path: str
-    function: FunctionNode
-    enclosure: FunctionEnclosure
-    element_type: ast.expr
-    members: tuple[_HierarchyOverrideMember, ...]
     cross_module_imports: tuple[tuple[str, str], ...]
     pushed_loop_plan: _ActivePushedLoop
     needs_iter: bool
-    family_name: str
-    family_docstring: str
-    method_name: str
-    method_docstring: str | None
     insert_before_stmt: ast.stmt
 
     @classmethod
@@ -1581,16 +1580,11 @@ class ZeroOneTupleProof:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ZeroOneTupleToFamilyOperation(RepositorySourceReprovedOperation):
+class ZeroOneTupleToFamilyOperation(NewNominalFamilyOperationABC):
     """Replace a 0/1 tuple returning function with a Held/Absent nominal family."""
 
-    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     method_name: str = codemod_payload_field(
         RequiredStringPayloadValueCodec(), default="apply"
-    )
-    method_docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
     )
 
     def __post_init__(self) -> None:

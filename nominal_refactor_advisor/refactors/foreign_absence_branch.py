@@ -83,6 +83,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AssigningCallSiteMixin,
     CompOffsetsMixin,
     ComprehensionFlatteningRenderMixin,
+    ConsumerBranchProofBase,
     CapturedArgument,
     ClassDispatchKind,
     DispatchKind,
@@ -2976,23 +2977,16 @@ def _optional_callback_trampoline_reason(
     )
 
 
-@dataclass(frozen=True)
-class ForeignAbsenceBranchProof:
+@dataclass(frozen=True, kw_only=True)
+class ForeignAbsenceBranchProof(ConsumerBranchProofBase):
     """A foreign absence probe proved safe to push onto the scanned owner class."""
 
-    source_path: str
-    test_line: int
-    function: FunctionNode
     site: AbsenceBranchSite
     owner: ResolvedClassTarget
     owner_symbol: str
     method_body: tuple[ast.stmt, ...]
-    captured_args: tuple[CapturedArgument, ...]
-    is_async: bool
     method_target: OwnerAbsenceMethodTarget
     matching_existing_methods: tuple[str, ...] = ()
-    enclosure: FunctionEnclosure = ModuleEnclosure()
-    outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
     dispatch_kind: DispatchKind = InstanceDispatchKind()
 
     @property

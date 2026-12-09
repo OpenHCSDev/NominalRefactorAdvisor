@@ -53,6 +53,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.models import (
     OwnStateBranchAnswerMetrics,
@@ -73,6 +74,7 @@ from nominal_refactor_advisor.refactors.class_overlap import (
     source_rewrite_target,
 )
 from nominal_refactor_advisor.refactors.constant_subtype_answer import (
+    AnswerBranchPushProofABC,
     AnswerBranchSite,
     ConstantAnswerPushConsumer,
     _contains_super_call,
@@ -1326,24 +1328,15 @@ def _fold_second_stage(
     return (call_stmt,), (second_stage,)
 
 
-@dataclass(frozen=True)
-class _OwnStateConsumerProof:
+@dataclass(frozen=True, kw_only=True)
+class _OwnStateConsumerProof(AnswerBranchPushProofABC):
     """One proved consumer branch pushed onto `base_owner` (`False` arm) and `TrueSubtype` (`True` arm)."""
 
-    source_path: str
-    test_line: int
-    function: FunctionNode
-    enclosure: FunctionEnclosure
-    branch_site: AnswerBranchSite
-    in_place_base_method: bool
     false_body: tuple[ast.stmt, ...]
     true_body: tuple[ast.stmt, ...]
-    captured_args: tuple[CapturedArgument, ...]
-    is_async: bool
-    method_name: str
-    docstring: str | None
-    outer_receiver_aliases: tuple[OuterReceiverAlias, ...]
     second_stages: tuple[_DoubleDispatchSecondStage, ...] = ()
+
+    in_place_default_body = AliasProperty[tuple[ast.stmt, ...]]("false_body")
 
     def consumed_attribute_ids(self, member_name: str) -> frozenset[int]:
         nodes: list[ast.AST] = [
@@ -1356,31 +1349,6 @@ class _OwnStateConsumerProof:
             for node in ast.walk(test_node)
             if isinstance(node, ast.Attribute) and node.attr == member_name
         )
-
-    def consumer_replacement(
-        self, geometry: SourceTextGeometry
-    ) -> tuple[int, int, str]:
-        site = self.branch_site.dispatch
-        start, end = site.replaced_offsets(geometry)
-        line_start = geometry.source.rfind("\n", 0, start) + 1
-        line_indent = geometry.source[line_start:start]
-        if not line_indent.isspace():
-            line_indent = ""
-        if self.in_place_base_method:
-            rendered = site.render_in_place_default(self.false_body, line_indent)
-            assert rendered is not None
-            return start, end, rendered
-        call_args = ", ".join(arg.call_expr for arg in self.captured_args)
-        subject_text = ast.unparse(site.subject)
-        match site.subject:
-            case ast.Name() | ast.Attribute() | ast.Call() | ast.Subscript():
-                pass
-            case _:
-                subject_text = f"({subject_text})"
-        call = f"{subject_text}.{self.method_name}({call_args})"
-        if self.is_async:
-            call = f"await {call}"
-        return start, end, site.render_call_replacement(call, line_indent)
 
     def render_methods_and_imports(
         self,

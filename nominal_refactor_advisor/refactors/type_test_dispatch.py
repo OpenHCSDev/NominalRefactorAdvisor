@@ -8158,24 +8158,42 @@ def _church_encoded_dispatch_reason(
     )
 
 
-@dataclass(frozen=True)
-class TypeTestDispatchProof:
-    """A type test proved safe to push onto a closed scanned class family."""
+@dataclass(frozen=True, kw_only=True)
+class EnclosedFunctionMixin:
+    """Shared target function AST node and lexical enclosure."""
+
+    function: FunctionNode
+    enclosure: FunctionEnclosure = ModuleEnclosure()
+
+
+@dataclass(frozen=True, kw_only=True)
+class PushedBranchCallCaptureMixin:
+    """Shared captured-argument, async, and outer-receiver-alias state for pushed branch proofs."""
+
+    captured_args: tuple[CapturedArgument, ...]
+    is_async: bool
+    outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConsumerBranchProofBase(EnclosedFunctionMixin, PushedBranchCallCaptureMixin):
+    """Shared source-location, enclosing function, and call-capture state for pushed consumer branch proofs."""
 
     source_path: str
     test_line: int
-    function: FunctionNode
+
+
+@dataclass(frozen=True, kw_only=True)
+class TypeTestDispatchProof(ConsumerBranchProofBase):
+    """A type test proved safe to push onto a closed scanned class family."""
+
     site: DispatchSite
     base: ResolvedClassTarget
     base_symbol: str
     arms: tuple[ResolvedTargetArm, ...]
     default_body: tuple[ast.stmt, ...]
-    captured_args: tuple[CapturedArgument, ...]
-    is_async: bool
     method_target: DispatchMethodTarget
     matching_existing_methods: tuple[str, ...] = ()
-    enclosure: FunctionEnclosure = ModuleEnclosure()
-    outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
     mro_plan: _MroDispatchPlan = field(default_factory=_MroDispatchPlan)
 
     @classmethod
