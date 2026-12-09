@@ -49,7 +49,7 @@ from nominal_refactor_advisor.refactors.dead_except_family_lookup import (
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
+    PrimaryEvidenceLineActionKeysMixin,
 )
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
 from nominal_refactor_advisor.restated_fact_observations import (
@@ -562,7 +562,7 @@ class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
 
 
 class DeadExceptFamilyLookupRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
+    PrimaryEvidenceLineActionKeysMixin,
     FindingRecipeSynthesizer,
     CatchRaisedFamilyErrorConcept,
 ):

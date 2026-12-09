@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import (
     exception_types,
     import_modules,
-    raised_exceptions,
 )
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_index import (
@@ -63,30 +62,15 @@ class _LookupDefinition(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _RaisedClass(ShallowAstNodeProbe):
-    """The class name a raised expression names: the callee of a call, else itself."""
-
-    def __init__(self) -> None:
-        self.name: str | None = None
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.name = ExpressionReference.decoded(node.func).terminal_name
-
-    def generic_visit(self, node: ast.AST) -> None:
-        self.name = ExpressionReference.decoded(node).terminal_name
-
-
 class _RaisedClassNames(ast.NodeVisitor):
-    """Every class name a definition raises; `None` for one no name resolves."""
+    """Every class name a definition raises; `None` for one no name resolves, a bare
+    re-raise included, since it raises whatever was caught."""
 
     def __init__(self) -> None:
         self.names: set[str | None] = set()
 
     def visit_Raise(self, node: ast.Raise) -> None:
-        for exception in raised_exceptions(node):
-            probe = _RaisedClass()
-            probe.visit(exception)
-            self.names.add(probe.name)
+        self.names.add(ExpressionReference.decoded(node.exc).callee.terminal_name)
         self.generic_visit(node)
 
     def sole_live_name(self) -> str | None:

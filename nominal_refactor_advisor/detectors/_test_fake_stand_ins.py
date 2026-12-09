@@ -56,7 +56,7 @@ from nominal_refactor_advisor.refactors.fake_stand_in import (
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
+    PrimaryEvidenceLineActionKeysMixin,
 )
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
@@ -1565,7 +1565,7 @@ class CallableAnnotation:
 
 
 class FakeStandInFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
+    PrimaryEvidenceLineActionKeysMixin,
     FindingRecipeSynthesizer,
     TestContractInheritanceConcept,
 ):
