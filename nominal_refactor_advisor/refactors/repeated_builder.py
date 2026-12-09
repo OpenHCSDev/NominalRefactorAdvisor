@@ -144,6 +144,7 @@ from nominal_refactor_advisor.owner_candidates import (
     OwnerCandidate,
     OwnerCost,
     OwnerReceiptKind,
+    SymbolOwnerCandidateABC,
     ranked,
 )
 from nominal_refactor_advisor.receipts import Receipt
@@ -351,17 +352,13 @@ class RepeatedBuilderCallSite:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ExistingMethodOwner(OwnerCandidate):
+class ExistingMethodOwner(SymbolOwnerCandidateABC):
     """An existing shared-family method that constructs the observed record schema:
     an owner candidate for repeated construction (#67)."""
 
     declaration: IndexedClass = json_report_field(included=False)
     method: ast.FunctionDef = json_report_field(included=False)
     constructor: NominalConstructorCall = json_report_field(included=False)
-
-    @property
-    def subject(self) -> tuple[str, ...]:
-        return (self.symbol,)
 
     def describe(self) -> str:
         return f"existing method `{self.symbol}`"
@@ -950,10 +947,25 @@ class CallReplacementBuilderDerivation(RepeatedBuilderSourceDerivation):
         return tuple(edits)
 
 
+class ClassFamilyRepeatedBuilderDerivationABC(
+    RepeatedBuilderSourceDerivation,
+    ConstructorKwargCollapseConcept,
+):
+    """Repeated-builder derivation whose authority is a scanned class family."""
+
+    @property
+    def executable_declaration_type(self) -> type[RefactorConcept]:
+        return type(self)
+
+    @property
+    def authority_kind(self) -> SemanticAuthorityKind:
+        return SemanticAuthorityKind.CLASS_FAMILY
+
+
 @dataclass(frozen=True)
 class InheritedConsumerBuilderAuthorityDescent(
     CallReplacementBuilderDerivation,
-    ConstructorKwargCollapseConcept,
+    ClassFamilyRepeatedBuilderDerivationABC,
 ):
     """Route duplicated construction through one existing inherited method."""
 
@@ -1008,14 +1020,6 @@ class InheritedConsumerBuilderAuthorityDescent(
             call_sites=call_sites,
             projections=projections,
         )
-
-    @property
-    def executable_declaration_type(self) -> type[RefactorConcept]:
-        return type(self)
-
-    @property
-    def authority_kind(self) -> SemanticAuthorityKind:
-        return SemanticAuthorityKind.CLASS_FAMILY
 
     def authority_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
         return self.candidate.required_target(context)
@@ -2671,10 +2675,7 @@ class AppendingDeclaringReceiptMethod(DeclaringReceiptPlacement):
 
 
 @dataclass(frozen=True)
-class SiblingReceiptTemplateDerivation(
-    RepeatedBuilderSourceDerivation,
-    ConstructorKwargCollapseConcept,
-):
+class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
     """Lift repeated sibling receipt-constructor returns into one base template method."""
 
     authority: DataclassPayloadAuthorityTarget
@@ -3196,14 +3197,6 @@ class SiblingReceiptTemplateDerivation(
             slot_plan=slot_plan,
             hoist_source_owner=hoist_source_owner,
         )
-
-    @property
-    def executable_declaration_type(self) -> type[RefactorConcept]:
-        return type(self)
-
-    @property
-    def authority_kind(self) -> SemanticAuthorityKind:
-        return SemanticAuthorityKind.CLASS_FAMILY
 
     def authority_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
         target_ids = SourceIndexTargetSelector(

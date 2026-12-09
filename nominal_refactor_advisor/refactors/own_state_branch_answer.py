@@ -548,6 +548,16 @@ def _static_literal(expr: ast.expr) -> _StaticValue | None:
     return None
 
 
+_PROVABLY_NON_NONE_LITERAL_NODES = (
+    ast.Constant,
+    ast.List,
+    ast.Tuple,
+    ast.Set,
+    ast.Dict,
+    ast.JoinedStr,
+)
+
+
 def _is_expr_provably_non_none(
     expr: ast.expr,
     file_path: str,
@@ -555,10 +565,7 @@ def _is_expr_provably_non_none(
 ) -> bool:
     if _is_none_const(expr):
         return False
-    if isinstance(
-        expr,
-        (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr),
-    ):
+    if isinstance(expr, _PROVABLY_NON_NONE_LITERAL_NODES):
         return True
     answer = inferred_types.get(ReceiverSpan.of(file_path, expr))
     return answer is not None and answer.is_provably_non_none()
@@ -952,9 +959,10 @@ def _collect_closed_constructions(
     for file_path, _call, bound in raw_ctors:
         for param_name in none_params:
             arg = bound.get(param_name)
-            if arg is None or _is_none_const(arg) or isinstance(
-                arg,
-                (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr),
+            if (
+                arg is None
+                or _is_none_const(arg)
+                or isinstance(arg, _PROVABLY_NON_NONE_LITERAL_NODES)
             ):
                 continue
             pending_spans.append(ReceiverSpan.of(file_path, arg))

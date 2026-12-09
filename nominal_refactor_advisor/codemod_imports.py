@@ -27,6 +27,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     KeyedSourceEditCoalescence,
     PhysicalSourceEdit,
     PhysicalSourceEditConflictError,
+    SingleFileNominalSourceEditABC,
     SourceInsertion,
     SourceLineSpan,
     SourceSpanDeletion,
@@ -415,17 +416,12 @@ class ImportBoundNameRemoval:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ModuleImportMutation(KeyedSourceEditCoalescence):
+class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEditABC):
     """Typed additions and removals resolved once across module import scopes."""
 
-    file_path: str
     additions: tuple[RequestedImportStatement, ...] = ()
     removals: tuple[ImportNameRemoval, ...] = ()
     bound_name_removals: tuple[ImportBoundNameRemoval, ...] = ()
-
-    @property
-    def affected_file_paths(self) -> tuple[str, ...]:
-        return (self.file_path,)
 
     @property
     def coalescence_key(self) -> str:

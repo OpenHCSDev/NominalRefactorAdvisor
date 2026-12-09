@@ -96,6 +96,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 )
 
 _TOKEN_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
+_ROSTER_CONTAINER_AST_TYPES = (ast.Tuple, ast.Set, ast.List)
 _READ_ONLY_SET_COMPARE_OPS = (
     ast.Eq,
     ast.NotEq,
@@ -113,7 +114,7 @@ def _canonical_literal_container(
 ) -> tuple[str, tuple[str, ...]] | None:
     """Return `(kind, canonical_literals)` for a string literal container of 3+ elements and 2+ distinct strings."""
 
-    if not isinstance(node, (ast.Tuple, ast.Set, ast.List)):
+    if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES):
         return None
     if len(node.elts) < 3:
         return None
@@ -169,7 +170,7 @@ def _grouped_literal_containers(
         tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]
     ] = defaultdict(list)
     for node in ast.walk(module_node):
-        if not isinstance(node, (ast.Tuple, ast.Set, ast.List)):
+        if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES):
             continue
         if _is_literal_type_subscript_slice(node, parents):
             continue
@@ -1038,7 +1039,7 @@ class ExtractRepeatedLiteralRosterProof:
         occurrences: list[ast.Tuple | ast.Set | ast.List] = [
             node
             for node in raw_nodes
-            if isinstance(node, (ast.Tuple, ast.Set, ast.List))
+            if isinstance(node, _ROSTER_CONTAINER_AST_TYPES)
             and type(node).__name__ == container_kind
         ]
         if len(occurrences) < 2:

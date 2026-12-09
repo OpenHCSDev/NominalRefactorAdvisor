@@ -386,13 +386,16 @@ class NominalSourceEdit(ABC):
             origins=SourceEditOrigin.merge(self.origins, (origin,)),
         )
 
-    @abstractmethod
     def coalesced_with_peers(
         self,
         peers: tuple[NominalSourceEdit, ...],
         context: CodemodSelectorContext,
     ) -> tuple[NominalSourceEdit, ...]:
         """Coalesce edits owned by this exact nominal declaration."""
+        return tuple(
+            window.physical_edit
+            for window in self.resolved_peer_windows(peers, context)
+        )
 
     def resolved_edits(
         self,
@@ -480,10 +483,19 @@ class SourceEditWindowABC(SourceIntervalProjectionABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PhysicalSourceEdit(SourceEditWindowABC, NominalSourceEdit):
-    """Semantic edit whose absolute source-line geometry is resolved."""
+class SingleFileNominalSourceEditABC(NominalSourceEdit):
+    """Nominal source edit targeting one file path."""
 
     file_path: str
+
+    @property
+    def affected_file_paths(self) -> tuple[str, ...]:
+        return (self.file_path,)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
+    """Semantic edit whose absolute source-line geometry is resolved."""
 
     @property
     @abstractmethod
@@ -532,10 +544,6 @@ class PhysicalSourceEdit(SourceEditWindowABC, NominalSourceEdit):
     @abstractmethod
     def original_span(self, geometry: SourceTextGeometry) -> SourceTextSpan:
         """Project this physical declaration's original character interval."""
-
-    @property
-    def affected_file_paths(self) -> tuple[str, ...]:
-        return (self.file_path,)
 
     @property
     def physical_edit(self) -> PhysicalSourceEdit:
@@ -960,16 +968,6 @@ class SourceSpanDeletion(SourceSpanEdit):
             rationale=rationale,
         )
 
-    def coalesced_with_peers(
-        self,
-        peers: tuple[NominalSourceEdit, ...],
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        return tuple(
-            window.physical_edit
-            for window in self.resolved_peer_windows(peers, context)
-        )
-
 
 @dataclass(frozen=True, kw_only=True)
 class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
@@ -1119,16 +1117,25 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
 
 
 @dataclass(frozen=True, kw_only=True)
-class SourceFileCreation(NominalSourceEdit):
-    """Create one source path with an explicit initial source."""
+class OperationFileChangeMixin:
+    """Shared operation attribution and target file identity for file-level changes."""
 
     operation_type: type[RefactorRecipeOperation]
     file_path: str
-    source: str = ""
+    rationale: str = ""
 
     @property
-    def affected_file_paths(self) -> tuple[str, ...]:
-        return (self.file_path,)
+    def operation_key(self) -> str:
+        """Derive report identity from the operation declaration."""
+
+        return self.operation_type.operation_key()
+
+
+@dataclass(frozen=True, kw_only=True)
+class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditABC):
+    """Create one source path with an explicit initial source."""
+
+    source: str = ""
 
     @classmethod
     def peer_coalescence_conflicts(cls, left: Self, right: Self) -> bool:
@@ -1153,12 +1160,6 @@ class SourceFileCreation(NominalSourceEdit):
             source=source,
             rationale=operation.rationale_text(f"Create source file {file_path!r}."),
         )
-
-    @property
-    def operation_key(self) -> str:
-        """Derive report identity from the operation declaration."""
-
-        return self.operation_type.operation_key()
 
     @classmethod
     def distinct(cls, creations: Iterable[SourceFileCreation]) -> tuple[SourceFileCreation, ...]:
@@ -1212,28 +1213,16 @@ class SourceFileCreation(NominalSourceEdit):
 
 
 @dataclass(frozen=True, kw_only=True)
-class SourceFileDeletion:
+class SourceFileDeletion(OperationFileChangeMixin):
     """Delete one indexed source path. The deleting operation proves nothing
     still needs the file; no span edit may land in it in the same document."""
 
-    operation_type: type[RefactorRecipeOperation]
-    file_path: str
-    rationale: str = ""
-
-    @property
-    def operation_key(self) -> str:
-        return self.operation_type.operation_key()
-
 
 @dataclass(frozen=True, kw_only=True)
-class TextFileChange(ABC):
+class TextFileChange(OperationFileChangeMixin, ABC):
     """One file outside the Python source index that an operation must keep true:
     a span edit of a manifest naming a module, or one end of a data file carried
     with the module that reads it. Changes of one file fold into one rewrite."""
-
-    operation_type: type[RefactorRecipeOperation]
-    file_path: str
-    rationale: str = ""
 
     @classmethod
     @abstractmethod
@@ -1575,16 +1564,6 @@ class SourceTextMutation(KeyedSourceEdit):
                 ),
             )
             for group in cls.peer_groups(peers)
-        )
-
-    def coalesced_with_peers(
-        self,
-        peers: tuple[NominalSourceEdit, ...],
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        return tuple(
-            window.physical_edit
-            for window in self.resolved_peer_windows(peers, context)
         )
 
 

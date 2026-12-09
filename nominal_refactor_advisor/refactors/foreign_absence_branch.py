@@ -992,7 +992,7 @@ def _extract_sum_comprehension_absence_site(
                 if not last_gen.ifs:
                     continue
                 if any(
-                    isinstance(sub, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Lambda))
+                    isinstance(sub, _UNPUSHABLE_EXPR_NODES)
                     for expr in (elt, *last_gen.ifs)
                     for sub in ast.walk(expr)
                 ):
