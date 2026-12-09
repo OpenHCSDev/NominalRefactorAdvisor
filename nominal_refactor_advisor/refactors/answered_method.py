@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 from functools import cached_property
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import ClassVar, Protocol
 
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -960,10 +960,17 @@ class _LookupNames(ABC):
         return site
 
     @staticmethod
-    def of(module: ParsedModule, names: Sequence[ast.expr], node_index: ModuleNodeIndex) -> _LookupNames:
+    def of(
+        module: ParsedModule,
+        names: Sequence[ast.expr],
+        node_index: ModuleNodeIndex,
+        receiver: ast.expr | None = None,
+    ) -> _LookupNames:
         closed = _closed_literal_attr_names(names, node_index.parents)
         if closed is not None:
             return _ClosedNames(closed)
+        if receiver is not None and _DeclaredFieldNames.reads(receiver, names, node_index):
+            return _DeclaredFieldNames()
         return _FieldNameSource.read_by(module, names, node_index)
 
 
@@ -1002,6 +1009,82 @@ class _FieldNames(_LookupNames):
     ) -> bool:
         given = field_names(self.source)
         return given is None or member_name in given
+
+
+class _DeclaredFieldNames(_LookupNames):
+    """`getattr(x, f.name)` with `f` drawn from `dataclasses.fields(x)`, or `getattr(x, k)`
+    with `k` drawn from `x.__dataclass_fields__`: the name is whatever `x` declares, so a
+    rename moves the declaration and the lookup together, and a method is never a field."""
+
+    FIELD_CALLS: ClassVar[frozenset[tuple[str, ...]]] = frozenset({("fields",), ("dataclasses", "fields")})
+
+    def reaches(
+        self, member_name: str, field_names: Callable[[_FieldNameSource], frozenset[str] | None]
+    ) -> bool:
+        return False
+
+    @classmethod
+    def reads(cls, receiver: ast.expr, names: Sequence[ast.expr], node_index: ModuleNodeIndex) -> bool:
+        """Whether the one lookup name is a field name the receiver itself declares."""
+
+        if len(names) != 1:
+            return False
+        match names[0]:
+            case ast.Attribute(value=ast.Name(id=target), attr="name"):
+                declared = cls._field_records(receiver)
+            case ast.Name(id=target):
+                declared = cls._field_mapping(receiver)
+            case _:
+                return False
+        return any(
+            iterated == declared and bound == target
+            for bound, iterated in cls._enclosing_loops(names[0], node_index)
+        )
+
+    @classmethod
+    def _field_records(cls, receiver: ast.expr) -> str:
+        """`fields(<receiver>)`, spelled as the loop iterable must spell it."""
+
+        return ast.dump(ast.Call(ast.Name("fields"), [receiver], []))
+
+    @classmethod
+    def _field_mapping(cls, receiver: ast.expr) -> str:
+        return ast.dump(ast.Attribute(receiver, "__dataclass_fields__"))
+
+    @classmethod
+    def _iterated(cls, iterable: ast.expr) -> str:
+        """The loop iterable normalized: `dataclasses.fields(x)` reads as `fields(x)`,
+        `x.__dataclass_fields__.keys()` as the mapping itself."""
+
+        match iterable:
+            case ast.Call(func=func, args=[argument], keywords=[]) if (
+                ExpressionReference.decoded(func).attribute_chain in cls.FIELD_CALLS
+            ):
+                return cls._field_records(argument)
+            case ast.Call(func=ast.Attribute(value=mapping, attr="keys"), args=[], keywords=[]):
+                return ast.dump(mapping)
+        return ast.dump(iterable)
+
+    @classmethod
+    def _enclosing_loops(cls, node: ast.AST, node_index: ModuleNodeIndex) -> Iterator[tuple[str, str]]:
+        """Each enclosing `for` or comprehension generator binding one plain name:
+        that name and its normalized iterable. A `for` whose body rebinds it stops."""
+
+        current = node_index.parents.get(node)
+        while current is not None:
+            match current:
+                case ast.For(target=ast.Name(id=bound), iter=iterable, body=body) if (
+                    bound not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(body)
+                ):
+                    yield bound, cls._iterated(iterable)
+                case ast.ListComp(generators=generators) | ast.SetComp(generators=generators) | ast.GeneratorExp(
+                    generators=generators
+                ) | ast.DictComp(generators=generators):
+                    for generator in generators:
+                        match generator.target:
+                            case ast.Name(id=bound):
+                                yield bound, cls._iterated(generator.iter)
+            current = node_index.parents.get(current)
 
 
 @dataclass(frozen=True)
@@ -1077,7 +1160,12 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             where = f"{module.file_path}:{call.lineno}"
             if node_index is None:
                 node_index = module.fact(ModuleNodeIndex)
-            lookup_names = _LookupNames.of(module, names, node_index)
+            lookup_names = _LookupNames.of(
+                module,
+                names,
+                node_index,
+                call.args[0] if callee_name in AttributeLookup.OBJECT_LOOKUPS and call.args else None,
+            )
             if callee_name in AttributeLookup.NAME_LOOKUPS:
                 parent = node_index.parents.get(call)
                 if (
