@@ -20,7 +20,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_field_decoders import declared_annotations
+from nominal_refactor_advisor.ast_field_decoders import (
+    TYPE_PARAMETERS,
+    declared_annotations,
+)
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
@@ -1123,10 +1126,7 @@ def _annotation_exprs_from_function(node: ast.FunctionDef | ast.AsyncFunctionDef
             exprs.append(arg.annotation)
     if node.returns is not None:
         exprs.append(node.returns)
-    for param in getattr(node, "type_params", ()):
-        bound = getattr(param, "bound", None)
-        if isinstance(bound, ast.expr):
-            exprs.append(bound)
+    exprs.extend(TYPE_PARAMETERS.expressions(node))
     return tuple(exprs)
 
 
@@ -1181,10 +1181,7 @@ def _extract_one_contract_member(
         if class_node is None:
             continue
         parsed_decl = snapshot.parsed_module_for_source_path(decl.file_path)
-        class_type_params = frozenset(
-            getattr(param, "name", "")
-            for param in getattr(class_node, "type_params", ())
-        )
+        class_type_params = frozenset(TYPE_PARAMETERS.names(class_node))
         for stmt in class_node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == member_name:
                 is_property = False
@@ -1208,7 +1205,7 @@ def _extract_one_contract_member(
                             NeededInput.PROOF,
                         )
                 fn_type_params = class_type_params | frozenset(
-                    getattr(param, "name", "") for param in getattr(stmt, "type_params", ())
+                    TYPE_PARAMETERS.names(stmt)
                 )
                 exprs = _annotation_exprs_from_function(stmt)
                 req_imports, read_mods = _resolve_annotation_imports(

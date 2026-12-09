@@ -773,7 +773,7 @@ class AnsweredMethod:
                         continue
                 undeclared[spans[0]] = receiver
             else:
-                symbols = tuple(getattr(owner, "class_symbols", tuple)())
+                symbols = owner.class_symbols()
                 if symbols and all(symbol in self.family for symbol in symbols):
                     reached.append((receiver, ReceiverBinding(self.symbol)))
                 elif symbols and not any(self.may_be_family(symbol) for symbol in symbols):

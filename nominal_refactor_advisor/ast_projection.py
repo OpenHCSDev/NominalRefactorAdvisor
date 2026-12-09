@@ -15,6 +15,96 @@ from nominal_refactor_advisor.value_expression import (
 )
 
 
+_LocatedAstType = (
+    ast.stmt
+    | ast.expr
+    | ast.excepthandler
+    | ast.arg
+    | ast.keyword
+    | ast.alias
+    | ast.type_param
+)
+
+_DecoratedStmtType = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+
+
+class LocatedAstNode(ForeignAdapter):
+    """Any AST node carrying source line bounds."""
+
+    __registry_key__ = "adapts"
+
+    @property
+    def line_span(self) -> tuple[int, int]:
+        node = cast(_LocatedAstType, self.node)
+        return (node.lineno, node.end_lineno or node.lineno)
+
+
+class LocatedStmtNode(LocatedAstNode):
+    adapts = ast.stmt
+
+
+class LocatedExprNode(LocatedAstNode):
+    adapts = ast.expr
+
+
+class LocatedExceptHandlerNode(LocatedAstNode):
+    adapts = ast.excepthandler
+
+
+class LocatedArgNode(LocatedAstNode):
+    adapts = ast.arg
+
+
+class LocatedKeywordNode(LocatedAstNode):
+    adapts = ast.keyword
+
+
+class LocatedAliasNode(LocatedAstNode):
+    adapts = ast.alias
+
+
+class LocatedTypeParamNode(LocatedAstNode):
+    adapts = ast.type_param
+
+
+class DecoratedStatementNode(ForeignAdapter):
+    """A class or function definition whose decorators precede its header line."""
+
+    __registry_key__ = "adapts"
+
+    @property
+    def start_line(self) -> int:
+        node = cast(_DecoratedStmtType, self.node)
+        if node.decorator_list:
+            return min((node.lineno, *(dec.lineno for dec in node.decorator_list)))
+        return node.lineno
+
+
+class DecoratedClassDefNode(DecoratedStatementNode):
+    adapts = ast.ClassDef
+
+
+class DecoratedFunctionDefNode(DecoratedStatementNode):
+    adapts = ast.FunctionDef
+
+
+class DecoratedAsyncFunctionDefNode(DecoratedStatementNode):
+    adapts = ast.AsyncFunctionDef
+
+
+def ast_line_span(node: ast.AST) -> tuple[int, int] | None:
+    """Return `(start_line, end_line)` for any located AST node, or `None`."""
+
+    adapted = LocatedAstNode.decoded(node)
+    return None if adapted is None else adapted.line_span
+
+
+def ast_node_covers_line(node: ast.AST, line: int) -> bool:
+    """Return whether a located AST node's line span covers `line`."""
+
+    span = ast_line_span(node)
+    return span is not None and span[0] <= line <= span[1]
+
 
 class ShallowAstNodeProbe(ast.NodeVisitor):
     """Single-node AST visitor that never descends into child nodes."""

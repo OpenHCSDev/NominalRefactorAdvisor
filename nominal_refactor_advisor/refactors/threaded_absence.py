@@ -23,7 +23,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_projection import CallKeywords, ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -117,14 +117,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _rewrite_loop_continues_to_returns,
     _statement_list_children,
 )
-
-
-def _node_covers_line(node: ast.AST, line: int) -> bool:
-    start = getattr(node, "lineno", None)
-    if start is None:
-        return False
-    end = getattr(node, "end_lineno", start) or start
-    return start <= line <= end
 
 
 def _is_none_const(node: ast.AST) -> bool:
@@ -606,7 +598,7 @@ def _extract_threaded_if_site(
     in_loop_body: bool,
 ) -> ThreadedAbsenceBranchSite | None:
     direct = _parse_param_probe(stmt.test, param_name)
-    if direct is not None and _node_covers_line(stmt.test, probe_line):
+    if direct is not None and ast_node_covers_line(stmt.test, probe_line):
         is_none, probe_node = direct
         if stmt.orelse:
             replaced = (stmt,)
@@ -722,7 +714,7 @@ def _extract_threaded_if_site(
     match_idx: int | None = None
     matched_probe: tuple[bool, ast.Compare] | None = None
     for idx, value in enumerate(stmt.test.values):
-        if not _node_covers_line(value, probe_line):
+        if not ast_node_covers_line(value, probe_line):
             continue
         parsed = _parse_param_probe(value, param_name)
         if parsed is not None:
@@ -1121,7 +1113,7 @@ def _extract_threaded_ifexp_site(
     *,
     is_whole_function: bool,
 ) -> ThreadedAbsenceBranchSite | None:
-    if not _node_covers_line(node.test, probe_line):
+    if not ast_node_covers_line(node.test, probe_line):
         return None
     direct = _parse_param_probe(node.test, param_name)
     if direct is not None:
@@ -1140,7 +1132,7 @@ def _extract_threaded_ifexp_site(
         match_idx: int | None = None
         matched_probe: tuple[bool, ast.Compare] | None = None
         for idx, value in enumerate(node.test.values):
-            if not _node_covers_line(value, probe_line):
+            if not ast_node_covers_line(value, probe_line):
                 continue
             parsed = _parse_param_probe(value, param_name)
             if parsed is not None:
@@ -1255,7 +1247,7 @@ def _extract_threaded_boolop_expr_site(
     if target_boolop is None or len(target_boolop.values) < 2:
         return None
     first_val = target_boolop.values[0]
-    if not _node_covers_line(first_val, probe_line):
+    if not ast_node_covers_line(first_val, probe_line):
         return None
     parsed = _parse_param_probe(first_val, param_name)
     if parsed is None:
@@ -1372,7 +1364,7 @@ def find_threaded_absence_site(
             cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
         ):
             continue
-        if isinstance(cur, ast.Compare) and _node_covers_line(cur, probe_line):
+        if isinstance(cur, ast.Compare) and ast_node_covers_line(cur, probe_line):
             parsed = _parse_param_probe(cur, param_name)
             if parsed is not None:
                 is_none, probe_node = parsed
@@ -1725,8 +1717,8 @@ def _module_exports_name(module: ast.Module, name: str) -> bool:
 
 def _top_level_enclosing_stmt(module: ast.Module, line: int) -> ast.stmt | None:
     for stmt in module.body:
-        start = getattr(stmt, "lineno", 0)
-        end = getattr(stmt, "end_lineno", start) or start
+        start = stmt.lineno
+        end = stmt.end_lineno or start
         if start <= line <= end:
             return stmt
     return None
