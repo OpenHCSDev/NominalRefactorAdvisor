@@ -574,7 +574,7 @@ class DeriveRepeatedLiteralRosterProof:
                 )
         key_set = frozenset(canonical_key[1])
         df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
-        dc_matches = matching_dataclass_authorities(snapshot, class_index, key_set)
+        dc_matches = matching_dataclass_authorities(class_index, key_set)
         if owner_indexed in df_matches:
             replacement_expr = f"set({owner_indexed.simple_name}.names())"
             rationale = (
@@ -1261,7 +1261,7 @@ class RepeatedLiteralRosterFindingRecipeSynthesizer(
             df_matches = matching_declared_family_authorities(
                 snapshot, class_index, key_set
             )
-            dc_matches = matching_dataclass_authorities(snapshot, class_index, key_set)
+            dc_matches = matching_dataclass_authorities(class_index, key_set)
             candidates = (
                 df_matches
                 if len(df_matches) == 1

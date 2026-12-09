@@ -2943,16 +2943,27 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
     def standard_dataclass_field_names(self, class_symbol: str) -> tuple[str, ...] | None:
         """Semantic dataclass field names in MRO order for a standard dataclass, or None."""
 
+        fields = self.standard_dataclass_fields(class_symbol)
+        return None if fields is None else tuple(name for name, _owner, _field in fields)
+
+    def standard_dataclass_fields(
+        self, class_symbol: str
+    ) -> tuple[tuple[str, str, CompactDataclassFieldDeclaration], ...] | None:
+        """Each semantic field of a standard dataclass, in `dataclasses` order, with the
+        class whose declaration it takes: a name keeps its first position and its latest
+        declaration. None when the class is not a standard dataclass, or when a base
+        outside the scan may itself be a dataclass, so its fields cannot be read."""
+
         owner = self.class_for(class_symbol)
         if owner is None:
             return None
         try:
-            declaration = owner.dataclass_declaration.require_standard(
+            owner.dataclass_declaration.require_standard(
                 "a mapping schema is a standard dataclass"
             )
         except NotStandardDataclass:
             return None
-        fields: dict[str, None] = {}
+        order: list[str] = []
         visited: set[str] = set()
 
         def collect(symbol: str) -> None:
@@ -2964,22 +2975,31 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
                 return
             for base_symbol in reversed(record.resolved_base_symbols):
                 collect(base_symbol)
+            order.append(symbol)
+
+        collect(class_symbol)
+        records = tuple(self.class_for(symbol) for symbol in order)
+        if any(
+            ForeignBase(spelled).may_declare("__dataclass_fields__")
+            for record in records
+            if record is not None
+            for spelled in record.unresolved_base_names
+        ):
+            return None
+        fields: dict[str, tuple[str, CompactDataclassFieldDeclaration]] = {}
+        for symbol, record in zip(order, records):
+            if record is None:
+                continue
             try:
-                base_decl = record.dataclass_declaration.require_standard(
+                declaration = record.dataclass_declaration.require_standard(
                     "a mapping schema is a standard dataclass"
                 )
             except NotStandardDataclass:
-                return
-            for record_field in base_decl.fields:
+                continue
+            for record_field in declaration.fields:
                 if record_field.role.contributes_semantic_field:
-                    fields[record_field.name] = None
-
-        for base_symbol in reversed(owner.resolved_base_symbols):
-            collect(base_symbol)
-        for record_field in declaration.fields:
-            if record_field.role.contributes_semantic_field:
-                fields[record_field.name] = None
-        return tuple(fields)
+                    fields[record_field.name] = (symbol, record_field)
+        return tuple((name, symbol, record_field) for name, (symbol, record_field) in fields.items())
 
 
 @dataclass

@@ -59,9 +59,6 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import ExactKeySetConcept
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
-from nominal_refactor_advisor.refactors.dataclass_projection import (
-    DataclassPayloadAuthorityTarget,
-)
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
@@ -216,7 +213,6 @@ def _string_constants(elts: Sequence[ast.expr]) -> frozenset[str] | None:
 
 
 def matching_dataclass_authorities(
-    snapshot: CodemodSourceSnapshot,
     class_index: CompactClassFamilyIndex,
     key_set: frozenset[str],
 ) -> tuple[CompactIndexedClass, ...]:
@@ -224,27 +220,8 @@ def matching_dataclass_authorities(
     for indexed in class_index.classes_by_symbol.values():
         if "." in indexed.qualname:
             continue
-        class_node = _class_def_for_indexed(snapshot, indexed)
-        if class_node is None or not DataclassPayloadAuthorityTarget.node_is_dataclass(class_node):
-            continue
-        direct_fields = DataclassPayloadAuthorityTarget.field_names_for_node(class_node)
-        if frozenset(direct_fields) != key_set:
-            continue
-        # Ensure no ancestor adds extra dataclass fields.
-        has_inherited_dc_fields = False
-        for anc_sym in class_index.ancestor_symbols(indexed.symbol):
-            anc_cls = class_index.class_for(anc_sym)
-            if anc_cls is None:
-                continue
-            anc_node = _class_def_for_indexed(snapshot, anc_cls)
-            if (
-                anc_node is not None
-                and DataclassPayloadAuthorityTarget.node_is_dataclass(anc_node)
-                and DataclassPayloadAuthorityTarget.field_names_for_node(anc_node)
-            ):
-                has_inherited_dc_fields = True
-                break
-        if has_inherited_dc_fields:
+        fields = class_index.standard_dataclass_field_names(indexed.symbol)
+        if fields is None or frozenset(fields) != key_set:
             continue
         matches.append(indexed)
     return tuple(sorted(matches, key=lambda c: c.symbol))
@@ -419,7 +396,7 @@ class ExactKeySetDerivationProof:
                     NeededInput.SOURCE_CHANGE,
                 )
 
-        dc_matches = matching_dataclass_authorities(snapshot, class_index, key_set)
+        dc_matches = matching_dataclass_authorities(class_index, key_set)
         df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
         if owner_indexed in df_matches:
             authority_kind = "declared_family"
@@ -566,7 +543,7 @@ class ExactKeySetFindingRecipeSynthesizer(
         _lit_node, _container_kind, key_set = extracted
         class_index = snapshot.overlap_class_index
         df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
-        dc_matches = matching_dataclass_authorities(snapshot, class_index, key_set)
+        dc_matches = matching_dataclass_authorities(class_index, key_set)
         candidates = df_matches if len(df_matches) == 1 else (
             dc_matches if len(dc_matches) == 1 and not df_matches else ()
         )

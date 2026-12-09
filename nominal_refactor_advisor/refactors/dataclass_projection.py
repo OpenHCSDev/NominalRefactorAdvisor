@@ -5,7 +5,7 @@ from abc import (
     ABC,
     abstractmethod,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from functools import cached_property
 from typing import (
     ClassVar,
@@ -82,7 +82,59 @@ from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
 @dataclass(frozen=True)
 class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
-    """Dataclass authority that owns projected payload field names."""
+    """Dataclass authority that owns projected payload field names.
+
+    Its schema is the dataclass fields its C3 MRO declares, bases first, each with
+    its latest annotation: what `dataclasses.fields` reads. A record built by
+    multiple inheritance of dataclass capabilities owns the fields its bases
+    declare, so long as every base is in the scan; one outside it leaves the MRO
+    open and the schema unread, a named refusal.
+    """
+
+    schema: tuple[tuple[str, str], ...] = field(kw_only=True)
+
+    @classmethod
+    def from_digest_in(
+        cls,
+        context: CodemodSelectorContext,
+        resolved: ResolvedClassTarget,
+    ) -> Self:
+        """This class with the schema its MRO declares in `context`."""
+
+        return cls(
+            **{item.name: getattr(resolved, item.name) for item in fields(ResolvedClassTarget)},
+            schema=cls.mro_schema(context, resolved),
+        )
+
+    @classmethod
+    def mro_schema(
+        cls,
+        context: CodemodSelectorContext,
+        resolved: ResolvedClassTarget,
+    ) -> tuple[tuple[str, str], ...]:
+        """Each dataclass field and the annotation its latest declaration gives it,
+        in `dataclasses` order."""
+
+        class_index = context.required_class_family_index
+        fields = class_index.standard_dataclass_fields(resolved.required_symbol(context))
+        if fields is None:
+            raise NeedsInput(
+                f"`{resolved.qualname}` has a base outside the scanned roots that may be "
+                "a dataclass, so its fields are unread; add that base's source with --root",
+                NeededInput.SOURCE_CHANGE,
+            )
+        return tuple(
+            (name, ast.unparse(cls.field_annotation(class_index.class_for(symbol).node, field.line)))
+            for name, symbol, field in fields
+        )
+
+    @staticmethod
+    def field_annotation(node: ast.ClassDef, line: int) -> ast.expr:
+        return next(
+            statement.annotation
+            for statement in node.body
+            if isinstance(statement, ast.AnnAssign) and statement.lineno == line
+        )
 
     @classmethod
     def from_rewrite_target(
@@ -90,40 +142,34 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
         context: CodemodSelectorContext,
         target_reference: SourceRewriteTarget,
     ) -> Self:
-        authority = super().from_rewrite_target(context, target_reference)
-        if "." in authority.qualname:
+        resolved = ResolvedClassTarget.from_rewrite_target(context, target_reference)
+        if "." in resolved.qualname:
             raise NeedsInput(
                 "Dataclass projection authority must be top level",
                 NeededInput.SOURCE_CHANGE,
             )
-        if not authority.is_dataclass:
+        if not cls.node_is_dataclass(resolved.node):
             raise NeedsInput(
                 "Dataclass projection authority must be a dataclass",
                 NeededInput.SOURCE_CHANGE,
             )
+        authority = cls.from_digest_in(context, resolved)
         if not authority.field_names:
             raise NeedsInput(
-                "Dataclass projection authority has no direct fields",
+                "Dataclass projection authority has no fields",
                 NeededInput.SOURCE_CHANGE,
             )
         return authority
 
     @property
     def field_names(self) -> tuple[str, ...]:
-        return self.field_names_for_node(self.node)
+        return tuple(name for name, _annotation in self.schema)
 
     @property
     def field_annotations(self) -> tuple[tuple[str, str], ...]:
-        """Project direct payload-field annotations in declaration order."""
+        """Payload-field annotations in `dataclasses` field order."""
 
-        selected_names = frozenset(self.field_names)
-        return tuple(
-            (statement.target.id, ast.unparse(statement.annotation))
-            for statement in self.node.body
-            if isinstance(statement, ast.AnnAssign)
-            and isinstance(statement.target, ast.Name)
-            and statement.target.id in selected_names
-        )
+        return self.schema
 
     @property
     def is_dataclass(self) -> bool:
@@ -141,21 +187,6 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
         if isinstance(node, ast.Call):
             return cls.decorator_name(node.func)
         return ExpressionReference.decoded(node).terminal_name
-
-    @staticmethod
-    def field_names_for_node(node: ast.ClassDef) -> tuple[str, ...]:
-        excluded_annotation_names = {"ClassVar", "InitVar", "KW_ONLY"}
-        return tuple(
-            statement.target.id
-            for statement in node.body
-            if isinstance(statement, ast.AnnAssign)
-            and isinstance(statement.target, ast.Name)
-            and excluded_annotation_names.isdisjoint(
-                child.id
-                for child in ast.walk(statement.annotation)
-                if isinstance(child, ast.Name)
-            )
-        )
 
     def family_defines_method(
         self,
@@ -181,23 +212,6 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
             )
             for indexed_class in (class_index.class_for(symbol),)
         )
-
-    def require_complete_owned_schema(
-        self,
-        context: CodemodSelectorContext,
-    ) -> None:
-        authority_symbol = self.symbol_in(context)
-        if authority_symbol is None:
-            raise ValueError("Dataclass projection authority has no nominal identity")
-        class_index = context.required_class_family_index
-        if any(
-            (ancestor := class_index.class_for(ancestor_symbol)) is not None
-            and self.node_is_dataclass(ancestor.node)
-            for ancestor_symbol in class_index.ancestor_symbols(authority_symbol)
-        ):
-            raise ValueError(
-                "Dataclass projection authority must own its complete field schema"
-            )
 
     def require_transparent_direct_construction(self) -> None:
         """Require construction whose only behavior assigns declared fields."""
@@ -1280,22 +1294,21 @@ class DataclassAuthorityMappingRecipeBuilder(
         self,
         seed: SemanticMirrorRecipeSeedLocations,
     ) -> DataclassPayloadAuthorityTarget | None:
-        field_names = frozenset(self.finding.metrics.plan_field_names)
+        resolved = self.resolved_authority_target(seed)
+        if resolved is None or not DataclassPayloadAuthorityTarget.node_is_dataclass(
+            resolved.node
+        ):
+            return None
+        try:
+            authority = DataclassPayloadAuthorityTarget.from_digest_in(self, resolved)
+        except NeedsInput:
+            return None
         return (
-            Maybe.of(self.resolved_authority_target(seed))
-            .map(
-                lambda resolved_target: DataclassPayloadAuthorityTarget.from_digest(
-                    resolved_target,
-                    resolved_target.node,
-                )
-            )
-            .filter(
-                lambda authority: self.authority_is_exhaustive_dataclass(
-                    authority,
-                    field_names,
-                )
-            )
-            .unwrap_or_none()
+            authority
+            if authority.field_names
+            and frozenset(authority.field_names)
+            == frozenset(self.finding.metrics.plan_field_names)
+            else None
         )
 
     def resolved_authority_target(
@@ -1310,21 +1323,6 @@ class DataclassAuthorityMappingRecipeBuilder(
             seed.authority,
             authority_name,
         )
-
-    def authority_is_exhaustive_dataclass(
-        self,
-        authority: DataclassPayloadAuthorityTarget,
-        field_names: frozenset[str],
-    ) -> bool:
-        if not authority.is_dataclass or not authority.field_names:
-            return False
-        if field_names != frozenset(authority.field_names):
-            return False
-        try:
-            authority.require_complete_owned_schema(self)
-        except ValueError:
-            return False
-        return True
 
     @abstractmethod
     def projection_shape_is_applicable(
@@ -1376,7 +1374,6 @@ class DataclassProjectionBoundary:
             context,
             authority_reference,
         )
-        authority.require_complete_owned_schema(context)
         function = ResolvedFunctionProjectionTarget.from_rewrite_target(
             context,
             projection_reference,
