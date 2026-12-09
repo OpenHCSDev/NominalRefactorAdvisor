@@ -49,6 +49,17 @@ def python_source_cache_signature(source: str) -> str:
     return hashlib.blake2s(source.encode("utf-8"), digest_size=16).hexdigest()
 
 
+@dataclass(frozen=True)
+class ModuleNameSite:
+    """A name in a module, at the source line that names it."""
+
+    module: str
+    name: str
+    file_path: str
+    lineno: int
+
+
+
 class SourceFileIdentity(ABC):
     """Nominal owner of canonical source-path projections."""
 
