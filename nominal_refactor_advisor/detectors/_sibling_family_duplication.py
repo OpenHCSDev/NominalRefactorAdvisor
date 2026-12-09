@@ -70,6 +70,7 @@ from nominal_refactor_advisor.role_suffixes import (
     EXTERNAL_NON_FAMILY_BASES,
     GENERIC_CONSTRUCTOR_METHOD_NAMES,
     VISITOR_BASE_NAMES,
+    NameDispatchConvention,
     is_non_dunder_method,
     trailing_role_suffix,
 )
@@ -131,12 +132,30 @@ def _external_base_qualified_names(
     return frozenset(names)
 
 
-def _installed_external_members(
+@dataclass(frozen=True)
+class _InstalledAncestry:
+    """An installed class's resolved ancestry: its qualified name and every
+    resolved ancestor's, with the member names they declare."""
+
+    qualified_names: frozenset[str]
+    member_names: frozenset[str]
+
+    def dispatches(self, method_name: str) -> bool:
+        """Whether a framework root in this ancestry calls `method_name` by name."""
+
+        return any(
+            convention.dispatches(method_name)
+            and not convention.roots.isdisjoint(self.qualified_names)
+            for convention in NameDispatchConvention.conventions()
+        )
+
+
+def _installed_external_ancestry(
     qualified_name: str,
     unscanned: CompactRepositoryPublicExposureIndex,
-    cache: dict[str, frozenset[str] | None],
-) -> frozenset[str] | None:
-    """Resolve and cache all member names declared on an installed external class and its ancestors."""
+    cache: dict[str, _InstalledAncestry | None],
+) -> _InstalledAncestry | None:
+    """Resolve and cache an installed external class's ancestry and declared members."""
 
     if qualified_name in cache:
         return cache[qualified_name]
@@ -146,7 +165,7 @@ def _installed_external_members(
         return None
     members: set[str] = set()
     pending: list[CompactIndexedClass] = [root]
-    seen: set[str] = {root.symbol}
+    seen: set[str] = {qualified_name}
     while pending:
         current = pending.pop()
         members.update(current.method_names)
@@ -164,9 +183,9 @@ def _installed_external_members(
             resolved_base = InstalledClassDeclarations.declaration(base_name, unscanned)
             if resolved_base is not None:
                 pending.append(resolved_base)
-    frozen = frozenset(members)
-    cache[qualified_name] = frozen
-    return frozen
+    ancestry = _InstalledAncestry(frozenset(seen), frozenset(members))
+    cache[qualified_name] = ancestry
+    return ancestry
 
 
 def _method_owned_by_external_ancestor(
@@ -176,10 +195,12 @@ def _method_owned_by_external_ancestor(
     *,
     base_cls: CompactIndexedClass,
     total_descendants: int,
-    ext_members_cache: dict[str, frozenset[str] | None],
+    ext_members_cache: dict[str, _InstalledAncestry | None],
     unscanned: CompactRepositoryPublicExposureIndex,
 ) -> bool:
-    """Whether `method_name` is already declared on an external ancestor (e.g. `nn.Module.forward`, `Command.run`)."""
+    """Whether an external ancestor owns `method_name`: it declares it
+    (`nn.Module.forward`, `Command.run`) or dispatches to it by name
+    (`ast.NodeVisitor` to `visit_Call`, Textual's `MessagePump` to `on_mount`)."""
 
     sub_ext_sets: list[frozenset[str]] = []
     for sym in sub_symbols:
@@ -187,8 +208,10 @@ def _method_owned_by_external_ancestor(
         ext_bases = _external_base_qualified_names(sub_cls, class_index)
         sub_ext_sets.append(ext_bases)
         for ext_name in ext_bases:
-            members = _installed_external_members(ext_name, unscanned, ext_members_cache)
-            if members is not None and method_name in members:
+            ancestry = _installed_external_ancestry(ext_name, unscanned, ext_members_cache)
+            if ancestry is None:
+                ancestry = _InstalledAncestry(frozenset({ext_name}), frozenset())
+            if method_name in ancestry.member_names or ancestry.dispatches(method_name):
                 return True
     if not sub_ext_sets or len(sub_symbols) >= total_descendants:
         return False
@@ -294,7 +317,7 @@ def repeated_sibling_methods_for_base(
         ancestor_abstract.update(anc_cls.abstract_method_names)
         ancestor_declared.update(anc_cls.method_names)
     unscanned = CompactRepositoryPublicExposureIndex(())
-    ext_members_cache: dict[str, frozenset[str] | None] = {}
+    ext_members_cache: dict[str, _InstalledAncestry | None] = {}
     rows: list[tuple[str, int, str]] = []
     for method_name, subs in by_method.items():
         if len(subs) < min_siblings:
@@ -461,7 +484,7 @@ def _collect_sibling_method_duplication_candidates(
         tuple[int, str, CompactIndexedClass, tuple[CompactIndexedClass, ...]],
     ] = {}
     unscanned = CompactRepositoryPublicExposureIndex(())
-    ext_members_cache: dict[str, frozenset[str] | None] = {}
+    ext_members_cache: dict[str, _InstalledAncestry | None] = {}
     for base_sym, base_cls in sorted(class_index.classes_by_symbol.items()):
         if PythonSourcePathPolicy.is_test_path(Path(base_cls.file_path)):
             continue
@@ -486,8 +509,6 @@ def _collect_sibling_method_duplication_candidates(
                     by_method[method_name].append(sym)
         for method_name, sub_syms in sorted(by_method.items()):
             if len(sub_syms) < _MIN_SIBLING_METHOD_COUNT:
-                continue
-            if method_name.startswith("visit_"):
                 continue
             if (
                 method_name in base_cls.method_names
