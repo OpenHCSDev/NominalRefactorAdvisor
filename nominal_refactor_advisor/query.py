@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Never
 
 from nominal_refactor_advisor.agent_tasks import UNDERSTAND, render_sections
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_cross_repo import (
     load_sibling_indexes,
     with_sibling_uses,
@@ -179,7 +180,11 @@ def run_query_argv(argv: Sequence[str]) -> int:
         use_cache=not bool(args.no_cache),
         cache_dir=cache_dir_override,
     )
-    result = execute_query_with_index(index, verb_cls, args, siblings)
+    # Bases installed outside the scan are read through the repository's venv, as a scan reads them.
+    with InstalledModule.cached_if_unset(
+        None, scanned=Path(root_path).resolve()
+    ):
+        result = execute_query_with_index(index, verb_cls, args, siblings)
 
     if args.timing:
         print(

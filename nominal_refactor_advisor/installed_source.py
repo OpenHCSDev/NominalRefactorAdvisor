@@ -70,12 +70,12 @@ class InstalledModule:
         cls,
         family_cache_dir: Path | None,
         *,
-        repo_root: Path | None = None,
+        scanned: Path,
     ) -> Iterator[None]:
-        """Keep installed modules' collected families in this cache while a scan runs."""
+        """Keep installed modules' collected families in this cache while a scan of `scanned` runs."""
 
         cache_token = cls._family_cache_dir.set(family_cache_dir)
-        root_token = cls._repo_root.set(repo_root)
+        root_token = cls._repo_root.set(DeclaredRoot.enclosing_repo_root(scanned))
         try:
             yield
         finally:
@@ -88,7 +88,7 @@ class InstalledModule:
         *,
         parse_cache_dir: Path | None,
         use_parse_cache: bool,
-        repo_root: Path | None,
+        scanned: Path | None,
     ) -> AbstractContextManager[None]:
         """Use the collected-family cache directory derived from `parse_cache_dir` when unset."""
 
@@ -96,7 +96,7 @@ class InstalledModule:
             parse_cache_dir=parse_cache_dir,
             use_parse_cache=use_parse_cache,
         ).collected_family_cache_dir
-        return cls.cached_if_unset(family_cache_dir, repo_root=repo_root)
+        return cls.cached_if_unset(family_cache_dir, scanned=scanned)
 
     @classmethod
     @contextmanager
@@ -104,12 +104,17 @@ class InstalledModule:
         cls,
         family_cache_dir: Path | None,
         *,
-        repo_root: Path | None = None,
+        scanned: Path | None = None,
     ) -> Iterator[None]:
-        """Use `family_cache_dir` (and `repo_root`) for external modules when unset."""
+        """Use `family_cache_dir` (and the repository enclosing `scanned`) for external modules when unset."""
 
         set_cache = cls._family_cache_dir.get() is None and family_cache_dir is not None
-        set_root = cls._repo_root.get() is None and repo_root is not None
+        repo_root = (
+            DeclaredRoot.enclosing_repo_root(scanned)
+            if scanned is not None and cls._repo_root.get() is None
+            else None
+        )
+        set_root = repo_root is not None
         if not set_cache and not set_root:
             yield
             return
@@ -180,11 +185,28 @@ class InstalledModule:
                 continue
             for site_packages in sorted(venv_lib.glob("python*/site-packages")):
                 if site_packages.is_dir():
-                    text = str(site_packages)
-                    if text not in seen:
-                        seen.add(text)
-                        found.append(text)
+                    for directory in (site_packages, *InstalledModule._pth_directories(site_packages)):
+                        text = str(directory)
+                        if text not in seen:
+                            seen.add(text)
+                            found.append(text)
         return tuple(found)
+
+    @staticmethod
+    def _pth_directories(site_packages: Path) -> Iterator[Path]:
+        """The directories a site-packages' `.pth` files add to the import path, as
+        `site.addpackage` reads them but without running their `import` lines: an
+        editable install (`_editable_impl_agent_comms.pth` naming `…/src`) is only
+        such a line, so `PathFinder` over site-packages alone never reaches it."""
+
+        for pth in sorted(site_packages.glob("*.pth")):
+            for line in pth.read_text(encoding="utf-8", errors="replace").splitlines():
+                entry = line.strip()
+                if not entry or entry.startswith(("#", "import ", "import\t")):
+                    continue
+                directory = site_packages / entry
+                if directory.is_dir():
+                    yield directory.resolve()
 
     @staticmethod
     def source_path(module_name: str, repo_root: Path | None = None) -> Path | None:

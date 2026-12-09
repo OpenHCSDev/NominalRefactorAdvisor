@@ -81,7 +81,6 @@ from nominal_refactor_advisor.ast_tools import (
     parse_python_module_roots,
     python_source_paths_for_roots,
 )
-from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.cache_paths import (
     ParseCacheDirectory,
@@ -2535,7 +2534,7 @@ class CliArguments:
 
         return InstalledModule.cached_in(
             self.installed_family_cache_dir,
-            repo_root=DeclaredRoot.enclosing_repo_root(self.cache_root),
+            scanned=self.cache_root,
         )
 
     @property
