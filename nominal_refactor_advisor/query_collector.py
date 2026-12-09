@@ -33,6 +33,8 @@ from nominal_refactor_advisor.query_ast_probes import (
     _dotted_name,
     _DottedOwnerProbe,
     _is_enumerate_call,
+    _is_items_call,
+    _leading_positional_args,
     _is_property_decorator,
     _LambdaNodeProbe,
     _name_or_attr_tail,
@@ -44,15 +46,19 @@ from nominal_refactor_advisor.query_records import (
     _CLI_RUNNER_TOKENS,
     _CONTAINER_ELEMENT_WRAPPERS,
     _FAMILY_ITER_METHOD_NAMES,
+    _MAPPING_VALUE_VIEWS,
+    _MAPPING_VALUE_WRAPPERS,
     _MAX_ROSTER_LITERAL_ITEMS,
     _MEMBER_ROSTER_ATTR_NAMES,
     _NON_CLASS_TYPE_NAMES,
     _TYPE_WRAPPER_NAMES,
     ArgvBuilderTuple,
+    CallArgTuple,
     CallSiteTuple,
     FamilyRosterTuple,
     FieldAccessTuple,
     MemberTypeTuple,
+    ParamSignatureTuple,
     ReferenceSiteTuple,
     _is_receiver_param_name,
     _looks_like_class_identifier,
@@ -149,6 +155,12 @@ class _AnnotationElemTypeProbe(ShallowAstNodeProbe):
             seq.visit(node.slice)
             inner = seq.elts[0] if seq.elts else node.slice
             self.result = self._collector._type_from_annotation(inner)
+            return
+        if base_tail in _MAPPING_VALUE_WRAPPERS:
+            seq = _SequenceEltsProbe()
+            seq.visit(node.slice)
+            if len(seq.elts) == 2:
+                self.result = self._collector._type_from_annotation(seq.elts[1])
 
 
 class _ExprTypeProbe(ShallowAstNodeProbe):
@@ -347,7 +359,7 @@ class _IterElemTypeProbe(ShallowAstNodeProbe):
                     return
             if attr in _FAMILY_ITER_METHOD_NAMES:
                 self.result = owner_type
-            elif attr == "values":
+            elif attr in _MAPPING_VALUE_VIEWS:
                 self.result = self._collector._infer_iter_elem_type(owner)
 
     def _infer_sequence_elts(self, elts: Sequence[ast.expr]) -> None:
@@ -444,7 +456,7 @@ class _ExprChainProbe(ShallowAstNodeProbe):
             if owner_chain:
                 if attr.startswith(_CLASS_FACTORY_METHOD_PREFIXES):
                     self.chain = owner_chain
-                elif attr == "values":
+                elif attr in _MAPPING_VALUE_VIEWS:
                     self.chain = owner_chain
                 else:
                     self.chain = f"{owner_chain}|.{attr}()"
@@ -472,6 +484,29 @@ class _ExprChainProbe(ShallowAstNodeProbe):
         self.chain = self._collector._infer_expr_chain(
             node.body
         ) or self._collector._infer_expr_chain(node.orelse)
+
+
+class _CalleeKeyProbe(ShallowAstNodeProbe):
+    """How the index finds a called function: a class named directly (`@C:`), a module-level
+    callable (`@F:`), or a member of a typed or chained receiver."""
+
+    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
+        self._collector = collector
+        self.owner_key = ""
+        self.member = ""
+
+    def visit_Name(self, node: ast.Name) -> None:
+        resolved = self._collector._resolve_head(node.id)
+        self.owner_key = f"@F:{resolved}" if resolved else ""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.member = node.attr
+        class_fqn = self._collector._class_named(_bare_name_id(node.value) or "")
+        if class_fqn:
+            self.owner_key = f"@C:{class_fqn}"
+            return
+        owner_type, owner_chain = self._collector._receiver_type_and_chain(node.value)
+        self.owner_key = f"@T:{owner_type}" if owner_type else owner_chain
 
 
 class _RosterKeyProbe(ShallowAstNodeProbe):
@@ -942,6 +977,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self.rosters: list[FamilyRosterTuple] = []
         self.argv_builders: list[ArgvBuilderTuple] = []
         self.module_func_types: dict[str, tuple[str, str]] = {}
+        self.param_signatures: list[ParamSignatureTuple] = []
+        self.call_args: list[CallArgTuple] = []
 
     def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
         if body:
@@ -1230,7 +1267,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         if ident:
             self._bind_var_type(ident, elem_type, "", elem_chain)
             return
-        if _is_enumerate_call(iter_expr):
+        if _is_enumerate_call(iter_expr) or _is_items_call(iter_expr):
             seq = _SequenceEltsProbe()
             seq.visit(target)
             if len(seq.elts) == 2:
@@ -1638,6 +1675,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             ret_elem = self._elem_type_from_annotation(annotation)
             if ret_type or ret_elem:
                 self._local_return_types[node.name] = (ret_type, ret_elem)
+        param_chains = self._record_untyped_params(node)
         saved_depth = self._loop_depth
         saved_local_imports = dict(self._local_imports)
         local_names = ScopeBindingProjection.from_nodes(
@@ -1648,7 +1686,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._loop_depth = 0
         self._scope_stack.append(node.name)
         self._local_bound_stack.append(local_names)
-        self._push_type_frame(var_types=param_types, elem_types=param_elem_types)
+        self._push_type_frame(
+            var_types=param_types, elem_types=param_elem_types, var_chains=param_chains
+        )
         self._mark_leading_docstring(node.body)
         for stmt in node.body:
             self.visit(stmt)
@@ -1657,6 +1697,54 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._scope_stack.pop()
         self._local_imports = saved_local_imports
         self._loop_depth = saved_depth
+
+    def _record_untyped_params(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> dict[str, str]:
+        """Bind each unannotated parameter to an `@P:` chain the index resolves from the
+        arguments every call site passes, and record the signature those calls bind against."""
+
+        func_fqn = f"{self._scope()}.{node.name}"
+        positional = tuple(arg.arg for arg in (*node.args.posonlyargs, *node.args.args))
+        chains = {
+            arg.arg: f"@P:{func_fqn}#{arg.arg}"
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+            if not tuple(declared_annotations(arg)) and not _is_receiver_param_name(arg.arg)
+        }
+        if chains:
+            decorators = {_name_or_attr_tail(dec) for dec in node.decorator_list}
+            in_class = bool(self._class_stack) and self._scope_stack[-1:] == self._class_stack[-1:]
+            via_instance = int(in_class and "staticmethod" not in decorators)
+            via_class = int(in_class and "classmethod" in decorators)
+            self.param_signatures.append(
+                (func_fqn, positional, via_instance, via_class, tuple(chains))
+            )
+        return chains
+
+    def _record_call_args(self, node: ast.Call) -> None:
+        owner_key, member = self._callee_key(node.func)
+        if not owner_key:
+            return
+        slots = [
+            (str(position), arg) for position, arg in enumerate(_leading_positional_args(node))
+        ] + [(f"kw={keyword.arg}", keyword.value) for keyword in node.keywords if keyword.arg]
+        for slot, arg in slots:
+            arg_type, arg_chain = self._receiver_type_and_chain(arg)
+            arg_key = f"@T:{arg_type}" if arg_type else arg_chain
+            if arg_key:
+                self.call_args.append((owner_key, member, slot, arg_key))
+
+    def _callee_key(self, func: ast.expr) -> tuple[str, str]:
+        probe = _CalleeKeyProbe(self)
+        probe.visit(func)
+        return probe.owner_key, probe.member
+
+    def _class_named(self, name: str) -> str:
+        """The class a bare name refers to, or empty for anything else."""
+        if name in self._local_class_names or _looks_like_class_identifier(name):
+            return self._resolve_head(name)
+        return ""
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._visit_function(node)
@@ -1690,6 +1778,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         _CallFuncDispatchProbe(self, node).visit(node.func)
+        self._record_call_args(node)
         is_argparse_decl = _name_or_attr_tail(node.func) in _ARGPARSE_DECL_CALL_NAMES
         if is_argparse_decl:
             self._argparse_decl_depth += 1
