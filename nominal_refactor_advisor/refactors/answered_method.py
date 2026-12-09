@@ -6,7 +6,7 @@ import ast
 import re
 from dataclasses import dataclass
 from functools import cached_property
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import ClassVar, Protocol, cast
 
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
@@ -1003,11 +1003,7 @@ class AnsweredMethod:
         unbounded: list[TypedReceiver] = []
         namespaces: list[TypedReceiver] = []
         unbounded_namespaces: list[TypedReceiver] = []
-        reachable_paths = self._family_reachable_file_paths
-        for parsed in self.snapshot.parsed_modules:
-            if reachable_paths is not None and parsed.file_path not in reachable_paths:
-                continue
-            sites = parsed.fact(_DynamicAttributeLookupFact)
+        for sites in self._reachable_lookup_sites():
             if sites.unconditional_where is not None:
                 return sites.unconditional_where
             for site in sites.field_lookups:
@@ -1040,6 +1036,33 @@ class AnsweredMethod:
         if found:
             return found[0].where
         return self._unbounded_lookup_on_family(unbounded, unbounded_namespaces)
+
+    def _reachable_lookup_sites(self) -> Iterator[_DynamicAttributeLookupFact]:
+        """The dynamic lookup sites of every scanned module that can hold a family instance."""
+
+        reachable_paths = self._family_reachable_file_paths
+        for parsed in self.snapshot.parsed_modules:
+            if reachable_paths is None or parsed.file_path in reachable_paths:
+                yield parsed.fact(_DynamicAttributeLookupFact)
+
+    @property
+    def enumerated_fields_follow(self) -> bool:
+        """Whether a lookup that reads each dataclass field of a value back by its current
+        name (`getattr(x, f.name)` for `f` in `fields(x)`) follows this change of the
+        member. Not here: a deletion or a new parameter does not move the name it reads."""
+
+        return False
+
+    def followed_field_enumerations(self) -> tuple[str, ...]:
+        """Where a lookup reads the member by whatever it is named now, so this change moves
+        what it reads with no edit; what it hands on (a key, a serialized form) changes."""
+
+        return tuple(
+            site.receiver.where
+            for sites in self._reachable_lookup_sites()
+            for site in sites.receivers
+            if site.names.follows(self)
+        )
 
     def _unbounded_lookup_on_family(
         self, lookups: Sequence[TypedReceiver], namespaces: Sequence[TypedReceiver],
@@ -1129,6 +1152,13 @@ class _LookupNames(ABC):
         not bounded never spells it by this test; it only fails to rule it out."""
 
         return self.reaches(method)
+
+    def follows(self, method: AnsweredMethod) -> bool:
+        """Whether this lookup reads the member by whatever it is named now, so the change
+        to `method` moves what it reads with no edit: it does not block, but what it hands
+        on changes."""
+
+        return False
 
     def judged_without_receiver(self, site: _DynamicLookupSite) -> _DynamicLookupSite | None:
         """The site, when its names alone decide it although its receiver is untyped;
@@ -1557,6 +1587,19 @@ class _DeclaredFieldName(_LookupNames):
         return method.is_dataclass_field
 
 
+class _EnumeratedFieldName(_DeclaredFieldName):
+    """The lookup of a `FieldWalk` whose names also leave the loop: `getattr(x, f.name)`
+    for `f` in `fields(x)` or `fields(type(x))`. It reads whatever the field is named now,
+    so a change that moves the field's name (a rename) moves what it reads by
+    construction; it reaches the member only for a change that does not."""
+
+    def reaches(self, method: AnsweredMethod) -> bool:
+        return super().reaches(method) and not method.enumerated_fields_follow
+
+    def follows(self, method: AnsweredMethod) -> bool:
+        return super().reaches(method) and method.enumerated_fields_follow
+
+
 class _ParsedStringName(_LookupNames):
     """A lookup by a name the function cuts from strings (a `qualname.split(".")` walk, a
     decoded key, `node.attr` of `ast.parse(text)`, an environment value), never a raw
@@ -1569,26 +1612,36 @@ class _ParsedStringName(_LookupNames):
 
 @dataclass(frozen=True)
 class FieldWalk:
-    """A loop over `dataclasses.fields(x)` whose target's name is read only as
-    `getattr(x, f.name)` (or hasattr/setattr/delattr) on that same `x`; its other
-    attributes (`f.metadata`, `f.type`) carry no name. Every name it hands out is one `x`
-    declares and goes straight back to `x`: a rename moves the declaration and the lookup
-    together, no name leaves the loop as a string, and a method is never a field."""
+    """A loop over `dataclasses.fields(x)` or `fields(type(x))` whose target's name is
+    read back as `getattr(x, f.name)` (or hasattr/setattr/delattr) on that same `x`; its
+    other attributes (`f.metadata`, `f.type`) carry no name. Each such lookup reads
+    whatever the field of `x` is named now, so a field rename moves the declaration and
+    the lookup together, and a method is never a field. A name the loop also hands on
+    (a dict key, a serialized form) `escapes`: it changes with the rename."""
 
     lookups: tuple[ast.AST, ...]
+    escapes: tuple[ast.AST, ...]
 
     FIELD_CALLS: ClassVar[frozenset[tuple[str, ...]]] = frozenset({("fields",), ("dataclasses", "fields")})
 
+    @property
+    def closed(self) -> bool:
+        """Whether no field name leaves the loop: every name it hands out goes straight
+        back to `x`."""
+
+        return not self.escapes
+
     @classmethod
     def of(cls, call: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> FieldWalk | None:
-        """The walk `call` drives, when `call` is `fields(x)` iterated by a loop whose
-        target never reaches anything but a lookup on `x`; None otherwise."""
+        """The walk `call` drives, when `call` is `fields(x)` (or `fields(type(x))`)
+        iterated by a loop whose target's name is looked up on `x` at least once; None
+        otherwise."""
 
         reference = ExpressionReference.decoded(call)
         loop = LoopIteration.decoded(parents.get(call))
         match reference.arguments:
-            case (receiver,) if reference.callee.attribute_chain in cls.FIELD_CALLS and not reference.keywords.entries:
-                pass
+            case (enumerated,) if reference.callee.attribute_chain in cls.FIELD_CALLS and not reference.keywords.entries:
+                receiver = cls._instance_of(enumerated)
             case _:
                 return None
         if loop is None or loop.iterable is not call:
@@ -1603,10 +1656,22 @@ class FieldWalk:
             if node is not loop.target and ExpressionReference.decoded(node).identifier == bound
         ]
         named = [use for use in uses if not cls._nameless_read(use, parents)]
-        lookups = tuple(cls._own_lookup(use, bound, ast.dump(receiver), parents) for use in named)
-        if not named or None in lookups:
+        found = [(use, cls._own_lookup(use, bound, ast.dump(receiver), parents)) for use in named]
+        lookups = tuple(lookup for _use, lookup in found if lookup is not None)
+        if not lookups:
             return None
-        return cls(tuple(lookup for lookup in lookups if lookup is not None))
+        return cls(lookups, tuple(use for use, lookup in found if lookup is None))
+
+    @staticmethod
+    def _instance_of(enumerated: ast.expr) -> ast.expr:
+        """The instance whose fields `fields(...)` enumerates: `x` of `type(x)`, else the
+        argument itself."""
+
+        reference = ExpressionReference.decoded(enumerated)
+        match reference.arguments:
+            case (instance,) if reference.callee.attribute_chain == ("type",) and not reference.keywords.entries:
+                return instance
+        return enumerated
 
     @staticmethod
     def _nameless_read(use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
@@ -1701,12 +1766,12 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                         target_aliases.add(
                             ImportBoundNameProjection(statement).alias_bound_name(alias)
                         )
-        field_walk_lookups = frozenset(
-            lookup
-            for candidate in node_index.calls
+        walks = [
+            walk for candidate in node_index.calls
             if (walk := FieldWalk.of(candidate, node_index.parents)) is not None
-            for lookup in walk.lookups
-        )
+        ]
+        field_walk_lookups = frozenset(lookup for walk in walks if walk.closed for lookup in walk.lookups)
+        enumerating_lookups = frozenset(lookup for walk in walks if not walk.closed for lookup in walk.lookups)
         for _index, call in syntax_index.indexed_nodes_of_type(ast.Call):
             site = _NamespaceSite.of(module, call, node_index)
             if site is not None:
@@ -1725,7 +1790,9 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             where = f"{module.file_path}:{call.lineno}"
             if call in field_walk_lookups:
                 continue
-            lookup_names = _LookupNames.of(module, names, node_index)
+            lookup_names = (
+                _EnumeratedFieldName() if call in enumerating_lookups else _LookupNames.of(module, names, node_index)
+            )
             if callee_name in AttributeLookup.NAME_LOOKUPS:
                 parent = node_index.parents.get(call)
                 if (

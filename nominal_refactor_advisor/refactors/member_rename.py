@@ -291,7 +291,8 @@ class FamilyMember(FamilySuperReads, ABC):
             for call in index.calls:
                 where = f"{parsed.file_path}:{call.lineno}"
                 callee = _callee(call.func)
-                if FieldWalk.of(call, index.parents) is not None:
+                walk = FieldWalk.of(call, index.parents)
+                if walk is not None and (walk.closed or self.enumerated_fields_follow):
                     continue
                 if callee in self.FIELD_NAME_READERS | {"replace"} and call.args:
                     receivers.append(TypedReceiver(parsed, call.args[0], call, where, None))
@@ -409,6 +410,13 @@ class RenamedMember(FamilyMember):
     def where(self) -> str:
         return f"renaming `{self.symbol}.{self.member_name}` to {self.new_name!r}"
 
+    @property
+    def enumerated_fields_follow(self) -> bool:
+        """Renaming a dataclass field renames what `getattr(x, f.name)` over `fields(x)`
+        reads: the lookup follows by construction and can never break."""
+
+        return self._annotated_dataclass_field is not None
+
     def require_free_new_name(self) -> None:
         """No class in the family's MRO binds the new name, and no read of it reaches the family."""
 
@@ -475,6 +483,12 @@ class RenamedMember(FamilyMember):
         lookup = self.lookup_reaching_family()
         if lookup is not None:
             raise NeedsInput(f"{self.where} needs {lookup} shown not to look the member up by name", NeededInput.PROOF)
+        followed = self.followed_field_enumerations()
+        if followed:
+            CodemodProgress.phase(
+                f"enumerates fields by current name, will see {self.new_name!r} "
+                f"(not blocking, {len(followed)}): {', '.join(followed)}"
+            )
 
     def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
         return AnsweredUse(site.file_path, site.attribute)
