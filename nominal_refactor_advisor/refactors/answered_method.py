@@ -13,7 +13,12 @@ from abc import ABC, abstractmethod
 
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
-from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition, StarredArgument
+from nominal_refactor_advisor.foreign_family import (
+    ClassDefinition,
+    FunctionDefinition,
+    LoopIteration,
+    StarredArgument,
+)
 from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import CompactIndexedClass
@@ -1005,6 +1010,66 @@ class _FieldNames(_LookupNames):
 
 
 @dataclass(frozen=True)
+class FieldWalk:
+    """A loop over `dataclasses.fields(x)` whose target is read only as `getattr(x, f.name)`
+    (or hasattr/setattr/delattr) on that same `x`. Every name it hands out is one `x`
+    declares and goes straight back to `x`: a rename moves the declaration and the lookup
+    together, no name leaves the loop as a string, and a method is never a field."""
+
+    lookups: tuple[ast.AST, ...]
+
+    FIELD_CALLS: ClassVar[frozenset[tuple[str, ...]]] = frozenset({("fields",), ("dataclasses", "fields")})
+
+    @classmethod
+    def of(cls, call: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> FieldWalk | None:
+        """The walk `call` drives, when `call` is `fields(x)` iterated by a loop whose
+        target never reaches anything but a lookup on `x`; None otherwise."""
+
+        reference = ExpressionReference.decoded(call)
+        loop = LoopIteration.decoded(parents.get(call))
+        match reference.arguments:
+            case (receiver,) if reference.callee.attribute_chain in cls.FIELD_CALLS and not reference.keywords.entries:
+                pass
+            case _:
+                return None
+        if loop is None or loop.iterable is not call:
+            return None
+        bound = ExpressionReference.decoded(loop.target).identifier
+        if bound is None:
+            return None
+        uses = [
+            node
+            for root in loop.region(parents)
+            for node in ast.walk(root)
+            if node is not loop.target and ExpressionReference.decoded(node).identifier == bound
+        ]
+        lookups = tuple(cls._own_lookup(use, bound, ast.dump(receiver), parents) for use in uses)
+        if not uses or None in lookups:
+            return None
+        return cls(tuple(lookup for lookup in lookups if lookup is not None))
+
+    @staticmethod
+    def _own_lookup(
+        use: ast.AST, bound: str, receiver: str, parents: Mapping[ast.AST, ast.AST]
+    ) -> ast.AST | None:
+        """The `getattr(<receiver>, <bound>.name)` this use of the target is the name of."""
+
+        attribute = parents.get(use)
+        if attribute is None or ExpressionReference.decoded(attribute).attribute_chain != (bound, "name"):
+            return None
+        lookup = parents.get(attribute)
+        call = ExpressionReference.decoded(lookup)
+        match call.arguments:
+            case (owner, name, *_) if name is attribute and ast.dump(owner) == receiver:
+                pass
+            case _:
+                return None
+        if AttributeLookup.module_lookup_callee(call.callee.referenced) not in AttributeLookup.OBJECT_LOOKUPS:
+            return None
+        return lookup
+
+
+@dataclass(frozen=True)
 class _DynamicLookupSite:
     """One dynamic attribute lookup receiver and the names it can reach."""
 
@@ -1077,6 +1142,14 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             where = f"{module.file_path}:{call.lineno}"
             if node_index is None:
                 node_index = module.fact(ModuleNodeIndex)
+                field_walk_lookups = frozenset(
+                    lookup
+                    for candidate in node_index.calls
+                    if (walk := FieldWalk.of(candidate, node_index.parents)) is not None
+                    for lookup in walk.lookups
+                )
+            if call in field_walk_lookups:
+                continue
             lookup_names = _LookupNames.of(module, names, node_index)
             if callee_name in AttributeLookup.NAME_LOOKUPS:
                 parent = node_index.parents.get(call)

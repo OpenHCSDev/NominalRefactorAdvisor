@@ -278,6 +278,12 @@ class ExpressionReference(ForeignAdapter):
 
         return CallKeywords.of(())
 
+    @property
+    def arguments(self) -> tuple[ast.expr, ...]:
+        """The positional arguments a call passes; a non-call passes none."""
+
+        return ()
+
 
 class SpelledReference(ExpressionReference):
     """A reference whose whole spelling is its source text."""
@@ -358,6 +364,10 @@ class CallReference(ExpressionReference):
     @property
     def keywords(self) -> CallKeywords:
         return CallKeywords.of(self.node.keywords)
+
+    @property
+    def arguments(self) -> tuple[ast.expr, ...]:
+        return tuple(self.node.args)
 
 
 class OpaqueReference(ExpressionReference):
