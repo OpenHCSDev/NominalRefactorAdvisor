@@ -1554,6 +1554,20 @@ class PatternId(IntEnum):
         ),
     )
 
+    DUPLICATE_CLASS_DECLARATION = _pattern(
+        stable_id=118,
+        display_name="Class Name Declared Twice in One Body",
+        required_relation=(
+            "A module or class body binds each class name with one `class` statement; a "
+            "second straight-line statement rebinds the name and leaves the first class "
+            "unreachable, a copy whose edits are dead (Paper1 Thm 4.7; IDEN-2 / TIME-6)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,
