@@ -970,12 +970,16 @@ class AnsweredMethod:
 
     @cached_property
     def is_dataclass_field(self) -> bool:
-        """Whether any scanned dataclass declares a field spelled like the member: only
-        then can a name drawn from `dataclasses.fields(...)` spell it."""
+        """Whether a class whose instances can be the family's (a family class or a scanned
+        ancestor of one) declares a dataclass field spelled like the member: only then can
+        a name drawn from `dataclasses.fields(value)` of a family instance spell it. A field
+        of that name on an unrelated dataclass is that class's own attribute."""
 
+        classes = self.snapshot.compact_class_index.classes_by_symbol
         return any(
-            self.name in (indexed.own_dataclass_field_names or ())
-            for indexed in self.snapshot.compact_class_index.classes_by_symbol.values()
+            self.name in (classes[symbol].own_dataclass_field_names or ())
+            for symbol in self.lineage
+            if symbol in classes
         )
 
     @cached_property
@@ -1542,7 +1546,8 @@ class _ConstantName(_LookupNames):
 
 class _DeclaredFieldName(_LookupNames):
     """A lookup by `f.name` for `f` in `dataclasses.fields(...)`, directly or through a
-    tuple of those names: it reaches dataclass fields only, never a method or property."""
+    tuple of those names: it reaches the dataclass fields of the value's own class only,
+    never a method or property, nor a field of an unrelated dataclass."""
 
     def reaches(self, method: AnsweredMethod) -> bool:
         return method.is_dataclass_field
