@@ -269,6 +269,10 @@ class DomainDesignSourceChangeConcept(NominalBoundaryConcept):
     """Route open domain-modeling and boundary-design findings to explicit source changes."""
 
 
+class CatchRaisedFamilyErrorConcept(NominalBoundaryConcept):
+    """Catch the error a family member lookup raises instead of a `KeyError` it never does."""
+
+
 class ExactKeySetConcept(NominalBoundaryConcept):
     """Derive a literal key-set comparison directly from its owning dataclass or DeclaredFamily."""
 

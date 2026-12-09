@@ -995,8 +995,54 @@ class ClassMemberAnswersABC(ABC, Generic[MemberAnswerT]):
         raise NotImplementedError
 
 
+
+class DefinedMemberAnswers(ClassMemberAnswersABC[MemberAnswerT], ABC):
+    """A consumer that cares only whether the lookup reaches a `def`: the class
+    defining it and that `def`, or nothing for every other outcome."""
+
+    @abstractmethod
+    def defined(
+        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
+    ) -> MemberAnswerT:
+        raise NotImplementedError
+
+    @abstractmethod
+    def undefined(self) -> MemberAnswerT:
+        raise NotImplementedError
+
+    def assigned(
+        self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
+    ) -> MemberAnswerT:
+        return self.undefined()
+
+    def annotated_property(
+        self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty
+    ) -> MemberAnswerT:
+        return self.defined(owner, declaration)
+
+    def annotated_method(
+        self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod
+    ) -> MemberAnswerT:
+        return self.defined(owner, declaration)
+
+    def unannotated_callable(
+        self, owner: CompactIndexedClass, declaration: CompactUnannotatedCallable
+    ) -> MemberAnswerT:
+        return self.defined(owner, declaration)
+
+    def missing(self) -> MemberAnswerT:
+        return self.undefined()
+
+    def ambiguous(self) -> MemberAnswerT:
+        return self.undefined()
+
+    def open(self) -> MemberAnswerT:
+        return self.undefined()
 class ClassMemberLookup(ABC):
     """A member name looked up through a class's MRO: its one binding, or why there is none."""
+
+    proves_unbound: ClassVar[bool] = False
+    """Whether the lookup proves no class of a closed MRO binds the member."""
 
     @abstractmethod
     def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
@@ -1028,6 +1074,8 @@ class CallableClassMember(ClassMemberLookup):
 class MissingClassMember(ClassMemberLookup):
     """No class of the MRO binds the name in its body."""
 
+    proves_unbound = True
+
     def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
         return answers.missing()
 
@@ -1041,9 +1089,6 @@ class AmbiguousClassMember(ClassMemberLookup):
 
 class OpenClassMember(ClassMemberLookup):
     """The class does not bind the name and its MRO is open, so no ancestor is known to."""
-    proves_unbound: ClassVar[bool] = False
-    """Whether the lookup proves no class of a closed MRO binds the member."""
-
 
     def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
         return answers.open()
@@ -1074,8 +1119,6 @@ class CompactDataclassFieldRole(StrEnum):
         "init_only",
         False,
         True,
-    proves_unbound = True
-
         CompactProductAuthorityViolation.INIT_ONLY_FIELD,
         ("dataclasses.InitVar",),
         True,

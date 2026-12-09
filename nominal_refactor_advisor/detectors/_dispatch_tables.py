@@ -26,14 +26,28 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.codemod_runtime import (
+    FindingRecipeEvaluation,
+    RefactorRecipe,
+)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import (
     RestatedFact,
     SingleFamilyRestatedFactDetector,
 )
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
+from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactor_concepts import CatchRaisedFamilyErrorConcept
+from nominal_refactor_advisor.refactors.dead_except_family_lookup import (
+    CatchRaisedFamilyErrorOperation,
+)
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
@@ -544,7 +558,59 @@ class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
                 )
 
 
-class DeadExceptFamilyLookupDetector(SingleFamilyRestatedFactDetector):
+class DeadExceptFamilyLookupRecipeSynthesizer(
+    FindingRecipeSynthesizer,
+    CatchRaisedFamilyErrorConcept,
+):
+    """Catch the error `member_named` raises in place of the dead `KeyError`."""
+
+    def action_keys_for_finding(
+        self,
+        finding: RefactorFinding,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        evidence = finding.primary_evidence
+        if evidence is None:
+            return ()
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            ((evidence.file_path, f"{evidence.subject_symbol}:{evidence.line}"),),
+        )
+
+    def evaluate_recipe_for_finding(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext | None = None,
+    ) -> FindingRecipeEvaluation:
+        evidence = finding.primary_evidence
+        if context is None or evidence is None:
+            return self.rejected_evaluation(
+                "catching the raised family error needs a source context and the handler's line",
+                (NeededInput.PROOF,),
+            )
+        operation = CatchRaisedFamilyErrorOperation(
+            target=SourceRewriteTarget.for_symbol(evidence.file_path, evidence.subject_symbol),
+            handler_line=evidence.line,
+            rationale="",
+        )
+        try:
+            operation.source_edits(context)
+        except ValueError as refusal:
+            return self.stopped_evaluation(refusal)
+        return self.executable_evaluation(
+            RefactorRecipe(
+                recipe_id=f"{finding.stable_id}-catch-raised-family-error",
+                reason=(
+                    f"Catch the error `{evidence.subject_symbol}`'s family lookup raises "
+                    "instead of the `KeyError` it never does."
+                ),
+            ).with_operation(operation)
+        )
+
+
+class DeadExceptFamilyLookupDetector(
+    SingleFamilyRestatedFactDetector,
+    DeadExceptFamilyLookupRecipeSynthesizer,
+):
     """Flag dead `except KeyError` handlers guarding `DeclaredFamily.member_named(...)`."""
 
     module_projection_family = DeadExceptFamilyLookupSiteFamily
@@ -559,9 +625,10 @@ class DeadExceptFamilyLookupDetector(SingleFamilyRestatedFactDetector):
             "owns unknown-member boundary handling."
         ),
         factoring=(
-            "Replace `try: Family.member_named(...) except KeyError:` with "
-            "`Family.member_or_default(name, default)` or catch `UnknownFamilyMember`."
+            "Catch the error `member_named` raises (`UnknownFamilyMember`) instead of "
+            "`KeyError`, or replace the `try` with `Family.member_or_default(name, default)`."
         ),
+        operations=(CatchRaisedFamilyErrorOperation,),
     )
     finding_spec = restated.spec(
         PatternId.DEAD_EXCEPT_FAMILY_LOOKUP,
