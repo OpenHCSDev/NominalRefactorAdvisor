@@ -6,16 +6,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 import gc
+import hashlib
 import multiprocessing
 import os
 from pathlib import Path
 import pickle
+import resource
 import selectors
 import signal
 import sys
 import traceback
 from typing import TypeVar, cast
 
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 WorkItemT = TypeVar("WorkItemT")
@@ -129,6 +132,7 @@ def _fork_map_batches(
         if froze_here:
             gc.unfreeze()
 
+    WorkerMemoryCost.here().remember()
     ordered: list[WorkResultT] = [cast(WorkResultT, None)] * len(items)
     for offset, batch_results in enumerate(results_by_offset):
         assert batch_results is not None
@@ -202,6 +206,59 @@ class NraHostProcesses:
     def resident_kib(self) -> int:
         return sum(self.resident_kib_by_pid.values())
 
+    def own_resident_kib(self) -> int:
+        return self.resident_kib_by_pid[os.getpid()]
+
+
+@dataclass(frozen=True)
+class WorkerMemoryCost:
+    """What one forked worker costs: the largest resident size any worker this
+    process has reaped reached (`RUSAGE_CHILDREN.ru_maxrss`), remembered per
+    working directory so the next scan starts from the last one's measurement.
+
+    It is measured because no fixed ratio holds: NRA's own source forked workers
+    from a 250 MB parent that each peaked near 950 MB (2026-12-09), where the
+    estimate this replaced said 1.2 times the parent. Before any measurement it
+    is still that estimate; the resident size counts pages a worker shares with
+    its parent, so a measurement can only overstate the cost."""
+
+    record: Path
+
+    _RECORD_DIRECTORY = "worker-peak"
+
+    @classmethod
+    def here(cls) -> WorkerMemoryCost:
+        key = hashlib.sha1(os.getcwd().encode()).hexdigest()[:16]
+        return cls(
+            advisor_cache_layout.persistent_cache_home() / cls._RECORD_DIRECTORY / key
+        )
+
+    @staticmethod
+    def _reaped_peak_kib() -> int:
+        return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+
+    def _remembered_kib(self) -> int:
+        try:
+            return int(self.record.read_text(encoding="ascii"))
+        except FileNotFoundError:
+            return 0
+
+    def kib(self, parent_resident_kib: int) -> int:
+        return max(
+            parent_resident_kib * 6 // 5,
+            self._reaped_peak_kib(),
+            self._remembered_kib(),
+        )
+
+    def remember(self) -> None:
+        peak = self._reaped_peak_kib()
+        if peak <= 0:
+            return
+        self.record.parent.mkdir(parents=True, exist_ok=True)
+        staged = self.record.with_suffix(f".{os.getpid()}")
+        staged.write_text(str(peak), encoding="ascii")
+        staged.replace(self.record)
+
 
 @dataclass(frozen=True)
 class DetectorAnalysisWorkerPlan:
@@ -257,6 +314,7 @@ class DetectorAnalysisWorkerPlan:
                 initargs=initargs,
             ) as executor:
                 yield executor
+            WorkerMemoryCost.here().remember()
         finally:
             if froze_here:
                 gc.unfreeze()
@@ -287,14 +345,10 @@ class DetectorAnalysisWorkerPlan:
         Every NRA scan on the host draws on one `MemAvailable`, and each one
         deciding alone that it may fill all of it is how ten agents' scans put a
         16 GB box 17 GB into swap (2026-12-09). The free memory is shared out in
-        proportion to what each live NRA process holds, so this scan's share is
-        `MemAvailable * mine / total`; each worker it forks costs, at worst, about
-        1.2 times this process's resident size (measured on NRA's own source).
-        The two `mine` cancel: the ceiling is `MemAvailable` over 1.2 times
-        everything the host's NRA processes hold. Alone, that is the free memory
-        over 1.2 times this process; beside nine scans its size, it is one: run
-        serially. Read once, so every answer this plan gives agrees. Without
-        `/proc` there is no ceiling."""
+        proportion to what each live NRA process holds, and this scan's share is
+        divided by what one of its workers costs (`WorkerMemoryCost`). Read once,
+        so every answer this plan gives agrees. Without `/proc` there is no
+        ceiling."""
 
         try:
             meminfo = Path("/proc/meminfo").read_text(encoding="ascii")
@@ -305,7 +359,10 @@ class DetectorAnalysisWorkerPlan:
             for line in meminfo.splitlines()
             if line.startswith("MemAvailable:")
         )
-        return available_kib // max(1, NraHostProcesses.read().resident_kib() * 6 // 5)
+        processes = NraHostProcesses.read()
+        own_kib = processes.own_resident_kib()
+        share_kib = available_kib * own_kib // max(1, processes.resident_kib())
+        return share_kib // max(1, WorkerMemoryCost.here().kib(own_kib))
 
     @property
     def uses_process_pool(self) -> bool:
