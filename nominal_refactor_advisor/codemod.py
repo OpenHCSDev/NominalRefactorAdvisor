@@ -311,7 +311,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassMemberSource as ClassMemberSource,
     DeclarationDecoratorsSourceAuthority as DeclarationDecoratorsSourceAuthority,
     DeclarationRegionSourceAuthority as DeclarationRegionSourceAuthority,
-    DirectClassDeclarationAuthority as DirectClassDeclarationAuthority,
     FunctionAliasSourceAuthority as FunctionAliasSourceAuthority,
     FunctionBindingProjectionSourceAuthority as FunctionBindingProjectionSourceAuthority,
     FunctionRegionSourceAuthority as FunctionRegionSourceAuthority,
@@ -704,6 +703,7 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 from nominal_refactor_advisor.codemod_selection_context import (
     ClassDirectDeclarationIndex as ClassDirectDeclarationIndex,
     CodemodSelectorContext as CodemodSelectorContext,
+    DirectClassDeclarationAuthority as DirectClassDeclarationAuthority,
     ResolvedClassTarget as ResolvedClassTarget,
 )
 

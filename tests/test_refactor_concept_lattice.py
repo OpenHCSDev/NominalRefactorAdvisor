@@ -603,7 +603,7 @@ def test_codemod_selector_values_are_owned_outside_the_execution_monolith() -> N
     )
     assert (
         codemod.DirectClassDeclarationAuthority.__module__
-        == "nominal_refactor_advisor.codemod_declaration_source"
+        == "nominal_refactor_advisor.codemod_selection_context"
     )
 
 

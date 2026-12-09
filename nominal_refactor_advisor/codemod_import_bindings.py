@@ -28,14 +28,6 @@ class ModuleImportBinding:
     name: str
     request: RequestedImportStatement
 
-    @property
-    def source(self) -> str:
-        return self.request.one_name_source
-
-    @property
-    def scope(self) -> ModuleImportScope:
-        return self.request.scope
-
     def register_candidate(
         self,
         *,

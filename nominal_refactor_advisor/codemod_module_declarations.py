@@ -154,7 +154,7 @@ class _ModuleImportDependencyResolution:
         bare_package_roots_by_scope: dict[ModuleImportScope, set[str]] = defaultdict(set)
         for binding, identity in self.candidates:
             if identity.binds_root_package(binding.name):
-                bare_package_roots_by_scope[binding.scope].add(binding.name)
+                bare_package_roots_by_scope[binding.request.scope].add(binding.name)
         ordered_keys: list[tuple[ModuleImportBindingIdentity, ModuleImportScope]] = []
         seen_keys: set[tuple[ModuleImportBindingIdentity, ModuleImportScope]] = set()
         explicit_by_key: dict[
@@ -167,11 +167,11 @@ class _ModuleImportDependencyResolution:
         ] = {}
         for binding, identity in self.candidates:
             if (
-                binding.name in bare_package_roots_by_scope.get(binding.scope, ())
+                binding.name in bare_package_roots_by_scope.get(binding.request.scope, ())
                 and identity.is_subpackage_of(binding.name)
             ):
                 continue
-            key = (identity, binding.scope)
+            key = (identity, binding.request.scope)
             if key not in seen_keys:
                 seen_keys.add(key)
                 ordered_keys.append(key)
@@ -539,9 +539,9 @@ class ModuleSymbolTable:
     @cached_property
     def import_sources_by_name(self) -> dict[str, str]:
         return {
-            binding.name: binding.source
+            binding.name: binding.request.one_name_source
             for binding in reversed(self.import_bindings)
-            if not binding.scope.is_guarded
+            if not binding.request.scope.is_guarded
         }
 
     def import_binding_for_dependency(
@@ -614,7 +614,7 @@ class ModuleSymbolTable:
         return tuple(
             (binding, identity)
             for binding in self.import_bindings_by_name.get(name, ())
-            if permits_guarded_import or not binding.scope.is_guarded
+            if permits_guarded_import or not binding.request.scope.is_guarded
             if (identity := binding.identity(import_graph, self.file_path)) is not None
         )
 
@@ -643,7 +643,7 @@ class ModuleSymbolTable:
             (not resolution.is_ambiguous or resolution.is_dotted_package_family)
             and any(
                 available_identity.means_same_object(identity)
-                and required_scope.is_satisfied_by(binding.scope)
+                and required_scope.is_satisfied_by(binding.request.scope)
                 for binding, available_identity in resolution.unique_candidates
             )
         )

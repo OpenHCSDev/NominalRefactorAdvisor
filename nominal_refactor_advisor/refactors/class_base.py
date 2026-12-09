@@ -1583,7 +1583,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 bindings = desc_table.import_bindings_by_name.get(bound_name, ())
                 if not bindings:
                     continue
-                for scope in dict.fromkeys(binding.scope for binding in bindings):
+                for scope in dict.fromkeys(binding.request.scope for binding in bindings):
                     import_cleanup_edits.append(
                         ModuleImportMutation.remove_bound_names(
                             file_path=desc_path,
@@ -1953,7 +1953,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
                         NeededInput.SOURCE_CHANGE,
                     )
                 bindings = table.import_bindings_by_name.get(bound_name, ())
-                for scope in dict.fromkeys(binding.scope for binding in bindings):
+                for scope in dict.fromkeys(binding.request.scope for binding in bindings):
                     import_cleanup_edits.append(
                         ModuleImportMutation.remove_bound_names(
                             file_path=file_path,
@@ -1993,7 +1993,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
                 ):
                     continue
                 bindings = target_table.import_bindings_by_name.get(dep_name, ())
-                for scope in dict.fromkeys(binding.scope for binding in bindings):
+                for scope in dict.fromkeys(binding.request.scope for binding in bindings):
                     import_cleanup_edits.append(
                         ModuleImportMutation.remove_bound_names(
                             file_path=target_class.file_path,

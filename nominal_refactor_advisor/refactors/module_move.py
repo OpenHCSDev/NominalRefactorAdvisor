@@ -2608,7 +2608,7 @@ def _table_runtime_imports_module(
 
     for bindings in table.import_bindings_by_name.values():
         for binding in bindings:
-            if binding.scope is not ModuleImportScope.RUNTIME:
+            if binding.request.scope is not ModuleImportScope.RUNTIME:
                 continue
             ident = binding.identity(import_graph, table.file_path)
             if ident is not None and ident.imports_module(target_module_name):
@@ -4151,7 +4151,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 for binding in bindings
             ):
                 continue
-            for scope in dict.fromkeys(binding.scope for binding in bindings):
+            for scope in dict.fromkeys(binding.request.scope for binding in bindings):
                 removals.append((name, scope))
         return tuple(removals)
 
@@ -4711,7 +4711,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                     not destination_table.satisfies_import_binding(
                         name,
                         identity,
-                        binding.scope,
+                        binding.request.scope,
                         import_graph=import_graph,
                     )
                 ),
@@ -4721,9 +4721,9 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 source_scopes=tuple(
                     dict.fromkeys(
                         (
-                            binding.scope,
+                            binding.request.scope,
                             *(
-                                bound.scope
+                                bound.request.scope
                                 for bound in source_table.import_bindings_by_name.get(
                                     name, ()
                                 )
@@ -6746,7 +6746,7 @@ class _ScriptEntry:
             if identity.is_destination_declaration(
                 import_graph, destination_path=successor_path, bound_name=name
             ) or successor_table.satisfies_import_binding(
-                name, identity, binding.scope, import_graph=import_graph
+                name, identity, binding.request.scope, import_graph=import_graph
             ):
                 continue
             if successor_table.conflicts_with_import_binding(name, identity, import_graph=import_graph):
@@ -6759,7 +6759,7 @@ class _ScriptEntry:
                     import_source=identity.source_for(
                         import_graph,
                         importing_file_path=successor_path,
-                        scope=binding.scope,
+                        scope=binding.request.scope,
                         bound_name=name,
                     ),
                     rationale=f"The script entry moved from {source_path!r} runs {name!r}.",
@@ -8560,7 +8560,7 @@ class _RedundantMovedLocalImports:
         )
         runtime_bindings: dict[str, ModuleImportBindingIdentity] = {}
         for binding in destination_table.import_bindings:
-            if binding.scope is not ModuleImportScope.RUNTIME:
+            if binding.request.scope is not ModuleImportScope.RUNTIME:
                 continue
             identity = binding.identity(import_graph, plan.destination_path)
             if identity is not None:
@@ -8591,7 +8591,7 @@ class _RedundantMovedLocalImports:
                 module=ast.parse(synth_source),
             )
             for binding in synth_table.import_bindings:
-                if binding.scope is not ModuleImportScope.RUNTIME:
+                if binding.request.scope is not ModuleImportScope.RUNTIME:
                     continue
                 identity = binding.identity(import_graph, plan.destination_path)
                 if identity is not None:

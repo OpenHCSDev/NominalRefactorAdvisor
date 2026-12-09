@@ -50,6 +50,7 @@ from functools import cached_property
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.case_root import Case
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.class_body import (
     ClassBodyDeclaration,
     ClassBodyDeclarationIdentity,
@@ -1275,9 +1276,7 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
             <= frozenset(base.shared_declaration_names)
         )
 
-    @property
-    def plan_field_names(self) -> tuple[str, ...]:
-        return self.shared_declaration_names
+    plan_field_names = AliasProperty[tuple[str, ...]]("shared_declaration_names")
 
 
 @ScanCache.cached

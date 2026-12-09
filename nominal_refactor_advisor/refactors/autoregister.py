@@ -56,7 +56,7 @@ from nominal_refactor_advisor.codemod_payload import (
 from nominal_refactor_advisor.semantic_match import loaded_concrete_nominal_descendants
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
+    DerivationBackedReprovedOperationABC,
     SourceReprovedOperation,
 )
 from nominal_refactor_advisor.codemod_runtime import (
@@ -1210,7 +1210,7 @@ class AutoRegisterMroOrderingDerivation:
 
 
 @dataclass(frozen=True, kw_only=True)
-class DeriveAutoRegisterMroOrderingOperation(RepositorySourceReprovedOperation):
+class DeriveAutoRegisterMroOrderingOperation(DerivationBackedReprovedOperationABC):
     """Re-prove one registered family and derive its ordering from current source."""
 
     def current_source_authority_claims(
@@ -1242,12 +1242,6 @@ class DeriveAutoRegisterMroOrderingOperation(RepositorySourceReprovedOperation):
             context,
             self.target,
         )
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
-        return self.required_derivation(snapshot).source_edits()
 
 
 class AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer(

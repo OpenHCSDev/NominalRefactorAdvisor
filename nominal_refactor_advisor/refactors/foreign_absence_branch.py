@@ -476,8 +476,6 @@ class PrefixGuardedAndAssigningAbsenceBranchSite(
     """`if PREFIX and subject.attr is [not] None: target = ...` replaced by
     `if PREFIX:\\n    target = subject.method(...)`."""
 
-    guard_expr: ast.expr = ast.Constant(value=True)
-
 
 @dataclass(frozen=True)
 class ContinuingAbsenceBranchSite(VoidStatementSiteMixin, _StatementAbsenceBranchSite):

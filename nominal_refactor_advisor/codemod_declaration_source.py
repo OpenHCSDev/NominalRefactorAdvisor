@@ -17,15 +17,16 @@ from importlib import import_module as import_module_by_name
 from importlib.util import find_spec
 from typing import (
     ClassVar,
-    TYPE_CHECKING,
     cast,
 )
 
-from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     FunctionDefinitionNode,
     is_docstring_statement,
+)
+from nominal_refactor_advisor.codemod_selection_context import (
+    CodemodSelectorContext,
 )
 from nominal_refactor_advisor.codemod_source_edits import (
     Include,
@@ -52,46 +53,8 @@ from nominal_refactor_advisor.declaration_dependencies import (
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.source_geometry import (
-    ClassHeaderSourceSpan,
-    SourceLineSegmentAuthority,
-)
+from nominal_refactor_advisor.source_geometry import ClassHeaderSourceSpan
 from nominal_refactor_advisor.value_expression import LexicalValueReference
-
-if TYPE_CHECKING:
-    from nominal_refactor_advisor.codemod_selection_context import (
-        CodemodSelectorContext,
-    )
-
-
-@dataclass(frozen=True)
-class DirectClassDeclarationAuthority:
-    """Project direct annotated class fields to exact source declarations."""
-
-    source_segments: SourceLineSegmentAuthority
-    node: ast.ClassDef
-
-    def annotated_field(self, name: str) -> ast.AnnAssign:
-        """Select one original direct field, rejecting missing or rebound declarations."""
-        (statement,) = NamedAssignmentSelection((name,)).statements(self.node.body)
-        if not isinstance(statement, ast.AnnAssign) or not isinstance(
-            statement.target, ast.Name
-        ):
-            raise ValueError(f"Class member {name!r} is not one direct annotated field")
-        return statement
-
-    def declarations_by_name(self) -> dict[str, str]:
-        declaration_by_name: dict[str, str] = {}
-        for statement in self.node.body:
-            if not isinstance(statement, ast.AnnAssign):
-                continue
-            if not isinstance(statement.target, ast.Name):
-                continue
-            source_segment = self.source_segments.segment_for_node(statement)
-            if source_segment is None:
-                return {}
-            declaration_by_name[statement.target.id] = source_segment.strip()
-        return declaration_by_name
 
 
 @dataclass(frozen=True)

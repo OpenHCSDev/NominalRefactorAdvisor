@@ -407,7 +407,9 @@ class CodemodTargetSourceReport(DataclassJsonReport):
     selector_resolution: CodemodSelectorResolutionReport = json_report_field(
         included=False
     )
-    records: tuple[CodemodTargetSourceRecord, ...] = json_report_field(included=False)
+    records: tuple[CodemodTargetSourceRecord, ...] = json_report_field(
+        field_name="targets"
+    )
 
     @json_report_property()
     def selector(self) -> CodemodTargetSelector:
@@ -424,10 +426,6 @@ class CodemodTargetSourceReport(DataclassJsonReport):
     @json_report_property()
     def missing_target_ids(self) -> tuple[str, ...]:
         return self.selector_resolution.missing_target_ids
-
-    @json_report_property(field_name="targets")
-    def target_records(self) -> tuple[CodemodTargetSourceRecord, ...]:
-        return self.records
 
     @classmethod
     def from_selector_context(

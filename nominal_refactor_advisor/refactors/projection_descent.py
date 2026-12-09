@@ -50,6 +50,9 @@ from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightError,
     CodemodOperationPreflightReport,
 )
+from nominal_refactor_advisor.codemod_reproof import (
+    DerivationBackedReprovedOperationABC,
+)
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -1219,19 +1222,13 @@ class Typed(Descent):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TypedMirror(Mirror, Typed):
+class TypedMirror(Mirror, Typed, DerivationBackedReprovedOperationABC):
     """A type-keyed projection restates its family: its behavior descends onto it."""
 
     def synthesis_proof(self, snapshot: CodemodSourceSnapshot) -> None:
         """Unmet native uses stay preflight requirements, not a refusal."""
 
         self.source_derivation(snapshot)
-
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        return self.required_derivation(snapshot).source_edits()
 
     def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot:
         root = self.required_derivation(snapshot).component.target_root

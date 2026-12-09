@@ -12,11 +12,11 @@ from nominal_refactor_advisor.class_index import (
     ModuleNominalBindingAuthority,
     nominal_reference_root_name,
 )
-from nominal_refactor_advisor.codemod_declaration_source import (
-    DirectClassDeclarationAuthority,
-)
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
+from nominal_refactor_advisor.codemod_selection_context import (
+    DirectClassDeclarationAuthority,
+    ResolvedClassTarget,
+)
 from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation
 from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,

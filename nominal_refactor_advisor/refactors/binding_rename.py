@@ -42,7 +42,7 @@ class RenameTopLevelBindingAuthorityOperationABC(RepositorySourceReprovedOperati
     ) -> tuple[PhysicalSourceEdit, ...]:
         proof = self.proof(snapshot)
         rationale = self.rationale or (
-            f"Rename declaration authority {proof.target.name!r} to {self.new_name!r}."
+            f"Rename declaration authority {proof.target.declaration.name!r} to {self.new_name!r}."
         )
         return tuple(
             edit
@@ -50,7 +50,7 @@ class RenameTopLevelBindingAuthorityOperationABC(RepositorySourceReprovedOperati
             for edit in SourceTextGeometry(module.module.source).physical_edits(
                 file_path=module.module.file_path,
                 replacements=module.source_replacements(
-                    old_name=proof.target.name,
+                    old_name=proof.target.declaration.name,
                     new_name=self.new_name,
                 ),
                 rationale=rationale,
