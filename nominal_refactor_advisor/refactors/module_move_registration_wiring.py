@@ -1325,7 +1325,7 @@ class DestinationRegistrationWiring(Case):
         return ()
 
 
-class _WiresPackageInit:
+class _WiresPackageInit(DestinationRegistrationWiring):
     """Capability: wire the moved destination submodule into its package `__init__.py`."""
 
     @classmethod
@@ -1603,7 +1603,7 @@ class _WiresPackageInit:
         )
 
 
-class _WiresSourceImport:
+class _WiresSourceImport(DestinationRegistrationWiring):
     """Capability: wire a runtime import of the moved destination into the source module."""
 
     @classmethod
@@ -1860,7 +1860,7 @@ def _source_runtime_imports_destination(
     context: CodemodSelectorContext,
     source_table: ModuleSymbolTable,
     destination_table: ModuleSymbolTable,
-    selection: SourceTopLevelDeclarationSelection,
+    selection: SourceTopLevelSymbolMoveSelection,
     *,
     moved_names: frozenset[str],
     kept_reexports: frozenset[str],

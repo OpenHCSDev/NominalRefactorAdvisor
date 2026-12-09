@@ -507,7 +507,7 @@ class ModuleNameRedirect:
         embedded = _EmbeddedImportFrom(source_module_name)
         replacements: list[SourceTextSpanReplacement] = []
         for node in parsed.fact(ModuleNodeIndex).string_constants:
-            statement = _SingleImportFromText.of(node.value)
+            statement = _SingleImportFromText.of(str(node.value))
             if statement is None or statement.level or statement.module != source_module_name:
                 replacements.extend(
                     self._embedded_import_replacements(import_graph, geometry, node, embedded)
@@ -519,7 +519,7 @@ class ModuleNameRedirect:
             kept = tuple(alias for alias in statement.names if alias.name not in self.destinations)
             lines = [
                 ImportFromSource(
-                    module_name=import_graph.module_name_for_file_path(destination_path),
+                    module_name=import_graph.required_module_name_for_file_path(destination_path),
                     aliases=tuple(
                         alias for alias in moved if self.destinations[alias.name] == destination_path
                     ),
@@ -625,7 +625,7 @@ class ModuleNameRedirect:
             by_owner: dict[str, list[str]] = {}
             for name in names:
                 owner = (
-                    import_graph.module_name_for_file_path(self.destinations[name])
+                    import_graph.required_module_name_for_file_path(self.destinations[name])
                     if name in self.destinations
                     else embedded.module_name
                 )
@@ -1065,7 +1065,7 @@ class _NamedModuleMemberAccess:
     def of(
         cls,
         module_object: ast.expr,
-        parents: dict[ast.AST, ast.AST],
+        parents: Mapping[ast.AST, ast.AST],
     ) -> _NamedModuleMemberAccess | None:
         call = parents.get(module_object)
         if not (
@@ -1442,10 +1442,10 @@ class _SourceModuleAliasRetargets:
                 (candidate, owner)
                 for candidate in candidates
                 if index.bindings_in(
-                    candidate.binding, scope := index.scope_of(candidate.alias)
+                    candidate.binding, binding_scope := index.scope_of(candidate.alias)
                 )
                 == 1
-                for owner in cls._sole_owner(index, candidate.binding, scope, owners)
+                for owner in cls._sole_owner(index, candidate.binding, binding_scope, owners)
                 if candidate.follows(owner, owners)
             )
         )
@@ -1565,7 +1565,7 @@ class _SourceModuleObjectReads:
     has no reader left, and goes with them (`unread_bindings`)."""
 
     file_path: str
-    reads: tuple[tuple[ast.Attribute, str], ...]
+    reads: tuple[tuple[ast.expr, str], ...]
     accesses: tuple[tuple[ast.expr, _NamedModuleMemberAccess], ...]
     bound_names: frozenset[str]
     unread_bindings: tuple[tuple[str, ModuleImportScope], ...]
@@ -1661,17 +1661,17 @@ class _SourceModuleObjectReads:
             return cls(file_path, (), (), frozenset(), ())
         index = parsed.fact(ModuleNodeIndex)
         cls._refuse_function_reads(index, identity, source_parts, moved_names, file_path, retargeted)
-        imported = frozenset(
+        bound_chains = frozenset(
             chain
             for chain in cls._bound_chains(index, identity, source_parts)
             if chain[0] not in retargeted
         )
-        chains, aliasing = cls._aliased_chains(parsed.module, imported)
+        chains, aliasing = cls._aliased_chains(parsed.module, bound_chains)
         if not chains:
             return cls(file_path, (), (), frozenset(), ())
         bindings = index.bound_name_counts
         parents = index.parents
-        reads: list[tuple[ast.Attribute, str]] = []
+        reads: list[tuple[ast.expr, str]] = []
         accesses: list[tuple[ast.expr, _NamedModuleMemberAccess]] = []
         rewritten_loads: Counter[str] = Counter()
         for chain in chains:
@@ -1903,7 +1903,7 @@ class _SourceModuleObjectReads:
     @staticmethod
     def _read_chain(
         node: ast.Name,
-        parents: dict[ast.AST, ast.AST],
+        parents: Mapping[ast.AST, ast.AST],
         depth: int,
     ) -> tuple[ast.expr, tuple[str, ...]]:
         outermost: ast.expr = node

@@ -333,6 +333,15 @@ class SourceModuleImportGraph:
             return None
         return source_file.module_name
 
+    def required_module_name_for_file_path(self, file_path: str) -> str:
+        """The module name of a file the move needs one for; refuses when the
+        snapshot does not know the file."""
+
+        module_name = self.module_name_for_file_path(file_path)
+        if module_name is None:
+            raise ValueError(f"{file_path!r} has no module identity in the snapshot")
+        return module_name
+
     def source_file_for_path(self, file_path: str) -> SourceFileDigest | None:
         exact_match = self.source_file_by_path.get(file_path)
         if exact_match is not None:
