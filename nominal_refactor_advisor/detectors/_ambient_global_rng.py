@@ -127,6 +127,8 @@ class AmbientGlobalRngSiteFamily(RestatingSiteFamily):
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path):
             return
+        if "seed" not in parsed_module.source:
+            return
         for definition in scoped_definitions(parsed_module):
             if _is_exempt_entrypoint(definition.node):
                 continue

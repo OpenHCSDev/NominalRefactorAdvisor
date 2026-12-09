@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_projection import (
@@ -129,7 +129,7 @@ class _ModuleNameUsageProbe(ast.NodeVisitor):
     def __init__(
         self,
         candidates: frozenset[str],
-        parent_map: dict[ast.AST, ast.AST],
+        parent_map: Mapping[ast.AST, ast.AST],
     ) -> None:
         self._candidates = candidates
         self._parent_map = parent_map
@@ -179,6 +179,8 @@ class ImportOnlyForModuleNameSiteFamily(
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ModuleNameCandidateSite]:
+        if "__name__" not in parsed_module.source:
+            return
         scanner = _TopLevelImportAndExportScanner()
         for stmt in parsed_module.module.body:
             scanner.visit(stmt)
@@ -190,11 +192,9 @@ class ImportOnlyForModuleNameSiteFamily(
         }
         if not candidates:
             return
-        parent_map: dict[ast.AST, ast.AST] = {}
-        for parent in ast.walk(parsed_module.module):
-            for child in ast.iter_child_nodes(parent):
-                parent_map[child] = parent
-        probe = _ModuleNameUsageProbe(frozenset(candidates), parent_map)
+        probe = _ModuleNameUsageProbe(
+            frozenset(candidates), parsed_module.syntax_index.parent_by_node
+        )
         probe.visit(parsed_module.module)
         eagerly_loaded_modules = set(scanner.from_imported_modules)
         for bound, (_stmt, target_module, is_direct) in scanner.bindings.items():

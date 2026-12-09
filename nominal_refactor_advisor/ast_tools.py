@@ -2809,11 +2809,21 @@ class CollectedFamily(
         raise NotImplementedError
 
 
+_KNOWN_CACHE_DIRS: set[Path] = set()
+
+
+def _ensure_cache_dir(directory: Path) -> None:
+    if directory not in _KNOWN_CACHE_DIRS:
+        directory.mkdir(parents=True, exist_ok=True)
+        _KNOWN_CACHE_DIRS.add(directory)
+
+
 def _collected_family_cache_path(
     cache_dir: Path,
     identity: CollectedFamilyCacheIdentity,
 ) -> Path:
-    return cache_dir / f"{identity.cache_token}.pickle"
+    token = identity.cache_token
+    return cache_dir / token[:2] / f"{token}.pickle"
 
 
 def collected_family_items_content_signature(
@@ -2837,6 +2847,8 @@ class StableCacheDigest:
     def of(
         cls, value: object, relocation: CheckoutRelocation | None = None
     ) -> StableCacheDigest:
+        if value is _EMPTY_TUPLE:
+            return _EMPTY_TUPLE_CACHE_DIGEST
         try:
             buffer = io.BytesIO()
             pickler = _StableDigestPickler(buffer, relocation)
@@ -2899,6 +2911,18 @@ class PreSerializedCacheDigest(StableCacheDigest):
 
     def cache_payload(self, identity, items):
         return _PreSerializedFamilyCachePayload(identity=identity, items=items, ast_free=True, pickled_items=self.pickled_items, portable=self.portable)
+
+
+_EMPTY_TUPLE: tuple[object, ...] = ()
+_EMPTY_TUPLE_PICKLE = pickle.dumps(_EMPTY_TUPLE, protocol=pickle.HIGHEST_PROTOCOL)
+_EMPTY_TUPLE_CACHE_DIGEST = PreSerializedCacheDigest(
+    signature=hashlib.blake2s(
+        b"pickle-v1:" + _EMPTY_TUPLE_PICKLE, digest_size=16
+    ).hexdigest(),
+    retains_syntax=False,
+    pickled_items=_EMPTY_TUPLE_PICKLE,
+    portable=True,
+)
 
 
 class _StableDigestPickler(pickle.Pickler):
@@ -3557,9 +3581,10 @@ class CollectedFamilyCacheContext:
             )
             if len(payload_bytes) > payload_max_bytes:
                 return None
-            self.family_cache_dir.mkdir(parents=True, exist_ok=True)
+            target_path = _collected_family_cache_path(self.family_cache_dir, identity)
+            _ensure_cache_dir(target_path.parent)
             _replace_atomically(
-                _collected_family_cache_path(self.family_cache_dir, identity),
+                target_path,
                 payload_bytes,
             )
             return stable.signature
@@ -3617,7 +3642,7 @@ class CollectedFamilyCacheContext:
             )
         ).encode("utf-8")
         marker_token = hashlib.blake2s(bundle_payload, digest_size=16).hexdigest()
-        return self.family_cache_dir / f"bundle-{marker_token}.complete"
+        return self.family_cache_dir / marker_token[:2] / f"bundle-{marker_token}.complete"
 
     @staticmethod
     def _bundle_marker_is_complete(marker_path: Path) -> bool:
@@ -3629,7 +3654,7 @@ class CollectedFamilyCacheContext:
     @staticmethod
     def _store_bundle_marker(marker_path: Path) -> None:
         try:
-            marker_path.parent.mkdir(parents=True, exist_ok=True)
+            _ensure_cache_dir(marker_path.parent)
             _replace_atomically(marker_path, b"complete-v4\n")
         except OSError:
             pass

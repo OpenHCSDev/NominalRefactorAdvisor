@@ -1339,6 +1339,23 @@ class DiffBaseReport(DataclassJsonReport):
             )
             for ctx in self.touched_family_contexts:
                 lines.append(ctx.format_line())
+            hint_bases = tuple(
+                dict.fromkeys(
+                    ctx.primary_base
+                    for ctx in self.touched_family_contexts
+                    if ctx.primary_base
+                    and any(
+                        not method.endswith("abstract)")
+                        for method in ctx.repeated_sibling_methods
+                    )
+                )
+            )
+            if hint_bases:
+                sample_bases = " ".join(hint_bases[:3])
+                lines.append(
+                    f"  -> Inspect family before duplicating siblings: `nra query mro {sample_bases}` "
+                    f"or hoist shared behavior with `nra codemod hoist-base`."
+                )
         if self.new_findings:
             lines.append("")
             lines.append(f"## NEW ({len(self.new_findings)})")
