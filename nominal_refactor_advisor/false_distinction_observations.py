@@ -990,14 +990,7 @@ class SiblingTestModules(ParsedModuleSetFact):
             return cls(())
         policy = PythonSourcePathPolicy(include_tests=True)
         modules: list[ParsedModule] = []
-        repositories: set[tuple[Path, Path | None]] = set()
-        seen_dirs: set[tuple[str, str]] = set()
-        for import_root, file_path in sources:
-            parent_key = (import_root, str(Path(file_path).parent))
-            if parent_key in seen_dirs:
-                continue
-            seen_dirs.add(parent_key)
-            repositories.add(cls.repository(Path(import_root), Path(file_path)))
+        repositories = cls.repositories(sources)
         active_cache = ScanCache.active() is not None
         for root, pyproject in sorted(repositories):
             discovered = (
@@ -1023,6 +1016,22 @@ class SiblingTestModules(ParsedModuleSetFact):
                 )
             )
         return cls(tuple(modules))
+
+    @classmethod
+    def repositories(
+        cls, sources: Iterable[tuple[str, str]]
+    ) -> frozenset[tuple[Path, Path | None]]:
+        """The repositories holding these `(import_root, file_path)` sources, each
+        directory read once."""
+
+        seen: set[tuple[str, str]] = set()
+        found: set[tuple[Path, Path | None]] = set()
+        for import_root, file_path in sources:
+            parent_key = (import_root, str(Path(file_path).parent))
+            if parent_key not in seen:
+                seen.add(parent_key)
+                found.add(cls.repository(Path(import_root), Path(file_path)))
+        return frozenset(found)
 
     @staticmethod
     def repository(import_root: Path, file_path: Path) -> tuple[Path, Path | None]:
@@ -1193,17 +1202,11 @@ def _build_empty_subclass_baseline(
     pair_counts: dict[tuple[str, NameUseKind], int] = defaultdict(int)
     kinds: dict[str, set[NameUseKind]] = defaultdict(set)
     held_set: set[Path] = set()
-    repositories_set: set[tuple[Path, Path | None]] = set()
-    seen_dirs: set[tuple[str, str]] = set()
+    repositories_set = SiblingTestModules.repositories(
+        (module.import_root, module.file_path) for module in modules
+    )
     for module in modules:
-        mod_path = Path(module.file_path)
-        held_set.add(mod_path.resolve())
-        parent_key = (module.import_root, str(mod_path.parent))
-        if parent_key not in seen_dirs:
-            seen_dirs.add(parent_key)
-            repositories_set.add(
-                SiblingTestModules.repository(Path(module.import_root), mod_path)
-            )
+        held_set.add(Path(module.file_path).resolve())
         seen_pairs: set[tuple[str, NameUseKind]] = set()
         for use in module.uses:
             pair = (use.name, use.kind)
@@ -1358,21 +1361,9 @@ class EmptySubclassIndex:
                         held = frozenset(
                             Path(module.file_path).resolve() for module in modules
                         )
-                        repositories_set: set[tuple[Path, Path | None]] = set()
-                        seen_dirs: set[tuple[str, str]] = set()
-                        for module in modules:
-                            parent_key = (
-                                module.import_root,
-                                str(Path(module.file_path).parent),
-                            )
-                            if parent_key in seen_dirs:
-                                continue
-                            seen_dirs.add(parent_key)
-                            repositories_set.add(
-                                SiblingTestModules.repository(
-                                    Path(module.import_root), Path(module.file_path)
-                                )
-                            )
+                        repositories_set = SiblingTestModules.repositories(
+                            (module.import_root, module.file_path) for module in modules
+                        )
                         test_paths_by_repo = tuple(
                             (
                                 root,
@@ -1436,18 +1427,9 @@ class EmptySubclassIndex:
         if ScanCache.active() is not None:
             test_filter = MentioningSiblingTests.for_names(watched)
             held = frozenset(Path(module.file_path).resolve() for module in modules)
-            repositories: set[tuple[Path, Path | None]] = set()
-            seen_dirs: set[tuple[str, str]] = set()
-            for module in modules:
-                parent_key = (module.import_root, str(Path(module.file_path).parent))
-                if parent_key in seen_dirs:
-                    continue
-                seen_dirs.add(parent_key)
-                repositories.add(
-                    SiblingTestModules.repository(
-                        Path(module.import_root), Path(module.file_path)
-                    )
-                )
+            repositories = SiblingTestModules.repositories(
+                (module.import_root, module.file_path) for module in modules
+            )
             for root, pyproject in sorted(repositories):
                 for path in _repository_test_paths(root, pyproject):
                     if path.resolve() not in held and test_filter.matches(path):
@@ -1560,22 +1542,14 @@ class EmptySubclassIndex:
             and not indexed.class_keyword_names
         )
 
-    @classmethod
-    def builtin(cls, reference: object) -> bool:
-        return cls.builtin_name(reference) is not None
-
     @staticmethod
-    def builtin_name(reference: object) -> str | None:
-        """The builtin a base reference binds to, or None when it binds elsewhere."""
-
+    def builtin(reference: object) -> bool:
         match reference:
             case BoundNominalReference(
-                root_binding=CompactNominalBinding(
-                    kind=CompactNominalBindingKind.BUILTIN, qualified_name=name
-                )
+                root_binding=CompactNominalBinding(kind=CompactNominalBindingKind.BUILTIN)
             ):
-                return name.rpartition(".")[2]
-        return None
+                return True
+        return False
 
     def is_exception(self, lineage: tuple[str, ...]) -> bool:
         """Whether the lineage reaches a builtin exception. An exception type's name is
@@ -1583,11 +1557,11 @@ class EmptySubclassIndex:
         raising it is never merely constructing its base."""
 
         return any(
-            name in BUILTIN_EXCEPTION_NAMES
+            reference.simple_name in BUILTIN_EXCEPTION_NAMES
+            and reference.names_builtin((builtins.__name__, reference.simple_name))
             for symbol in lineage
             if (indexed := self.class_index.classes_by_symbol.get(symbol)) is not None
             for reference in indexed.base_references
-            if (name := self.builtin_name(reference)) is not None
         )
 
     def abstract(self, symbol: str) -> bool:
