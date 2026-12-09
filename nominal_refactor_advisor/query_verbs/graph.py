@@ -356,6 +356,52 @@ class ExternalDepsQueryVerb(QueryVerb):
         )
 
 
+@dataclass(frozen=True)
+class _TypedMemberTarget:
+    """A dotted `Class.member` call target, matched through resolved receiver types.
+
+    `x.member(...)` counts when `x`'s resolved type has `Class` in its MRO, so a call made
+    through an annotated parameter, an `X | None`, a `type[X]` or a factory-returned local is
+    found even though its source text never spells `Class`.
+    """
+
+    token: str
+    head: str
+    member: str
+    class_fqn: str
+    scope_note: str
+
+    @classmethod
+    def parse(cls, index: RepositoryQueryIndex, token: str) -> _TypedMemberTarget:
+        head, _, member = token.rpartition(".")
+        matches = index.find_classes(head)
+        if len(matches) == 1:
+            return cls(token, head, member, matches[0].fqn, "")
+        if matches:
+            names = ", ".join(sorted(match.fqn for match in matches)[:4])
+            return cls(
+                token,
+                head,
+                member,
+                "",
+                f"{head} names {len(matches)} classes here ({names}); only receivers typed "
+                "exactly as one of them are matched",
+            )
+        return cls(
+            token,
+            head,
+            member,
+            "",
+            f"scope: this repo only. {head} is declared outside {index.root}: receivers typed "
+            f"{head} are matched, but subclasses and callers in other repos are not seen",
+        )
+
+    def admits_receiver(self, index: RepositoryQueryIndex, receiver_fqn: str) -> bool:
+        if self.class_fqn:
+            return self.class_fqn in index.c3_mro(receiver_fqn)
+        return receiver_fqn == self.head or receiver_fqn.endswith(f".{self.head}")
+
+
 class CallsQueryVerb(QueryVerb):
     verb_name = "calls"
     help_text = (
@@ -486,6 +532,47 @@ class CallsQueryVerb(QueryVerb):
                             )
                             break
 
+        typed_targets = tuple(
+            _TypedMemberTarget.parse(index, tok) for tok in dotted_targets
+        )
+        hit_sites = {(item[0], item[1], item[3]) for item in hits}
+        unresolved_receivers: dict[str, int] = {}
+        for typed in typed_targets:
+            unresolved = 0
+            for (
+                src_path,
+                lineno,
+                scope,
+                mode,
+                owner_hint,
+                loop_depth,
+                receiver_fqn,
+            ) in index.field_accesses_by_name.get(typed.member, ()):
+                rel_path = index.relpath(src_path)
+                if mode != "read" or not _matches_subtrees(rel_path, subtrees):
+                    continue
+                if in_loop_only and loop_depth <= 0:
+                    continue
+                if not receiver_fqn:
+                    unresolved += 1
+                    continue
+                if (rel_path, lineno, typed.token) in hit_sites:
+                    continue
+                if typed.admits_receiver(index, receiver_fqn):
+                    hit_sites.add((rel_path, lineno, typed.token))
+                    hits.append(
+                        (
+                            rel_path,
+                            lineno,
+                            scope,
+                            typed.token,
+                            f"typed:{receiver_fqn.rsplit('.', 1)[-1]} as {typed.token}",
+                            loop_depth,
+                            f"{owner_hint}.{typed.member}",
+                        )
+                    )
+            unresolved_receivers[typed.token] = unresolved
+
         hits.sort(key=lambda item: (-item[5], item[0], item[1], item[3], item[6]))
         in_loop_count = sum(1 for item in hits if item[5] > 0)
         counts_by_target: dict[str, int] = {tok: 0 for tok in targets}
@@ -499,6 +586,14 @@ class CallsQueryVerb(QueryVerb):
             f"CALLS {','.join(targets)!r} in {index.root}{scope_note}{loop_note} "
             f"({len(hits)} sites, {in_loop_count} in-loop; {breakdown})"
         ]
+        for typed in typed_targets:
+            if typed.scope_note:
+                lines.append(f"  {typed.token}: {typed.scope_note}")
+            if unresolved_receivers.get(typed.token):
+                lines.append(
+                    f"  {typed.token}: unresolved receivers: {unresolved_receivers[typed.token]} "
+                    f"untyped `x.{typed.member}` reads not attributed to any class"
+                )
         limit = args.limit
         shown = hits if limit <= 0 else hits[:limit]
         for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in shown:
@@ -520,6 +615,12 @@ class CallsQueryVerb(QueryVerb):
                 "total": len(hits),
                 "in_loop_count": in_loop_count,
                 "counts_by_target": counts_by_target,
+                "unresolved_receivers": unresolved_receivers,
+                "scope_notes": {
+                    typed.token: typed.scope_note
+                    for typed in typed_targets
+                    if typed.scope_note
+                },
                 "sites": [
                     {
                         "file": item[0],
