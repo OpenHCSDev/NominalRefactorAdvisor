@@ -27,8 +27,13 @@ class _CliProcessMainModule(Protocol):
     def process_main(self) -> int: ...
 
 
+class _CliFixModule(Protocol):
+    def run_fix_argv(self, argv: tuple[str, ...]) -> int: ...
+
+
 class _FastSubcommand(ABC, metaclass=AutoRegisterMeta):
-    """An `nra NAME ...` subcommand that runs without loading the detector engine."""
+    """An `nra NAME ...` subcommand dispatched before the full option parser; one
+    that needs the detector engine imports it only when it runs."""
 
     __registry__: ClassVar[dict[str, type[_FastSubcommand]]]
     __registry_key__ = "name"
@@ -87,6 +92,15 @@ if not Path(cli.__file__).resolve().is_relative_to(checkout):
     raise SystemExit(f"nra --from: imported {{cli.__file__}}, not the checkout's")
 sys.exit(cli.process_main())
 """
+
+
+class _FixSubcommand(_FastSubcommand):
+    name = "fix"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        cli_module = cast(_CliFixModule, import_module(".cli", __package__))
+        return cli_module.run_fix_argv(tuple(argv))
 
 
 def process_main() -> int:

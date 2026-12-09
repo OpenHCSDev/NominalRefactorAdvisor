@@ -16,7 +16,6 @@ from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipePlan,
     RefactorRecipe,
 )
-from nominal_refactor_advisor.finding_fix import display_path
 
 
 @dataclass(frozen=True)
@@ -35,11 +34,7 @@ class FindingRecipePlanSummary:
         targets: dict[str, list[str]] = {}
         for operation in recipe.operations:
             for target in operation.referenced_source_targets():
-                if target.file_path is None:
-                    continue
-                names = targets.setdefault(display_path(target.file_path), [])
-                if target.qualname and target.qualname not in names:
-                    names.append(target.qualname)
+                target.group_by_file(targets)
         where = "; ".join(
             f"{path} ({', '.join(names)})" if names else path
             for path, names in targets.items()

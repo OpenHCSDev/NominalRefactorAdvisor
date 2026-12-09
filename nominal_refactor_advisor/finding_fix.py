@@ -39,8 +39,8 @@ class FixAnchor:
     def parse(cls, text: str) -> FixAnchor:
         """`FILE:LINE` as typed; a refusal names the shape it expects."""
 
-        path, separator, line = text.rpartition(":")
-        if not separator or not path or not line.isdigit():
+        path, _separator, line = text.rpartition(":")
+        if not path or not line.isdigit():
             raise ValueError(f"expected FILE:LINE (e.g. pkg/mod.py:42), got {text!r}")
         return cls(Path(path).resolve(), int(line))
 

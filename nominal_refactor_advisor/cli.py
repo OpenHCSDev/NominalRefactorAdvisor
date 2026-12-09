@@ -3990,13 +3990,6 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
     def requested(cls, args: argparse.Namespace) -> bool:
         return args.codemod_fix_at is not None
 
-    @cached_property
-    def anchor(self) -> FixAnchor:
-        try:
-            return FixAnchor.parse(self.args.codemod_fix_at)
-        except ValueError as error:
-            self.parser.error(str(error))
-
     def explicit_owner_picks(
         self, findings: tuple[RefactorFinding, ...]
     ) -> OwnerPicks | None:
@@ -4021,11 +4014,15 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
         )
 
     def run(self) -> int:
-        at_anchor = self.anchor.findings_at(self.findings)
+        try:
+            anchor = FixAnchor.parse(self.args.codemod_fix_at)
+        except ValueError as error:
+            self.parser.error(str(error))
+        at_anchor = anchor.findings_at(self.findings)
         if not at_anchor:
             print(
-                f"No finding at {self.anchor}. Findings in this file: "
-                f"`nra {display_path(self.anchor.file_path)} --raw-findings`."
+                f"No finding at {anchor}. Findings in this file: "
+                f"`nra {display_path(anchor.file_path)} --raw-findings`."
             )
             return 1
         fixable = codemod_detector_ids()
@@ -4037,18 +4034,18 @@ class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
             )
         )
         if not detector_ids:
-            print(f"No codemod fixes the finding(s) at {self.anchor}; fix at the owner:")
+            print(f"No codemod fixes the finding(s) at {anchor}; fix at the owner:")
             for finding in at_anchor:
                 print(self.finding_line(finding))
             return 1
         if len(detector_ids) > 1:
-            print(f"{len(at_anchor)} findings at {self.anchor}; pick one:")
+            print(f"{len(at_anchor)} findings at {anchor}; pick one:")
             for finding in at_anchor:
                 print(self.finding_line(finding))
                 print(
                     "      fix: "
                     + (
-                        self.anchor.command(detector_id=finding.detector_id)
+                        anchor.command(detector_id=finding.detector_id)
                         if finding.detector_id in fixable
                         else "no codemod; fix at the owner"
                     )
@@ -5545,7 +5542,8 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
         scan_argv.append("--codemod-apply")
     if args.json:
         scan_argv.append("--json")
-    return _main_without_deadline(CliArguments.from_argv(tuple(scan_argv)))
+    with ScanCache.scope():
+        return _main_without_deadline(CliArguments.from_argv(tuple(scan_argv)))
 
 
 @ScanCache.scope()
@@ -5555,8 +5553,6 @@ def main(*, hard_exit_on_deadline: bool = False) -> int:
         return run_query_argv(tuple(sys.argv[2:]))
     if len(sys.argv) >= 2 and sys.argv[1] == "codemod":
         return run_codemod_argv(tuple(sys.argv[2:]))
-    if len(sys.argv) >= 2 and sys.argv[1] == "fix":
-        return run_fix_argv(tuple(sys.argv[2:]))
     invocation = CliArguments.from_argv(tuple(sys.argv[1:]))
     request = invocation.scan_deadline_request
     if request is None:

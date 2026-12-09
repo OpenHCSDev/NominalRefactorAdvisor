@@ -198,17 +198,20 @@ class OwnerPicks:
             owner, because, _candidates = finding.metrics.owner_pick_template_defaults(
                 finding.authority_evidence
             )
-            values = {
-                "owner": owner,
-                "because": because or "picked with nra fix --pick",
+            pick = replace(
+                OwnerPick(
+                    finding=finding.stable_id,
+                    owner=owner,
+                    because=because or "picked with nra fix --pick",
+                ),
                 **named,
-            }
-            if not values["owner"]:
+            )
+            if not pick.owner:
                 raise ValueError(
                     f"{finding.detector_id} offers no default owner; "
                     "pass --pick owner=CANDIDATE"
                 )
-            picks.append(OwnerPick(finding=finding.stable_id, **values))
+            picks.append(pick)
         content = json.dumps(dict(named), sort_keys=True).encode()
         return cls(
             path="<nra fix --pick>",
