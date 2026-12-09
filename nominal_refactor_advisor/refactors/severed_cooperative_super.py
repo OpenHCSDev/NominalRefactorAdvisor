@@ -247,14 +247,17 @@ def _receiver_name(func: FunctionNode) -> str:
 
 
 def _called_own_helpers(func: FunctionNode) -> frozenset[str]:
+    """Own methods the function reaches: called (`self.helper()`) or handed on as a bound
+    method (`release.push_async_callback(self.close_client)`), which runs it all the same."""
+
     receiver = _receiver_name(func)
     if not receiver:
         return frozenset()
     called: set[str] = set()
     for node in _body_non_nested_nodes(func):
         match node:
-            case ast.Call(
-                func=ast.Attribute(value=ast.Name(id=recv), attr=helper_name)
+            case ast.Attribute(
+                value=ast.Name(id=recv), attr=helper_name, ctx=ast.Load()
             ) if recv == receiver and helper_name != func.name:
                 called.add(helper_name)
     return frozenset(called)

@@ -57,7 +57,7 @@ from nominal_refactor_advisor.taxonomy import (
     CapabilityTag,
     ObservationTag,
 )
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -1623,11 +1623,6 @@ _RAW_PARSE_METHOD_NAMES = frozenset(
 )
 
 
-def _decorator_leaf_name(decorator: ast.expr) -> str:
-    text = ast.unparse(decorator).split("(", 1)[0].strip()
-    return text.rsplit(".", 1)[-1]
-
-
 def _return_type_short_names(returns: ast.expr | None) -> frozenset[str]:
     if not returns:
         return frozenset()
@@ -1648,7 +1643,7 @@ def _return_type_short_names(returns: ast.expr | None) -> frozenset[str]:
 
 def _is_dataclass_or_family_class(node: ast.ClassDef) -> bool:
     for dec in node.decorator_list:
-        if _decorator_leaf_name(dec) == "dataclass":
+        if ExpressionReference.decoded(dec).called_name == "dataclass":
             return True
     for base in node.bases:
         tail = ast.unparse(base).rsplit(".", 1)[-1]
@@ -1711,7 +1706,7 @@ class _ModuleDiffGateFacts(ast.NodeVisitor):
         if self._class_stack and len(self._scope_stack) == len(self._class_stack):
             _cls_name, is_cap, is_domain, cls_factories = self._class_stack[-1]
             dec_names = frozenset(
-                _decorator_leaf_name(dec) for dec in node.decorator_list
+                ExpressionReference.decoded(dec).called_name for dec in node.decorator_list
             )
             if _is_public_concrete_method(node, dec_names):
                 is_prop = bool(

@@ -626,8 +626,9 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
     1. Returning a non-empty value carrying `err` (e.g. an error payload/result).
     2. Process/CLI failure exit: reporting `err` (or logging `.exception`) and
        returning a non-zero integer exit code (e.g. `return 1`).
-    3. Void callback/slot error sink: forwarding `err` to a non-logging call
-       statement (e.g. error holder, failure callback, UI modal) before bare `return`.
+    3. Error sink: forwarding `err` to a non-logging call (an error holder, failure
+       callback, UI presenter, `errors.append`) before any return; the error reached
+       its owner, whatever value the handler then returns.
     """
 
     caught_name = handler.name
@@ -641,12 +642,13 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
     for stmt in prefix:
         collector.visit(stmt)
     carried = frozenset(collector.carried)
+    if any(
+        not _CALL_FUNC_KIND_VISITOR.visit(call.func)[0] and _call_passes_any_name(call, carried)
+        for call in collector.calls
+    ):
+        return True
     if returned is None:
-        return bool(prefix) and any(
-            not _CALL_FUNC_KIND_VISITOR.visit(call.func)[0]
-            and _call_passes_any_name(call, carried)
-            for call in collector.calls
-        )
+        return False
     if _is_nonzero_int_exit_code(returned):
         return bool(prefix) and any(
             _call_passes_any_name(call, carried)

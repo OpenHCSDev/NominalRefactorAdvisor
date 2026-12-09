@@ -13,6 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -41,17 +42,6 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _OWN_RECEIVERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
 _BINDING_DECORATORS = frozenset(kind.decorator_name for kind in MethodBindingKind.__subclasses__())
 _EMPTY_RESULTS: tuple[object, ...] = (None, False, 0, "", ())
-
-
-def _decorator_leaf(node: ast.expr) -> str:
-    match node:
-        case ast.Call(func=func):
-            return _decorator_leaf(func)
-        case ast.Attribute(attr=attr):
-            return attr
-        case ast.Name(id=name):
-            return name
-    return ""
 
 
 def _inert(statement: ast.stmt) -> bool:
@@ -140,7 +130,7 @@ class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionMod
                             and not name.startswith("__")
                             and _no_op(statement)
                             and all(
-                                _decorator_leaf(decorator) in _BINDING_DECORATORS
+                                ExpressionReference.decoded(decorator).called_name in _BINDING_DECORATORS
                                 for decorator in statement.decorator_list
                             ),
                         ))

@@ -6,6 +6,7 @@ import ast
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -31,15 +32,14 @@ _DESCRIPTOR_DECORATORS = frozenset({"property", "abstractmethod", "setter", "get
 _CLASS_LEVEL_ANNOTATIONS = frozenset({"ClassVar", "InitVar"})
 
 
-def _decorator_leaf(node: ast.expr) -> str:
-    match node:
-        case ast.Call(func=func):
-            return _decorator_leaf(func)
-        case ast.Attribute(attr=attr):
-            return attr
-        case ast.Name(id=name):
-            return name
-    return ""
+def _dataclass_owns_fields(decorators: list[ast.expr]) -> bool:
+    """Whether `@dataclass(slots=True)` makes each field a slot descriptor the class owns: the
+    class attribute is the slot, not a deleted default, so an ancestor's property never shows."""
+
+    return any(
+        reference.called_name == "dataclass" and reference.keywords.sets_true("slots")
+        for reference in map(ExpressionReference.decoded, decorators)
+    )
 
 
 def _annotation_leaf(node: ast.expr) -> str:
@@ -48,15 +48,16 @@ def _annotation_leaf(node: ast.expr) -> str:
             return _annotation_leaf(value)
         case ast.Constant(value=str(text)):
             return text.partition("[")[0].rpartition(".")[2]
-    return _decorator_leaf(node)
+    return ExpressionReference.decoded(node).called_name
 
 
 @dataclass(frozen=True)
 class ClassBindingSite(DetailNamedSite, RestatingSite):
     """One name a class body binds, and what binding it leaves on the class at runtime.
 
-    `unbound_field` is a dataclass field with no default: `@dataclass` deletes its class
-    attribute, so whatever an ancestor binds under the name is what the class carries.
+    `unbound_field` is a dataclass field with no default on a class without `slots=True`:
+    `@dataclass` deletes its class attribute, so whatever an ancestor binds under the name is
+    what the class carries. With `slots=True` the field is the class's own slot descriptor.
     `descriptor` is a property or abstract member, which wins over the instance `__dict__`
     or keeps the class abstract."""
 
@@ -82,7 +83,9 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
         cls, parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]
     ) -> Iterator[ClassBindingSite]:
         class_symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
-        is_dataclass = any(_decorator_leaf(decorator) == "dataclass" for decorator in node.decorator_list)
+        deletes_field_attributes = any(
+            ExpressionReference.decoded(decorator).called_name == "dataclass" for decorator in node.decorator_list
+        ) and not _dataclass_owns_fields(node.decorator_list)
 
         def site(name: str, line: int, *, unbound_field: bool, descriptor: bool) -> ClassBindingSite:
             return ClassBindingSite(
@@ -105,7 +108,8 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
                         yield site(
                             name,
                             statement.lineno,
-                            unbound_field=is_dataclass and not dataclass_field_properties(statement)[0],
+                            unbound_field=deletes_field_attributes
+                            and not dataclass_field_properties(statement)[0],
                             descriptor=False,
                         )
                 case ast.Assign(targets=targets):
@@ -118,7 +122,7 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
                         statement.lineno,
                         unbound_field=False,
                         descriptor=any(
-                            _decorator_leaf(decorator) in _DESCRIPTOR_DECORATORS
+                            ExpressionReference.decoded(decorator).called_name in _DESCRIPTOR_DECORATORS
                             for decorator in statement.decorator_list
                         ),
                     )
