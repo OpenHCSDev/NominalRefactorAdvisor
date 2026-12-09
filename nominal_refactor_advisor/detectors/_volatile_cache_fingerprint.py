@@ -31,7 +31,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-_GETSOURCE_ATTRS = frozenset({"getsource", "getsourcelines", "getsourcefile"})
+_GETSOURCE_TEXT_ATTRS = frozenset({"getsource", "getsourcelines"})
+_GETSOURCE_FILE_ATTRS = frozenset({"getsourcefile"})
 _HASH_BUILDER_ATTRS = frozenset(
     {
         "sha256",
@@ -70,6 +71,8 @@ _MTIME_SAFE_NAME_TOKENS = (
     "digest_index",
     "digest_resolver",
     "file_size_and_digest",
+    "source_mtimes",
+    "mtimes",
 )
 _FILE_READ_ATTRS = frozenset({"read_bytes", "read_text"})
 
@@ -96,6 +99,7 @@ class _VolatileKeyProbe(ast.NodeVisitor):
     def __init__(self) -> None:
         self.has_hash_builder = False
         self.getsource_nodes: list[tuple[ast.Call, str]] = []
+        self.getsourcefile_nodes: list[tuple[ast.Call, str]] = []
         self.mtime_nodes: list[tuple[ast.Attribute, str]] = []
         self.has_dunder_file = False
         self.file_read_nodes: list[tuple[ast.Call, str]] = []
@@ -111,8 +115,10 @@ class _VolatileKeyProbe(ast.NodeVisitor):
         ref = ExpressionReference.decoded(node.func)
         attr = _AttributeNameProbe.attribute_of(node.func)
         terminal = ref.terminal_name or ""
-        if attr in _GETSOURCE_ATTRS:
+        if attr in _GETSOURCE_TEXT_ATTRS:
             self.getsource_nodes.append((node, f"inspect.{attr}"))
+        elif attr in _GETSOURCE_FILE_ATTRS:
+            self.getsourcefile_nodes.append((node, f"inspect.{attr}"))
         if terminal in _HASH_BUILDER_ATTRS:
             self.has_hash_builder = True
         if attr in _FILE_READ_ATTRS:
@@ -163,6 +169,8 @@ class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
                 mtime_helpers[definition.node.name] = probe.mtime_nodes[0][1]
 
         for symbol, fn_name, probe in probes:
+            if _name_has_any(symbol, _MTIME_SAFE_NAME_TOKENS):
+                continue
             is_source_cache = probe.has_hash_builder or _name_has_any(
                 symbol, _SOURCE_CACHE_NAME_TOKENS
             )
@@ -170,13 +178,15 @@ class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
                 node, label = probe.getsource_nodes[0]
                 yield cls.site(parsed_module, node, symbol, fn_name, (label,))
                 continue
+            if probe.has_hash_builder and probe.getsourcefile_nodes:
+                node, label = probe.getsourcefile_nodes[0]
+                yield cls.site(parsed_module, node, symbol, fn_name, (label,))
+                continue
             if probe.hashes_dunder_file_bytes:
                 node, label = probe.file_read_nodes[0]
                 yield cls.site(
                     parsed_module, node, symbol, fn_name, (f"__file__ + {label}",)
                 )
-                continue
-            if _name_has_any(symbol, _MTIME_SAFE_NAME_TOKENS):
                 continue
             if _name_has_any(fn_name, _MTIME_FINGERPRINT_NAME_TOKENS):
                 if probe.mtime_nodes:

@@ -81,6 +81,12 @@ class PartialSiblingCapabilityCandidate:
             if len(self.omitted_leaves) > 4
             else ""
         )
+        autoreg_note = (
+            f" (note: `{self.base.simple_name}` uses `AutoRegisterMeta`; if it sets a "
+            "concrete registry key, shadow that key with `None` on an abstract intermediate)"
+            if self.base.declares_autoregister_meta
+            else ""
+        )
         return (
             f"`{self.base.qualname}` has {len(self.with_mixin_leaves)}/{total} concrete leaves "
             f"directly repeating `{self.mixin.qualname}` in {len(self.attachment_sites)} "
@@ -89,7 +95,7 @@ class PartialSiblingCapabilityCandidate:
             f"if the omitted sibling(s) should have `{self.mixin.simple_name}`, hoist it onto "
             f"`{self.base.simple_name}` via `nra codemod hoist-base`; otherwise make "
             f"`{self.mixin.simple_name}` inherit `{self.base.simple_name}` so the "
-            f"{len(self.attachment_sites)} leaves stop repeating both bases "
+            f"{len(self.attachment_sites)} leaves stop repeating both bases{autoreg_note} "
             "(Paper1 Prop 4.2, Thm 4.6, Thm 4.14, Cor 6.2)."
         )
 
@@ -251,9 +257,12 @@ def partial_sibling_capability_candidates(
         for mixin_sym, attach_sites in sorted(attach_by_mixin.items()):
             if len(attach_sites) < _MIN_DIRECT_LEAF_MI_SITES:
                 continue
-            if not method_bearing[base_sym] and not any(
-                base_sym in classes[site].resolved_base_symbols for site in attach_sites
-            ):
+            direct_both_count = sum(
+                1
+                for site in attach_sites
+                if base_sym in classes[site].resolved_base_symbols
+            )
+            if direct_both_count < _MIN_DIRECT_LEAF_MI_SITES:
                 continue
             mixin_leaves = descendants[mixin_sym] & concrete_leaves
             # Paper 1 Fig. 2 / Prop. 4.2: when M also serves concrete leaves outside Base,
