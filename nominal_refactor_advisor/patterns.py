@@ -1714,6 +1714,19 @@ class PatternId(IntEnum):
         ),
         witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
     )
+    REPEATED_PURE_MEASUREMENT = _pattern(
+        stable_id=130,
+        display_name="The Same Pure Measurement Taken Twice on an Unchanged Value",
+        required_relation=(
+            "A measurement (a forward pass of one argument over another, mutating neither) "
+            "reached twice in one function with the same argument and nothing writing it "
+            "between recomputes what the first call already answered: Stage 0b measured the "
+            "held-out CE of unchanged weights three times before step 1. One memo at the "
+            "measurement's owner, keyed on what changes its input, removes every repeat "
+            "(Paper1 Thm 4.6)."
+        ),
+        witness_capabilities=(CapabilityTag.SHARED_ALGORITHM_AUTHORITY,),
+    )
 
     def __new__(
         cls,
