@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
+import sys
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import cast
+from pathlib import Path
+from typing import ClassVar, cast
 
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -22,6 +24,7 @@ from nominal_refactor_advisor.foreign_family import (
     Expression,
     ForeignFamily,
     FunctionDefinition,
+    ImportFromStatement,
     NameExpression,
     StarredArgument,
 )
@@ -232,6 +235,74 @@ class _BoundMethod:
                 edits.rename(node_start, node_end, f"self.{node.id}")
 
 
+@dataclass(frozen=True)
+class _AboveTheBase:
+    """What a family method may override above the family base: a scanned ancestor that
+    declares it (its receivers keep passing the parameter), or a base outside the
+    scanned roots that the proof cannot read."""
+
+    snapshot: CodemodSourceSnapshot
+    member: _Member
+    method: ast.FunctionDef | ast.AsyncFunctionDef
+    parameter: str
+
+    SOURCE_LAYOUTS: ClassVar[tuple[str, ...]] = (
+        "external/*/src/{package}",
+        "*/src/{package}",
+        "src/{package}",
+        "{package}",
+    )
+
+    def require_none(self) -> None:
+        index = self.snapshot.required_class_family_index
+        symbol = self.member.target.required_symbol(self.snapshot)
+        where = f"{self.member.file_path}:{self.method.lineno} `{self.method.name}`"
+        declared = index.declaring_ancestors(symbol, self.method.name)
+        if declared:
+            raise NeedsInput(
+                f"{where} overrides {declared!r}, above the family base; its receivers there keep "
+                f"passing `{self.parameter}`",
+                NeededInput.SOURCE_CHANGE,
+            )
+        unread = index.unscanned_bases_that_may_declare(symbol, self.method.name)
+        if unread:
+            bases = ", ".join(f"`{spelled}` (a base of `{owner}`)" for owner, spelled in unread)
+            raise NeedsInput(
+                f"{where}: {bases} lies outside the scanned roots, so whether it declares "
+                f"`{self.method.name}` is unread{self._root_hint(unread)}",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+    def _root_hint(self, unread: tuple[tuple[str, str], ...]) -> str:
+        """`; add --root DIR` for each unread base whose package has a source checkout
+        in this repository; never an installed copy or the standard library."""
+
+        roots = tuple(dict.fromkeys(root for owner, spelled in unread for root in self._import_root(owner, spelled)))
+        return "".join(f"; add `--root {root}` to read it" for root in roots)
+
+    def _import_root(self, owner: str, spelled: str) -> tuple[str, ...]:
+        classes = self.snapshot.required_class_family_index.classes_by_symbol
+        parsed = self.snapshot.parsed_module_for_source_path(classes[owner].file_path)
+        head = spelled.split("[", 1)[0].split(".", 1)[0]
+        modules = [
+            statement.module
+            for statement in ImportFromStatement.within(parsed.module.body)
+            if statement.module and statement.level == 0
+            for alias in statement.names
+            if (alias.asname or alias.name) == head
+        ] or [spelled.split("[", 1)[0].rpartition(".")[0]]
+        top = modules[0].split(".", 1)[0]
+        if not top or top in sys.stdlib_module_names:
+            return ()
+        checkout = Path.cwd()
+        return tuple(
+            str(package.parent.relative_to(checkout))
+            for pattern in self.SOURCE_LAYOUTS
+            for package in sorted(checkout.glob(pattern.format(package=top)))
+            if (package / "__init__.py").is_file()
+        )[:1]
+
+
 @dataclass(frozen=True, kw_only=True)
 class BindLeadingArgOperation(RepositorySourceReprovedOperation):
     """A family whose methods take one value right after their receiver (`dataset_root`)
@@ -358,12 +429,7 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
                 ):
                     continue
                 answered = FamilySuperReads(snapshot, member.target, method)
-                if answered.overridden:
-                    raise NeedsInput(
-                        f"{member.file_path}:{method.lineno} `{method.name}` overrides {answered.overridden!r}, "
-                        f"above the family base; its receivers there keep passing `{self.parameter}`",
-                        NeededInput.SOURCE_CHANGE,
-                    )
+                _AboveTheBase(snapshot, member, method, self.parameter).require_none()
                 yield answered
 
     def _rewrite_call(

@@ -2886,6 +2886,15 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
         known to lack it. A receiver typed as any of them reaches the class's
         member by dispatch."""
 
+        return (
+            *self.declaring_ancestors(class_symbol, member),
+            *dict.fromkeys(spelled for _symbol, spelled in self.unscanned_bases_that_may_declare(class_symbol, member)),
+        )
+
+    def _override_lineage(self, class_symbol: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The class's descendants, and every ancestor of the class or of a descendant
+        outside that family."""
+
         descendants = self.descendant_symbols(class_symbol)
         family = frozenset((class_symbol, *descendants))
         ancestors = list(self.ancestor_symbols(class_symbol))
@@ -2895,21 +2904,35 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
                 if ancestor not in family and ancestor not in seen_ancestors:
                     seen_ancestors.add(ancestor)
                     ancestors.append(ancestor)
-        lineage = (class_symbol, *descendants, *ancestors)
+        return descendants, tuple(ancestors)
+
+    def declaring_ancestors(self, class_symbol: str, member: str) -> tuple[str, ...]:
+        """The scanned ancestors (of the class or a descendant) that declare `member`."""
+
+        _descendants, ancestors = self._override_lineage(class_symbol)
         classes = self.classes_by_symbol
-        return (
-            *dict.fromkeys(
+        return tuple(
+            dict.fromkeys(
                 classes[symbol].qualname
                 for symbol in ancestors
                 if symbol in classes and member in classes[symbol].member_binding_names
-            ),
-            *dict.fromkeys(
-                spelled
-                for symbol in lineage
+            )
+        )
+
+    def unscanned_bases_that_may_declare(self, class_symbol: str, member: str) -> tuple[tuple[str, str], ...]:
+        """Each base outside the scan not known to lack `member`, with the scanned class
+        that spells it: the proof cannot read whether it declares the member."""
+
+        descendants, ancestors = self._override_lineage(class_symbol)
+        classes = self.classes_by_symbol
+        return tuple(
+            dict.fromkeys(
+                (symbol, spelled)
+                for symbol in (class_symbol, *descendants, *ancestors)
                 if symbol in classes
                 for spelled in classes[symbol].unresolved_base_names
                 if ForeignBase(spelled).may_declare(member)
-            ),
+            )
         )
 
     def descendant_symbols(self, base_symbol: str) -> tuple[str, ...]:
