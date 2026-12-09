@@ -70,12 +70,12 @@ class InstalledModule:
         cls,
         family_cache_dir: Path | None,
         *,
-        scanned: Path | None = None,
+        scanned: Path,
     ) -> Iterator[None]:
         """Keep installed modules' collected families in this cache while a scan of `scanned` runs."""
 
         cache_token = cls._family_cache_dir.set(family_cache_dir)
-        root_token = cls._repo_root.set(cls._repo_root_of(scanned))
+        root_token = cls._repo_root.set(DeclaredRoot.enclosing_repo_root(scanned))
         try:
             yield
         finally:
@@ -108,9 +108,13 @@ class InstalledModule:
     ) -> Iterator[None]:
         """Use `family_cache_dir` (and the repository enclosing `scanned`) for external modules when unset."""
 
-        repo_root = cls._repo_root_of(scanned)
         set_cache = cls._family_cache_dir.get() is None and family_cache_dir is not None
-        set_root = cls._repo_root.get() is None and repo_root is not None
+        repo_root = (
+            DeclaredRoot.enclosing_repo_root(scanned)
+            if scanned is not None and cls._repo_root.get() is None
+            else None
+        )
+        set_root = repo_root is not None
         if not set_cache and not set_root:
             yield
             return
@@ -123,12 +127,6 @@ class InstalledModule:
                 cls._repo_root.reset(root_token)
             if cache_token is not None:
                 cls._family_cache_dir.reset(cache_token)
-
-    @staticmethod
-    def _repo_root_of(scanned: Path | None) -> Path | None:
-        """The repository a scan of `scanned` reads its venv from."""
-
-        return None if scanned is None else DeclaredRoot.enclosing_repo_root(scanned)
 
     @staticmethod
     def _loaded_module_source_path(module_name: str) -> Path | None:
