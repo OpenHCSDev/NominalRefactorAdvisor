@@ -13,7 +13,7 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
-_QUERY_CACHE_SCHEMA_VERSION = 12
+_QUERY_CACHE_SCHEMA_VERSION = 13
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -124,6 +124,27 @@ _FAMILY_ITER_METHOD_NAMES: frozenset[str] = frozenset(
 )
 _MEMBER_ROSTER_ATTR_NAMES: frozenset[str] = frozenset({"declared_name", "value"})
 _MAX_ROSTER_LITERAL_ITEMS = 64
+_CLI_FLAG_RE = re.compile(r"(?:^|[\s'\"=,(])(--[a-zA-Z][a-zA-Z0-9_-]{1,})")
+_CLI_SCRIPT_RE = re.compile(
+    r"(?:[A-Za-z0-9_./-]+\.py\b|-m\s+[A-Za-z_][A-Za-z0-9_.]*)"
+)
+_CLI_RUNNER_TOKENS: frozenset[str] = frozenset(
+    {
+        "agent-comms",
+        "bash",
+        "docker",
+        "gh",
+        "git",
+        "nra",
+        "pytest",
+        "python",
+        "python3",
+        "rsync",
+        "sh",
+        "ssh",
+        "uv",
+    }
+)
 
 # Compact tuple aliases stored inside the incremental pickle cache so warm
 # loads deserialize in tens of milliseconds instead of constructing tens of
@@ -138,6 +159,36 @@ ResolvedFieldAccessTuple = tuple[str, int, str, str, str, int, str]
 CallSiteTuple = tuple[str, str, int, str, int, str]
 FamilyRosterTuple = tuple[int, str, str, tuple[str, ...]]
 FamilyKeySpecTuple = tuple[str, str, bool]
+ArgvBuilderTuple = tuple[int, str, str, tuple[str, ...], tuple[str, ...], str]
+
+
+def extract_cli_flags(text: str) -> tuple[str, ...]:
+    """Extract unique sorted `--<flag>` tokens from CLI command text."""
+
+    return tuple(sorted(set(_CLI_FLAG_RE.findall(text))))
+
+
+def extract_cli_scripts(text: str) -> tuple[str, ...]:
+    """Extract unique sorted `*.py` script paths or `-m <module>` tokens from CLI text."""
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _CLI_SCRIPT_RE.findall(text):
+        cleaned = " ".join(match.split())
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            found.append(cleaned)
+    return tuple(found)
+
+
+def has_cli_runner_token(text: str) -> bool:
+    """Whether `text` contains a common CLI runner binary name as a standalone token."""
+
+    for raw_tok in text.replace("&&", " ").replace(";", " ").split():
+        base = raw_tok.strip("'\"").rsplit("/", 1)[-1]
+        if base in _CLI_RUNNER_TOKENS:
+            return True
+    return False
 
 
 def _is_receiver_param_name(name: str) -> bool:
@@ -382,6 +433,7 @@ class QueryModuleRecord:
     marker_classes: tuple[str, ...] = ()
     rosters: tuple[FamilyRosterTuple, ...] = ()
     func_return_types: tuple[MemberTypeTuple, ...] = ()
+    argv_builders: tuple[ArgvBuilderTuple, ...] = ()
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:

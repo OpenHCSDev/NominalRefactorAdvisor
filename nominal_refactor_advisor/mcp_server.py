@@ -306,6 +306,8 @@ class _NraQueryToolArgs:
     min_lines: int | None
     full_sccs: bool
     min_overlap: int | None
+    flags: tuple[str, ...]
+    min_flags: int | None
     consumers: tuple[str, ...]
     capabilities: str
     consumer_bases: tuple[str, ...]
@@ -348,6 +350,10 @@ class _NraQueryToolArgs:
             argv.append("--full-sccs")
         if self.min_overlap is not None:
             argv.extend(("--min-overlap", str(self.min_overlap)))
+        for flag in self.flags:
+            argv.extend(("--flag", flag))
+        if self.min_flags is not None:
+            argv.extend(("--min-flags", str(self.min_flags)))
         for consumer in self.consumers:
             argv.extend(("--consumers", consumer))
         if self.capabilities:
@@ -410,6 +416,8 @@ def _decode_query_args(
         min_lines=_optional_int(raw, "min_lines"),
         full_sccs=_optional_bool(raw, "full_sccs", False),
         min_overlap=_optional_int(raw, "min_overlap"),
+        flags=_optional_str_tuple(raw, "flags"),
+        min_flags=_optional_int(raw, "min_flags"),
         consumers=_optional_str_tuple(raw, "consumers"),
         capabilities=_optional_str(raw, "capabilities", "").strip(),
         consumer_bases=_optional_str_tuple(raw, "consumer_bases"),
@@ -517,7 +525,10 @@ def _query_item_properties(
         "in_subtrees": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Restrict `field`/`calls`/`producers` to relative subtree prefixes.",
+            "description": (
+                "Restrict `symbol`/`mro`/`field`/`family-keys`/`calls`/`producers`/"
+                "`argv-builders` to relative subtree prefixes."
+            ),
         },
         "in_loop": {
             "type": "boolean",
@@ -550,6 +561,15 @@ def _query_item_properties(
         "min_overlap": {
             "type": "integer",
             "description": "Minimum intersecting member count for `family-keys`.",
+        },
+        "flags": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Required CLI `--flag` filters for `argv-builders`.",
+        },
+        "min_flags": {
+            "type": "integer",
+            "description": "Minimum distinct CLI `--flags` required for `argv-builders`.",
         },
         "consumers": {
             "type": "array",
@@ -615,9 +635,10 @@ class _NraQueryToolHandler(_McpToolHandler):
             "description": (
                 "Fast warm static Python query (<15ms, zero import tax). Use BEFORE "
                 "read_file/grep to inspect classes, MRO overrides, cross-module typed "
-                "callers/receivers, family-key rosters, file-context, import deps, and "
-                "monolith slice SCCs. Supports batch `targets` on mro, symbol, field, "
-                "file-context, and family-keys."
+                "callers/receivers, family-key rosters, hand-built CLI argv-builders, "
+                "file-context, import deps, and monolith slice SCCs. Supports batch "
+                "`targets` on mro, symbol, field, file-context, and family-keys, "
+                "polymorphic bare-method resolution on `symbol`, and uniform `in_subtrees`."
             ),
             "inputSchema": {
                 "type": "object",
