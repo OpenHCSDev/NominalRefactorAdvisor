@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
 from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_projection import (
@@ -12,6 +14,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordArrayValueCodec,
     StringArrayPayloadValueCodec,
@@ -39,10 +42,12 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.class_mro import NativeMroBase
+from nominal_refactor_advisor.refactors.answered_method import MroResolvedMember
 from nominal_refactor_advisor.refactors.class_base import (
     BASES_READ_AT_CREATION,
     ClassAuthorityReferenceProof,
 )
+from nominal_refactor_advisor.refactors.member_rename import declares
 from nominal_refactor_advisor.refactors.import_pruning import (
     prune_imports_for_removed_statements,
 )
@@ -229,6 +234,70 @@ class MemberResolver:
         return old_answer == new_answer
 
 
+class _WinnerReads:
+    """Which reads see the MRO winner of a member on an adopter's family. A winner
+    change that no read resolves through the MRO, every reader taking each class's
+    own namespace (`vars(base)` for each base of `__mro__`), is not observable."""
+
+    def __init__(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        adopter: ResolvedClassTarget,
+        lineage: tuple[str, ...],
+    ) -> None:
+        self._snapshot = snapshot
+        self._adopter = adopter
+        self._lineage = lineage
+        self._proofs: dict[str, tuple[MroResolvedMember, ...]] = {}
+        self._resolving: dict[str, tuple[str, ...]] = {}
+
+    def _declarations(
+        self, member: str
+    ) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign]:
+        """Each scanned body in the mixin's and the adopter's MRO that declares `member`."""
+
+        classes = self._snapshot.required_class_family_index.classes_by_symbol
+        for symbol in dict.fromkeys(self._lineage):
+            if symbol not in classes:
+                continue
+            body = ResolvedClassTarget.from_rewrite_target(
+                self._snapshot,
+                SourceRewriteTarget.for_symbol(
+                    classes[symbol].file_path, classes[symbol].qualname
+                ),
+            ).node.body
+            yield from (statement for statement in body if declares(statement, member))
+
+    def _proof(self, member: str) -> tuple[MroResolvedMember, ...]:
+        if member not in self._proofs:
+            self._proofs[member] = tuple(
+                MroResolvedMember(self._snapshot, self._adopter, declaration, member)
+                for declaration in islice(self._declarations(member), 1)
+            )
+        return self._proofs[member]
+
+    def resolving(self, member: str) -> tuple[str, ...]:
+        """The read that resolves `member` through the adopter family's MRO, or why
+        none can be shown absent; none when every reader takes its own namespace."""
+
+        if member not in self._resolving:
+            self._resolving[member] = next(
+                (proof.resolving_reads() for proof in self._proof(member)),
+                (f"no class body NRA reads declares {member!r}",),
+            )
+        return self._resolving[member]
+
+    def own_namespace(self, member: str) -> tuple[str, ...]:
+        return tuple(
+            where for proof in self._proof(member) for where in proof.own_namespace_reads()
+        )
+
+    def described(self, member: str, dropped: bool) -> str:
+        if dropped:
+            return repr(member)
+        return f"{member!r} (resolved through the MRO: {self.resolving(member)[0]})"
+
+
 @dataclass(frozen=True, kw_only=True)
 class AdoptMixinOperation(RepositorySourceReprovedOperation):
     """Add a shared mixin/capability base to multiple target classes, wire imports,
@@ -260,27 +329,29 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         snapshot: CodemodSourceSnapshot,
         *,
         mixin_symbol: str,
-        adopters: tuple[tuple[str, frozenset[str]], ...],
+        adopters: tuple[tuple[ResolvedClassTarget, str, frozenset[str]], ...],
         drop_members: frozenset[str],
     ) -> dict[str, type[MixinPlacement]]:
         """Each adopter's mixin placement: the first one under which C3 holds for
         the adopter and its descendants, every member the mixin's MRO declares
-        still resolves where it did, and each dropped member resolves into the
-        mixin's MRO."""
+        still resolves where it did or is read only from each class's own
+        namespace, and each dropped member resolves into the mixin's MRO."""
 
         verdicts = snapshot.class_overlap_verdicts
         family_index = snapshot.required_class_family_index
-        mixin_lineage = frozenset(verdicts.linearized(mixin_symbol))
+        mixin_order = verdicts.linearized(mixin_symbol)
+        mixin_lineage = frozenset(mixin_order)
         resolver = MemberResolver(snapshot)
-        offered = resolver.offered_members(verdicts.linearized(mixin_symbol))
+        offered = resolver.offered_members(mixin_order)
         placements: dict[str, type[MixinPlacement]] = {}
-        for adopter_symbol, own_members in adopters:
+        for adopter_class, adopter_symbol, own_members in adopters:
             kept_bases = tuple(
                 base
                 for base in verdicts.bases(adopter_symbol)
                 if NativeMroBase.for_qualified_name(base) is not NativeMroBase.OBJECT
             )
             old_order = verdicts.linearized(adopter_symbol)
+            reads = _WinnerReads(snapshot, adopter_class, (*mixin_order, *old_order))
             refusals: list[str] = []
             for placement in MixinPlacement.ordered():
                 overrides = {
@@ -309,12 +380,27 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                         mixin_lineage=mixin_lineage,
                     )
                 )
-                if moved:
+                observed = tuple(
+                    member
+                    for member in moved
+                    if member in drop_members or reads.resolving(member)
+                )
+                if observed:
                     refusals.append(
                         f"{placement.label}: changes which class answers "
-                        + ", ".join(repr(member) for member in moved)
+                        + ", ".join(
+                            reads.described(member, member in drop_members)
+                            for member in observed
+                        )
                     )
                     continue
+                for member in moved:
+                    CodemodProgress.phase(
+                        f"{member!r} changes MRO winner on {adopter_symbol!r} "
+                        f"({placement.label}), but every reader reads each class's "
+                        "own __dict__ (not blocking): "
+                        + (", ".join(reads.own_namespace(member)) or "no reader")
+                    )
                 placements[adopter_symbol] = placement
                 break
             else:
@@ -386,7 +472,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             snapshot,
             mixin_symbol=mixin_symbol,
             adopters=tuple(
-                (sym, _class_body_member_names(adopter.node))
+                (adopter, sym, _class_body_member_names(adopter.node))
                 for adopter, sym, already in adopter_classes
                 if not already
             ),
