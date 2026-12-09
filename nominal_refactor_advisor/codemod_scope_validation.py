@@ -16,8 +16,8 @@ import builtins
 import io
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, field, replace
-from functools import cached_property, lru_cache
+from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import capture_names
@@ -111,13 +111,13 @@ class LexicalScopeIssue:
 class _RuntimeModuleBindingCollector(ScopeBindingCollector):
     """Collect module bindings while skipping `if TYPE_CHECKING:` bodies."""
 
-    def __init__(self, type_checking_guards: frozenset[ast.If]) -> None:
+    def __init__(self, references: tuple[TypeCheckingGuardReference, ...]) -> None:
         super().__init__()
-        self._type_checking_guards = type_checking_guards
+        self._references = references
 
     def visit_If(self, node: ast.If) -> None:
         self.visit(node.test)
-        if node not in self._type_checking_guards:
+        if not any(reference.matches(node.test) for reference in self._references):
             for stmt in node.body:
                 self.visit(stmt)
         for stmt in node.orelse:
@@ -522,8 +522,7 @@ class _ModuleScopeContext:
     def of(cls, parsed: ParsedModule) -> _ModuleScopeContext:
         tree = parsed.module
         references = TypeCheckingGuardProjection.from_module(tree).references
-        guards = _type_checking_guards(parsed, references)
-        runtime_collector = _RuntimeModuleBindingCollector(guards)
+        runtime_collector = _RuntimeModuleBindingCollector(references)
         for stmt in tree.body:
             runtime_collector.visit(stmt)
         return cls(
@@ -610,11 +609,12 @@ class _ModuleScopeContext:
 class _StatementRun:
     """A maximal run of top-level statements sharing no line with a statement outside
     it, decorators included. Equal text means equal issues at the same offsets, so
-    the text alone is the run's cache identity."""
+    the text alone is the run's identity in `_RUN_ISSUES`."""
 
     text: str
-    first_line: int = field(compare=False)
-    statements: tuple[ast.stmt, ...] = field(compare=False)
+    first_line: int
+    last_line: int
+    statements: tuple[ast.stmt, ...]
 
     @classmethod
     def all_in(cls, parsed: ParsedModule) -> Iterator[_StatementRun]:
@@ -624,56 +624,67 @@ class _StatementRun:
         for stmt in parsed.module.body:
             start = Include.start_line(stmt)
             if run and start > run_end:
-                yield cls("".join(lines[run_start - 1 : run_end]), run_start, tuple(run))
+                yield cls("".join(lines[run_start - 1 : run_end]), run_start, run_end, tuple(run))
                 run = []
             if not run:
                 run_start = start
             run.append(stmt)
             run_end = max(run_end, stmt.end_lineno or stmt.lineno)
         if run:
-            yield cls("".join(lines[run_start - 1 : run_end]), run_start, tuple(run))
+            yield cls("".join(lines[run_start - 1 : run_end]), run_start, run_end, tuple(run))
 
+    def own(self, issues: Iterable[LexicalScopeIssue]) -> tuple[LexicalScopeIssue, ...]:
+        """The issues on this run's lines, counted from its first line."""
 
-@lru_cache(maxsize=8192)
-def _statement_run_issues(
-    context: _ModuleScopeContext, run: _StatementRun
-) -> tuple[LexicalScopeIssue, ...]:
-    """Issues in one run, lines counted from the run's first. A rewrite leaves most
-    runs' text unchanged, so each is analysed once per module context."""
-
-    module = ast.Module(body=list(run.statements), type_ignores=[])
-    return tuple(
-        replace(issue, line=issue.line - run.first_line + 1)
-        for issue in context.issues_in(
-            ParsedModule(path=Path("<statements>.py"), module_name="<statements>", module=module, source="")
+        return tuple(
+            replace(issue, line=issue.line - self.first_line + 1)
+            for issue in issues
+            if self.first_line <= issue.line <= self.last_line
         )
-    )
+
+
+_RUN_ISSUES: dict[tuple[_ModuleScopeContext, str], tuple[LexicalScopeIssue, ...]] = {}
+"""Issues of each statement run already analysed, by module context and run text,
+oldest first; a rewrite leaves most runs unchanged, so each is analysed once."""
+
+_RUN_ISSUES_LIMIT = 16384
 
 
 def _collect_lexical_scope_issues_for_parsed(
     parsed: ParsedModule,
 ) -> tuple[LexicalScopeIssue, ...]:
-    """Collect undefined-name, unbound-local, and read-after-del issues, one
-    top-level statement run at a time against the whole module's context."""
+    """Collect undefined-name, unbound-local, and read-after-del issues. Runs seen
+    before under the same module context are looked up; all the others are analysed
+    together in one pass, as the module would be."""
 
     context = _ModuleScopeContext.of(parsed)
+    runs = tuple(_StatementRun.all_in(parsed))
+    known = {
+        run.text: issues
+        for run in runs
+        if (issues := _RUN_ISSUES.get((context, run.text))) is not None
+    }
+    missed = tuple(run for run in runs if run.text not in known)
+    if missed:
+        found = context.issues_in(
+            ParsedModule(
+                path=parsed.path,
+                module_name=parsed.module_name,
+                module=ast.Module(
+                    body=[stmt for run in missed for stmt in run.statements], type_ignores=[]
+                ),
+                source="",
+            )
+        )
+        for run in missed:
+            known[run.text] = _RUN_ISSUES[(context, run.text)] = run.own(found)
+        while len(_RUN_ISSUES) > _RUN_ISSUES_LIMIT:
+            del _RUN_ISSUES[next(iter(_RUN_ISSUES))]
     return tuple(
         replace(issue, line=issue.line + run.first_line - 1)
-        for run in _StatementRun.all_in(parsed)
-        for issue in _statement_run_issues(context, run)
+        for run in runs
+        for issue in known[run.text]
     )
-
-
-def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, ...]:
-    """Collect undefined-name, unbound-local, and read-after-del issues in `tree`."""
-
-    parsed = ParsedModule(
-        path=Path("<module>.py"),
-        module_name="<module>",
-        module=tree,
-        source="",
-    )
-    return _ModuleScopeContext.of(parsed).issues_in(parsed)
 
 
 @ScanCache.cached
