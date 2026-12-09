@@ -211,8 +211,10 @@ from nominal_refactor_advisor.class_creation_store import (
     NO_BINDINGS,
     CreatedClassStore,
     CreationBindings,
+    CreationCallee,
     FunctionNode,
     _functions,
+    module_callees,
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.source_execution import SourceModuleExecution
@@ -231,6 +233,18 @@ class ModuleTopLevelFunctions(ParsedModuleFact):
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> Self:
         return cls(_functions(parsed_module.module.body))
+
+
+@dataclass(frozen=True)
+class ModuleTopLevelCallees(ParsedModuleFact):
+    """What each top-level name of a module runs when called, read once per parse
+    for class creation checks."""
+
+    callees: Mapping[str, CreationCallee]
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> Self:
+        return cls(module_callees(parsed_module.module.body))
 
 
 class ClassRegistryFacts(NamedTuple):
@@ -268,8 +282,8 @@ class ClassRegistryFacts(NamedTuple):
         module_binding_snapshot: ModuleNominalBindingSnapshot,
         parsed_module: ParsedModule,
     ) -> ClassRegistryFacts:
-        creation = CreatedClassStore.of_module_functions(
-            node, parsed_module.fact(ModuleTopLevelFunctions).functions
+        creation = CreatedClassStore.of_module_callees(
+            node, parsed_module.fact(ModuleTopLevelCallees).callees
         )
         return cls(
             metaclass_references=tuple(
@@ -3002,9 +3016,17 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
                 for symbol in (class_symbol, *descendants, *ancestors)
                 if symbol in classes
                 for spelled in classes[symbol].unresolved_base_names
-                if ForeignBase(spelled).may_declare(member)
+                if self.unscanned_base_may_bind(symbol, spelled, member)
             )
         )
+
+    def unscanned_base_may_bind(self, class_symbol: str, spelled: str, member: str) -> bool:
+        """Whether the base `class_symbol` spells `spelled`, outside the scan, may bind
+        `member`. This index holds no MRO, so it reads only standard-library bases; any
+        other may."""
+
+        del class_symbol
+        return ForeignBase(spelled).may_declare(member)
 
     def descendant_symbols(self, base_symbol: str) -> tuple[str, ...]:
         if base_symbol not in self.classes_by_symbol:
@@ -3301,6 +3323,28 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
 
         mro = authority.resolve(owner_symbol).mro_type
         return mro is not None and self.creation.bindings(mro.declarations).may_bind(member_name)
+
+    def unscanned_base_may_bind(self, class_symbol: str, spelled: str, member: str) -> bool:
+        """Read through the declared MRO of `class_symbol`: an ancestor outside the scan
+        counts when its installed source binds `member`, when its source cannot be read,
+        or when creating the class may bind it. The MRO does not say which spelled base
+        brought an ancestor in, so every unscanned base of a class that may answers."""
+
+        del spelled
+
+        authority = self.declared_mro_authority
+        mro = authority.resolve(class_symbol).mro_type
+        if mro is None:
+            return True
+        return (
+            self._reaches_opaque_base(class_symbol, authority, member)
+            or self._creation_may_bind(class_symbol, authority, member)
+            or any(
+                declaration.symbol not in self.classes_by_symbol
+                and self._binds_member(declaration, member)
+                for declaration in mro.declarations
+            )
+        )
 
     @staticmethod
     def _reaches_opaque_base(owner_symbol: str, authority: ClassMroAuthority, member_name: str) -> bool:

@@ -85,6 +85,23 @@ def _functions(statements: list[ast.stmt]) -> dict[str, FunctionNode]:
     }
 
 
+def module_callees(statements: list[ast.stmt]) -> dict[str, CreationCallee]:
+    """What each module-level name runs when called: a function, or the `__init__` a
+    plain class runs on its new instance. A class with a base, keyword, decorator or
+    `__new__` may run code this module does not show, so it is not read."""
+
+    callees = {
+        name: CreationCallee(function, False) for name, function in _functions(statements).items()
+    }
+    for statement in statements:
+        match statement:
+            case ast.ClassDef(bases=[], keywords=[], decorator_list=[], body=body):
+                methods = _functions(body)
+                if "__new__" not in methods and "__init__" in methods:
+                    callees[statement.name] = CreationCallee(methods["__init__"], True)
+    return callees
+
+
 def _is_static(function: FunctionNode) -> bool:
     return any(
         isinstance(decorator, ast.Name) and decorator.id == "staticmethod"
@@ -100,7 +117,9 @@ def _parameters(function: FunctionNode) -> list[str]:
 
 
 @dataclass(frozen=True)
-class _Callee:
+class CreationCallee:
+    """A function creation code calls, and whether its first parameter is a receiver."""
+
     function: FunctionNode
     binds_receiver: bool
 
@@ -110,7 +129,7 @@ class CreatedClassStore:
     """The creation path of one class statement, read with its module's functions."""
 
     methods: Mapping[str, FunctionNode]
-    functions: Mapping[str, FunctionNode]
+    callees: Mapping[str, CreationCallee]
     _visited: set[tuple[int, frozenset[str]]] = field(
         default_factory=set, compare=False, repr=False
     )
@@ -118,13 +137,13 @@ class CreatedClassStore:
 
     @classmethod
     def of(cls, node: ast.ClassDef, module: ast.Module) -> CreatedClassStore:
-        return cls.of_module_functions(node, _functions(module.body))
+        return cls.of_module_callees(node, module_callees(module.body))
 
     @classmethod
-    def of_module_functions(
-        cls, node: ast.ClassDef, module_functions: Mapping[str, FunctionNode]
+    def of_module_callees(
+        cls, node: ast.ClassDef, callees: Mapping[str, CreationCallee]
     ) -> CreatedClassStore:
-        return cls(_functions(node.body), module_functions)
+        return cls(_functions(node.body), callees)
 
     def stores_created_class(self) -> bool:
         """As a metaclass: `__new__` or `__init__` stores the class it creates."""
@@ -267,12 +286,12 @@ class CreatedClassStore:
                                 )
                                 sub_cls = sub_classes | frozenset(
                                     self._passed_parameters(
-                                        node, _Callee(method, not _is_static(method)), classes
+                                        node, CreationCallee(method, not _is_static(method)), classes
                                     )
                                 )
                                 sub_ns = frozenset(
                                     self._passed_parameters(
-                                        node, _Callee(method, not _is_static(method)), namespaces
+                                        node, CreationCallee(method, not _is_static(method)), namespaces
                                     )
                                 )
                                 sub = self._bindings_of(
@@ -453,20 +472,20 @@ class CreatedClassStore:
             )
         return False
 
-    def _callee(self, func: ast.expr, receiver: str | None) -> _Callee | None:
+    def _callee(self, func: ast.expr, receiver: str | None) -> CreationCallee | None:
         match func:
-            case ast.Name(id=name) if name in self.functions:
-                return _Callee(self.functions[name], False)
+            case ast.Name(id=name) if name in self.callees:
+                return self.callees[name]
             case ast.Attribute(value=ast.Name(id=owner), attr=name) if (
                 owner == receiver and name in self.methods
             ):
                 method = self.methods[name]
-                return _Callee(method, not _is_static(method))
+                return CreationCallee(method, not _is_static(method))
         return None
 
     @staticmethod
     def _passed_parameters(
-        call: ast.Call, callee: _Callee, tracked: frozenset[str]
+        call: ast.Call, callee: CreationCallee, tracked: frozenset[str]
     ) -> Iterator[str]:
         positional = _parameters(callee.function)[int(callee.binds_receiver) :]
         for index, argument in enumerate(call.args):

@@ -208,7 +208,7 @@ class AnsweredMethod:
     def overridden(self) -> tuple[str, ...]:
         """What the method itself overrides (the class index's answer)."""
 
-        return self.snapshot.required_class_family_index.overridden_declarations(self.symbol, self.name)
+        return self.snapshot.compact_class_index.overridden_declarations(self.symbol, self.name)
 
     def require_sole_dispatch(self, verb: str) -> None:
         """Raise (needs input) when the method takes part in dispatch: a descendant overrides it, or

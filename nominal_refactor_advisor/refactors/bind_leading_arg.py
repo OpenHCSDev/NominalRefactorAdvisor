@@ -264,7 +264,9 @@ class _AboveTheBase:
                 f"passing `{self.parameter}`",
                 NeededInput.SOURCE_CHANGE,
             )
-        unread = index.unscanned_bases_that_may_declare(symbol, self.method.name)
+        unread = self.snapshot.compact_class_index.unscanned_bases_that_may_declare(
+            symbol, self.method.name
+        )
         if unread:
             bases = ", ".join(f"`{spelled}` (a base of `{owner}`)" for owner, spelled in unread)
             raise NeedsInput(

@@ -41,7 +41,6 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
-from nominal_refactor_advisor.class_index import ForeignBase
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
@@ -142,16 +141,23 @@ class RenamedMember(FamilySuperReads):
         return self.snapshot.required_class_family_index
 
     @cached_property
-    def foreign_bases(self) -> tuple[tuple[str, str], ...]:
-        """Each (class, spelled base) in the lineage whose base the scan does not declare."""
+    def foreign_bases(self) -> tuple[tuple[str, str, str], ...]:
+        """Each (class symbol, class, spelled base) in the lineage whose base the scan
+        does not declare."""
 
         classes = self.index.classes_by_symbol
         return tuple(
-            (classes[symbol].qualname, spelled)
+            (symbol, classes[symbol].qualname, spelled)
             for symbol in sorted(self.lineage)
             if symbol in classes
             for spelled in classes[symbol].unresolved_base_names
         )
+
+    def foreign_base_may_bind(self, symbol: str, spelled: str, name: str) -> bool:
+        """Whether `spelled`, a base of `symbol` outside the scan, may bind `name`, read
+        from its installed source through the declared MRO."""
+
+        return self.snapshot.compact_class_index.unscanned_base_may_bind(symbol, spelled, name)
 
     def require_dispatch_inside_family(self) -> None:
         """No class outside the family declares the member where a family class inherits it."""
@@ -166,8 +172,8 @@ class RenamedMember(FamilySuperReads):
                     "rename from that class, or show it is not the same member",
                     NeededInput.SOURCE_CHANGE,
                 )
-        for owner, spelled in self.foreign_bases:
-            if ForeignBase(spelled).may_declare(self.member_name):
+        for symbol, owner, spelled in self.foreign_bases:
+            if self.foreign_base_may_bind(symbol, spelled, self.member_name):
                 raise NeedsInput(
                     f"{self.where} needs to know `{spelled}` (a base of {owner!r} outside the scan) "
                     f"does not declare {self.member_name!r}; the family's member may override it",
@@ -191,8 +197,8 @@ class RenamedMember(FamilySuperReads):
                     f"({classes[symbol].file_path}:{classes[symbol].line}) already binds {self.new_name!r}",
                     NeededInput.SOURCE_CHANGE,
                 )
-        for owner, spelled in self.foreign_bases:
-            if ForeignBase(spelled).may_declare(self.new_name):
+        for symbol, owner, spelled in self.foreign_bases:
+            if self.foreign_base_may_bind(symbol, spelled, self.new_name):
                 raise NeedsInput(
                     f"{self.where} needs another name, or proof that `{spelled}` (a base of {owner!r} "
                     f"outside the scan) does not declare {self.new_name!r}",
@@ -253,7 +259,7 @@ class RenamedMember(FamilySuperReads):
 
         if not isinstance(self.method, (ast.Assign, ast.AnnAssign)):
             return False
-        for _owner, spelled in self.foreign_bases:
+        for _symbol, _owner, spelled in self.foreign_bases:
             base = getattr(enum, spelled.split("[", 1)[0].rsplit(".", 1)[-1], None)
             if isinstance(base, type) and issubclass(base, enum.Enum):
                 return True
