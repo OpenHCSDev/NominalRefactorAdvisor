@@ -1763,6 +1763,23 @@ class PatternId(IntEnum):
         ),
         witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
     )
+    FORGOTTEN_CAPABILITY_MIXIN = _pattern(
+        stable_id=134,
+        display_name="A Family Member Forgot the Capability Mixin Its Siblings Inherit",
+        required_relation=(
+            "Three or more concrete members of a family inherit a capability mixin only that "
+            "family uses, and they are at least two thirds of the members that have not refused "
+            "it (answered its surface themselves or took an alternative to it), so each remaining "
+            "member forgot it: inheriting the capability "
+            "is a per-member memory test that a new member fails silently. The family base "
+            "inheriting the mixin once gives it to every member, including future ones "
+            "(Paper1 Thm 4.6, Thm 4.14, Cor 6.2; IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.MRO_ORDERING,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+    )
 
     def __new__(
         cls,

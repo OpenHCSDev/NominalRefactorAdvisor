@@ -6,6 +6,9 @@ the wrong hoisting level turns capability compliance into a multi-location memor
 - Pattern 88 (`partial_sibling_capability_inheritance`): a common base has `>= 3` concrete
   leaf subclasses where a strict majority attach the same behavior-bearing capability mixin
   across `>= 2` independent multiple-inheritance declarations while sibling leaves omit it.
+- Pattern 134 (`forgotten_capability_mixin`): the precise case of Pattern 88 where at least
+  three members inherit the capability and they are at least two thirds of the members that
+  have not refused it, so the rest forgot it; Pattern 88 leaves that (base, mixin) to it.
 - Pattern 89 (`subclass_import_suitcase`): a discarded `_ = (SubA, SubB, ...)` tuple/list/set
   pins references to subclasses of a shared family root solely to populate `__subclasses__()`
   or `DeclaredFamily` registries (`edit locations >= 2`).
@@ -47,6 +50,11 @@ from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.class_base import (
     PartialSiblingCapabilityFindingRecipeSynthesizer,
+)
+from nominal_refactor_advisor.refactors.forgotten_capability import (
+    ForgottenCapabilityCandidate,
+    ForgottenCapabilityFindingRecipeSynthesizer,
+    forgotten_capability_candidates,
 )
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
@@ -356,6 +364,11 @@ def partial_sibling_capability_candidates(
     pair_map = {(hit[0], hit[1]): hit for hit in tight_both}
     candidates: list[PartialSiblingCapabilityCandidate] = []
     for (base_sym, mixin_sym), hit in sorted(pair_map.items()):
+        if (
+            ForgottenCapabilityCandidate.for_pair(class_index, base_sym, mixin_sym)
+            is not None
+        ):
+            continue
         reverse = pair_map.get((mixin_sym, base_sym))
         if reverse:
             base_total = len(hit[2]) + len(hit[3])
@@ -405,6 +418,39 @@ class PartialSiblingCapabilityInheritanceDetector(
     ) -> tuple[PartialSiblingCapabilityCandidate, ...]:
         del config
         return partial_sibling_capability_candidates(context.class_index)
+
+
+class ForgottenCapabilityMixinDetector(
+    CompactClassRepositoryCandidateDetector[ForgottenCapabilityCandidate],
+    ForgottenCapabilityFindingRecipeSynthesizer,
+):
+    """Report each family member that forgot the capability mixin nearly all its siblings inherit."""
+
+    finding_spec = finding_spec_template(
+        PatternId.FORGOTTEN_CAPABILITY_MIXIN,
+        "A family member forgot the capability mixin its siblings inherit (IMPL-12)",
+        "At least three concrete members of a family inherit a capability mixin only that family "
+        "uses, and they are "
+        "at least two thirds of the members that have not refused it (declared one of its "
+        "members themselves); each remaining member forgot it. Inheriting a capability at every "
+        "leaf is a memory test a new member fails silently (Paper1 Thm 4.6, Thm 4.14, Cor 6.2).",
+        "the family base inheriting the capability once, so every member, future ones included, carries it",
+        "family base whose concrete members inherit a capability mixin only they use, at >= 3 members and >= 2/3 of the members that do not refuse it",
+        (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY),
+        (ObservationTag.CLASS_FAMILY,),
+    )
+    finding_renderer = CandidateFindingRenderer(
+        summary=lambda candidate: candidate.summary(),
+        evidence=lambda candidate: candidate.evidence,
+    )
+
+    def _candidates_from_compact_context(
+        self,
+        context: CompactClassRepositoryContext,
+        config: DetectorConfig,
+    ) -> tuple[ForgottenCapabilityCandidate, ...]:
+        del config
+        return forgotten_capability_candidates(context.class_index)
 
 
 @dataclass(frozen=True)
@@ -627,6 +673,7 @@ class SubclassImportSuitcaseDetector(
 
 
 __all__ = (
+    "ForgottenCapabilityMixinDetector",
     "PartialSiblingCapabilityCandidate",
     "PartialSiblingCapabilityInheritanceDetector",
     "SubclassImportSuitcaseDetector",
