@@ -208,6 +208,19 @@ class DeclaredRoot:
         )
 
     @staticmethod
+    def project_name(repo_root: Path) -> str:
+        """The ``[project] name`` ``repo_root``'s ``pyproject.toml`` declares, or "" when none does:
+        the repository's name as its owner spells it, not as a checkout directory is named."""
+
+        pyproject = repo_root / "pyproject.toml"
+        if not pyproject.is_file():
+            return ""
+        match tomllib.loads(pyproject.read_text(encoding="utf-8")):
+            case {"project": {"name": name}}:
+                return str(name)
+        return ""
+
+    @staticmethod
     def enclosing_repo_root(path: Path) -> Path | None:
         """The closest directory above ``path`` declaring ``pyproject.toml`` or ``.git``."""
 

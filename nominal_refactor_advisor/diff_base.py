@@ -41,10 +41,12 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.new_type_errors import type_errors_written
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
+from nominal_refactor_advisor.spelled_locations import spelled_locations_written
 from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
 from nominal_refactor_advisor.string_identity import string_identity_written
 from nominal_refactor_advisor.unresolved_names import unresolved_names_written
@@ -2737,6 +2739,12 @@ def run_diff_base_analysis(
                     ),
                     *remembered_facts_written(
                         head_by_path, frozenset(changed_files), base_sources_by_path
+                    ),
+                    *spelled_locations_written(
+                        head_by_path,
+                        frozenset(changed_files),
+                        base_sources_by_path,
+                        DeclaredRoot.project_name(repo_root),
                     ),
                     *type_errors_written(
                         head_modules, base_modules, repo_root, git_changes.renamed
