@@ -243,6 +243,9 @@ from nominal_refactor_advisor.refactors.member_rename import (
 from nominal_refactor_advisor.refactors.parameter_object import (
     IntroduceParameterObjectOperation as IntroduceParameterObjectOperation,
 )
+from nominal_refactor_advisor.refactors.parameter_addition import (
+    AddParameterOperation as AddParameterOperation,
+)
 from nominal_refactor_advisor.refactors.parameter_rename import (
     RenameFunctionParameterOperation as RenameFunctionParameterOperation,
 )
@@ -264,6 +267,7 @@ from nominal_refactor_advisor.codemod_cli import (
     cutover_module_operation as cutover_module_operation,
     delete_unused_base as delete_unused_base,
     delete_unused_base_operation as delete_unused_base_operation,
+    add_parameter_operation as add_parameter_operation,
     dissolve_module as dissolve_module,
     dissolve_module_operation as dissolve_module_operation,
     extract_symbol_closure as extract_symbol_closure,

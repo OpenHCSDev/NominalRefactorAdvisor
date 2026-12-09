@@ -161,12 +161,15 @@ def parameter_body_names(fn: FunctionNode, parameter_name: str) -> list[ast.Name
     return visitor.matches
 
 
-def _check_new_name_free_in_function(
+def require_free_parameter_name(
     fn: FunctionNode,
     file_path: str,
-    parameter_name: str,
     new_name: str,
+    change: str,
 ) -> None:
+    """Refuse when `fn` already declares, binds or reads `new_name`: `change` (which
+    makes `new_name` a parameter) would collide with it or shadow what it reads."""
+
     if new_name in all_parameter_names(fn.args):
         raise NeedsInput(
             f"{file_path}:{fn.lineno} `{fn.name}` already declares parameter {new_name!r}",
@@ -180,7 +183,7 @@ def _check_new_name_free_in_function(
     for node in parameter_body_names(fn, new_name):
         raise NeedsInput(
             f"{file_path}:{node.lineno} `{fn.name}` already reads {new_name!r}; "
-            f"renaming {parameter_name!r} to {new_name!r} would shadow it",
+            f"{change} would shadow it",
             NeededInput.SOURCE_CHANGE,
         )
 
@@ -213,6 +216,41 @@ def _method_in_class_body(
         if fn is not None and fn.name == method_name:
             return fn
     return None
+
+
+def declaring_class(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    method_qualname: str,
+) -> tuple[ResolvedClassTarget, str]:
+    """The class a `Class.method` qualname declared in `file_path` names, and the method's name."""
+
+    class_qualname, method_name = method_qualname.rsplit(".", 1)
+    return (
+        ResolvedClassTarget.from_rewrite_target(
+            snapshot, SourceRewriteTarget.for_symbol(file_path, class_qualname),
+        ),
+        method_name,
+    )
+
+
+def overriding_declarations(
+    answered: AnsweredMethod,
+    method_name: str,
+) -> tuple[tuple[str, FunctionNode], ...]:
+    """Each family class below the method's class that declares `method_name` again in
+    its own body, with the file declaring it."""
+
+    class_index = answered.snapshot.required_class_family_index
+    found: list[tuple[str, FunctionNode]] = []
+    for desc_sym in sorted(answered.descendants):
+        desc_cls = class_index.class_for(desc_sym)
+        if desc_cls is None:
+            continue
+        override_fn = _method_in_class_body(desc_cls.node, method_name)
+        if override_fn is not None:
+            found.append((desc_cls.file_path, override_fn))
+    return tuple(found)
 
 
 class _CallNodeCollector(ast.NodeVisitor):
@@ -452,28 +490,20 @@ class RenameFunctionParameterOperation(
         is_method = "." in target.qualname
         answered: AnsweredMethod | None = None
         if is_method:
-            class_qualname, method_name = target.qualname.rsplit(".", 1)
-            source_class = ResolvedClassTarget.from_rewrite_target(
-                snapshot,
-                SourceRewriteTarget(file_path=target.file_path, qualname=class_qualname),
-            )
+            source_class, method_name = declaring_class(snapshot, target.file_path, target.qualname)
             answered = AnsweredMethod(snapshot, source_class, fn_node)
-            class_index = snapshot.required_class_family_index
-            for desc_sym in sorted(answered.descendants):
-                desc_cls = class_index.class_for(desc_sym)
-                if desc_cls is None:
-                    continue
-                override_fn = _method_in_class_body(desc_cls.node, method_name)
-                if override_fn is None:
-                    continue
+            for override_path, override_fn in overriding_declarations(answered, method_name):
                 override_located = _locate_parameter(override_fn, self.parameter_name)
                 if override_located is not None:
-                    method_targets.append((desc_cls.file_path, override_fn, override_located[0]))
+                    method_targets.append((override_path, override_fn, override_located[0]))
 
         if self.new_name != self.parameter_name:
             for decl_path, decl_fn, _ in method_targets:
-                _check_new_name_free_in_function(
-                    decl_fn, decl_path, self.parameter_name, self.new_name
+                require_free_parameter_name(
+                    decl_fn,
+                    decl_path,
+                    self.new_name,
+                    f"renaming {self.parameter_name!r} to {self.new_name!r}",
                 )
 
         for decl_path, decl_fn, decl_arg in method_targets:

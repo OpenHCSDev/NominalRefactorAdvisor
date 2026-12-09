@@ -124,7 +124,7 @@ class _Guard(ForeignAdapter):
         return None
 
     def edit(
-        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: _StatementBlocks,
+        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks,
         absent_when_true: bool, rationale: str,
     ) -> NominalSourceEdit:
         """The edit keeping only the branch where the parameter is present."""
@@ -146,7 +146,7 @@ class _ConditionalGuard(_Guard):
 
     @abstractmethod
     def edit(
-        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: _StatementBlocks,
+        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks,
         absent_when_true: bool, rationale: str,
     ) -> NominalSourceEdit: ...
 
@@ -155,7 +155,7 @@ class _IfStatementGuard(_ConditionalGuard):
     adapts = ast.If
 
     def edit(
-        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: _StatementBlocks,
+        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks,
         absent_when_true: bool, rationale: str,
     ) -> NominalSourceEdit:
         guard = cast(ast.If, self.node)
@@ -182,7 +182,7 @@ class _ConditionalExpressionGuard(_ConditionalGuard):
     adapts = ast.IfExp
 
     def edit(
-        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: _StatementBlocks,
+        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks,
         absent_when_true: bool, rationale: str,
     ) -> NominalSourceEdit:
         guard = cast(ast.IfExp, self.node)
@@ -225,13 +225,13 @@ class _OtherField(_StatementList):
 
 
 @dataclass(frozen=True)
-class _StatementBlocks:
+class StatementBlocks:
     """The statement list each statement of a function sits in."""
 
     block_of: dict[int, tuple[ast.stmt, ...]]
 
     @classmethod
-    def of(cls, function: ast.AST) -> _StatementBlocks:
+    def of(cls, function: ast.AST) -> StatementBlocks:
         block_of: dict[int, tuple[ast.stmt, ...]] = {}
         for node in ast.walk(function):
             for _field, value in ast.iter_fields(node):
@@ -343,7 +343,7 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
         slot, argument, default = self._located(function, where)
         source = snapshot.sources_by_file_path[target.file_path]
         geometry = SourceTextGeometry(source)
-        blocks = _StatementBlocks.of(cast(ast.AST, function))
+        blocks = StatementBlocks.of(cast(ast.AST, function))
         rationale = self.rationale_text(f"`{self.parameter_name}` is never None: keep its present branch.")
         edits: list[NominalSourceEdit] = [self._signature_edit(target.file_path, source, argument, default)]
         for guard, absent_when_true in self._guards(function, where):

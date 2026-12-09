@@ -31,7 +31,7 @@ from typing import ClassVar, NamedTuple
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_field_decoders import alias_names
+from nominal_refactor_advisor.ast_field_decoders import alias_names, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES, CallKeywords
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod as AnsweredMethod,
@@ -869,6 +869,42 @@ class SignatureText:
         if "\n" in self.source[self.opening:first_start]:
             return first_start, first_start, f"{text},\n{' ' * first.col_offset}"
         return first_start, first_start, f"{text}, "
+
+    def appended_keyword(self, text: str) -> _Edit:
+        """A new keyword-only parameter: before `**kwargs` when the header takes them, else
+        after the last parameter, on its own line when that one stands on its own. A bare
+        `*` opens the keyword-only parameters when the header has neither `*args` nor any."""
+
+        arguments = self.method.args
+        entries = (text,) if vararg_parameters(arguments) or arguments.kwonlyargs else ("*", text)
+        inline = ", ".join(entries)
+        for kwarg in kwarg_parameters(arguments):
+            stars = self.source.rindex("**", self.opening, self.geometry.required_node_offsets(kwarg)[0])
+            line_start = self.source.rfind("\n", self.opening, stars) + 1
+            indent = self.source[line_start:stars]
+            if line_start and not indent.strip():
+                return stars, stars, "".join(f"{entry},\n{indent}" for entry in entries)
+            return stars, stars, f"{inline}, "
+        ends = [
+            self.geometry.required_node_offsets(node)[1]
+            for node in (*self.parameters, *arguments.defaults, *arguments.kw_defaults)
+            if node is not None
+        ]
+        if not ends:
+            return self.opening, self.opening, inline
+        end = max(ends)
+        last_start = max(self.geometry.required_node_offsets(node)[0] for node in self.parameters)
+        line_start = self.source.rfind("\n", 0, last_start) + 1
+        indent = self.source[line_start:last_start]
+        stands_alone = line_start > self.opening and not indent.strip() and (
+            re.match(r"[ \t]*,?[ \t]*(#[^\n]*)?\n", self.source[end:]) is not None
+        )
+        comma = re.match(r"[ \t]*,", self.source[end:])
+        after = end if comma is None else end + comma.end()
+        if stands_alone:
+            lines = "".join(f"\n{indent}{entry}," for entry in entries)
+            return after, after, lines if comma is not None else f",{lines[:-1]}"
+        return after, after, f" {inline}" if comma is not None else f", {inline}"
 
 
 def carried_imports(

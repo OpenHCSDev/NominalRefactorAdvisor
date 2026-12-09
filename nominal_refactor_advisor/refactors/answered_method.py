@@ -550,11 +550,8 @@ class AnsweredMethod:
             index = parsed.fact(ModuleNodeIndex)
             parents = index.parents
             for call in index.calls:
-                if _dynamic_access(call, self.name):
-                    raise ValueError(
-                        f"{parsed.file_path}:{call.lineno} "
-                        f"reaches {self.name!r} by a string"
-                    )
+                if dynamic_access(call, self.name):
+                    self.reached_by_string(f"{parsed.file_path}:{call.lineno}")
             for node in index.attributes_by_attr.get(self.name, ()):
                 if node is self.method:
                     continue
@@ -572,6 +569,12 @@ class AnsweredMethod:
                     continue
                 receivers.append(TypedReceiver(parsed, node.value, node, where, site))
         return receivers
+
+    def reached_by_string(self, where: str) -> None:
+        """A call at `where` that reaches the member by a string (`getattr(x, "name")`):
+        by default the proof needs it gone, since no receiver typing sees it."""
+
+        raise ValueError(f"{where} reaches {self.name!r} by a string")
 
     def super_read(self, receiver: TypedReceiver) -> TypedReceiver:
         """A `super()` read of the member from inside the family: by default the proof
@@ -980,12 +983,16 @@ class AnsweredMethod:
 
     @cached_property
     def is_dataclass_field(self) -> bool:
-        """Whether any scanned dataclass declares a field spelled like the member: only
-        then can a name drawn from `dataclasses.fields(...)` spell it."""
+        """Whether a class whose instances can be the family's (a family class or a scanned
+        ancestor of one) declares a dataclass field spelled like the member: only then can
+        a name drawn from `dataclasses.fields(value)` of a family instance spell it. A field
+        of that name on an unrelated dataclass is that class's own attribute."""
 
+        classes = self.snapshot.compact_class_index.classes_by_symbol
         return any(
-            self.name in (indexed.own_dataclass_field_names or ())
-            for indexed in self.snapshot.compact_class_index.classes_by_symbol.values()
+            self.name in (classes[symbol].own_dataclass_field_names or ())
+            for symbol in self.lineage
+            if symbol in classes
         )
 
     @cached_property
@@ -1569,7 +1576,8 @@ class _ConstantName(_LookupNames):
 
 class _DeclaredFieldName(_LookupNames):
     """A lookup by `f.name` for `f` in `dataclasses.fields(...)`, directly or through a
-    tuple of those names: it reaches dataclass fields only, never a method or property."""
+    tuple of those names: it reaches the dataclass fields of the value's own class only,
+    never a method or property, nor a field of an unrelated dataclass."""
 
     def reaches(self, method: AnsweredMethod) -> bool:
         return method.is_dataclass_field
@@ -3068,7 +3076,7 @@ def closed_parameter_call_argument_spans(
     return tuple(dict.fromkeys(global_spans)) if global_spans else None
 
 
-def _dynamic_access(node: ast.AST, name: str) -> bool:
+def dynamic_access(node: ast.AST, name: str) -> bool:
     """Whether a node reaches an attribute of this name by a string, past any receiver typing."""
 
     return isinstance(node, ast.Call) and any(

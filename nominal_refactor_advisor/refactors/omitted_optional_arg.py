@@ -815,12 +815,15 @@ def find_omitted_optional_args_in_module(
     return sites
 
 
-def _insert_kwarg_replacement(
+def insert_keyword_argument(
     geometry: SourceTextGeometry,
     call: ast.Call,
     param_name: str,
     binding_source: str,
 ) -> SourceTextSpanReplacement:
+    """`param_name=binding_source` appended to the call's arguments, laid out as they are:
+    inline, or on its own line when the closing parenthesis stands on its own."""
+
     call_start, call_end = geometry.required_node_offsets(call)
     source = geometry.source
     if call_end <= call_start or source[call_end - 1] != ")":
@@ -829,44 +832,27 @@ def _insert_kwarg_replacement(
             NeededInput.PROOF,
         )
     close_offset = call_end - 1
-    has_existing_args = bool(call.args or call.keywords)
     kw_text = f"{param_name}={binding_source}"
-    if not has_existing_args:
+
+    def inserted(offset: int, text: str) -> SourceTextSpanReplacement:
         return SourceTextSpanReplacement.from_offsets(
-            start_offset=close_offset,
-            end_offset=close_offset,
-            replacement_source=kw_text,
+            start_offset=offset, end_offset=offset, replacement_source=text,
         )
-    before_close = source[call_start:close_offset]
-    if "\n" not in before_close:
-        stripped = before_close.rstrip()
-        if stripped.endswith(","):
-            return SourceTextSpanReplacement.from_offsets(
-                start_offset=close_offset,
-                end_offset=close_offset,
-                replacement_source=f" {kw_text}",
-            )
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=close_offset,
-            end_offset=close_offset,
-            replacement_source=f", {kw_text}",
-        )
-    last_nl = source.rfind("\n", call_start, close_offset)
+
+    opening = geometry.call_argument_span(call).start_offset
+    last_nl = source.rfind("\n", opening, close_offset)
     close_indent = source[last_nl + 1 : close_offset]
+    own_line = last_nl >= 0 and not close_indent.strip()
     arg_indent = f"{close_indent}    "
-    preceding = source[:close_offset].rstrip()
-    if preceding.endswith(","):
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=last_nl + 1,
-            end_offset=last_nl + 1,
-            replacement_source=f"{arg_indent}{kw_text},\n",
-        )
-    insert_at = len(preceding)
-    return SourceTextSpanReplacement.from_offsets(
-        start_offset=insert_at,
-        end_offset=insert_at,
-        replacement_source=f",\n{arg_indent}{kw_text}",
-    )
+    if not (call.args or call.keywords):
+        return inserted(last_nl + 1, f"{arg_indent}{kw_text},\n") if own_line else inserted(close_offset, kw_text)
+    last_end = max(geometry.required_node_offsets(node)[1] for node in (*call.args, *call.keywords))
+    trailing_comma = source[last_end:close_offset].lstrip().startswith(",")
+    if not own_line:
+        return inserted(close_offset, f" {kw_text}" if trailing_comma else f", {kw_text}")
+    if trailing_comma:
+        return inserted(last_nl + 1, f"{arg_indent}{kw_text},\n")
+    return inserted(last_end, f",\n{arg_indent}{kw_text}")
 
 
 @dataclass(frozen=True)
@@ -913,7 +899,7 @@ class PassAvailableOptionalArgProof:
             )
         site = matches[0]
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-        replacement = _insert_kwarg_replacement(
+        replacement = insert_keyword_argument(
             geometry, site.call, site.omitted_param, site.binding_source
         )
         return cls(site=site, replacement=replacement)
