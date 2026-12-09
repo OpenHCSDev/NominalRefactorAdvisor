@@ -2113,11 +2113,11 @@ def _newly_orphaned_attribute_read_findings(
         return ()
     deleted_names = frozenset(name for names in deleted_by_class.values() for name in names)
     index = RepositoryQueryIndex.load(resolved_root, include_tests=True)
-    accesses_by_path = index.field_accesses_by_path
+    accesses_by_name = index.field_accesses_by_name()
     instance_writes: dict[str, set[str]] = defaultdict(set)
-    for accesses in accesses_by_path.values():
-        for name, _line, _scope, mode, _hint, _loop, receiver, _chain in accesses:
-            if mode == "write" and name in deleted_names and receiver:
+    for name in deleted_names:
+        for _path, _line, _scope, mode, _hint, _loop, receiver in accesses_by_name.get(name, ()):
+            if mode == "write" and receiver:
                 instance_writes[receiver].add(name)
 
     def family(receiver: str) -> tuple[str, ...] | None:
@@ -2138,9 +2138,9 @@ def _newly_orphaned_attribute_read_findings(
         )
 
     findings: list[RefactorFinding] = []
-    for path, accesses in sorted(accesses_by_path.items()):
-        for name, line, scope, mode, hint, _loop, receiver, _chain in accesses:
-            if mode != "read" or name not in deleted_names or receiver not in index.classes_by_fqn:
+    for name in sorted(deleted_names):
+        for path, line, scope, mode, hint, _loop, receiver in accesses_by_name.get(name, ()):
+            if mode != "read" or receiver not in index.classes_by_fqn:
                 continue
             members = family(receiver)
             if members is None:
