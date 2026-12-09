@@ -40,6 +40,7 @@ from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
 from nominal_refactor_advisor.string_identity import string_identity_written
 from nominal_refactor_advisor.unresolved_names import unresolved_names_written
 from nominal_refactor_advisor.import_cycle_cuts import (
@@ -2646,17 +2647,18 @@ def run_diff_base_analysis(
                 for path in changed_files
                 if path in existed_at_base
             }
+            head_by_path = tuple(
+                (_relative_posix(str(module.path), repo_root), module) for module in head_modules
+            )
             written_text_findings = tuple(
                 written.finding()
                 for written in (
                     *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
                     *string_identity_written(
-                        (
-                            (_relative_posix(str(module.path), repo_root), module)
-                            for module in head_modules
-                        ),
-                        frozenset(changed_files),
-                        base_sources_by_path,
+                        head_by_path, frozenset(changed_files), base_sources_by_path
+                    ),
+                    *repeated_measurements_written(
+                        head_by_path, frozenset(changed_files), base_sources_by_path
                     ),
                 )
             )
