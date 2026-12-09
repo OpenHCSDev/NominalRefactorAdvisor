@@ -193,37 +193,24 @@ def _method_owned_by_external_ancestor(
     method_name: str,
     class_index: CompactClassFamilyIndex,
     *,
-    base_cls: CompactIndexedClass,
-    total_descendants: int,
     ext_members_cache: dict[str, InstalledAncestry | None],
     unscanned: CompactRepositoryPublicExposureIndex,
 ) -> bool:
     """Whether an external ancestor owns `method_name`: it declares it
     (`nn.Module.forward`, `Command.run`) or dispatches to it by name
-    (`ast.NodeVisitor` to `visit_Call`, Textual's `MessagePump` to `on_mount`)."""
+    (`ast.NodeVisitor` to `visit_Call`, Textual's `MessagePump` to `on_mount`).
+    An external base whose source no lookup finds may declare anything, so it
+    counts as owning the method: the detector reports only what it can read."""
 
-    sub_ext_sets: list[frozenset[str]] = []
     for sym in sub_symbols:
         sub_cls = class_index.classes_by_symbol[sym]
-        ext_bases = _external_base_qualified_names(sub_cls, class_index)
-        sub_ext_sets.append(ext_bases)
-        for ext_name in ext_bases:
+        for ext_name in _external_base_qualified_names(sub_cls, class_index):
             ancestry = installed_external_ancestry(ext_name, unscanned, ext_members_cache)
             if ancestry is None:
-                ancestry = InstalledAncestry(frozenset({ext_name}), frozenset())
+                return True
             if method_name in ancestry.member_names or ancestry.dispatches(method_name):
                 return True
-    if not sub_ext_sets or len(sub_symbols) >= total_descendants:
-        return False
-    shared_ext = set(sub_ext_sets[0])
-    for ext_set in sub_ext_sets[1:]:
-        shared_ext.intersection_update(ext_set)
-    base_ext = _external_base_qualified_names(base_cls, class_index)
-    extra_shared_ext = shared_ext - base_ext
-    return any(
-        ext_members_cache.get(ext_name) is None
-        for ext_name in extra_shared_ext
-    )
+    return False
 
 
 def _is_non_test_concrete_class(decl: CompactIndexedClass) -> bool:
@@ -330,8 +317,6 @@ def repeated_sibling_methods_for_base(
             subs,
             method_name,
             class_index,
-            base_cls=base_cls,
-            total_descendants=len(desc_syms),
             ext_members_cache=ext_members_cache,
             unscanned=unscanned,
         ):
@@ -523,8 +508,6 @@ def _collect_sibling_method_duplication_candidates(
                 sub_syms,
                 method_name,
                 class_index,
-                base_cls=base_cls,
-                total_descendants=len(desc_syms),
                 ext_members_cache=ext_members_cache,
                 unscanned=unscanned,
             ):
