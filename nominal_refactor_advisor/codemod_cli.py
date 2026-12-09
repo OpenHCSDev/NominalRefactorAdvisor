@@ -384,13 +384,16 @@ def extract_symbol_closure_operation(
     Pass `wire_package_init=True`, `import_destination_from_source=True`,
     `existing_destination_owner=True`, or `extract_base_below_subclasses=True`
     (or a `DestinationRegistrationWiring` case) to declare runtime registration
-    import wiring atomically.
+    import wiring atomically. `registration_anchors` with none of these selects
+    `RegistrationAnchorImportWiring`: each anchor runtime-imports the destination
+    when the move would otherwise strand an import-time registration.
     """
 
     root_names = tuple(dict.fromkeys(roots))
     if not root_names:
         raise ValueError("roots must contain at least one top-level symbol name")
     stop_names = tuple(dict.fromkeys(stop_at))
+    resolved_anchors = tuple(_resolved_posix(anchor) for anchor in registration_anchors)
     resolved_wiring = (
         registration_wiring
         if registration_wiring is not None
@@ -399,6 +402,7 @@ def extract_symbol_closure_operation(
             import_destination_from_source=import_destination_from_source,
             existing_destination_owner=existing_destination_owner,
             extract_base_below_subclasses=extract_base_below_subclasses,
+            declares_registration_anchors=bool(resolved_anchors),
         )
     )
     resolved_source = _resolved_posix(source_path)
@@ -414,7 +418,7 @@ def extract_symbol_closure_operation(
                 maximum_moved_symbol_count=max_symbols,
                 stop_at_source_symbols=stop_names,
                 registration_wiring=resolved_wiring,
-                registration_anchors=tuple(_resolved_posix(anchor) for anchor in registration_anchors),
+                registration_anchors=resolved_anchors,
                 rationale=rationale,
             )
         return RelocateSymbolClosureToModuleOperation(
@@ -424,7 +428,7 @@ def extract_symbol_closure_operation(
             maximum_moved_symbol_count=max_symbols,
             stop_at_source_symbols=stop_names,
             registration_wiring=resolved_wiring,
-                registration_anchors=tuple(_resolved_posix(anchor) for anchor in registration_anchors),
+            registration_anchors=resolved_anchors,
             prune_source_exports=prune_source_exports,
             rationale=rationale,
         )
@@ -437,7 +441,7 @@ def extract_symbol_closure_operation(
             stop_at_source_symbols=stop_names,
             destination_docstring=destination_docstring,
             registration_wiring=resolved_wiring,
-                registration_anchors=tuple(_resolved_posix(anchor) for anchor in registration_anchors),
+            registration_anchors=resolved_anchors,
             rationale=rationale,
         )
     return RelocateSymbolClosureToNewModuleOperation(
@@ -448,7 +452,7 @@ def extract_symbol_closure_operation(
         stop_at_source_symbols=stop_names,
         destination_docstring=destination_docstring,
         registration_wiring=resolved_wiring,
-                registration_anchors=tuple(_resolved_posix(anchor) for anchor in registration_anchors),
+        registration_anchors=resolved_anchors,
         prune_source_exports=prune_source_exports,
         rationale=rationale,
     )
@@ -1602,7 +1606,9 @@ class ExtractCodemodVerb(SingleOperationCodemodVerb):
             default=[],
             help=(
                 "Module every importer of the source's package loads (e.g. pkg/__init__.py); "
-                "it runtime-imports the source so subclasses left there still register. Repeatable"
+                "it runtime-imports the source so subclasses left there still register. With no "
+                "other wiring flag it also runtime-imports the destination when moved declarations "
+                "register at import, once every registry reader is proved to load it first. Repeatable"
             ),
         )
 

@@ -630,6 +630,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             else ()
         )
         wire_source_for_left_behind_subclasses = bool(left_behind) and not anchor_edits
+        source_retained_import_sources = cls._retained_source_import_sources(source_table, report)
         needs_registration_wiring = bool(
             _stranded_import_side_effect_declarations(
                 context,
@@ -661,11 +662,21 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             rationale=request.rationale,
             destination_runtime_import_sources=dest_runtime_import_sources,
             source_runtime_import_sources=source_binding_import_sources,
-            source_retained_import_sources=cls._retained_source_import_sources(source_table, report),
+            source_retained_import_sources=source_retained_import_sources,
             needs_registration_wiring=needs_registration_wiring,
             self_owned_complete_registration_move=self_owned_complete,
             wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
-        ) + anchor_edits
+        ) + anchor_edits + operation.registration_wiring.registration_anchor_import_edits(
+            context,
+            operation.registration_anchors,
+            source_table=source_table,
+            destination_table=destination_table,
+            moved_class_symbols=tuple(moved_class_defs_by_symbol),
+            needs_registration_wiring=needs_registration_wiring,
+            destination_runtime_import_sources=dest_runtime_import_sources,
+            source_retained_import_sources=source_retained_import_sources,
+            rationale=request.rationale,
+        )
         added_source_bound_names = cls._added_source_bound_names(
             source_path=request.source_path,
             source_binding_import_sources=source_binding_import_sources,
@@ -1981,7 +1992,9 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
         StringArrayPayloadValueCodec(), default=()
     )
     """Modules every importer of the source's package loads (its `__init__.py`, an
-    entry point); each runtime-imports the source so subclasses left there register."""
+    entry point); each runtime-imports the source so subclasses left there register,
+    and, under `RegistrationAnchorImportWiring`, the destination so moved declarations
+    still register once every reader of their registry is proved to load one first."""
 
     def extra_package_inits(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         return self.registration_wiring.extra_package_inits(
