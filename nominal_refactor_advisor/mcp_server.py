@@ -1,14 +1,16 @@
-"""Warm pure-stdlib JSON-RPC 2.0 stdio MCP server for `nra query` (`nra-mcp`).
+"""Warm pure-stdlib JSON-RPC 2.0 stdio MCP server for NRA (`nra-mcp`).
 
-Keeps `RepositoryQueryIndex` warm in memory per `(resolved_root, include_tests)`
-and stat-validates cached modules via `RepositoryQueryIndex.is_stale()` so batch
-structural queries (`mro`, `symbol`, `field`, `file-context`, `family-keys`,
-`deps`, `external-deps`, `slice`, `producers`, `adoption-matrix`, `calls`)
-return in milliseconds with zero cold Python boot.
+Exposes three cohesive, low-cognitive-load tools on the same shelf as `read_file`
+and `edit_file`:
+- `nra_query`: warm single/batch static compiler query (<15ms, zero import tax)
+- `nra_query_batch`: heterogeneous multi-verb query batch in ONE warm round-trip
+- `nra_codemod`: proof-checked repo-wide structural surgery (dry-run by default)
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import time
@@ -20,18 +22,21 @@ from typing import BinaryIO, ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.codemod_cli import (
+    _registered_codemod_verbs,
+    run_codemod_argv,
+)
 from nominal_refactor_advisor.query import (
-    QueryResult,
-    RepositoryQueryIndex,
     execute_query_with_index,
     parse_query_argv,
     registered_query_verbs,
 )
+from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.query_records import ForeignValueAdapter
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "nra-mcp"
-SERVER_VERSION = "0.1.0"
-NRA_QUERY_TOOL_NAME = "nra_query"
+SERVER_VERSION = "0.2.0"
 
 _JSONRPC_INVALID_REQUEST = -32600
 _JSONRPC_METHOD_NOT_FOUND = -32601
@@ -42,22 +47,15 @@ JsonRpcId = str | int | None
 
 
 @dataclass(frozen=True)
-class _JsonValueAdapter(ABC, metaclass=AutoRegisterMeta):
+class _JsonValueAdapter(ForeignValueAdapter):
     """Single-boundary MRO decoder for foreign JSON builtin values."""
 
     __registry__: ClassVar[dict[type, type[_JsonValueAdapter]]]
     __registry_key__: ClassVar[str] = "adapts"
-    adapts: ClassVar[type]
-    value: object
 
     @classmethod
     def decode(cls, value: object) -> _JsonValueAdapter:
-        registry = cls.__registry__
-        for foreign in type(value).__mro__:
-            adapter_cls = registry.get(foreign)
-            if adapter_cls is not None:
-                return adapter_cls(value)
-        return _UnsupportedJsonAdapter(value)
+        return cls.decode_with_fallback(value, cls.__registry__, _UnsupportedJsonAdapter)
 
     def as_optional_str(self, key: str, default: str = "") -> str:
         raise ValueError(f"Parameter {key!r} must be a string")
@@ -77,8 +75,14 @@ class _JsonValueAdapter(ABC, metaclass=AutoRegisterMeta):
     def as_optional_mapping(self, label: str) -> Mapping[str, object]:
         return self.as_mapping(label)
 
+    def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]:
+        raise ValueError(f"Parameter {key!r} must be a list of objects")
+
     def as_rpc_id(self) -> JsonRpcId:
         raise ValueError("JSON-RPC 'id' must be string, integer, or null")
+
+    def as_exit_code(self) -> int:
+        return 1
 
 
 @dataclass(frozen=True)
@@ -116,6 +120,12 @@ class _NoneJsonAdapter(_RpcIdJsonAdapter):
     def as_optional_mapping(self, label: str) -> Mapping[str, object]:
         return {}
 
+    def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]:
+        return ()
+
+    def as_exit_code(self) -> int:
+        return 0
+
 
 @dataclass(frozen=True)
 class _StrJsonAdapter(_RpcIdJsonAdapter):
@@ -147,6 +157,9 @@ class _IntJsonAdapter(_RpcIdJsonAdapter):
     def as_optional_int(self, key: str) -> int | None:
         return self.value
 
+    def as_exit_code(self) -> int:
+        return self.value
+
 
 @dataclass(frozen=True)
 class _IterableJsonAdapter(_JsonValueAdapter):
@@ -159,6 +172,12 @@ class _IterableJsonAdapter(_JsonValueAdapter):
             if text:
                 out.append(text)
         return tuple(out)
+
+    def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]:
+        return tuple(
+            _JsonValueAdapter.decode(item).as_mapping(f"{key}[{idx}]")
+            for idx, item in enumerate(self.value)
+        )
 
 
 @dataclass(frozen=True)
@@ -181,7 +200,7 @@ class _DictJsonAdapter(_JsonValueAdapter):
 
 
 class _McpOutputFormat(ABC, metaclass=AutoRegisterMeta):
-    """Nominal output renderer for `nra_query` MCP tool responses."""
+    """Nominal output renderer for `nra_query` / `nra_query_batch` MCP tool responses."""
 
     __registry__: ClassVar[dict[str, type[_McpOutputFormat]]]
     __registry_key__: ClassVar[str] = "format_name"
@@ -200,6 +219,17 @@ class _McpOutputFormat(ABC, metaclass=AutoRegisterMeta):
     @abstractmethod
     def render(cls, result: QueryResult) -> str: ...
 
+    @classmethod
+    def codemod_cli_flags(cls) -> tuple[str, ...]:
+        return ()
+
+    @classmethod
+    @abstractmethod
+    def render_batch(
+        cls,
+        items: Sequence[tuple[str, tuple[str, ...], QueryResult]],
+    ) -> str: ...
+
 
 class _TextOutputFormat(_McpOutputFormat):
     format_name = "text"
@@ -208,13 +238,46 @@ class _TextOutputFormat(_McpOutputFormat):
     def render(cls, result: QueryResult) -> str:
         return result.text
 
+    @classmethod
+    def render_batch(
+        cls,
+        items: Sequence[tuple[str, tuple[str, ...], QueryResult]],
+    ) -> str:
+        blocks: list[str] = []
+        for idx, (verb, targets, res) in enumerate(items, start=1):
+            target_label = " ".join(targets) if targets else "."
+            blocks.append(f"=== [{idx}] {verb} {target_label} ===\n{res.text}")
+        return "\n\n".join(blocks)
+
 
 class _JsonOutputFormat(_McpOutputFormat):
     format_name = "json"
 
     @classmethod
+    def codemod_cli_flags(cls) -> tuple[str, ...]:
+        return ("--json",)
+
+    @classmethod
     def render(cls, result: QueryResult) -> str:
         return json.dumps(result.json_payload, indent=2, sort_keys=True)
+
+    @classmethod
+    def render_batch(
+        cls,
+        items: Sequence[tuple[str, tuple[str, ...], QueryResult]],
+    ) -> str:
+        payload = {
+            "results": [
+                {
+                    "verb": verb,
+                    "targets": list(targets),
+                    "exit_code": res.exit_code,
+                    "result": res.json_payload,
+                }
+                for verb, targets, res in items
+            ]
+        }
+        return json.dumps(payload, indent=2, sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -314,7 +377,13 @@ def _optional_str_tuple(params: Mapping[str, object], key: str) -> tuple[str, ..
     return _JsonValueAdapter.decode(params.get(key)).as_str_tuple(key)
 
 
-def _decode_tool_args(raw: Mapping[str, object]) -> _NraQueryToolArgs:
+def _decode_query_args(
+    raw: Mapping[str, object],
+    *,
+    default_root: str = ".",
+    default_include_tests: bool = False,
+    default_format: str = "",
+) -> _NraQueryToolArgs:
     verb = _optional_str(raw, "verb").strip()
     if not verb:
         raise ValueError("Missing required parameter 'verb'")
@@ -323,12 +392,12 @@ def _decode_tool_args(raw: Mapping[str, object]) -> _NraQueryToolArgs:
         single_target = _optional_str(raw, "target").strip()
         if single_target:
             targets = (single_target,)
-    output_format = _McpOutputFormat.decode(_optional_str(raw, "format"))
+    output_format = _McpOutputFormat.decode(_optional_str(raw, "format", default_format))
     return _NraQueryToolArgs(
         verb=verb,
         targets=targets,
-        root=_optional_str(raw, "root", ".").strip() or ".",
-        include_tests=_optional_bool(raw, "include_tests", False),
+        root=_optional_str(raw, "root", default_root).strip() or default_root,
+        include_tests=_optional_bool(raw, "include_tests", default_include_tests),
         source=_optional_bool(raw, "source", False),
         receiver=_optional_str(raw, "receiver", "").strip(),
         limit=_optional_int(raw, "limit"),
@@ -393,132 +462,315 @@ class _WarmQueryIndexCache:
         self._entries[key] = loaded
         return loaded, False
 
+    def clear(self) -> None:
+        self._entries.clear()
 
-def _nra_query_tool_descriptor() -> dict[str, object]:
-    verb_names = sorted(registered_query_verbs())
-    format_names = sorted(_McpOutputFormat.__registry__)
+
+def _query_item_properties(
+    verb_names: Sequence[str],
+    format_names: Sequence[str],
+) -> dict[str, object]:
     return {
-        "name": NRA_QUERY_TOOL_NAME,
-        "description": (
-            "Warm in-memory static Python compiler query (`nra query`) with zero cold boot "
-            "and zero runtime import tax. Supports batch targets on mro, symbol, field, "
-            "file-context, and family-keys, plus receiver-typed symbol/field refs, external "
-            "installed-package base member resolution, deps, external-deps, slice, producers, "
-            "calls, and adoption-matrix."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "verb": {
-                    "type": "string",
-                    "enum": verb_names,
-                    "description": "Query verb to execute.",
-                },
-                "targets": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": (
-                        "One or more query targets (class names, Class.member, bare methods, "
-                        "field names, file paths, or dotted module names)."
-                    ),
-                },
-                "root": {
-                    "type": "string",
-                    "default": ".",
-                    "description": "Repository root path to query.",
-                },
-                "source": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "Include exact source lines for `symbol`.",
-                },
-                "receiver": {
-                    "type": "string",
-                    "description": "Filter/classify `symbol` or `field` refs by receiver class/family.",
-                },
-                "include_tests": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "Include tests/ and test_*.py modules.",
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "Max sites/rows per section (0 = unlimited).",
-                },
-                "method": {
-                    "type": "string",
-                    "description": "Filter `mro` override table to one method/attribute name.",
-                },
-                "in_subtrees": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Restrict `field`/`calls`/`producers` to relative subtree prefixes.",
-                },
-                "in_loop": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "Only show loop accesses for `field`/`calls`.",
-                },
-                "include_local": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "Include function-local imports for `deps`/`external-deps`.",
-                },
-                "transitive": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "Print full transitive upstream paths for `deps`.",
-                },
-                "pkg": {
-                    "type": "string",
-                    "description": "Third-party package root filter or reverse lookup for `external-deps`.",
-                },
-                "min_lines": {
-                    "type": "integer",
-                    "description": "Minimum SCC line count for `slice`.",
-                },
-                "full_sccs": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "List every symbol in each SCC for `slice`.",
-                },
-                "min_overlap": {
-                    "type": "integer",
-                    "description": "Minimum intersecting member count for `family-keys`.",
-                },
-                "consumers": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Consumer subtree prefixes for `adoption-matrix`.",
-                },
-                "capabilities": {
-                    "type": "string",
-                    "description": "Capability class name globs for `adoption-matrix`.",
-                },
-                "consumer_bases": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Consumer base classes for `adoption-matrix`.",
-                },
-                "consumer_entries": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Consumer entry modules for `adoption-matrix`.",
-                },
-                "hops": {
-                    "type": "integer",
-                    "description": "Class-reference reach hops for `adoption-matrix`.",
-                },
-                "format": {
-                    "type": "string",
-                    "enum": format_names,
-                    "default": _TextOutputFormat.format_name,
-                    "description": "Render query output as compact text or JSON.",
-                },
-            },
-            "required": ["verb"],
+        "verb": {
+            "type": "string",
+            "enum": list(verb_names),
+            "description": (
+                "Query verb: mro, symbol, field, family-keys, file-context, "
+                "deps, external-deps, slice, producers, calls, adoption-matrix."
+            ),
+        },
+        "targets": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "One or more targets (class names, Class.member, bare methods, "
+                "field names, file paths, or dotted module names)."
+            ),
+        },
+        "root": {
+            "type": "string",
+            "default": ".",
+            "description": "Repository root path to query.",
+        },
+        "source": {
+            "type": "boolean",
+            "default": False,
+            "description": "Include exact source lines for `symbol`.",
+        },
+        "receiver": {
+            "type": "string",
+            "description": "Filter/classify `symbol` or `field` refs by receiver class/family.",
+        },
+        "include_tests": {
+            "type": "boolean",
+            "default": False,
+            "description": "Include tests/ and test_*.py modules.",
+        },
+        "limit": {
+            "type": "integer",
+            "description": "Max sites/rows per section (0 = unlimited).",
+        },
+        "method": {
+            "type": "string",
+            "description": "Filter `mro` override table to one method/attribute name.",
+        },
+        "in_subtrees": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Restrict `field`/`calls`/`producers` to relative subtree prefixes.",
+        },
+        "in_loop": {
+            "type": "boolean",
+            "default": False,
+            "description": "Only show loop accesses for `field`/`calls`.",
+        },
+        "include_local": {
+            "type": "boolean",
+            "default": False,
+            "description": "Include function-local imports for `deps`/`external-deps`.",
+        },
+        "transitive": {
+            "type": "boolean",
+            "default": False,
+            "description": "Print full transitive upstream paths for `deps`.",
+        },
+        "pkg": {
+            "type": "string",
+            "description": "Third-party package root filter or reverse lookup for `external-deps`.",
+        },
+        "min_lines": {
+            "type": "integer",
+            "description": "Minimum SCC line count for `slice`.",
+        },
+        "full_sccs": {
+            "type": "boolean",
+            "default": False,
+            "description": "List every symbol in each SCC for `slice`.",
+        },
+        "min_overlap": {
+            "type": "integer",
+            "description": "Minimum intersecting member count for `family-keys`.",
+        },
+        "consumers": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Consumer subtree prefixes for `adoption-matrix`.",
+        },
+        "capabilities": {
+            "type": "string",
+            "description": "Capability class name globs for `adoption-matrix`.",
+        },
+        "consumer_bases": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Consumer base classes for `adoption-matrix`.",
+        },
+        "consumer_entries": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Consumer entry modules for `adoption-matrix`.",
+        },
+        "hops": {
+            "type": "integer",
+            "description": "Class-reference reach hops for `adoption-matrix`.",
+        },
+        "format": {
+            "type": "string",
+            "enum": list(format_names),
+            "default": _TextOutputFormat.format_name,
+            "description": "Render output as compact text or JSON.",
         },
     }
+
+
+class _McpToolHandler(ABC, metaclass=AutoRegisterMeta):
+    """Nominal family of tools exposed by `nra-mcp`."""
+
+    __registry__: ClassVar[dict[str, type[_McpToolHandler]]]
+    __registry_key__: ClassVar[str] = "tool_name"
+    tool_name: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def descriptor(cls) -> dict[str, object]: ...
+
+    @classmethod
+    @abstractmethod
+    def execute(
+        cls,
+        raw_args: Mapping[str, object],
+        server: NraMcpServer,
+    ) -> dict[str, object]: ...
+
+
+class _NraQueryToolHandler(_McpToolHandler):
+    tool_name = "nra_query"
+
+    @classmethod
+    def descriptor(cls) -> dict[str, object]:
+        verb_names = sorted(registered_query_verbs())
+        format_names = sorted(_McpOutputFormat.__registry__)
+        return {
+            "name": cls.tool_name,
+            "description": (
+                "Fast warm static Python query (<15ms, zero import tax). Use BEFORE "
+                "read_file/grep to inspect classes, MRO overrides, cross-module typed "
+                "callers/receivers, family-key rosters, file-context, import deps, and "
+                "monolith slice SCCs. Supports batch `targets` on mro, symbol, field, "
+                "file-context, and family-keys."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": _query_item_properties(verb_names, format_names),
+                "required": ["verb"],
+            },
+        }
+
+    @classmethod
+    def execute(
+        cls,
+        raw_args: Mapping[str, object],
+        server: NraMcpServer,
+    ) -> dict[str, object]:
+        return server.execute_nra_query(raw_args)
+
+
+class _NraQueryBatchToolHandler(_McpToolHandler):
+    tool_name = "nra_query_batch"
+
+    @classmethod
+    def descriptor(cls) -> dict[str, object]:
+        verb_names = sorted(registered_query_verbs())
+        format_names = sorted(_McpOutputFormat.__registry__)
+        return {
+            "name": cls.tool_name,
+            "description": (
+                "Run multiple heterogeneous `nra_query` calls (e.g. mro + symbol --source "
+                "+ family-keys + field + file-context) in ONE <30ms warm round-trip over "
+                "the shared in-memory repository index. Top-level `root`, `include_tests`, "
+                "and `format` act as defaults for each query entry."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "root": {
+                        "type": "string",
+                        "default": ".",
+                        "description": "Default repository root path for all queries in the batch.",
+                    },
+                    "include_tests": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Default include_tests flag for all queries in the batch.",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": format_names,
+                        "default": _TextOutputFormat.format_name,
+                        "description": "Render combined batch output as compact text or JSON.",
+                    },
+                    "queries": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": _query_item_properties(verb_names, format_names),
+                            "required": ["verb"],
+                        },
+                        "description": "Ordered list of query objects to execute in one warm pass.",
+                    },
+                },
+                "required": ["queries"],
+            },
+        }
+
+    @classmethod
+    def execute(
+        cls,
+        raw_args: Mapping[str, object],
+        server: NraMcpServer,
+    ) -> dict[str, object]:
+        return server.execute_nra_query_batch(raw_args)
+
+
+class _NraCodemodToolHandler(_McpToolHandler):
+    tool_name = "nra_codemod"
+
+    @classmethod
+    def descriptor(cls) -> dict[str, object]:
+        verb_names = sorted(_registered_codemod_verbs())
+        format_names = sorted(_McpOutputFormat.__registry__)
+        return {
+            "name": cls.tool_name,
+            "description": (
+                "Proof-checked repo-wide Python structural codemod (DRY-RUN by default; "
+                "pass apply=true to write, zero TIME-3 shims). Groups: "
+                "Carve & Move (extract, move, move-package, dissolve) | "
+                "Rename & Rewrite (rename-member, rename-param, replace-pattern) | "
+                "Hoist & Collapse (hoist-base, introduce-param-object). "
+                "Example: verb='extract', args=['pkg/monolith.py', 'pkg/wire.py', '--roots', 'WireCodec'], "
+                "root='.', apply=false, diff=true. Pass args=['--help'] for any verb's exact flags."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "verb": {
+                        "type": "string",
+                        "enum": verb_names,
+                        "description": "Codemod verb to simulate or apply.",
+                    },
+                    "args": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Verb-specific positional arguments and flags (exact `nra codemod <verb>` syntax).",
+                    },
+                    "root": {
+                        "type": "string",
+                        "default": ".",
+                        "description": "Repository root path to rewrite imports across.",
+                    },
+                    "roots": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional multiple repository roots (for cross-repo moves/extracts).",
+                    },
+                    "apply": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Write proved edits to disk (default false = safe dry-run).",
+                    },
+                    "diff": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Include unified diff of all created/modified/deleted files.",
+                    },
+                    "exclude_tests": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Skip test files when rewriting imports (default false).",
+                    },
+                    "no_auto_context": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Keep exact root paths without widening to enclosing packages.",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": format_names,
+                        "default": _TextOutputFormat.format_name,
+                        "description": "Emit compact text summary or structured JSON report.",
+                    },
+                },
+                "required": ["verb"],
+            },
+        }
+
+    @classmethod
+    def execute(
+        cls,
+        raw_args: Mapping[str, object],
+        server: NraMcpServer,
+    ) -> dict[str, object]:
+        return server.execute_nra_codemod(raw_args)
 
 
 class _McpMethodHandler(ABC, metaclass=AutoRegisterMeta):
@@ -595,7 +847,11 @@ class _ToolsListMethodHandler(_McpMethodHandler):
         server: NraMcpServer,
     ) -> dict[str, object]:
         del params, server
-        return {"tools": [_nra_query_tool_descriptor()]}
+        tools = [
+            handler_cls.descriptor()
+            for _name, handler_cls in sorted(_McpToolHandler.__registry__.items())
+        ]
+        return {"tools": tools}
 
 
 class _ToolsCallMethodHandler(_McpMethodHandler):
@@ -608,14 +864,14 @@ class _ToolsCallMethodHandler(_McpMethodHandler):
         server: NraMcpServer,
     ) -> dict[str, object]:
         tool_name = _optional_str(params, "name").strip()
-        if tool_name != NRA_QUERY_TOOL_NAME:
-            raise ValueError(
-                f"Unknown tool {tool_name!r}; expected {NRA_QUERY_TOOL_NAME!r}"
-            )
+        handler_cls = _McpToolHandler.__registry__.get(tool_name)
+        if handler_cls is None:
+            known = ", ".join(sorted(_McpToolHandler.__registry__))
+            raise ValueError(f"Unknown tool {tool_name!r}; expected one of: {known}")
         arg_map = _JsonValueAdapter.decode(params.get("arguments")).as_optional_mapping(
             "Tool 'arguments'"
         )
-        return server.execute_nra_query(arg_map)
+        return handler_cls.execute(arg_map, server)
 
 
 class _StdioJsonRpcTransport:
@@ -672,23 +928,30 @@ class _StdioJsonRpcTransport:
 
 
 class NraMcpServer:
-    """Warm stdio MCP server exposing `nra_query` over in-memory cached indexes."""
+    """Warm stdio MCP server exposing `nra_query`, `nra_query_batch`, and `nra_codemod`."""
 
     def __init__(self) -> None:
         self._index_cache = _WarmQueryIndexCache()
 
+    def _run_one_query(
+        self,
+        tool_args: _NraQueryToolArgs,
+    ) -> tuple[QueryResult, bool, int]:
+        argv = tool_args.to_argv()
+        verb_cls, parsed = parse_query_argv(argv)
+        root_path = verb_cls.resolve_root(parsed)
+        index, warm_hit = self._index_cache.get(
+            root_path,
+            include_tests=bool(parsed.include_tests),
+        )
+        result = execute_query_with_index(index, verb_cls, parsed)
+        return result, warm_hit, len(index.modules)
+
     def execute_nra_query(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         t0 = time.perf_counter()
         try:
-            tool_args = _decode_tool_args(raw_args)
-            argv = tool_args.to_argv()
-            verb_cls, parsed = parse_query_argv(argv)
-            root_path = verb_cls.resolve_root(parsed)
-            index, warm_hit = self._index_cache.get(
-                root_path,
-                include_tests=bool(parsed.include_tests),
-            )
-            result: QueryResult = execute_query_with_index(index, verb_cls, parsed)
+            tool_args = _decode_query_args(raw_args)
+            result, warm_hit, module_count = self._run_one_query(tool_args)
         except ValueError as exc:
             return {
                 "content": [{"type": "text", "text": f"nra_query error: {exc}"}],
@@ -702,8 +965,124 @@ class NraMcpServer:
             "_meta": {
                 "warm_index_hit": warm_hit,
                 "elapsed_ms": round(elapsed_ms, 2),
-                "module_count": len(index.modules),
+                "module_count": module_count,
                 "exit_code": result.exit_code,
+            },
+        }
+
+    def execute_nra_query_batch(self, raw_args: Mapping[str, object]) -> dict[str, object]:
+        t0 = time.perf_counter()
+        try:
+            default_root = _optional_str(raw_args, "root", ".").strip() or "."
+            default_include_tests = _optional_bool(raw_args, "include_tests", False)
+            batch_format_raw = _optional_str(raw_args, "format", "")
+            output_format = _McpOutputFormat.decode(batch_format_raw)
+            query_entries = _JsonValueAdapter.decode(
+                raw_args.get("queries")
+            ).as_mapping_tuple("queries")
+            if not query_entries:
+                raise ValueError("Parameter 'queries' must contain at least one query object")
+            items: list[tuple[str, tuple[str, ...], QueryResult]] = []
+            warm_hits = 0
+            for entry in query_entries:
+                tool_args = _decode_query_args(
+                    entry,
+                    default_root=default_root,
+                    default_include_tests=default_include_tests,
+                    default_format=batch_format_raw,
+                )
+                result, warm_hit, _mod_count = self._run_one_query(tool_args)
+                if warm_hit:
+                    warm_hits += 1
+                items.append((tool_args.verb, tool_args.targets, result))
+        except ValueError as exc:
+            return {
+                "content": [{"type": "text", "text": f"nra_query_batch error: {exc}"}],
+                "isError": True,
+            }
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        max_exit = max((res.exit_code for _v, _t, res in items), default=0)
+        return {
+            "content": [{"type": "text", "text": output_format.render_batch(items)}],
+            "isError": max_exit != 0,
+            "_meta": {
+                "query_count": len(items),
+                "warm_index_hits": warm_hits,
+                "elapsed_ms": round(elapsed_ms, 2),
+                "exit_code": max_exit,
+            },
+        }
+
+    def execute_nra_codemod(self, raw_args: Mapping[str, object]) -> dict[str, object]:
+        t0 = time.perf_counter()
+        try:
+            verb = _optional_str(raw_args, "verb").strip()
+            known_verbs = _registered_codemod_verbs()
+            if verb not in known_verbs:
+                known = ", ".join(sorted(known_verbs))
+                raise ValueError(
+                    f"Unknown nra_codemod verb {verb!r}; expected one of: {known}"
+                )
+            extra_args = _optional_str_tuple(raw_args, "args")
+            roots = _optional_str_tuple(raw_args, "roots")
+            single_root = _optional_str(raw_args, "root", "").strip()
+            apply = _optional_bool(raw_args, "apply", False)
+            diff = _optional_bool(raw_args, "diff", False)
+            exclude_tests = _optional_bool(raw_args, "exclude_tests", False)
+            no_auto_context = _optional_bool(raw_args, "no_auto_context", False)
+            output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
+        except ValueError as exc:
+            return {
+                "content": [{"type": "text", "text": f"nra_codemod error: {exc}"}],
+                "isError": True,
+            }
+
+        argv: list[str] = [verb, *extra_args]
+        is_help = "--help" in extra_args or "-h" in extra_args
+        if not is_help:
+            for root_item in roots:
+                argv.extend(("--root", root_item))
+            if not roots and single_root:
+                argv.extend(("--root", single_root))
+            if apply:
+                argv.append("--apply")
+            if diff:
+                argv.append("--diff")
+            if exclude_tests:
+                argv.append("--exclude-tests")
+            if no_auto_context:
+                argv.append("--no-auto-context")
+            argv.extend(output_format.codemod_cli_flags())
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        exit_code = 0
+        with (
+            contextlib.redirect_stdout(stdout_buf),
+            contextlib.redirect_stderr(stderr_buf),
+        ):
+            try:
+                exit_code = run_codemod_argv(argv)
+            except SystemExit as exc:
+                exit_code = _JsonValueAdapter.decode(exc.code).as_exit_code()
+
+        if apply and exit_code == 0:
+            self._index_cache.clear()
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        out_text = stdout_buf.getvalue()
+        err_text = stderr_buf.getvalue()
+        combined = out_text if not err_text else (
+            f"{out_text}\n{err_text}" if out_text else err_text
+        )
+        return {
+            "content": [{"type": "text", "text": combined.strip() or "(no output)"}],
+            "isError": exit_code != 0,
+            "_meta": {
+                "verb": verb,
+                "applied": apply and exit_code == 0,
+                "elapsed_ms": round(elapsed_ms, 2),
+                "exit_code": exit_code,
             },
         }
 
