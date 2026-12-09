@@ -15,6 +15,7 @@ from abc import (
 )
 from collections.abc import (
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
@@ -5738,6 +5739,17 @@ class ClassOverlapFindingRecipeSynthesizer(
     finding.
     """
 
+    @staticmethod
+    def preferred_operations(
+        metrics: ClassOverlapMetrics, context: CodemodSelectorContext
+    ) -> Iterator[RepositorySourceReprovedOperation]:
+        """A stronger move that replaces the verdict's own, offered only once it
+        proves on current source: none here; a detector whose verdicts admit
+        one declares it."""
+
+        del metrics, context
+        yield from ()
+
     def action_keys_for_evaluation(
         self,
         finding: RefactorFinding,
@@ -6162,6 +6174,9 @@ class ClassOverlapFindingRecipeSynthesizer(
             )
         snapshot = context.execution_snapshot()
         verdicts = snapshot.class_overlap_verdicts
+        preferred = tuple(self.preferred_operations(metrics, context))
+        if preferred:
+            return self.proved_evaluation(finding, preferred, context)
         if not metrics.permitted:
             if not metrics.keyword_cure:
                 return self.rejected_evaluation(
@@ -6242,6 +6257,16 @@ class ClassOverlapFindingRecipeSynthesizer(
                 f"`{metrics.move.value}` changes a class identity; it stays a finding",
                 (NeededInput.SOURCE_CHANGE,),
             )
+        return self.proved_evaluation(finding, operations, context)
+
+    def proved_evaluation(
+        self,
+        finding: RefactorFinding,
+        operations: Sequence[RepositorySourceReprovedOperation],
+        context: CodemodSelectorContext,
+    ) -> FindingRecipeEvaluation:
+        """The overlap's recipe: each operation proved on the source the ones before it leave."""
+
         recipe = RefactorRecipe(
             recipe_id=f"{finding.stable_id}-class-overlap", reason=finding.summary
         )

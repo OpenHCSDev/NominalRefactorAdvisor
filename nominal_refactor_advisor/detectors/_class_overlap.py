@@ -20,6 +20,9 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.refactors.class_overlap import (
     ClassOverlapFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.refactors.twin_classes import (
+    TwinClassMergeFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.class_overlap import (
     ClassOverlapCandidate,
     ClassOverlapMetrics,
@@ -201,8 +204,9 @@ class ClassOverlapDetectorABC(
         )
 
 
-class DuplicateClassDetector(ClassOverlapDetectorABC):
-    """A class whose every declaration another class already makes."""
+class DuplicateClassDetector(TwinClassMergeFindingRecipeSynthesizer, ClassOverlapDetectorABC):
+    """A class whose every declaration another class already makes; twins merge
+    into one when no use tells them apart beyond a subclass test."""
 
     shape = ClassOverlapShape.DUPLICATE_CLASS
     finding_spec = finding_spec_template(

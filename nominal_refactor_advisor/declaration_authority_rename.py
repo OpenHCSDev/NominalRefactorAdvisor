@@ -1137,8 +1137,8 @@ class DeclarationAuthorityRenameProof:
                         and id(node) not in public_export_literal_ids
                     ):
                         raise ValueError(
-                            f"Declaration authority {target_name!r} has a string "
-                            "name surface"
+                            f"{parsed_module.file_path}:{node.lineno}: declaration "
+                            f"authority {target_name!r} has a string name surface"
                         )
                 continue
             for node in surface.str_constants:
@@ -1150,19 +1150,19 @@ class DeclarationAuthorityRenameProof:
                     and id(node) not in public_export_literal_ids
                 ):
                     raise ValueError(
-                        f"Declaration authority {target_name!r} has a string "
-                        "name surface"
+                        f"{parsed_module.file_path}:{node.lineno}: declaration "
+                        f"authority {target_name!r} has a string name surface"
                     )
             if target_name in surface.global_nonlocal_names:
                 raise ValueError(
-                    f"Declaration authority {target_name!r} has an explicit "
-                    "lexical scope declaration"
+                    f"{parsed_module.file_path}: declaration authority "
+                    f"{target_name!r} has an explicit lexical scope declaration"
                 )
             comments = surface.comment_text
             if comments and target_name in comments and name_pattern.search(comments):
                 raise ValueError(
-                    f"Declaration authority {target_name!r} has a comment "
-                    "name surface"
+                    f"{parsed_module.file_path}: declaration authority "
+                    f"{target_name!r} has a comment name surface"
                 )
 
 
