@@ -331,11 +331,10 @@ class DeclaredIntermediateBaseMixin:
         )
 
 
-@dataclass(frozen=True)
-class OverlapClass(ABC):
+@dataclass(frozen=True, kw_only=True)
+class OverlapClass(ResolvedClassTarget):
     """One class of an overlap: its current source node and its compact facts."""
 
-    target: ResolvedClassTarget
     facts: CompactIndexedClass
 
     @staticmethod
@@ -344,8 +343,37 @@ class OverlapClass(ABC):
 
         options = target.dataclass_argument_sources
         if options is None:
-            return PlainOverlapClass(target, facts)
-        return DataclassOverlapClass(target, facts, options)
+            return PlainOverlapClass(
+                target_id=target.target_id,
+                file_id=target.file_id,
+                file_path=target.file_path,
+                node_kind=target.node_kind,
+                name=target.name,
+                qualname=target.qualname,
+                line=target.line,
+                end_line=target.end_line,
+                parameters=target.parameters,
+                decorators=target.decorators,
+                base_names=target.base_names,
+                node=target.node,
+                facts=facts,
+            )
+        return DataclassOverlapClass(
+            target_id=target.target_id,
+            file_id=target.file_id,
+            file_path=target.file_path,
+            node_kind=target.node_kind,
+            name=target.name,
+            qualname=target.qualname,
+            line=target.line,
+            end_line=target.end_line,
+            parameters=target.parameters,
+            decorators=target.decorators,
+            base_names=target.base_names,
+            node=target.node,
+            facts=facts,
+            options=options,
+        )
 
     @classmethod
     def require(
@@ -368,18 +396,6 @@ class OverlapClass(ABC):
     @property
     def symbol(self) -> str:
         return self.facts.symbol
-
-    @property
-    def node(self) -> ast.ClassDef:
-        return self.target.node
-
-    @property
-    def file_path(self) -> str:
-        return self.target.file_path
-
-    @property
-    def qualname(self) -> str:
-        return self.target.qualname
 
     def declaration(
         self, snapshot: CodemodSourceSnapshot, name: str
@@ -642,7 +658,7 @@ class OverlapClass(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PlainOverlapClass(OverlapClass):
     """An overlap class with no dataclass decorator."""
 
@@ -696,7 +712,7 @@ class PlainOverlapClass(OverlapClass):
         raise NeedsInput(f"`{self.qualname}` is not a dataclass", NeededInput.SOURCE_CHANGE)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class DataclassOverlapClass(OverlapClass):
     """An overlap class decorated `@dataclass(...)`, with its argument sources."""
 
@@ -2426,7 +2442,7 @@ class ComposedAncestry:
 
         dropped = frozenset(id(node) for node in self.redundant_bases)
         return (
-            *(owner.target.name for owner in self.owners),
+            *(owner.name for owner in self.owners),
             *(header.item_source(base) for base in self.composer.node.bases if id(base) not in dropped),
         )
 
@@ -3126,7 +3142,7 @@ class ClassComposition:
     @cached_property
     def relocation(self) -> ModuleDeclarationRelocation:
         return ModuleDeclarationRelocation.before_user(
-            self.snapshot, declaration=self.owner.target, user=self.restating.target
+            self.snapshot, declaration=self.owner, user=self.restating
         )
 
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
@@ -3421,7 +3437,7 @@ def _owner_import_edits(
 ) -> tuple[ModuleImportMutation, ...]:
     """The import that binds the owner's name where the composer is declared."""
 
-    name = owner.target.name
+    name = owner.name
     resolver = snapshot.class_reference_resolver_for_source_path(composer.file_path)
     if resolver.symbol_for_reference(ast.Name(id=name, ctx=ast.Load())) == owner.symbol:
         return ()
@@ -3545,7 +3561,7 @@ class BaseFold:
 
     def require_dataclass_family(self) -> None:
         base = self.base
-        if frozenset(self.names) & base.target.bound_names:
+        if frozenset(self.names) & base.bound_names:
             raise NeedsInput(f"`{base.qualname}` already binds a moved name", NeededInput.SOURCE_CHANGE)
         if self.stays_plain:
             return
@@ -3562,7 +3578,7 @@ class BaseFold:
             if descendant.option("order") == "True":
                 raise NeedsInput(f"`{descendant.qualname}` orders by field position", NeededInput.SOURCE_CHANGE)
             descendant.own_field_names
-            if _CONSTRUCTION_SURFACE_NAMES & descendant.target.bound_names:
+            if _CONSTRUCTION_SURFACE_NAMES & descendant.bound_names:
                 raise NeedsInput(
                     f"`{descendant.qualname}` declares its own construction surface", NeededInput.PROOF
                 )
@@ -3630,7 +3646,7 @@ class BaseFold:
     def require_movable(self, restatement: RestatedDeclarations) -> None:
         child = restatement.restating
         movable_members(
-            ClassMemberMoveProofContext.between(self.snapshot, child.target, self.base.target),
+            ClassMemberMoveProofContext.between(self.snapshot, child, self.base),
             child,
             restatement.statements,
         )
@@ -3764,7 +3780,7 @@ class KeywordOnlyComposition:
             member = OverlapClass.for_symbol(self.snapshot, symbol)
             if member.option("order") == "True":
                 raise NeedsInput(f"`{member.qualname}` orders by field position", NeededInput.SOURCE_CHANGE)
-            if _CONSTRUCTION_SURFACE_NAMES & member.target.bound_names:
+            if _CONSTRUCTION_SURFACE_NAMES & member.bound_names:
                 raise NeedsInput(
                     f"`{member.qualname}` declares its own construction surface", NeededInput.PROOF
                 )
@@ -4268,7 +4284,7 @@ class ComposeExistingClassOperation(RepositorySourceReprovedOperation):
         composition = self.composition(context.execution_snapshot())
         return (
             AstTargetAuthorityClaim.from_target(
-                composition.owner.target.target,
+                composition.owner,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
@@ -4608,7 +4624,7 @@ class ComposeMovedOwnerOperation(RelocationStep, RepositorySourceReprovedOperati
         owner = OverlapClass.require(context.execution_snapshot(), self.owner)
         return (
             AstTargetAuthorityClaim.from_target(
-                owner.target.target,
+                owner,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
@@ -4651,7 +4667,7 @@ class ComposeExistingClassesOperation(RepositorySourceReprovedOperation):
         composition = self.composition(context.execution_snapshot())
         return tuple(
             AstTargetAuthorityClaim.from_target(
-                owner.target.target,
+                owner,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             )
             for owner in composition.owners
@@ -4697,7 +4713,7 @@ class FoldSharedDeclarationsIntoBaseOperation(RepositorySourceReprovedOperation)
         fold = self.fold(context.execution_snapshot())
         return (
             AstTargetAuthorityClaim.from_target(
-                fold.base.target.target,
+                fold.base,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
@@ -4932,7 +4948,7 @@ class MixinCreation:
         restated = RestatedDeclarations.require(snapshot, anchor, anchor, member_names)
         NeedsInput.every(
             lambda: movable_members(
-                ClassMemberMoveProofContext.between(snapshot, anchor.target, anchor.target).into_new_abc(),
+                ClassMemberMoveProofContext.between(snapshot, anchor, anchor).into_new_abc(),
                 anchor,
                 restated.statements,
             ),
@@ -5349,7 +5365,7 @@ class OwnerExtension:
         require_owner_candidate(
             snapshot, anchor.symbol, ExistingClassOwner, (owner.symbol,), member_names
         )
-        if frozenset(member_names) & owner.target.bound_names:
+        if frozenset(member_names) & owner.bound_names:
             raise NeedsInput(f"`{owner.qualname}` already binds an added name", NeededInput.SOURCE_CHANGE)
         dunders = sorted(name for name in member_names if name.startswith("__"))
         if dunders:
@@ -5361,7 +5377,7 @@ class OwnerExtension:
             )
         restated = RestatedDeclarations.require(snapshot, anchor, anchor, member_names)
         movable_members(
-            ClassMemberMoveProofContext.between(snapshot, anchor.target, owner.target),
+            ClassMemberMoveProofContext.between(snapshot, anchor, owner),
             anchor,
             restated.statements,
         )
@@ -5577,7 +5593,7 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
         creation = self.creation(context.execution_snapshot())
         return (
             AstTargetAuthorityClaim.from_target(
-                creation.anchor.target.target,
+                creation.anchor,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
@@ -5651,7 +5667,7 @@ class ExtendOwnerOperation(RepositorySourceReprovedOperation):
         extension = self.extension(context.execution_snapshot())
         return (
             AstTargetAuthorityClaim.from_target(
-                extension.owner.target.target,
+                extension.owner,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
@@ -5684,7 +5700,7 @@ class KeywordizeConstructionOperation(RepositorySourceReprovedOperation):
         keywording = self.keywording(context.execution_snapshot())
         return (
             AstTargetAuthorityClaim.from_target(
-                keywording.target.target.target,
+                keywording.target,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )

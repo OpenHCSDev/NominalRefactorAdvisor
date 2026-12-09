@@ -291,7 +291,7 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
         projection: DictProjectionTarget,
     ) -> SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget] | None:
         operation = DeriveDataclassPayloadProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target.target_id),
+            target=SourceRewriteTarget(target_id=authority.target_id),
             projection_target=SourceRewriteTarget(
                 target_id=projection.target.target_id
             ),

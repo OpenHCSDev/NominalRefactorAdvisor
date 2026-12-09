@@ -119,7 +119,7 @@ def make_direct() -> Review:
     finding = findings[0]
 
     plan_no_pick = codemod_plan_from_findings(findings, selector_context=snap)
-    assert plan_no_pick.candidate_count == 0
+    assert plan_no_pick.report.candidate_count == 0
     assert plan_no_pick.report.records[0].evaluation.needs == (NeededInput.OWNER_PICK,)
 
     picks = OwnerPicks(
@@ -140,7 +140,7 @@ def make_direct() -> Review:
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1
+    assert plan.report.candidate_count == 1
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
 
@@ -233,7 +233,7 @@ def build(key: str | None) -> Authority:
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1
+    assert plan.report.candidate_count == 1
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -329,7 +329,7 @@ def run_batch(v1: RoomVisit, v2: RoomVisit | None) -> BatchReport:
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1
+    assert plan.report.candidate_count == 1
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -424,7 +424,7 @@ def verdict(printed: CheckPrinted) -> str:
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1
+    assert plan.report.candidate_count == 1
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -641,7 +641,7 @@ def build() -> tuple[Note, Note]:
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1
+    assert plan.report.candidate_count == 1
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     rewritten = sim.simulation.rewritten_sources[str(repo / "pkg/m.py")]

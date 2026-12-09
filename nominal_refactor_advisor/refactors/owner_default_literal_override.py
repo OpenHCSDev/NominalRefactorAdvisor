@@ -655,7 +655,7 @@ class OwnerDefaultLiteralOverrideFindingRecipeSynthesizer(
                 )
                 .with_authority_claim(
                     AstTargetAuthorityClaim.from_target(
-                        resolved_owner.target,
+                        resolved_owner,
                         authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
                     )
                 )

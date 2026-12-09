@@ -77,8 +77,8 @@ def test_sibling_receipt_template_hoists_abstract_base_and_early_returns(
         findings,
         detector_ids=(REPEATED_BUILDER_CALLS_DETECTOR_ID,),
     )
-    assert plan.records[0].status.value == "executable_candidate"
-    assert plan.records[0].evaluation_declaration_name == (
+    assert plan.report.records[0].status.value == "executable_candidate"
+    assert plan.report.records[0].evaluation_declaration_name == (
         "SiblingReceiptTemplateDerivation"
     )
     simulation = plan.simulate(snapshot, backend=CodemodBackend.AST_SPAN)
@@ -188,7 +188,7 @@ def test_sibling_receipt_template_preserves_concrete_base_and_classmethod_single
         findings,
         detector_ids=(REPEATED_BUILDER_CALLS_DETECTOR_ID,),
     )
-    assert all(rec.status.value == "executable_candidate" for rec in plan.records)
+    assert all(rec.status.value == "executable_candidate" for rec in plan.report.records)
     simulation = plan.simulate(snapshot, backend=CodemodBackend.AST_SPAN)
     rewritten = simulation.simulation.rewritten_sources[
         (tmp_path / "pkg/receipts.py").as_posix()
@@ -256,4 +256,4 @@ def test_sibling_receipt_template_rejects_non_overriding_concrete_descendant(
         findings,
         detector_ids=(REPEATED_BUILDER_CALLS_DETECTOR_ID,),
     )
-    assert plan.records[0].status is FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
+    assert plan.report.records[0].status is FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK

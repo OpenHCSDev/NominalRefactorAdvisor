@@ -663,7 +663,7 @@ class SeveredCooperativeSuperFindingRecipeSynthesizer(
                 )
                 .with_authority_claim(
                     AstTargetAuthorityClaim.from_target(
-                        resolved_mixin.target,
+                        resolved_mixin,
                         authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
                     )
                 )

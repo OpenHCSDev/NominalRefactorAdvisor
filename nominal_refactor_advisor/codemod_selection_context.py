@@ -433,17 +433,37 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         return self
 
 
-@dataclass(frozen=True)
-class ResolvedClassTarget:
+@dataclass(frozen=True, kw_only=True)
+class ResolvedClassTarget(AstTargetDigest):
     """Resolved source-index target paired with its class AST node."""
 
-    target: AstTargetDigest
     node: ast.ClassDef
 
     @cached_property
     def bound_names(self) -> frozenset[str]:
         """Derive lexical bindings from this class declaration."""
         return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.node.body)
+
+    @classmethod
+    def from_digest(
+        cls,
+        target: AstTargetDigest,
+        node: ast.ClassDef,
+    ) -> Self:
+        return cls(
+            target_id=target.target_id,
+            file_id=target.file_id,
+            file_path=target.file_path,
+            node_kind=target.node_kind,
+            name=target.name,
+            qualname=target.qualname,
+            line=target.line,
+            end_line=target.end_line,
+            parameters=target.parameters,
+            decorators=target.decorators,
+            base_names=target.base_names,
+            node=node,
+        )
 
     @classmethod
     def from_rewrite_target(
@@ -462,25 +482,9 @@ class ResolvedClassTarget:
         )
         if not target.node_kind.is_class or not isinstance(node, ast.ClassDef):
             raise ValueError("Source rewrite target must identify one class")
-        return cls(target=target, node=node)
+        return cls.from_digest(target, node)
 
-    @property
-    def file_path(self) -> str:
-        return self.target.file_path
-
-    @property
-    def qualname(self) -> str:
-        return self.target.qualname
-
-    @property
-    def name(self) -> str:
-        return self.target.name
-
-    @property
-    def line(self) -> int:
-        return self.target.line
-
-    def symbol(self, context: CodemodSelectorContext) -> str | None:
+    def symbol_in(self, context: CodemodSelectorContext) -> str | None:
         """Project this resolved source class into the repository class graph."""
 
         return context.required_class_family_index.symbol_for(
@@ -489,7 +493,7 @@ class ResolvedClassTarget:
         )
 
     def required_symbol(self, context: CodemodSelectorContext) -> str:
-        symbol = self.symbol(context)
+        symbol = self.symbol_in(context)
         if symbol is None:
             raise ValueError(f"Class {self.qualname!r} is absent from the family index")
         return symbol

@@ -16,12 +16,13 @@ import copy
 import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
+from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.class_index import (
     PROPERTY_DECORATORS,
@@ -300,11 +301,102 @@ def _find_frozen_dataclass_decorator(
         for kw in CallKeywords.of(decorator.keywords).named:
             if kw.name == "frozen" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
                 frozen = True
-            elif kw.name == "kw_only" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+            elif kw.name == _KwOnlyFieldKeyword.family_name and isinstance(kw.value, ast.Constant) and kw.value.value is True:
                 kw_only = True
         if frozen:
             return decorator, kw_only
     return None
+
+
+@dataclass
+class _DataclassFieldArgState:
+    """Mutable builder accumulating parsed `dataclasses.field(...)` keyword options."""
+
+    init_enabled: bool = True
+    kw_only: bool = False
+    default: _FieldDefault = field(default_factory=_RequiredFieldDefault)
+
+
+class _DataclassFieldKeywordRule(Family, ABC, root=True, affix="FieldKeyword"):
+    """One `dataclasses.field(...)` keyword argument applied to a field builder."""
+
+    @classmethod
+    @abstractmethod
+    def apply(
+        cls,
+        state: _DataclassFieldArgState,
+        value: ast.expr,
+        declaring_file_path: str,
+    ) -> None:
+        raise NotImplementedError
+
+    @classmethod
+    def apply_keyword(
+        cls,
+        state: _DataclassFieldArgState,
+        name: str,
+        value: ast.expr,
+        declaring_file_path: str,
+    ) -> None:
+        try:
+            rule = cls.decode(name)
+        except LookupError:
+            return
+        rule.apply(state, value, declaring_file_path)
+
+
+class _InitFieldKeyword(_DataclassFieldKeywordRule, name="init"):
+    @classmethod
+    def apply(
+        cls,
+        state: _DataclassFieldArgState,
+        value: ast.expr,
+        declaring_file_path: str,
+    ) -> None:
+        del declaring_file_path
+        match value:
+            case ast.Constant(value=False):
+                state.init_enabled = False
+
+
+class _KwOnlyFieldKeyword(_DataclassFieldKeywordRule, name="kw_only"):
+    @classmethod
+    def apply(
+        cls,
+        state: _DataclassFieldArgState,
+        value: ast.expr,
+        declaring_file_path: str,
+    ) -> None:
+        del declaring_file_path
+        match value:
+            case ast.Constant(value=True):
+                state.kw_only = True
+
+
+class _DefaultFieldKeyword(_DataclassFieldKeywordRule, name="default"):
+    @classmethod
+    def apply(
+        cls,
+        state: _DataclassFieldArgState,
+        value: ast.expr,
+        declaring_file_path: str,
+    ) -> None:
+        del declaring_file_path
+        state.default = _ExprFieldDefault(value)
+
+
+class _DefaultFactoryFieldKeyword(_DataclassFieldKeywordRule, name="default_factory"):
+    @classmethod
+    def apply(
+        cls,
+        state: _DataclassFieldArgState,
+        value: ast.expr,
+        declaring_file_path: str,
+    ) -> None:
+        state.default = _FactoryFieldDefault(
+            factory=value,
+            declaring_file_path=declaring_file_path,
+        )
 
 
 def _extract_dataclass_fields(
@@ -397,8 +489,9 @@ def _extract_dataclass_fields(
                 )
             field_name = stmt.target.id
             init_enabled = True
-            field_kw_only = class_kw_only or after_kw_only_sentinel
-            field_default: _FieldDefault = _RequiredFieldDefault()
+            field_state = _DataclassFieldArgState(
+                kw_only=class_kw_only or after_kw_only_sentinel,
+            )
             values = tuple(optional_values(stmt))
             if values:
                 raw_value = values[0]
@@ -421,27 +514,19 @@ def _extract_dataclass_fields(
                             NeededInput.PROOF,
                         )
                     for kw in CallKeywords.of(raw_value.keywords).named:
-                        if kw.name == "init" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
-                            init_enabled = False
-                        elif kw.name == "kw_only" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
-                            field_kw_only = True
-                        elif kw.name == "default":
-                            field_default = _ExprFieldDefault(kw.value)
-                        elif kw.name == "default_factory":
-                            field_default = _FactoryFieldDefault(
-                                factory=kw.value,
-                                declaring_file_path=cls_file_path,
-                            )
+                        _DataclassFieldKeywordRule.apply_keyword(
+                            field_state, kw.name, kw.value, cls_file_path
+                        )
                 else:
-                    field_default = _ExprFieldDefault(raw_value)
-            if not init_enabled:
+                    field_state.default = _ExprFieldDefault(raw_value)
+            if not field_state.init_enabled:
                 fields_by_name.pop(field_name, None)
                 continue
             fields_by_name[field_name] = _DataclassFieldSpec(
                 name=field_name,
                 annotation=stmt.annotation,
-                default=field_default,
-                kw_only=field_kw_only,
+                default=field_state.default,
+                kw_only=field_state.kw_only,
             )
 
     if record_decorator is None:

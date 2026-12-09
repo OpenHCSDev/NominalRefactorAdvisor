@@ -568,7 +568,7 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
         if self.targets is None or pick is None:
             return None
         return DeclareSubsetFamilyBaseOperation(
-            target=SourceRewriteTarget(target_id=self.targets.authority.target.target_id),
+            target=SourceRewriteTarget(target_id=self.targets.authority.target_id),
             projection_target=SourceRewriteTarget(target_id=self.projection_target_id),
             base_name=pick.name,
             docstring=pick.judgement,
@@ -599,7 +599,7 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
             )
             .with_authority_claim(
                 AstTargetAuthorityClaim.from_target(
-                    self.targets.authority.target,
+                    self.targets.authority,
                     authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
                 )
             )

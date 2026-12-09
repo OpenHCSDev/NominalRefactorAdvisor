@@ -90,7 +90,7 @@ def test_threaded_absence_void_helper_scaffolds_noop_base_and_rewrites_callers(
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1
+    assert plan.report.candidate_count == 1
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
 
@@ -200,7 +200,7 @@ def test_threaded_absence_returning_method_cross_module_callers_and_embedded_ter
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -395,7 +395,7 @@ def test_threaded_absence_compound_boolop_returns_ifs_ifexp_and_comprehension(
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 6
+    assert plan.report.candidate_count == 6
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -479,7 +479,7 @@ def test_threaded_absence_single_brancher_overriding_hierarchy_across_modules(
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1, plan.report
+    assert plan.report.candidate_count == 1, plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -593,7 +593,7 @@ def test_threaded_absence_multi_brancher_and_super_forwarding_hierarchy(
     picked, report = picks.applied((target_finding,))
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1, plan.report
+    assert plan.report.candidate_count == 1, plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -686,7 +686,7 @@ def test_threaded_absence_multi_probe_same_function(tmp_path: Path) -> None:
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1, plan.report
+    assert plan.report.candidate_count == 1, plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -820,7 +820,7 @@ def test_threaded_absence_prefix_guarded_returning_void_ifexp_and_bool_probe(
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 4, plan.report
+    assert plan.report.candidate_count == 4, plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -990,7 +990,7 @@ def test_threaded_absence_closes_functools_partial_and_sync_callbacks(
     picked, report = picks.applied(findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 1
+    assert plan.report.candidate_count == 1
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     rewritten = sim.simulation.rewritten_sources[str(tmp_path / "pkg/window.py")]

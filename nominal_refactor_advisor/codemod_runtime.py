@@ -163,6 +163,7 @@ from nominal_refactor_advisor.json_reports import (
     JsonReport,
     JsonValue,
     json_report_field,
+    json_report_field_metadata,
     json_report_object,
     json_report_property,
 )
@@ -300,11 +301,16 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         """This state with `findings` as the findings its index names; its
         parses, class index, product flow and text files are this one's."""
 
+        cls = type(self)
+        product_flow_attr = cast(
+            cached_property[object], cls.product_flow_repository
+        ).attrname
         existing_product_flow = (
-            self.__dict__.get("product_flow_repository")
-            or self._retained_product_flow_repository
-        )
-        snapshot = type(self)._from_modules_with_indexes(
+            self.__dict__.get(product_flow_attr)
+            if product_flow_attr is not None
+            else None
+        ) or self._retained_product_flow_repository
+        snapshot = cls._from_modules_with_indexes(
             self.parsed_modules,
             self._existing_class_family_index(),
             SourceIndexBuildArtifacts(
@@ -317,18 +323,14 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             parent_snapshot=self._parent_snapshot,
             changed_from_parent=self._changed_from_parent,
         )
-        if "compact_class_projections" in self.__dict__:
-            snapshot.__dict__["compact_class_projections"] = self.__dict__[
-                "compact_class_projections"
-            ]
-        if "compact_class_index" in self.__dict__:
-            snapshot.__dict__["compact_class_index"] = self.__dict__[
-                "compact_class_index"
-            ]
-        if "_import_from_names_by_target_module" in self.__dict__:
-            snapshot.__dict__["_import_from_names_by_target_module"] = self.__dict__[
-                "_import_from_names_by_target_module"
-            ]
+        for cached_prop in (
+            cast(cached_property[object], cls.compact_class_projections),
+            cast(cached_property[object], cls.compact_class_index),
+            cast(cached_property[object], cls._import_from_names_by_target_module),
+        ):
+            attr_name = cached_prop.attrname
+            if attr_name is not None and attr_name in self.__dict__:
+                snapshot.__dict__[attr_name] = self.__dict__[attr_name]
         return snapshot
 
     def with_text_files(self, text_files: Mapping[str, FileText]) -> CodemodSourceSnapshot:
@@ -2064,7 +2066,9 @@ class CodemodSimulationReport(DataclassJsonReport):
     """Result of simulating planned rewrites without writing files."""
 
     rewrites: tuple[SimulatedSourceRewrite, ...]
-    rewritten_sources: dict[str, str] = json_report_field(included=False)
+    rewritten_sources: dict[str, str] = field(
+        metadata=json_report_field_metadata(included=False)
+    )
     parse_validation: CodemodParseValidationReport
     base_revisions: tuple[CodemodSourceRevision, ...]
     deleted_file_paths: tuple[str, ...] = ()
@@ -2116,7 +2120,7 @@ class CodemodSimulationReport(DataclassJsonReport):
                 ),
                 base_revisions=(),
             )
-        backends = frozenset(report.backend for report in report_tuple)
+        backends = frozenset(report.parse_validation.backend for report in report_tuple)
         if len(backends) != 1:
             raise ValueError("Sequential codemod reports require one backend")
         initial_revisions: dict[str, CodemodSourceRevision] = {}
@@ -2153,7 +2157,7 @@ class CodemodSimulationReport(DataclassJsonReport):
                 ).source_hash
                 first = text_file_rewrites.get(rewrite.file_path, rewrite)
                 text_file_rewrites[rewrite.file_path] = replace(first, after=rewrite.after)
-            validated_file_paths.update(report.validated_file_paths)
+            validated_file_paths.update(report.parse_validation.validated_file_paths)
         # A file the sequence created and later deleted was never on disk: absent
         # at the base and absent at the end is no deletion.
         deleted_file_paths.difference_update(
@@ -2161,7 +2165,7 @@ class CodemodSimulationReport(DataclassJsonReport):
             for file_path, revision in initial_revisions.items()
             if revision.source_hash is None
         )
-        backend = report_tuple[0].backend
+        backend = report_tuple[0].parse_validation.backend
         return cls(
             rewrites=tuple(
                 rewrite for report in report_tuple for rewrite in report.rewrites
@@ -2170,7 +2174,9 @@ class CodemodSimulationReport(DataclassJsonReport):
             parse_validation=CodemodParseValidationReport(
                 backend=backend,
                 validated_file_paths=tuple(sorted(validated_file_paths)),
-                parse_valid=all(report.parse_valid for report in report_tuple),
+                parse_valid=all(
+                    report.parse_validation.parse_valid for report in report_tuple
+                ),
             ),
             base_revisions=tuple(
                 initial_revisions[file_path] for file_path in sorted(initial_revisions)
@@ -2294,10 +2300,6 @@ class CodemodSimulationReport(DataclassJsonReport):
             },
         }
 
-    @property
-    def backend(self) -> CodemodBackend:
-        return self.parse_validation.backend
-
     @cached_property
     def base_revision_by_file_path(self) -> Mapping[str, CodemodSourceRevision]:
         return {revision.file_path: revision for revision in self.base_revisions}
@@ -2338,14 +2340,6 @@ class CodemodSimulationReport(DataclassJsonReport):
             ).encode("utf-8"),
             digest_size=16,
         ).hexdigest()
-
-    @property
-    def validated_file_paths(self) -> tuple[str, ...]:
-        return self.parse_validation.validated_file_paths
-
-    @property
-    def parse_valid(self) -> bool:
-        return self.parse_validation.parse_valid
 
 
 @dataclass(frozen=True)
@@ -2519,8 +2513,8 @@ class CodemodPlanSequenceStageReport(
 ):
     """One staged codemod document plus source indexes before and after it."""
 
-    document_simulation: CodemodPlanDocumentSimulation = json_report_field(
-        flattened=True
+    document_simulation: CodemodPlanDocumentSimulation = field(
+        metadata=json_report_field_metadata(flattened=True)
     )
     before_source_index: SourceIndex
     after_source_index: SourceIndex
@@ -2589,7 +2583,9 @@ class CodemodPlanSequenceContinuationReport(DataclassJsonReport):
     """Executable continuation plan synthesized from a staged final source state."""
 
     sequence: CodemodPlanSequence
-    source_index: SourceIndex = json_report_field(included=False)
+    source_index: SourceIndex = field(
+        metadata=json_report_field_metadata(included=False)
+    )
     findings: tuple[RefactorFinding, ...]
     plan: FindingRecipePlan = json_report_field(
         field_name="finding_recipe_plan"
@@ -2645,8 +2641,12 @@ class FindingRecipeCandidatePairDisposition(StrEnum):
 class FindingRecipeCandidatePairAssessment(DataclassJsonReport):
     """One pairwise compatibility proof used by batch evaluation."""
 
-    left_index: int = json_report_field(field_name="left_candidate_index")
-    right_index: int = json_report_field(field_name="right_candidate_index")
+    left_index: int = field(
+        metadata=json_report_field_metadata(field_name="left_candidate_index")
+    )
+    right_index: int = field(
+        metadata=json_report_field_metadata(field_name="right_candidate_index")
+    )
     disposition: FindingRecipeCandidatePairDisposition
     reason: str
 
@@ -2783,7 +2783,9 @@ class FindingRecipeTrajectoryObstacle(DataclassJsonReport):
 class FindingRecipeProofObstacle(DataclassJsonReport):
     """One nominal declaration's failed proof for a finding-backed recipe."""
 
-    executable_declaration_type: type[object] = json_report_field(included=False)
+    executable_declaration_type: type[object] = field(
+        metadata=json_report_field_metadata(included=False)
+    )
     reason: str
     needs: tuple[NeededInput, ...] = json_report_field(default=(), included=False)
     """The input that would close this proof, when one can."""
@@ -2919,8 +2921,8 @@ class FindingRecipeTrajectoryBranch(
 ):
     """One clean current-state transition without recommendation semantics."""
 
-    document_simulation: CodemodPlanDocumentSimulation = json_report_field(
-        included=False
+    document_simulation: CodemodPlanDocumentSimulation = field(
+        metadata=json_report_field_metadata(included=False)
     )
     finding_ids: tuple[str, ...]
     assessment: FindingRecipeSetAssessment
@@ -3146,9 +3148,21 @@ class SynthesisActionFrontier(DataclassJsonReport):
             for need in NeededInput
             if (ids := finding_ids_by_need[need])
         )
-        bucket_totals: Counter[str] = Counter()
-        for bucket in buckets:
-            bucket_totals[bucket.bucket] += bucket.count
+        owner_picks_count = sum(
+            bucket.count
+            for bucket in buckets
+            if bucket.bucket == NeededInput.OWNER_PICK.bucket
+        )
+        nra_backlog_count = sum(
+            bucket.count
+            for bucket in buckets
+            if bucket.bucket == NeededInput.PROOF.bucket
+        )
+        source_overhaul_count = sum(
+            bucket.count
+            for bucket in buckets
+            if bucket.bucket == NeededInput.SOURCE_CHANGE.bucket
+        )
 
         ready_total = report.candidate_count + ready_covered
         ready_share_pct = (
@@ -3218,9 +3232,9 @@ class SynthesisActionFrontier(DataclassJsonReport):
             step_num += 1
         return cls(
             ready_to_apply_count=report.candidate_count,
-            owner_picks_count=bucket_totals["owner_picks"],
-            nra_backlog_count=bucket_totals["nra_backlog"],
-            source_overhaul_count=bucket_totals["source_overhaul"],
+            owner_picks_count=owner_picks_count,
+            nra_backlog_count=nra_backlog_count,
+            source_overhaul_count=source_overhaul_count,
             total_findings=total_findings,
             covered_by_candidate_count=covered_total,
             ready_share_pct=ready_share_pct,
@@ -3302,14 +3316,6 @@ class FindingRecipeSynthesisBoundary(DataclassJsonReport):
         field_name=FindingRecipeSynthesisReport.payload_key,
         default_factory=FindingRecipeSynthesisReport,
     )
-
-    @property
-    def records(self) -> tuple[FindingRecipeSynthesisRecord, ...]:
-        return self.report.records
-
-    @property
-    def candidate_count(self) -> int:
-        return self.report.candidate_count
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3881,7 +3887,9 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
     @json_report_property()
     def expected_removed_finding_ids(self) -> tuple[str, ...]:
         return tuple(
-            record.finding_id for record in self.records if record.candidate_recipes
+            record.finding_id
+            for record in self.report.records
+            if record.candidate_recipes
         )
 
     @json_report_property()
@@ -3927,7 +3935,7 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
         *,
         backend: CodemodBackend | None = None,
     ) -> FindingRecipePlanSimulation:
-        return FindingRecipePlanSimulation(
+        return FindingRecipePlanSimulation.from_document_simulation(
             plan=self,
             document_simulation=self.document.simulate(
                 snapshot,
@@ -3960,19 +3968,11 @@ class FindingRecipePlanPreflight(DataclassJsonReport):
     def applied(self) -> bool:
         return False
 
-    @property
-    def is_clean(self) -> bool:
-        return self.preflight_report.is_clean
-
-    @property
-    def preflight_failed(self) -> bool:
-        return self.preflight_report.preflight_failed
-
 
 @dataclass(frozen=True)
 class FindingRecipePlanSimulation(
     CodemodDocumentSimulationCarrier,
-    DataclassJsonReport,
+    SourceRewriteSimulationResult,
 ):
     """Simulation result plus expected finding removals from a finding bridge."""
 
@@ -3980,6 +3980,20 @@ class FindingRecipePlanSimulation(
         included=False
     )
     plan: FindingRecipePlan = json_report_field(flattened=True)
+
+    @classmethod
+    def from_document_simulation(
+        cls,
+        plan: FindingRecipePlan,
+        document_simulation: CodemodPlanDocumentSimulation,
+    ) -> FindingRecipePlanSimulation:
+        return cls(
+            simulation=document_simulation.simulation,
+            architecture_guard_report=document_simulation.architecture_guard_report,
+            preflight_report=document_simulation.preflight_report,
+            document_simulation=document_simulation,
+            plan=plan,
+        )
 
     @classmethod
     def from_sequence_simulation(
@@ -4004,28 +4018,12 @@ class FindingRecipePlanSimulation(
             for recipe in plan.document.recipes
         ):
             raise ValueError("sequence simulation does not execute the finding plan")
-        return cls(
+        return cls.from_document_simulation(
             plan=plan,
             document_simulation=(
                 sequence_simulation.stage_reports[0].document_simulation
             ),
         )
-
-    @property
-    def simulation(self) -> CodemodSimulationReport:
-        return self.document_simulation.simulation
-
-    @property
-    def architecture_guard_report(self) -> ArchitectureGuardReport:
-        return self.document_simulation.architecture_guard_report
-
-    @property
-    def is_clean(self) -> bool:
-        return self.document_simulation.is_clean
-
-    @json_report_property(flattened=True)
-    def simulation_payload(self) -> JsonObject:
-        return self.document_simulation.simulation_payload()
 
 
 class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):

@@ -367,7 +367,7 @@ class DeriveCandidateCollectorOperation(
         )
         return CandidateCollectorMigration(
             candidate=candidate,
-            target=owner.target,
+            target=owner,
             node=owner.node,
             source=snapshot.sources_by_file_path[owner.file_path],
             import_source=replacement.required_import_source(snapshot),

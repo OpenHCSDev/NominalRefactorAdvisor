@@ -224,7 +224,7 @@ class DeriveAutoregisterInstanceViewOperation(
             authority_node.name,
         )
         component.require_destination_key_compatibility(component.authority)
-        authority_target = ResolvedClassTarget(
+        authority_target = ResolvedClassTarget.from_digest(
             target=authority_digest,
             node=component.authority.node,
         )
@@ -418,7 +418,7 @@ class ConvertManualRegistryToAutoregisterOperation(
         if targets.authority is not None:
             return (
                 AstTargetAuthorityClaim.from_target(
-                    targets.authority.target,
+                    targets.authority,
                     authority_kind=SemanticAuthorityKind.AUTOREGISTER_FAMILY,
                 ),
             )
@@ -881,7 +881,7 @@ class AutoRegisterMroOrderingDerivation:
     def insertion_target(self) -> ResolvedClassTarget:
         return max(
             (leaf for _priority, leaf in self.registered_leaves),
-            key=lambda leaf: leaf.target.end_line,
+            key=lambda leaf: leaf.end_line,
         )
 
     @property
@@ -920,7 +920,7 @@ class AutoRegisterMroOrderingDerivation:
             edit
             for target in self.ordering_axis_targets
             for edit in DeleteClassAssignmentsOperation(
-                target=SourceRewriteTarget(target_id=target.target.target_id),
+                target=SourceRewriteTarget(target_id=target.target_id),
                 assignment_names=(self.ordering_field_name,),
                 rationale=(
                     "Delete the explicit ordering axis superseded by the family MRO."
@@ -939,7 +939,7 @@ class AutoRegisterMroOrderingDerivation:
         ).source_edits(self.context)
         insertion_edits = InsertAfterTargetOperation(
             target=SourceRewriteTarget(
-                target_id=self.insertion_target.target.target_id
+                target_id=self.insertion_target.target_id
             ),
             source=self.resolution_class_source,
             rationale="Declare the family MRO projection beside its leaves.",
@@ -961,7 +961,7 @@ class AutoRegisterMroOrderingDerivation:
                 continue
             node = context.ast_target_nodes_by_id.get(target.target_id)
             if isinstance(node, ast.ClassDef):
-                rows.append(ResolvedClassTarget(target=target, node=node))
+                rows.append(ResolvedClassTarget.from_digest(target=target, node=node))
         return sorted_tuple(rows, key=lambda row: row.line)
 
     @staticmethod
@@ -1297,7 +1297,7 @@ class AutoRegisterExplicitPriorityOrderingFindingRecipeSynthesizer(
                 "MRO ordering extraction cannot resolve the family root",
                 (NeededInput.PROOF,),
             )
-        root_target = root.target
+        root_target = root
         try:
             derivation = AutoRegisterMroOrderingDerivation.discover(
                 context,
@@ -1424,7 +1424,7 @@ class ManualClassRegistrationFindingRecipeSynthesizer(
                 f"({', '.join(sorted(expected_class_names))})",
                 NeededInput.PROOF,
             )
-        return ManualRegistryRecipeParts(anchor_target=anchor_target.target)
+        return ManualRegistryRecipeParts(anchor_target=anchor_target)
 
     def recipe_from_parts(
         self,
@@ -1591,7 +1591,7 @@ class AutoregisterInstanceViewRecipeBuilder(
         )
         if authority_targets is None:
             return None
-        authority_target = authority_targets.targets[0].target
+        authority_target = authority_targets.targets[0]
         try:
             component = AutoRegisterInstanceViewComponent.from_module_authority(
                 self.module_nodes_by_file_path[projection_path],

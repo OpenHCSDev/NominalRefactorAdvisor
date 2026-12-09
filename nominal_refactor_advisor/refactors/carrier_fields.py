@@ -177,7 +177,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         _target_identifier, target, class_node = self.target_node_from_context(context)
         if not isinstance(class_node, ast.ClassDef):
             raise ValueError("Field carrier replacement requires a class target")
-        target_class = ResolvedClassTarget(target, class_node)
+        target_class = ResolvedClassTarget.from_digest(target, class_node)
         target_symbol = target_class.required_symbol(context)
         descendants = context.required_class_family_index.descendant_symbols(target_symbol)
         if descendants:

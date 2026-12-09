@@ -30,6 +30,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSetFact,
     PythonSourcePathPolicy,
 )
+from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.class_body import ClassBodyDeclaration
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
@@ -68,6 +69,8 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceNodeSpan,
     SourceTextGeometry,
     SourceTextSpanReplacement,
+    SourceTokenDelimiter,
+    TokenDelimiterScanState,
 )
 from nominal_refactor_advisor.codemod_statement_source import (
     StatementDeletionSource,
@@ -1129,23 +1132,17 @@ def _insert_return_annotation_before_colon(source: str, return_annotation: str) 
         offsets.append(pos)
         pos += len(line)
     seen_def = False
-    seen_params = False
-    depth = 0
+    scan_state = TokenDelimiterScanState()
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
         if not seen_def:
             if token.type == tokenize.NAME and token.string == "def":
                 seen_def = True
             continue
-        if token.type == tokenize.OP:
-            if token.string in ("(", "[", "{"):
-                depth += 1
-                seen_params = True
-            elif token.string in (")", "]", "}"):
-                depth -= 1
-            elif token.string == ":" and seen_params and depth == 0:
-                line_index, col = token.start
-                insert_at = offsets[line_index - 1] + col
-                return f"{source[:insert_at]} -> {return_annotation}{source[insert_at:]}"
+        delimiter = SourceTokenDelimiter.for_op(token)
+        if delimiter is not None and delimiter.advance_signature_scan(scan_state):
+            line_index, col = token.start
+            insert_at = offsets[line_index - 1] + col
+            return f"{source[:insert_at]} -> {return_annotation}{source[insert_at:]}"
     return source
 
 
@@ -1468,7 +1465,7 @@ class SiblingOverrideMove(ABC):
                 )
                 movable_members(
                     ClassMemberMoveProofContext.between(
-                        snapshot, children[index].target, destination.target
+                        snapshot, children[index], destination
                     ),
                     children[index],
                     checked_statements,
@@ -1677,7 +1674,7 @@ class SiblingOverrideLift(SiblingOverrideMove):
         member_name: str,
     ) -> HomePlacement:
         if home.symbol != candidate.declaring.symbol:
-            if member_name in home.target.bound_names:
+            if member_name in home.bound_names:
                 raise NeedsInput(
                     f"`{home.qualname}` already binds `{member_name}`",
                     NeededInput.SOURCE_CHANGE,
@@ -2153,6 +2150,166 @@ def _parse_registry_family_call(
     return None if parsed is None else (parsed[0], parsed[1])
 
 
+@dataclass
+class _AutoRegisterScanState:
+    """Accumulated `AutoRegisterMeta` configuration across an ancestor chain."""
+
+    skip_if_no_key: bool | None = None
+    registry_key: str | None = None
+
+    def needs_skip(self) -> bool:
+        return self.skip_if_no_key is None
+
+    def needs_key(self) -> bool:
+        return self.registry_key is None
+
+    def record_skip(self, skip: bool) -> None:
+        if self.skip_if_no_key is None:
+            self.skip_if_no_key = skip
+
+    def record_key(self, key: str) -> None:
+        if self.registry_key is None:
+            self.registry_key = key
+
+    def resolved_registry_key(self) -> str | None:
+        return self.registry_key if self.skip_if_no_key is True else None
+
+    def inspect_ancestor(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        ancestor: OverlapClass,
+    ) -> bool:
+        """Apply one ancestor's direct `AutoRegisterMeta` settings; False if disqualified."""
+
+        attrs = _AutoRegisterClassAttributes.from_class_node(ancestor.node)
+        return attrs.apply_to(self, snapshot, ancestor)
+
+
+@dataclass
+class _AutoRegisterClassAttributes:
+    """Direct `AutoRegisterMeta` configuration attributes assigned on one class body."""
+
+    key_extractor: ast.expr | None = None
+    registry_config: ast.expr | None = None
+    registry_family: ast.expr | None = None
+    skip_if_no_key: ast.expr | None = None
+    registry_key: ast.expr | None = None
+
+    @classmethod
+    def from_class_node(cls, class_node: ast.ClassDef) -> _AutoRegisterClassAttributes:
+        attrs = cls()
+        for name, value in _direct_class_assignments(class_node).items():
+            _AutoRegisterAttrSlot.record(attrs, name, value)
+        return attrs
+
+    def apply_to(
+        self,
+        state: _AutoRegisterScanState,
+        snapshot: CodemodSourceSnapshot,
+        ancestor: OverlapClass,
+    ) -> bool:
+        """Apply this ancestor's direct `AutoRegisterMeta` settings to `state`."""
+
+        if self.key_extractor is not None and not _is_none_literal(self.key_extractor):
+            return False
+
+        # 1. `registry_config=RegistryConfig(...)` keyword or `__registry_config__ = RegistryConfig(...)`
+        config_exprs = [
+            kw.value for kw in ancestor.node.keywords if kw.arg == "registry_config"
+        ]
+        if self.registry_config is not None:
+            config_exprs.append(self.registry_config)
+        for cfg_expr in config_exprs:
+            parsed_cfg = _parse_registry_config_call(snapshot, ancestor, cfg_expr)
+            if parsed_cfg is None:
+                return False
+            cfg_skip, cfg_key, has_extractor = parsed_cfg
+            if has_extractor:
+                return False
+            state.record_skip(cfg_skip)
+            if cfg_key is not None:
+                state.record_key(cfg_key)
+
+        # 2. `__registry_family__ = RegistryFamily(...)`
+        if self.registry_family is not None:
+            parsed_fam = _parse_registry_family_call(
+                snapshot, ancestor, self.registry_family
+            )
+            if parsed_fam is None:
+                return False
+            fam_skip, fam_key = parsed_fam
+            state.record_skip(fam_skip)
+            if fam_key is not None:
+                state.record_key(fam_key)
+
+        # 3. Direct `__skip_if_no_key__` / `__registry_key__` class attributes
+        if state.needs_skip() and self.skip_if_no_key is not None:
+            match self.skip_if_no_key:
+                case ast.Constant(value=bool() as flag):
+                    state.record_skip(flag)
+                case _:
+                    return False
+        if state.needs_key() and self.registry_key is not None:
+            parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
+            resolved_key = resolve_constant_str_expr(
+                snapshot, parsed_mod, self.registry_key
+            )
+            if resolved_key is None:
+                return False
+            state.record_key(resolved_key)
+
+        return True
+
+
+class _AutoRegisterAttrSlot(Family, ABC, root=True, affix="AttrSlot"):
+    """One direct `AutoRegisterMeta` class attribute slot."""
+
+    @classmethod
+    @abstractmethod
+    def assign(cls, target: _AutoRegisterClassAttributes, value: ast.expr) -> None:
+        raise NotImplementedError
+
+    @classmethod
+    def record(
+        cls, target: _AutoRegisterClassAttributes, name: str, value: ast.expr
+    ) -> None:
+        try:
+            slot = cls.decode(name)
+        except LookupError:
+            return
+        slot.assign(target, value)
+
+
+class _KeyExtractorAttrSlot(_AutoRegisterAttrSlot, name="__key_extractor__"):
+    @classmethod
+    def assign(cls, target: _AutoRegisterClassAttributes, value: ast.expr) -> None:
+        target.key_extractor = value
+
+
+class _RegistryConfigAttrSlot(_AutoRegisterAttrSlot, name="__registry_config__"):
+    @classmethod
+    def assign(cls, target: _AutoRegisterClassAttributes, value: ast.expr) -> None:
+        target.registry_config = value
+
+
+class _RegistryFamilyAttrSlot(_AutoRegisterAttrSlot, name="__registry_family__"):
+    @classmethod
+    def assign(cls, target: _AutoRegisterClassAttributes, value: ast.expr) -> None:
+        target.registry_family = value
+
+
+class _SkipIfNoKeyAttrSlot(_AutoRegisterAttrSlot, name="__skip_if_no_key__"):
+    @classmethod
+    def assign(cls, target: _AutoRegisterClassAttributes, value: ast.expr) -> None:
+        target.skip_if_no_key = value
+
+
+class _RegistryKeyAttrSlot(_AutoRegisterAttrSlot, name="__registry_key__"):
+    @classmethod
+    def assign(cls, target: _AutoRegisterClassAttributes, value: ast.expr) -> None:
+        target.registry_key = value
+
+
 def _autoregister_skips_unkeyed_intermediate(
     snapshot: CodemodSourceSnapshot,
     parent: OverlapClass,
@@ -2173,8 +2330,7 @@ def _autoregister_skips_unkeyed_intermediate(
         return True
 
     index = snapshot.class_overlap_verdicts.class_index
-    skip_if_no_key: bool | None = None
-    registry_key: str | None = None
+    scan_state = _AutoRegisterScanState()
     for symbol in order:
         if index.class_for(symbol) is None:
             continue
@@ -2183,55 +2339,11 @@ def _autoregister_skips_unkeyed_intermediate(
             if symbol == parent.symbol
             else OverlapClass.for_symbol(snapshot, symbol)
         )
-        assignments = _direct_class_assignments(ancestor.node)
-        extractor_value = assignments.get("__key_extractor__")
-        if extractor_value is not None and not _is_none_literal(extractor_value):
+        if not scan_state.inspect_ancestor(snapshot, ancestor):
             return False
 
-        # 1. `registry_config=RegistryConfig(...)` keyword or `__registry_config__ = RegistryConfig(...)`
-        config_exprs = [
-            kw.value for kw in ancestor.node.keywords if kw.arg == "registry_config"
-        ]
-        if (config_attr := assignments.get("__registry_config__")) is not None:
-            config_exprs.append(config_attr)
-        for cfg_expr in config_exprs:
-            parsed_cfg = _parse_registry_config_call(snapshot, ancestor, cfg_expr)
-            if parsed_cfg is None:
-                return False
-            cfg_skip, cfg_key, has_extractor = parsed_cfg
-            if has_extractor:
-                return False
-            if skip_if_no_key is None:
-                skip_if_no_key = cfg_skip
-            if registry_key is None and cfg_key is not None:
-                registry_key = cfg_key
-
-        # 2. `__registry_family__ = RegistryFamily(...)`
-        if (family_attr := assignments.get("__registry_family__")) is not None:
-            parsed_fam = _parse_registry_family_call(snapshot, ancestor, family_attr)
-            if parsed_fam is None:
-                return False
-            fam_skip, fam_key = parsed_fam
-            if skip_if_no_key is None:
-                skip_if_no_key = fam_skip
-            if registry_key is None and fam_key is not None:
-                registry_key = fam_key
-
-        # 3. Direct `__skip_if_no_key__` / `__registry_key__` class attributes
-        if skip_if_no_key is None and (skip_attr := assignments.get("__skip_if_no_key__")) is not None:
-            match skip_attr:
-                case ast.Constant(value=bool() as flag):
-                    skip_if_no_key = flag
-                case _:
-                    return False
-        if registry_key is None and (key_attr := assignments.get("__registry_key__")) is not None:
-            parsed_mod = snapshot.parsed_module_for_source_path(ancestor.file_path)
-            resolved_key = resolve_constant_str_expr(snapshot, parsed_mod, key_attr)
-            if resolved_key is None:
-                return False
-            registry_key = resolved_key
-
-    if skip_if_no_key is not True or registry_key is None:
+    registry_key = scan_state.resolved_registry_key()
+    if registry_key is None:
         return False
     if registry_key in moved_members:
         return False

@@ -78,6 +78,7 @@ from nominal_refactor_advisor.codemod_selection_context import (
     ResolvedClassTarget,
 )
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     PhysicalSourceEdit,
@@ -87,6 +88,8 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpan,
     SourceTextSpanReplacement,
+    SourceTokenDelimiter,
+    TokenDelimiterScanState,
 )
 from nominal_refactor_advisor.codemod_spacing import (
     SourceInsertionBoundary,
@@ -1095,19 +1098,16 @@ class BoolOpSuffixDispatchSite(
         line_offsets = [0]
         for line in tail.splitlines(keepends=True):
             line_offsets.append(line_offsets[-1] + len(line))
-        depth = 0
+        scan_state = TokenDelimiterScanState()
         for tok in tokenize.generate_tokens(io.StringIO(tail).readline):
             tok_end = line_offsets[tok.end[0] - 1] + tok.end[1]
-            if tok.type == tokenize.OP:
-                if tok.string in ("(", "[", "{"):
-                    depth += 1
-                elif tok.string in (")", "]", "}"):
-                    if depth == 0:
-                        break
-                    depth -= 1
-                    if tok_end > rel_end and depth == 0:
-                        return start, start + tok_end
-            if tok_end >= rel_end and depth == 0:
+            delimiter = SourceTokenDelimiter.for_op(tok)
+            if delimiter is not None:
+                if delimiter.advance_enclosing_scan(scan_state, tok_end, rel_end):
+                    return start, start + tok_end
+                if scan_state.stopped:
+                    break
+            if tok_end >= rel_end and scan_state.depth == 0:
                 break
         return start, end
 
@@ -5297,6 +5297,69 @@ def _declared_subject_annotation(
     return None
 
 
+class _SequenceSubscriptKind(Family, ABC, root=True, affix="Subscript"):
+    """Sequence-container annotation subscript kind yielding element annotations."""
+
+    @classmethod
+    @abstractmethod
+    def element_annotations(cls, slice_node: ast.expr) -> tuple[ast.expr, ...] | None:
+        raise NotImplementedError
+
+    @classmethod
+    def extract(cls, base_name: str, slice_node: ast.expr) -> tuple[ast.expr, ...] | None:
+        try:
+            kind = cls.decode(base_name)
+        except LookupError:
+            return None
+        return kind.element_annotations(slice_node)
+
+
+class _TupleSubscriptKind(_SequenceSubscriptKind, abstract=True):
+    @classmethod
+    def element_annotations(cls, slice_node: ast.expr) -> tuple[ast.expr, ...] | None:
+        match slice_node:
+            case ast.Tuple(elts=[element, ast.Constant(value=Ellipsis)]):
+                return (element,)
+            case ast.Tuple(elts=tuple_elts) if tuple_elts and not any(
+                isinstance(item, ast.Constant) and item.value is Ellipsis
+                for item in tuple_elts
+            ):
+                return tuple(tuple_elts)
+        return None
+
+
+class _HomogeneousSequenceSubscriptKind(_SequenceSubscriptKind, abstract=True):
+    @classmethod
+    def element_annotations(cls, slice_node: ast.expr) -> tuple[ast.expr, ...] | None:
+        return (slice_node,)
+
+
+class _BuiltinTupleSubscript(_TupleSubscriptKind, name="tuple"):
+    pass
+
+
+class _TypingTupleSubscript(_TupleSubscriptKind, name="Tuple"):
+    pass
+
+
+class _BuiltinListSubscript(_HomogeneousSequenceSubscriptKind, name="list"):
+    pass
+
+
+class _TypingListSubscript(_HomogeneousSequenceSubscriptKind, name="List"):
+    pass
+
+
+class _SequenceSubscript(_HomogeneousSequenceSubscriptKind, name="Sequence"):
+    pass
+
+
+class _MutableSequenceSubscript(
+    _HomogeneousSequenceSubscriptKind, name="MutableSequence"
+):
+    pass
+
+
 def _subscript_element_annotations(container_annotation: ast.expr) -> tuple[ast.expr, ...]:
     """Element annotations yielded by indexing a declared tuple, list, or sequence."""
 
@@ -5311,21 +5374,12 @@ def _subscript_element_annotations(container_annotation: ast.expr) -> tuple[ast.
             if isinstance(branch.value, ast.Attribute)
             else None
         )
-        if base_name in {"tuple", "Tuple"}:
-            match branch.slice:
-                case ast.Tuple(elts=[element, ast.Constant(value=Ellipsis)]):
-                    elements.append(element)
-                case ast.Tuple(elts=tuple_elts) if tuple_elts and not any(
-                    isinstance(item, ast.Constant) and item.value is Ellipsis
-                    for item in tuple_elts
-                ):
-                    elements.extend(tuple_elts)
-                case _:
-                    return ()
-        elif base_name in {"list", "List", "Sequence", "MutableSequence"}:
-            elements.append(branch.slice)
-        else:
+        if base_name is None:
             return ()
+        extracted = _SequenceSubscriptKind.extract(base_name, branch.slice)
+        if extracted is None:
+            return ()
+        elements.extend(extracted)
     return tuple(elements)
 
 

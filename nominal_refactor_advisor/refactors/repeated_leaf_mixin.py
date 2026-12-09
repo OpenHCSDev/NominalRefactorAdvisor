@@ -1150,7 +1150,7 @@ class RepeatedLeafMixinHoistProof:
             )
         ref_proof = ClassAuthorityReferenceProof.from_context(
             snapshot,
-            ResolvedClassTarget(mixin_digest[0], mixin.node),
+            ResolvedClassTarget.from_digest(mixin_digest[0], mixin.node),
             base.file_path,
         )
         try:

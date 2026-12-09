@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
@@ -24,6 +24,7 @@ from nominal_refactor_advisor.collection_algebra import (
 from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
     json_report_field,
+    json_report_field_metadata,
     json_report_property,
 )
 from nominal_refactor_advisor.models import (
@@ -178,7 +179,9 @@ class AstTargetDigest(DataclassJsonReport):
     target_id: str
     file_id: str
     file_path: str
-    node_kind: AstTargetNodeKind = json_report_field(field_name="node_type")
+    node_kind: AstTargetNodeKind = field(
+        metadata=json_report_field_metadata(field_name="node_type")
+    )
     name: str
     qualname: str
     line: int

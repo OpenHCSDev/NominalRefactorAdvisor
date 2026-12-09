@@ -29,6 +29,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
     StatementValues,
 )
+from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.declared_family import DeclaredFamily, ForeignAdapter
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -2368,12 +2369,44 @@ class _SelfOwnedRegistryConfigProbe(ShallowAstNodeProbe):
         return probe.is_self_owned
 
 
-_SELF_OWNED_REGISTRY_ATTR_PROBES: Mapping[str, Callable[[ast.expr], bool]] = {
-    "__registry__": _EmptyDictOrNoneProbe.matches,
-    "__secondary_registries__": _EmptySequenceOrNoneProbe.matches,
-    "__registry_config__": _SelfOwnedRegistryConfigProbe.matches,
-}
-_EXTERNAL_REGISTRY_CLASS_ATTRS = frozenset(_SELF_OWNED_REGISTRY_ATTR_PROBES)
+class _SelfOwnedRegistryAttrRule(Family, ABC, root=True):
+    """Class-attribute validation rule for self-owned per-root registries."""
+
+    @classmethod
+    @abstractmethod
+    def allows_value(cls, node: ast.expr) -> bool:
+        raise NotImplementedError
+
+    @classmethod
+    def for_attr(cls, name: str) -> type[_SelfOwnedRegistryAttrRule] | None:
+        try:
+            return cls.decode(name)
+        except LookupError:
+            return None
+
+    @classmethod
+    def attr_names(cls) -> frozenset[str]:
+        return frozenset(member.family_name for member in cls.members())
+
+
+class _RegistryAttrRule(_SelfOwnedRegistryAttrRule, name="__registry__"):
+    @classmethod
+    def allows_value(cls, node: ast.expr) -> bool:
+        return _EmptyDictOrNoneProbe.matches(node)
+
+
+class _SecondaryRegistriesAttrRule(
+    _SelfOwnedRegistryAttrRule, name="__secondary_registries__"
+):
+    @classmethod
+    def allows_value(cls, node: ast.expr) -> bool:
+        return _EmptySequenceOrNoneProbe.matches(node)
+
+
+class _RegistryConfigAttrRule(_SelfOwnedRegistryAttrRule, name="__registry_config__"):
+    @classmethod
+    def allows_value(cls, node: ast.expr) -> bool:
+        return _SelfOwnedRegistryConfigProbe.matches(node)
 
 
 class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
@@ -2383,8 +2416,8 @@ class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
     declares_external: bool = False
 
     def _check_attr_value(self, attr_name: str, value: ast.expr) -> None:
-        validator = _SELF_OWNED_REGISTRY_ATTR_PROBES.get(attr_name)
-        if validator is not None and not validator(value):
+        rule = _SelfOwnedRegistryAttrRule.for_attr(attr_name)
+        if rule is not None and not rule.allows_value(value):
             self.declares_external = True
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -2395,7 +2428,7 @@ class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
                 self._check_attr_value(name, node.value)
             elif (
                 LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))
-                & _EXTERNAL_REGISTRY_CLASS_ATTRS
+                & _SelfOwnedRegistryAttrRule.attr_names()
             ):
                 self.declares_external = True
 
@@ -2407,7 +2440,7 @@ class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
                 self._check_attr_value(name, value)
         elif (
             LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))
-            & _EXTERNAL_REGISTRY_CLASS_ATTRS
+            & _SelfOwnedRegistryAttrRule.attr_names()
         ):
             self.declares_external = True
 
@@ -2420,7 +2453,7 @@ class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
                 return True
             if not probe.handled and (
                 LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((stmt,))
-                & _EXTERNAL_REGISTRY_CLASS_ATTRS
+                & _SelfOwnedRegistryAttrRule.attr_names()
             ):
                 return True
         return False
@@ -6046,6 +6079,89 @@ class _UnrecognizedFileRead(ValueError):
     """A read of `__file__` other than naming a file beside the module."""
 
 
+class _PathFileReadStep(Family, ABC, root=True, affix="ReadStep"):
+    """One recognized `Path(__file__).<attr>` access pattern."""
+
+    @classmethod
+    @abstractmethod
+    def decode_parent_chain(
+        cls, step: ast.Attribute, parents: Mapping[ast.AST, ast.AST]
+    ) -> _LocationRead | None:
+        raise NotImplementedError
+
+    @classmethod
+    def decode_step(
+        cls, step: ast.Attribute, parents: Mapping[ast.AST, ast.AST]
+    ) -> _LocationRead | None:
+        try:
+            member = cls.decode(step.attr)
+        except LookupError:
+            return None
+        return member.decode_parent_chain(step, parents)
+
+
+class _WithNameReadStep(_PathFileReadStep, name="with_name"):
+    @classmethod
+    def decode_parent_chain(
+        cls, step: ast.Attribute, parents: Mapping[ast.AST, ast.AST]
+    ) -> _LocationRead | None:
+        match parents.get(step):
+            case ast.Call(
+                func=callee,
+                args=[ast.Constant(value=str() as sibling_name)],
+            ) if callee is step:
+                return _SiblingRead(sibling_name)
+        return None
+
+
+class _ParentReadStep(_PathFileReadStep, name="parent"):
+    @classmethod
+    def decode_parent_chain(
+        cls, step: ast.Attribute, parents: Mapping[ast.AST, ast.AST]
+    ) -> _LocationRead | None:
+        match parents.get(step):
+            case ast.BinOp(
+                left=lhs,
+                op=ast.Div(),
+                right=ast.Constant(value=str() as sibling_name),
+            ) if lhs is step:
+                return _SiblingRead(sibling_name)
+        return None
+
+
+class _ResolveReadStep(_PathFileReadStep, name="resolve"):
+    @classmethod
+    def decode_parent_chain(
+        cls, step: ast.Attribute, parents: Mapping[ast.AST, ast.AST]
+    ) -> _LocationRead | None:
+        resolved = parents.get(step)
+        if resolved is None:
+            return None
+        ancestors = parents.get(resolved)
+        if ancestors is None:
+            return None
+        match resolved, ancestors, parents.get(ancestors):
+            case (
+                ast.Call(args=[], keywords=[]) as resolution,
+                ast.Attribute(attr="parents") as directories,
+                ast.Subscript(
+                    slice=ast.Call(
+                        func=ast.Attribute(
+                            value=ast.BoolOp(
+                                op=ast.Or(),
+                                values=[ast.Name(id="__package__") as package, ast.Constant(value="")],
+                            ),
+                            attr="count",
+                        ),
+                        args=[ast.Constant(value=".")],
+                        keywords=[],
+                    )
+                ) as indexed,
+            ) if resolution.func is step and indexed.value is directories:
+                return _TopPackageRead(package)
+        return None
+
+
 class _SiblingFileReads:
     """How a module reads where it sits through `__file__`."""
 
@@ -6077,50 +6193,12 @@ class _SiblingFileReads:
             and call.args == [node]
             and not call.keywords
         ):
-            raise _UnrecognizedFileRead(ast.unparse(call))
+            raise _UnrecognizedFileRead(ast.unparse(call or node))
         step = parents.get(call)
-        if isinstance(step, ast.Attribute) and step.attr == "with_name":
-            named = parents.get(step)
-            if (
-                isinstance(named, ast.Call)
-                and named.func is step
-                and len(named.args) == 1
-                and isinstance(named.args[0], ast.Constant)
-                and isinstance(named.args[0].value, str)
-            ):
-                return _SiblingRead(named.args[0].value)
-        if isinstance(step, ast.Attribute) and step.attr == "parent":
-            joined = parents.get(step)
-            if (
-                isinstance(joined, ast.BinOp)
-                and isinstance(joined.op, ast.Div)
-                and joined.left is step
-                and isinstance(joined.right, ast.Constant)
-                and isinstance(joined.right.value, str)
-            ):
-                return _SiblingRead(joined.right.value)
-        if isinstance(step, ast.Attribute) and step.attr == "resolve":
-            resolved = parents.get(step)
-            ancestors = parents.get(resolved)
-            match resolved, ancestors, parents.get(ancestors):
-                case (
-                    ast.Call(args=[], keywords=[]) as resolution,
-                    ast.Attribute(attr="parents") as directories,
-                    ast.Subscript(
-                        slice=ast.Call(
-                            func=ast.Attribute(
-                                value=ast.BoolOp(
-                                    op=ast.Or(),
-                                    values=[ast.Name(id="__package__") as package, ast.Constant(value="")],
-                                ),
-                                attr="count",
-                            ),
-                            args=[ast.Constant(value=".")],
-                            keywords=[],
-                        )
-                    ) as indexed,
-                ) if resolution.func is step and indexed.value is directories:
-                    return _TopPackageRead(package)
+        if isinstance(step, ast.Attribute):
+            decoded = _PathFileReadStep.decode_step(step, parents)
+            if decoded is not None:
+                return decoded
         raise _UnrecognizedFileRead(ast.unparse(step or call))
 
 
@@ -6332,9 +6410,56 @@ class RelocateModuleToNewModuleOperation(NewModuleCreationOperationABC, Retained
             ),
         )
 
+    @staticmethod
+    def _require_no_unowned_from_imports(
+        context: CodemodSelectorContext,
+        *,
+        source_path: str,
+        source_module_name: str,
+        owned_names: frozenset[str],
+    ) -> None:
+        """Refuse deleting a relocated module while a consumer imports a name it does not declare."""
+
+        known_modules = context.module_import_graph.known_module_names
+        is_package = PurePosixPath(source_path).name == PACKAGE_INIT_FILE_NAME
+        for source_file, parsed in FilesReachingModule(context, source_module_name):
+            if source_file.file_path == source_path:
+                continue
+            identity = source_file.module_path_identity
+            for node in parsed.fact(ModuleImportStatements).import_froms:
+                if (
+                    identity.resolve_import_from_module(
+                        imported_module=node.module,
+                        level=node.level,
+                    )
+                    != source_module_name
+                ):
+                    continue
+                unowned = tuple(
+                    alias.name
+                    for alias in node.names
+                    if alias.name != "*"
+                    and alias.name not in owned_names
+                    and not (
+                        is_package
+                        and f"{source_module_name}.{alias.name}" in known_modules
+                    )
+                )
+                if unowned:
+                    raise ValueError(
+                        f"{source_file.file_path!r}:{node.lineno} imports {unowned!r} "
+                        f"from {source_module_name!r}, which declares none of them"
+                    )
+
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         self.require_relocation(context)
         redirect = self.redirect(context)
+        self._require_no_unowned_from_imports(
+            context,
+            source_path=redirect.source_path,
+            source_module_name=redirect.source_module_name(context.module_import_graph),
+            owned_names=redirect.reader_bindings,
+        )
         return (
             *self._destination_edits(context),
             *redirect.consumer_edits(context, excluded_paths=frozenset({redirect.source_path})),

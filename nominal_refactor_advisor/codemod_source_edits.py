@@ -40,6 +40,7 @@ from typing import (
 )
 
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
+from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.codemod_paths import (
     SourceCreationPathAuthority as SourceCreationPathAuthority,
@@ -77,6 +78,127 @@ from nominal_refactor_advisor.source_index import (
     SourceIndex,
     SourceTargetSpan,
 )
+
+
+@dataclass
+class TokenDelimiterScanState:
+    """Mutable nesting cursor updated polymorphically by `SourceTokenDelimiter`."""
+
+    depth: int = 0
+    seen_open: bool = False
+    stopped: bool = False
+
+
+class SourceTokenDelimiter(Family, ABC, root=True, affix="Delimiter"):
+    """Python operator delimiter token owning nesting-depth transitions."""
+
+    @classmethod
+    def for_op(cls, token: tokenize.TokenInfo) -> type[SourceTokenDelimiter] | None:
+        if token.type != tokenize.OP:
+            return None
+        try:
+            return cls.decode(token.string)
+        except LookupError:
+            return None
+
+    @classmethod
+    def advance_reverse_call_parens(cls, depth: int) -> tuple[int, bool]:
+        """Step reverse scan for matching call parentheses; returns `(new_depth, matched)`."""
+
+        return depth, False
+
+    @classmethod
+    def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
+        """Step forward scan for a function signature's terminating colon; returns True when reached."""
+
+        del state
+        return False
+
+    @classmethod
+    def advance_enclosing_scan(
+        cls,
+        state: TokenDelimiterScanState,
+        tok_end: int,
+        rel_end: int,
+    ) -> bool:
+        """Step forward scan for balanced closing delimiter past `rel_end`; returns True on match."""
+
+        del state, tok_end, rel_end
+        return False
+
+
+class _OpeningDelimiter(SourceTokenDelimiter, abstract=True):
+    @classmethod
+    def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
+        state.depth += 1
+        state.seen_open = True
+        return False
+
+    @classmethod
+    def advance_enclosing_scan(
+        cls,
+        state: TokenDelimiterScanState,
+        tok_end: int,
+        rel_end: int,
+    ) -> bool:
+        del tok_end, rel_end
+        state.depth += 1
+        return False
+
+
+class _ClosingDelimiter(SourceTokenDelimiter, abstract=True):
+    @classmethod
+    def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
+        state.depth -= 1
+        return False
+
+    @classmethod
+    def advance_enclosing_scan(
+        cls,
+        state: TokenDelimiterScanState,
+        tok_end: int,
+        rel_end: int,
+    ) -> bool:
+        if state.depth == 0:
+            state.stopped = True
+            return False
+        state.depth -= 1
+        return tok_end > rel_end and state.depth == 0
+
+
+class OpenParenDelimiter(_OpeningDelimiter, name="("):
+    @classmethod
+    def advance_reverse_call_parens(cls, depth: int) -> tuple[int, bool]:
+        next_depth = depth - 1
+        return next_depth, next_depth == 0
+
+
+class OpenBracketDelimiter(_OpeningDelimiter, name="["):
+    pass
+
+
+class OpenBraceDelimiter(_OpeningDelimiter, name="{"):
+    pass
+
+
+class CloseParenDelimiter(_ClosingDelimiter, name=")"):
+    @classmethod
+    def advance_reverse_call_parens(cls, depth: int) -> tuple[int, bool]:
+        return depth + 1, False
+
+
+class CloseBracketDelimiter(_ClosingDelimiter, name="]"):
+    pass
+
+
+class CloseBraceDelimiter(_ClosingDelimiter, name="}"):
+    pass
+
+
+class ColonDelimiter(SourceTokenDelimiter, name=":"):
+    @classmethod
+    def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
+        return state.seen_open and state.depth == 0
 
 
 class SourceNodeDecoratorPolicy(Case):
@@ -2157,16 +2279,14 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         start, end = self.required_node_offsets(node)
         depth = 0
         for token in reversed(self.tokens_in_span(SourceTextSpan(start, end))):
-            if token.type != tokenize.OP:
+            delimiter = SourceTokenDelimiter.for_op(token)
+            if delimiter is None:
                 continue
-            if token.string == ")":
-                depth += 1
-            elif token.string == "(":
-                depth -= 1
-                if depth == 0:
-                    return SourceTextSpan(
-                        self.token_position_offset(token.end), end - 1
-                    )
+            depth, matched = delimiter.advance_reverse_call_parens(depth)
+            if matched:
+                return SourceTextSpan(
+                    self.token_position_offset(token.end), end - 1
+                )
         raise ValueError("Call argument parentheses are unavailable")
 
     def function_parameter_span(

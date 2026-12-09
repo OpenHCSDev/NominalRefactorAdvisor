@@ -164,7 +164,7 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
     ) -> bool:
         """Return whether this authority or an ancestor owns a method name."""
 
-        authority_symbol = self.symbol(context)
+        authority_symbol = self.symbol_in(context)
         if authority_symbol is None:
             return True
         class_index = context.required_class_family_index
@@ -186,7 +186,7 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
         self,
         context: CodemodSelectorContext,
     ) -> None:
-        authority_symbol = self.symbol(context)
+        authority_symbol = self.symbol_in(context)
         if authority_symbol is None:
             raise ValueError("Dataclass projection authority has no nominal identity")
         class_index = context.required_class_family_index
@@ -610,7 +610,7 @@ class DataclassInstanceFieldProjection:
             file_path=projection.source_path,
             qualname=projection.owner_qualname,
         )
-        authority_symbol = authority.symbol(context)
+        authority_symbol = authority.symbol_in(context)
         return (
             class_symbol is not None
             and authority_symbol is not None
@@ -1045,7 +1045,9 @@ class DataclassFieldNameCollectionProjectionTarget(ResolvedFunctionProjectionTar
             for element in collection.elts
         ):
             return ()
-        return tuple(cast(ast.Constant, element).value for element in collection.elts)
+        return tuple(
+            cast(str, cast(ast.Constant, element).value) for element in collection.elts
+        )
 
     def derived_source(
         self,
@@ -1282,9 +1284,9 @@ class DataclassAuthorityMappingRecipeBuilder(
         return (
             Maybe.of(self.resolved_authority_target(seed))
             .map(
-                lambda resolved_target: DataclassPayloadAuthorityTarget(
-                    target=resolved_target.target,
-                    node=resolved_target.node,
+                lambda resolved_target: DataclassPayloadAuthorityTarget.from_digest(
+                    resolved_target,
+                    resolved_target.node,
                 )
             )
             .filter(
@@ -1505,7 +1507,7 @@ class SourceDerivedDataclassProjectionRecipeParts(
             )
             .with_authority_claim(
                 AstTargetAuthorityClaim.from_target(
-                    self.authority.target,
+                    self.authority,
                     authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA,
                 )
             )
