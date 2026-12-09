@@ -1,0 +1,560 @@
+"""Rename a function or method parameter across its declaration, body, family overrides,
+and every proved keyword call site in the repository, optionally updating its type annotation.
+"""
+
+from __future__ import annotations
+
+import ast
+import keyword as keyword_module
+from dataclasses import dataclass
+
+from nominal_refactor_advisor.ast_field_decoders import (
+    declared_annotations,
+    variadic_parameters,
+)
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
+from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
+from nominal_refactor_advisor.codemod_payload import (
+    RequiredStringPayloadValueCodec,
+    codemod_payload_field,
+)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod_source_edits import (
+    NominalSourceEdit,
+    SourceTextGeometry,
+    SourceTextSpanReplacement,
+)
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.local_dataflow import FunctionNode
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
+from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
+
+
+def _all_param_names(args: ast.arguments) -> frozenset[str]:
+    return frozenset(
+        arg.arg
+        for arg in (
+            *args.posonlyargs,
+            *args.args,
+            *args.kwonlyargs,
+            *variadic_parameters(args),
+        )
+    )
+
+
+def _locate_parameter(
+    fn: FunctionNode,
+    parameter_name: str,
+) -> tuple[ast.arg, bool] | None:
+    for arg in fn.args.posonlyargs:
+        if arg.arg == parameter_name:
+            return arg, True
+    for arg in (*fn.args.args, *fn.args.kwonlyargs):
+        if arg.arg == parameter_name:
+            return arg, False
+    return None
+
+
+def _comprehension_bound_names(generators: list[ast.comprehension]) -> frozenset[str]:
+    names: set[str] = set()
+    for generator in generators:
+        for sub in ast.walk(generator.target):
+            ident = ExpressionReference.decoded(sub).identifier
+            if ident is not None:
+                names.add(ident)
+    return frozenset(names)
+
+
+class _ParameterBodyNameVisitor(ast.NodeVisitor):
+    """Collects every lexical `ast.Name` in a function body referring to `parameter_name`."""
+
+    def __init__(self, parameter_name: str) -> None:
+        self.parameter_name = parameter_name
+        self.matches: list[ast.Name] = []
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == self.parameter_name:
+            self.matches.append(node)
+
+    def _visit_nested_function(self, node: FunctionNode) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        for ann in declared_annotations(node):
+            self.visit(ann)
+        nested_params = _all_param_names(node.args)
+        nested_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
+        if self.parameter_name not in nested_params and self.parameter_name not in nested_bound:
+            for stmt in node.body:
+                self.visit(stmt)
+
+    visit_FunctionDef = _visit_nested_function
+    visit_AsyncFunctionDef = _visit_nested_function
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+        if self.parameter_name not in _all_param_names(node.args):
+            self.visit(node.body)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            self.visit(dec)
+        for base in node.bases:
+            self.visit(base)
+        for kw in node.keywords:
+            self.visit(kw)
+
+    def _visit_sequence_comp(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.GeneratorExp,
+    ) -> None:
+        gens = node.generators
+        if gens:
+            self.visit(gens[0].iter)
+        if self.parameter_name not in _comprehension_bound_names(gens):
+            self.visit(node.elt)
+            for idx, gen in enumerate(gens):
+                if idx > 0:
+                    self.visit(gen.iter)
+                for cond in gen.ifs:
+                    self.visit(cond)
+
+    visit_ListComp = _visit_sequence_comp
+    visit_SetComp = _visit_sequence_comp
+    visit_GeneratorExp = _visit_sequence_comp
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        gens = node.generators
+        if gens:
+            self.visit(gens[0].iter)
+        if self.parameter_name not in _comprehension_bound_names(gens):
+            self.visit(node.key)
+            self.visit(node.value)
+            for idx, gen in enumerate(gens):
+                if idx > 0:
+                    self.visit(gen.iter)
+                for cond in gen.ifs:
+                    self.visit(cond)
+
+
+def _parameter_body_names(fn: FunctionNode, parameter_name: str) -> list[ast.Name]:
+    visitor = _ParameterBodyNameVisitor(parameter_name)
+    for stmt in fn.body:
+        visitor.visit(stmt)
+    return visitor.matches
+
+
+def _check_new_name_free_in_function(
+    fn: FunctionNode,
+    file_path: str,
+    parameter_name: str,
+    new_name: str,
+) -> None:
+    if new_name in _all_param_names(fn.args):
+        raise NeedsInput(
+            f"{file_path}:{fn.lineno} `{fn.name}` already declares parameter {new_name!r}",
+            NeededInput.SOURCE_CHANGE,
+        )
+    if new_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn.body):
+        raise NeedsInput(
+            f"{file_path}:{fn.lineno} `{fn.name}` already binds local {new_name!r}",
+            NeededInput.SOURCE_CHANGE,
+        )
+    for node in _parameter_body_names(fn, new_name):
+        raise NeedsInput(
+            f"{file_path}:{node.lineno} `{fn.name}` already reads {new_name!r}; "
+            f"renaming {parameter_name!r} to {new_name!r} would shadow it",
+            NeededInput.SOURCE_CHANGE,
+        )
+
+
+class _FunctionDefProbe(ShallowAstNodeProbe):
+    """Narrows a single AST node to `FunctionDef | AsyncFunctionDef`."""
+
+    def __init__(self) -> None:
+        self.found: FunctionNode | None = None
+
+    def _record(self, node: FunctionNode) -> None:
+        self.found = node
+
+    visit_FunctionDef = _record
+    visit_AsyncFunctionDef = _record
+
+
+def _as_function_node(node: ast.AST) -> FunctionNode | None:
+    probe = _FunctionDefProbe()
+    probe.visit(node)
+    return probe.found
+
+
+def _method_in_class_body(
+    class_node: ast.ClassDef,
+    method_name: str,
+) -> FunctionNode | None:
+    for stmt in class_node.body:
+        fn = _as_function_node(stmt)
+        if fn is not None and fn.name == method_name:
+            return fn
+    return None
+
+
+class _CallNodeCollector(ast.NodeVisitor):
+    """Collects all `ast.Call` nodes in a module."""
+
+    def __init__(self) -> None:
+        self.calls: list[ast.Call] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.calls.append(node)
+        self.generic_visit(node)
+
+
+class _DirectCallProbe(ShallowAstNodeProbe):
+    """Checks whether a parent node is an `ast.Call` whose `func` is `expected_func`."""
+
+    def __init__(self, expected_func: ast.AST) -> None:
+        self.expected_func = expected_func
+        self.calls: list[ast.Call] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if node.func is self.expected_func:
+            self.calls.append(node)
+
+    @classmethod
+    def matched_calls(cls, parent: ast.AST, expected_func: ast.AST) -> list[ast.Call]:
+        probe = cls(expected_func)
+        probe.visit(parent)
+        return probe.calls
+
+
+def _collect_call_keyword_replacements(
+    file_path: str,
+    geometry: SourceTextGeometry,
+    call: ast.Call,
+    qualname: str,
+    parameter_name: str,
+    new_name: str,
+    out: dict[str, list[SourceTextSpanReplacement]],
+) -> None:
+    keywords = CallKeywords.of(call.keywords)
+    if keywords.splats:
+        raise NeedsInput(
+            f"{file_path}:{call.lineno} passes `**` keyword splat to `{qualname}`; "
+            f"prove keys do not include {parameter_name!r} before renaming",
+            NeededInput.PROOF,
+        )
+    for named in keywords.named:
+        if named.name == parameter_name:
+            kw_start, _ = geometry.required_node_offsets(named.node)
+            out.setdefault(file_path, []).append(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=kw_start,
+                    end_offset=kw_start + len(parameter_name),
+                    replacement_source=new_name,
+                )
+            )
+
+
+def _geometry_for(
+    snapshot: CodemodSourceSnapshot,
+    geometries: dict[str, SourceTextGeometry],
+    file_path: str,
+) -> SourceTextGeometry:
+    geometry = geometries.get(file_path)
+    if geometry is None:
+        geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
+        geometries[file_path] = geometry
+    return geometry
+
+
+def _top_level_function_call_replacements(
+    snapshot: CodemodSourceSnapshot,
+    target_symbol: str,
+    qualname: str,
+    parameter_name: str,
+    new_name: str,
+    geometries: dict[str, SourceTextGeometry],
+    out: dict[str, list[SourceTextSpanReplacement]],
+) -> None:
+    for parsed in snapshot.parsed_modules:
+        authority = ModuleNominalBindingAuthority(parsed)
+        collector = _CallNodeCollector()
+        collector.visit(parsed.module)
+        for node in collector.calls:
+            resolved = authority.qualified_name_at(node.func, line=node.lineno)
+            if resolved != target_symbol:
+                continue
+            geometry = _geometry_for(snapshot, geometries, parsed.file_path)
+            _collect_call_keyword_replacements(
+                parsed.file_path,
+                geometry,
+                node,
+                qualname,
+                parameter_name,
+                new_name,
+                out,
+            )
+
+
+def _declaration_and_body_replacements(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    fn: FunctionNode,
+    arg: ast.arg,
+    parameter_name: str,
+    new_name: str,
+    geometries: dict[str, SourceTextGeometry],
+    out: dict[str, list[SourceTextSpanReplacement]],
+) -> None:
+    geometry = _geometry_for(snapshot, geometries, file_path)
+    arg_start, _ = geometry.required_node_offsets(arg)
+    name_end = arg_start + len(parameter_name)
+    file_reps = out.setdefault(file_path, [])
+    file_reps.append(
+        SourceTextSpanReplacement.from_offsets(
+            start_offset=arg_start,
+            end_offset=name_end,
+            replacement_source=new_name,
+        )
+    )
+    for name_node in _parameter_body_names(fn, parameter_name):
+        start, end = geometry.required_node_offsets(name_node)
+        file_reps.append(
+            SourceTextSpanReplacement.from_offsets(
+                start_offset=start,
+                end_offset=end,
+                replacement_source=new_name,
+            )
+        )
+
+
+def _annotated_declaration_replacements(
+    snapshot: CodemodSourceSnapshot,
+    file_path: str,
+    fn: FunctionNode,
+    arg: ast.arg,
+    parameter_name: str,
+    new_name: str,
+    annotation_source: str,
+    geometries: dict[str, SourceTextGeometry],
+    out: dict[str, list[SourceTextSpanReplacement]],
+) -> None:
+    geometry = _geometry_for(snapshot, geometries, file_path)
+    arg_start, _ = geometry.required_node_offsets(arg)
+    name_end = arg_start + len(parameter_name)
+    file_reps = out.setdefault(file_path, [])
+    existing_annotations = declared_annotations(arg)
+    if existing_annotations:
+        if new_name != parameter_name:
+            file_reps.append(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=arg_start,
+                    end_offset=name_end,
+                    replacement_source=new_name,
+                )
+            )
+        ann_start, ann_end = geometry.required_node_offsets(existing_annotations[0])
+        file_reps.append(
+            SourceTextSpanReplacement.from_offsets(
+                start_offset=ann_start,
+                end_offset=ann_end,
+                replacement_source=annotation_source,
+            )
+        )
+    else:
+        file_reps.append(
+            SourceTextSpanReplacement.from_offsets(
+                start_offset=arg_start,
+                end_offset=name_end,
+                replacement_source=f"{new_name}: {annotation_source}",
+            )
+        )
+    if new_name != parameter_name:
+        for name_node in _parameter_body_names(fn, parameter_name):
+            start, end = geometry.required_node_offsets(name_node)
+            file_reps.append(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=start,
+                    end_offset=end,
+                    replacement_source=new_name,
+                )
+            )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RenameFunctionParameterOperation(
+    AnnotatedRenamePayloadMixin, RepositorySourceReprovedOperation
+):
+    """Rename `parameter_name` of a function or class method to `new_name` across its
+    declaration, lexical body reads, overriding family methods, and every proved keyword
+    call site in the repository. Optionally updates the parameter's annotation and adds
+    its companion import."""
+
+    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        annotation_source = self.validated_annotation()
+        if not self.new_name.isidentifier() or keyword_module.iskeyword(self.new_name):
+            raise NeedsInput(
+                f"renaming parameter needs a valid Python identifier, not {self.new_name!r}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if self.new_name == self.parameter_name and annotation_source is None:
+            raise NeedsInput(
+                f"renaming parameter {self.parameter_name!r} needs a different new_name or a new_annotation",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+        _target_id, target, target_node = self.target_node_from_context(snapshot)
+        fn_node = _as_function_node(target_node)
+        if fn_node is None:
+            raise NeedsInput(
+                f"{self.operation_key()} requires a function or method target, got {type(target_node).__name__}",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+        located = _locate_parameter(fn_node, self.parameter_name)
+        if located is None:
+            raise NeedsInput(
+                f"{target.file_path}:{fn_node.lineno} `{target.qualname}` declares no parameter {self.parameter_name!r}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        primary_arg, is_posonly = located
+
+        geometries: dict[str, SourceTextGeometry] = {}
+        replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
+        annotated_files: set[str] = set()
+        method_targets: list[tuple[str, FunctionNode, ast.arg]] = [
+            (target.file_path, fn_node, primary_arg)
+        ]
+
+        is_method = "." in target.qualname
+        answered: AnsweredMethod | None = None
+        if is_method:
+            class_qualname, method_name = target.qualname.rsplit(".", 1)
+            source_class = ResolvedClassTarget.from_rewrite_target(
+                snapshot,
+                SourceRewriteTarget(file_path=target.file_path, qualname=class_qualname),
+            )
+            answered = AnsweredMethod(snapshot, source_class, fn_node)
+            class_index = snapshot.required_class_family_index
+            for desc_sym in sorted(answered.descendants):
+                desc_cls = class_index.class_for(desc_sym)
+                if desc_cls is None:
+                    continue
+                override_fn = _method_in_class_body(desc_cls.node, method_name)
+                if override_fn is None:
+                    continue
+                override_located = _locate_parameter(override_fn, self.parameter_name)
+                if override_located is not None:
+                    method_targets.append((desc_cls.file_path, override_fn, override_located[0]))
+
+        if self.new_name != self.parameter_name:
+            for decl_path, decl_fn, _ in method_targets:
+                _check_new_name_free_in_function(
+                    decl_fn, decl_path, self.parameter_name, self.new_name
+                )
+
+        for decl_path, decl_fn, decl_arg in method_targets:
+            if annotation_source is not None:
+                annotated_files.add(decl_path)
+                _annotated_declaration_replacements(
+                    snapshot,
+                    decl_path,
+                    decl_fn,
+                    decl_arg,
+                    self.parameter_name,
+                    self.new_name,
+                    annotation_source,
+                    geometries,
+                    replacements_by_file,
+                )
+            elif self.new_name != self.parameter_name:
+                _declaration_and_body_replacements(
+                    snapshot,
+                    decl_path,
+                    decl_fn,
+                    decl_arg,
+                    self.parameter_name,
+                    self.new_name,
+                    geometries,
+                    replacements_by_file,
+                )
+
+        if self.new_name != self.parameter_name and not is_posonly:
+            if answered is not None:
+                try:
+                    uses = answered.answering_calls()
+                except ValueError as error:
+                    raise NeedsInput(
+                        f"renaming parameter `{target.qualname}({self.parameter_name})` needs {error}",
+                        NeededInput.SOURCE_CHANGE,
+                    ) from error
+                parsed_by_path: dict[str, ParsedModule] = {
+                    parsed.file_path: parsed for parsed in snapshot.parsed_modules
+                }
+                for use in uses:
+                    parsed = parsed_by_path[use.file_path]
+                    parent = parsed.syntax_index.parent_by_node.get(use.attribute)
+                    if parent is None:
+                        continue
+                    for direct_call in _DirectCallProbe.matched_calls(parent, use.attribute):
+                        geometry = _geometry_for(snapshot, geometries, use.file_path)
+                        _collect_call_keyword_replacements(
+                            use.file_path,
+                            geometry,
+                            direct_call,
+                            target.qualname,
+                            self.parameter_name,
+                            self.new_name,
+                            replacements_by_file,
+                        )
+            else:
+                decl_module = snapshot.parsed_module_for_source_path(target.file_path)
+                target_symbol = f"{decl_module.module_name}.{fn_node.name}"
+                _top_level_function_call_replacements(
+                    snapshot,
+                    target_symbol,
+                    target.qualname,
+                    self.parameter_name,
+                    self.new_name,
+                    geometries,
+                    replacements_by_file,
+                )
+
+        rationale = self.rationale or (
+            f"Rename parameter {self.parameter_name!r} to {self.new_name!r} on `{target.qualname}`."
+        )
+        edits: list[NominalSourceEdit] = []
+        for file_path, file_reps in sorted(replacements_by_file.items()):
+            ordered = sorted(file_reps, key=lambda item: (item.start_offset, item.end_offset))
+            edits.extend(
+                _geometry_for(snapshot, geometries, file_path).physical_edits(
+                    file_path=file_path,
+                    replacements=ordered,
+                    rationale=rationale,
+                )
+            )
+        edits.extend(self.import_mutations(annotated_files, rationale=rationale))
+        return tuple(edits)

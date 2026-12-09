@@ -214,6 +214,16 @@ from nominal_refactor_advisor.refactors.class_base import (
     DeleteUnusedBaseOperation as DeleteUnusedBaseOperation,
     HoistSharedBaseOperation as HoistSharedBaseOperation,
 )
+from nominal_refactor_advisor.refactors.expression_pattern import (
+    ReplaceExpressionPatternOperation as ReplaceExpressionPatternOperation,
+)
+from nominal_refactor_advisor.refactors.member_rename import (
+    AnnotatedRenamePayloadMixin as AnnotatedRenamePayloadMixin,
+    RenameClassMemberOperation as RenameClassMemberOperation,
+)
+from nominal_refactor_advisor.refactors.parameter_rename import (
+    RenameFunctionParameterOperation as RenameFunctionParameterOperation,
+)
 from nominal_refactor_advisor.refactors.module_move import (
     DestinationRegistrationWiring as DestinationRegistrationWiring,
     ExistingDestinationOwnerWiring as ExistingDestinationOwnerWiring,
@@ -234,6 +244,12 @@ from nominal_refactor_advisor.codemod_cli import (
     hoist_shared_base_operation as hoist_shared_base_operation,
     relocate_module as relocate_module,
     relocate_module_operation as relocate_module_operation,
+    rename_class_member as rename_class_member,
+    rename_class_member_operation as rename_class_member_operation,
+    rename_function_parameter as rename_function_parameter,
+    rename_function_parameter_operation as rename_function_parameter_operation,
+    replace_expression_pattern as replace_expression_pattern,
+    replace_expression_pattern_operation as replace_expression_pattern_operation,
     run_codemod as run_codemod,
     snapshot_from_paths as snapshot_from_paths,
 )
