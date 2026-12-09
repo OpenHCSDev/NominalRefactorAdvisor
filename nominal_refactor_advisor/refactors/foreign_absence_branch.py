@@ -21,6 +21,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
+from nominal_refactor_advisor.ast_projection import ast_line_span, ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.codemod_payload import (
@@ -167,14 +168,6 @@ class ParsedAbsenceProbe:
     node: ast.Compare
 
 
-def _node_covers_line(node: ast.AST, line: int) -> bool:
-    start = getattr(node, "lineno", None)
-    if start is None:
-        return False
-    end = getattr(node, "end_lineno", start) or start
-    return start <= line <= end
-
-
 def _is_pure_slice(expr: ast.expr) -> bool:
     match expr:
         case ast.Constant():
@@ -269,7 +262,7 @@ def _absence_probes_in(
 ) -> tuple[ParsedAbsenceProbe, ...]:
     found: list[ParsedAbsenceProbe] = []
     for child in ast.walk(node):
-        if not any(_node_covers_line(child, line) for line in target_lines):
+        if not any(ast_node_covers_line(child, line) for line in target_lines):
             continue
         parsed = _parse_absence_probe(child)
         if parsed is not None:
@@ -393,8 +386,9 @@ class AbsenceBranchSite(PushableCallSiteMixin):
         nodes = self.replaced_ast_nodes()
         if not nodes:
             return False
-        start = min(getattr(node, "lineno", 0) for node in nodes)
-        end = max(getattr(node, "end_lineno", getattr(node, "lineno", 0)) for node in nodes)
+        spans = [span if span is not None else (0, 0) for span in (ast_line_span(node) for node in nodes)]
+        start = min(span[0] for span in spans)
+        end = max(span[1] for span in spans)
         return all(start <= line <= end for line in lines)
 
     def as_dispatch_adapter(
@@ -1990,7 +1984,7 @@ def _extract_composite_ternary_site(
                 break
         if not valid:
             continue
-        span = (getattr(node, "end_lineno", node.lineno) or node.lineno) - node.lineno
+        span = (node.end_lineno or node.lineno) - node.lineno
         candidate = CompositeTernaryAbsenceBranchSite(
             subject=matched_subject,
             probe_nodes=tuple(probe_nodes),

@@ -35,6 +35,7 @@ from importlib import import_module
 from metaclass_registry.core import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
+from nominal_refactor_advisor.ast_projection import ast_line_span
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
@@ -2299,7 +2300,8 @@ class CreationReads:
         return True
 
     def refuse(self, node: ast.AST, what: str) -> NoReturn:
-        line = getattr(node, "lineno", self.code.node.lineno) - self.code.node.lineno
+        span = ast_line_span(node)
+        line = (span[0] if span is not None else self.code.node.lineno) - self.code.node.lineno
         file_path, _, start = self.code.location.rpartition(":")
         location = f"{file_path}:{int(start) + line}" if start.isdigit() else self.code.location
         raise NeedsInput(

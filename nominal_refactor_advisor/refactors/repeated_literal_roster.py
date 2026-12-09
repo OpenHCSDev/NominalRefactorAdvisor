@@ -40,6 +40,7 @@ from typing import ClassVar
 from metaclass_registry.core import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_projection import (
+    DecoratedStatementNode,
     ExpressionReference,
     ShallowAstNodeProbe,
 )
@@ -205,10 +206,8 @@ def _enclosing_top_level_stmt(
 
 
 def _stmt_start_line(stmt: ast.stmt) -> int:
-    decorators: Sequence[ast.expr] = getattr(stmt, "decorator_list", ())
-    if decorators:
-        return min((stmt.lineno, *(dec.lineno for dec in decorators)))
-    return stmt.lineno
+    decorated = DecoratedStatementNode.decoded(stmt)
+    return stmt.lineno if decorated is None else decorated.start_line
 
 
 def _all_module_identifiers(module_node: ast.Module) -> set[str]:

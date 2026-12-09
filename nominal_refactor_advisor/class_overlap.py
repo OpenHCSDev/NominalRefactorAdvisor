@@ -42,7 +42,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import combinations
 from typing import NamedTuple, Self
 from enum import StrEnum
@@ -595,6 +595,9 @@ class ClassUseIndex:
     resolver: CompactClassReferenceResolver
     projections: tuple[CompactModuleClassProjection, ...]
     extra_part_names_by_tail: Mapping[str, tuple[str, ...]]
+    _projections_by_part_slot: list[
+        Mapping[str, tuple[CompactModuleClassProjection, ...]] | None
+    ] = field(default_factory=lambda: [None], repr=False, compare=False)
 
     @classmethod
     def from_projections(
@@ -644,7 +647,7 @@ class ClassUseIndex:
                             base_index, proj_tuple, changed, old_changed, removed
                         )
                         if projected_parts is not None:
-                            built_inc.__dict__["_projections_by_part"] = projected_parts
+                            built_inc._projections_by_part_slot[0] = projected_parts
                         return built_inc
                     # Check if any changed/removed module changes a renamed alias or
                     # touches a module referenced as a re-export chain source.
@@ -694,7 +697,7 @@ class ClassUseIndex:
                             base_index, proj_tuple, changed, old_changed, removed
                         )
                         if projected_parts is not None:
-                            built_inc.__dict__["_projections_by_part"] = projected_parts
+                            built_inc._projections_by_part_slot[0] = projected_parts
                         return built_inc
 
         scoped = CompactClassReferenceResolver.from_index(proj_tuple, class_index)
@@ -748,15 +751,20 @@ class ClassUseIndex:
                 slot[0] = (proj_tuple, built, frozenset(reexport_modules))
         return built
 
-    @cached_property
+    @property
     def _projections_by_part(
         self,
     ) -> Mapping[str, tuple[CompactModuleClassProjection, ...]]:
+        cached = self._projections_by_part_slot[0]
+        if cached is not None:
+            return cached
         by_part: dict[str, list[CompactModuleClassProjection]] = defaultdict(list)
         for projection in self.projections:
             for part in projection.references_by_part:
                 by_part[part].append(projection)
-        return {part: tuple(projs) for part, projs in by_part.items()}
+        built = {part: tuple(projs) for part, projs in by_part.items()}
+        self._projections_by_part_slot[0] = built
+        return built
 
     @staticmethod
     def _project_part_index(
@@ -765,8 +773,8 @@ class ClassUseIndex:
         changed: tuple[CompactModuleClassProjection, ...],
         old_changed: tuple[CompactModuleClassProjection, ...],
         removed: tuple[CompactModuleClassProjection, ...],
-    ) -> dict[str, tuple[CompactModuleClassProjection, ...]] | None:
-        base_by_part = base_index.__dict__.get("_projections_by_part")
+    ) -> Mapping[str, tuple[CompactModuleClassProjection, ...]] | None:
+        base_by_part = base_index._projections_by_part_slot[0]
         if base_by_part is None:
             return None
         if not changed and not removed:

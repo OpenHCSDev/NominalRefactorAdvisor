@@ -176,7 +176,7 @@ def _extract_set_literal_node(
     for node in scope_nodes:
         if not isinstance(node, (ast.Compare, ast.BinOp, ast.Call, ast.GeneratorExp)):
             continue
-        if getattr(node, "lineno", None) != site_line:
+        if node.lineno != site_line:
             continue
         if isinstance(node, ast.Compare):
             _inspect_candidate(node.left)

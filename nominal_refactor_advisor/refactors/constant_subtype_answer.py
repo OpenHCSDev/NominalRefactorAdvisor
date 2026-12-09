@@ -18,6 +18,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from nominal_refactor_advisor.ast_projection import ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -115,7 +116,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _is_pure_subject,
     _subject_root_name,
     ClassDispatchKind,
-    _node_covers_line,
     _outer_receiver_aliases,
     _render_method,
     _rewrite_loop_continues_to_returns,
@@ -400,7 +400,7 @@ def _extract_compound_answer_if(
     first_value = test_expr.values[0]
     first = (
         _parse_answer_test(first_value, member_name)
-        if _node_covers_line(first_value, test_line)
+        if ast_node_covers_line(first_value, test_line)
         else None
     )
     if first is None:
@@ -408,7 +408,7 @@ def _extract_compound_answer_if(
         matched: ParsedAnswerTest | None = None
         for idx, value in enumerate(test_expr.values[1:], start=1):
             parsed = _parse_answer_test(value, member_name)
-            if parsed is not None and _node_covers_line(value, test_line):
+            if parsed is not None and ast_node_covers_line(value, test_line):
                 match_index = idx
                 matched = parsed
                 break
@@ -1328,7 +1328,7 @@ def _extract_answer_ternary(
         match_idx: int | None = None
         matched: ParsedAnswerTest | None = None
         for idx, value in enumerate(node.test.values):
-            if test_line is not None and not _node_covers_line(value, test_line):
+            if test_line is not None and not ast_node_covers_line(value, test_line):
                 continue
             candidate = _parse_answer_test(value, member_name)
             if candidate is not None:
@@ -1394,7 +1394,7 @@ def _extract_answer_boolop(
     match_idx: int | None = None
     matched: ParsedAnswerTest | None = None
     for idx, value in enumerate(expr.values):
-        if not _node_covers_line(value, test_line):
+        if not ast_node_covers_line(value, test_line):
             continue
         candidate = _parse_answer_test(value, member_name)
         if candidate is not None:
@@ -1460,7 +1460,7 @@ def _match_comp_and_filter(
     """Match `[PREFIX and] [not] subject.flag [and SUFFIX]` on `test_line`."""
 
     direct = _parse_answer_test(if_expr, member_name)
-    if direct is not None and _node_covers_line(if_expr, test_line):
+    if direct is not None and ast_node_covers_line(if_expr, test_line):
         return (direct, None, None)
     if (
         isinstance(if_expr, ast.BoolOp)
@@ -1468,7 +1468,7 @@ def _match_comp_and_filter(
         and len(if_expr.values) >= 2
     ):
         for idx, value in enumerate(if_expr.values):
-            if not _node_covers_line(value, test_line):
+            if not ast_node_covers_line(value, test_line):
                 continue
             parsed = _parse_answer_test(value, member_name)
             if parsed is None:
@@ -1628,10 +1628,10 @@ def find_answer_dispatch_site(
     )
     for container, index, stmt, in_loop_body in children:
         if isinstance(stmt, ast.If) and (
-            _node_covers_line(stmt.test, test_line)
+            ast_node_covers_line(stmt.test, test_line)
             or (
                 isinstance(stmt.test, ast.BoolOp)
-                and any(_node_covers_line(value, test_line) for value in stmt.test.values)
+                and any(ast_node_covers_line(value, test_line) for value in stmt.test.values)
             )
         ):
             extracted = _extract_answer_if(
@@ -1656,11 +1656,11 @@ def find_answer_dispatch_site(
         if isinstance(stmt, ast.Return):
             match stmt:
                 case ast.Return(value=ast.IfExp() as ifexp) if (
-                    _node_covers_line(ifexp.test, test_line)
+                    ast_node_covers_line(ifexp.test, test_line)
                     or (
                         isinstance(ifexp.test, ast.BoolOp)
                         and any(
-                            _node_covers_line(value, test_line)
+                            ast_node_covers_line(value, test_line)
                             for value in ifexp.test.values
                         )
                     )
@@ -1677,7 +1677,7 @@ def find_answer_dispatch_site(
                     ):
                         return extracted
                 case ast.Return(value=ast.BoolOp() as boolop) if any(
-                    _node_covers_line(value, test_line) for value in boolop.values
+                    ast_node_covers_line(value, test_line) for value in boolop.values
                 ):
                     extracted = _extract_answer_boolop(
                         boolop,
@@ -1715,10 +1715,10 @@ def find_answer_dispatch_site(
             if extracted is not None and _subject_allowed_for_site(extracted.dispatch):
                 return extracted
         if isinstance(node, ast.IfExp) and (
-            _node_covers_line(node.test, test_line)
+            ast_node_covers_line(node.test, test_line)
             or (
                 isinstance(node.test, ast.BoolOp)
-                and any(_node_covers_line(value, test_line) for value in node.test.values)
+                and any(ast_node_covers_line(value, test_line) for value in node.test.values)
             )
         ):
             extracted = _extract_answer_ternary(
@@ -1730,7 +1730,7 @@ def find_answer_dispatch_site(
             isinstance(node, ast.BoolOp)
             and id(node) not in branch_tests
             and id(node) not in comp_ifs
-            and any(_node_covers_line(value, test_line) for value in node.values)
+            and any(ast_node_covers_line(value, test_line) for value in node.values)
         ):
             extracted = _extract_answer_boolop(node, False, test_line, member_name, kind)
             if extracted is not None and _subject_allowed_for_site(extracted.dispatch):

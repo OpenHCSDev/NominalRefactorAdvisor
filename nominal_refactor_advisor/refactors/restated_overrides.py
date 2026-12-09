@@ -23,6 +23,7 @@ from functools import partial
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
+    TYPE_PARAMETERS,
     declared_annotations,
     variadic_parameters,
 )
@@ -3322,9 +3323,8 @@ def _generic_params_of_class(node: ast.ClassDef) -> tuple[str, ...]:
     """Type parameter names declared via `class Foo[T, U]` or `class Foo(Generic[T, U])`."""
 
     params: list[str] = []
-    for tp in getattr(node, "type_params", ()):
-        name = getattr(tp, "name", None)
-        if isinstance(name, str) and name not in params:
+    for name in TYPE_PARAMETERS.names(node):
+        if name not in params:
             params.append(name)
     for base in node.bases:
         if (

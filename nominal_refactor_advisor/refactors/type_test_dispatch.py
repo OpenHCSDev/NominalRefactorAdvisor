@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import (
+    TYPE_PARAMETERS,
     declared_annotations,
     kwarg_parameters,
     match_guards,
@@ -35,6 +36,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     vararg_parameters,
     variadic_parameters,
 )
+from nominal_refactor_advisor.ast_projection import ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
@@ -4125,16 +4127,6 @@ def _extract_ternary_site(
     return None
 
 
-def _node_covers_line(node: ast.AST, line: int | None) -> bool:
-    if line is None:
-        return True
-    start = getattr(node, "lineno", None)
-    if start is None:
-        return False
-    end = getattr(node, "end_lineno", start) or start
-    return start <= line <= end
-
-
 def _extract_multi_test_boolop_site(
     expr: ast.BoolOp,
     is_whole_return: bool,
@@ -4350,7 +4342,9 @@ def _extract_multi_test_boolop_site(
 
         if len(arms) < 2:
             continue
-        if not any(_node_covers_line(node, test_line) for node in test_nodes):
+        if test_line is not None and not any(
+            ast_node_covers_line(node, test_line) for node in test_nodes
+        ):
             continue
         default_body = (ast.Return(value=default_expr),)
         if start_idx == 0:
@@ -4514,10 +4508,10 @@ def _find_dispatch_site_pass(
         fallthrough_returns,
     ) in children:
         if isinstance(stmt, ast.If) and (
-            _node_covers_line(stmt.test, test_line)
+            ast_node_covers_line(stmt.test, test_line)
             or (
                 isinstance(stmt.test, ast.BoolOp)
-                and any(_node_covers_line(value, test_line) for value in stmt.test.values)
+                and any(ast_node_covers_line(value, test_line) for value in stmt.test.values)
             )
         ):
             extracted = _extract_if_site(
@@ -4574,11 +4568,11 @@ def _find_dispatch_site_pass(
                     if extracted is not None and extracted.has_single_evaluation_subject():
                         return extracted
                 case ast.Return(value=ast.expr() as returned) if (
-                    _node_covers_line(returned, test_line)
+                    ast_node_covers_line(returned, test_line)
                     or (
                         isinstance(returned, ast.BoolOp)
                         and any(
-                            _node_covers_line(value, test_line)
+                            ast_node_covers_line(value, test_line)
                             for value in returned.values
                         )
                     )
@@ -4624,7 +4618,7 @@ def _find_dispatch_site_pass(
                 return extracted
     for node in ast.walk(function):
         if isinstance(node, ast.BoolOp) and any(
-            _node_covers_line(value, test_line) for value in node.values
+            ast_node_covers_line(value, test_line) for value in node.values
         ):
             extracted = _extract_boolean_expr_site(
                 node,
@@ -4642,7 +4636,7 @@ def _find_dispatch_site_pass(
         if (
             isinstance(node, ast.expr)
             and id(node) not in excluded_bare_tests
-            and _node_covers_line(node, test_line)
+            and ast_node_covers_line(node, test_line)
             and _parse_type_test(node) is not None
         ):
             extracted = _extract_boolean_expr_site(
@@ -5165,9 +5159,7 @@ class StaticMethodEnclosure(FunctionEnclosure):
         return self.owner.node.body
 
     def enclosing_type_param_names(self) -> frozenset[str]:
-        return frozenset(
-            tp.name for tp in getattr(self.owner.node, "type_params", ())
-        )
+        return frozenset(TYPE_PARAMETERS.names(self.owner.node))
 
     def declaring_class_symbol(self, snapshot: CodemodSourceSnapshot) -> str | None:
         return self.owner.required_symbol(snapshot)
@@ -5254,7 +5246,7 @@ class NestedFunctionEnclosure(FunctionEnclosure):
             else ()
         )
         for fn in self.enclosing_functions:
-            names.update(tp.name for tp in getattr(fn, "type_params", ()))
+            names.update(TYPE_PARAMETERS.names(fn))
         return frozenset(names)
 
 
@@ -6242,7 +6234,7 @@ class ResolvedMethodAnnotations:
         scanned_module_names = frozenset(import_graph.source_files_by_module_name)
         enclosing_chain = enclosure.enclosing_function_chain()
         forbidden_names = (
-            frozenset(tp.name for tp in getattr(function, "type_params", ()))
+            frozenset(TYPE_PARAMETERS.names(function))
             | enclosure.enclosing_type_param_names()
             | _module_typevar_names(source_module.module)
         )

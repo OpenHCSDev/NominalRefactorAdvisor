@@ -33,7 +33,10 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
 from nominal_refactor_advisor.declared_receivers import TYPED_DECODE_METHODS
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import (
+    AssignmentStatement,
+    FunctionDefinition,
+)
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
 from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_creation import (
@@ -1078,7 +1081,8 @@ class RestatedDeclarations:
             self.restating.file_path
         ).reference_resolution
         for statement in self.statements:
-            value = getattr(statement, "value", None)
+            assigned = AssignmentStatement.decoded(statement)
+            value = None if assigned is None else assigned.value
             for call in () if value is None else ast.walk(value):
                 if not isinstance(call, ast.Call):
                     continue

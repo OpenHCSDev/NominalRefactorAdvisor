@@ -15,6 +15,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import (
     CallKeywords,
     ShallowAstNodeProbe,
+    ast_line_span,
 )
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
@@ -1204,6 +1205,10 @@ def _plain_read(expression: ast.expr) -> bool:
 
 
 def _within(node: ast.AST, container: ast.AST) -> bool:
+    node_span = ast_line_span(node)
+    container_span = ast_line_span(container)
     return (
-        getattr(container, "lineno", 0) <= getattr(node, "lineno", -1) <= (getattr(container, "end_lineno", 0) or 0)
+        node_span is not None
+        and container_span is not None
+        and container_span[0] <= node_span[0] <= container_span[1]
     )

@@ -17,6 +17,7 @@ from functools import cached_property
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets
+from nominal_refactor_advisor.ast_projection import ast_line_span
 from nominal_refactor_advisor.codemod_import_scopes import (
     ImportStatement,
     ModuleImportScope,
@@ -386,11 +387,12 @@ def _statement_comment(
 
 
 def node_contains_comment(source: str, node: ast.AST) -> bool:
-    if not hasattr(node, "lineno") or not hasattr(node, "end_lineno"):
+    span = ast_line_span(node)
+    if span is None:
         return False
     fragment = SourceLineSpan(
-        start_line=node.lineno,
-        end_line=node.end_lineno or node.lineno,
+        start_line=span[0],
+        end_line=span[1],
     ).source_from(source)
     return SourceTextSpan(
         start_offset=0,
