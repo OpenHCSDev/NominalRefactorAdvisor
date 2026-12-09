@@ -2059,12 +2059,17 @@ def _newly_introduced_adoption_and_factory_findings(
     for (cls_symbol, method_name), (file_path, lineno, qualname, _body_fp) in sorted(
         new_cap_methods.items()
     ):
-        # Skip polymorphic leaf overrides whose strict MRO ancestor already declares method_name.
-        ancestors = class_index.ancestor_symbols(cls_symbol)
+        # Skip a method the family dispatches: an override of an ancestor's, or a hook a
+        # descendant overrides (`Stage3cConfidencePolicy.from_attempt_hiddens`, reached through
+        # `cls.member_named(...)`, which names no member at the call).
+        family = (
+            *class_index.ancestor_symbols(cls_symbol),
+            *class_index.descendant_symbols(cls_symbol),
+        )
         if any(
-            method_name in class_index.classes_by_symbol[anc].method_names
-            for anc in ancestors
-            if anc in class_index.classes_by_symbol
+            method_name in class_index.classes_by_symbol[relative].method_names
+            for relative in family
+            if relative in class_index.classes_by_symbol
         ):
             continue
         own_prefix = f"{cls_symbol}."
