@@ -7,6 +7,9 @@ import ast
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError, version as package_version
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -30,6 +33,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSourceProjection,
     PythonSourcePathPolicy,
     ScanCache,
+    _replace_atomically,
 )
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
@@ -897,18 +901,63 @@ def _primary_repo_base(
     return candidates[0] if candidates else None
 
 
+class _HeadClassFamilyIndexHolder:
+    """Lazily build and share one `CompactClassFamilyIndex` across diff-base stages."""
+
+    def __init__(self, head_modules: ParsedModuleSet) -> None:
+        self._head_modules = head_modules
+        self._built: tuple[CompactClassFamilyIndex, ...] = ()
+
+    def index(self) -> CompactClassFamilyIndex:
+        if not self._built:
+            self._built = (
+                CompactClassFamilyIndex.from_modules(self._head_modules.modules),
+            )
+        return self._built[0]
+
+
+def _has_touched_non_test_class(
+    head_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_lines_by_file: dict[str, frozenset[int]],
+    whole_files: frozenset[str],
+) -> bool:
+    """Quickly check whether any changed non-test file defines a touched class."""
+
+    for parsed in head_modules:
+        rel_path = _relative_posix(parsed.file_path, repo_root)
+        is_whole = rel_path in whole_files
+        changed_lines = changed_lines_by_file.get(rel_path, frozenset())
+        if not is_whole and not changed_lines:
+            continue
+        if PythonSourcePathPolicy.is_test_path(Path(parsed.file_path)):
+            continue
+        for _idx, node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef):
+            stop = node.end_lineno or node.lineno
+            if _line_overlaps_changed(node.lineno, stop, changed_lines, is_whole):
+                return True
+    return False
+
+
 def _build_touched_family_contexts(
     head_modules: ParsedModuleSet,
     *,
     repo_root: Path,
     changed_lines_by_file: dict[str, frozenset[int]],
     whole_files: frozenset[str],
+    class_index_holder: _HeadClassFamilyIndexHolder,
 ) -> tuple[TouchedClassFamilyContext, ...]:
     """Compute inline family context for every non-test class touched by the diff."""
 
-    if not head_modules:
+    if not head_modules or not _has_touched_non_test_class(
+        head_modules,
+        repo_root=repo_root,
+        changed_lines_by_file=changed_lines_by_file,
+        whole_files=whole_files,
+    ):
         return ()
-    class_index = CompactClassFamilyIndex.from_modules(head_modules.modules)
+    class_index = class_index_holder.index()
     contexts: list[TouchedClassFamilyContext] = []
     for sym, decl in sorted(
         class_index.classes_by_symbol.items(),
@@ -1299,6 +1348,13 @@ class DiffBaseReport(DataclassJsonReport):
     touched_symbol_existing: tuple[RefactorFinding, ...] = ()
     touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
     class_complete: ClassCompleteAuditReport | None = None
+
+    def is_clean_pass(self) -> bool:
+        """Return whether this diff report has zero new findings and zero class-complete survivors."""
+
+        if self.new_findings:
+            return False
+        return self.class_complete is None or not self.class_complete.survivors
 
     def format_markdown(self) -> str:
         touched_note = (
@@ -1730,6 +1786,7 @@ def _newly_introduced_adoption_and_factory_findings(
     *,
     repo_root: Path,
     changed_files: Sequence[str],
+    class_index_holder: _HeadClassFamilyIndexHolder,
     base_relocation_files: Sequence[str] = (),
 ) -> tuple[RefactorFinding, ...]:
     """Gate new 0-caller capability methods and duplicate domain-type factories in `--diff-base`."""
@@ -1751,27 +1808,25 @@ def _newly_introduced_adoption_and_factory_findings(
     )
 
     head_cap_methods: dict[tuple[str, str], tuple[str, int, str, str]] = {}
-    base_cap_methods: set[tuple[str, str]] = set()
-    base_cap_relocated: set[tuple[str, str, str]] = set()
-    head_domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
     head_producers: dict[
         tuple[str, str],
         tuple[str, int, str, str, frozenset[str], frozenset[str], str],
     ] = {}
-    base_producers: set[tuple[str, str]] = set()
-    base_producer_relocated: set[tuple[str, str]] = set()
-    refs_by_name: dict[str, set[str]] = defaultdict(set)
-
     for parsed in head_modules:
+        if parsed.resolved_file_path not in changed_paths:
+            continue
         collector = _ModuleDiffGateFacts(parsed)
         collector.visit(parsed.module)
-        for ref_scope, ref_name in collector.attr_and_name_refs:
-            refs_by_name[ref_name].add(ref_scope)
-        head_domain_factories.update(collector.domain_factories)
-        if parsed.resolved_file_path in changed_paths:
-            head_cap_methods.update(collector.capability_methods)
-            head_producers.update(collector.producers)
+        head_cap_methods.update(collector.capability_methods)
+        head_producers.update(collector.producers)
 
+    if not head_cap_methods and not head_producers:
+        return ()
+
+    base_cap_methods: set[tuple[str, str]] = set()
+    base_cap_relocated: set[tuple[str, str, str]] = set()
+    base_producers: set[tuple[str, str]] = set()
+    base_producer_relocated: set[tuple[str, str]] = set()
     for parsed in base_modules:
         if parsed.resolved_file_path not in base_scan_paths:
             continue
@@ -1788,18 +1843,53 @@ def _newly_introduced_adoption_and_factory_findings(
             for (_mod, fn_qual), (_fp, _ln, _enc, _q, _ret, _calls, body_fingerprint) in collector.producers.items()
         )
 
+    new_cap_methods = {
+        key: value
+        for key, value in head_cap_methods.items()
+        if key not in base_cap_methods
+        and (value[2], key[1], value[3]) not in base_cap_relocated
+    }
+    new_producers = {
+        key: value
+        for key, value in head_producers.items()
+        if key not in base_producers
+        and (value[3], value[6]) not in base_producer_relocated
+    }
+    if not new_cap_methods and not new_producers:
+        return ()
+
+    needed_method_names = frozenset(method_name for _cls, method_name in new_cap_methods)
+    needed_return_names = frozenset(
+        ret_name
+        for value in new_producers.values()
+        for ret_name in value[4]
+    )
+    head_domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
+    refs_by_name: dict[str, set[str]] = defaultdict(set)
+    for parsed in head_modules:
+        source = parsed.source
+        scan_refs = any(name in source for name in needed_method_names)
+        scan_domains = "class " in source and any(
+            name in source for name in needed_return_names
+        )
+        if not scan_refs and not scan_domains:
+            continue
+        collector = _ModuleDiffGateFacts(parsed)
+        collector.visit(parsed.module)
+        if scan_refs:
+            for ref_scope, ref_name in collector.attr_and_name_refs:
+                if ref_name in needed_method_names:
+                    refs_by_name[ref_name].add(ref_scope)
+        if scan_domains:
+            head_domain_factories.update(collector.domain_factories)
+
     findings: list[RefactorFinding] = []
-    class_index = CompactClassFamilyIndex.from_modules(head_modules)
+    class_index = class_index_holder.index()
 
     # 1. Newly introduced 0-caller capability methods (suitcases).
-    for (cls_symbol, method_name), (file_path, lineno, qualname, body_fingerprint) in sorted(
-        head_cap_methods.items()
+    for (cls_symbol, method_name), (file_path, lineno, qualname, _body_fp) in sorted(
+        new_cap_methods.items()
     ):
-        if (
-            (cls_symbol, method_name) in base_cap_methods
-            or (qualname, method_name, body_fingerprint) in base_cap_relocated
-        ):
-            continue
         # Skip polymorphic leaf overrides whose strict MRO ancestor already declares method_name.
         ancestors = class_index.ancestor_symbols(cls_symbol)
         if any(
@@ -1873,20 +1963,15 @@ def _newly_introduced_adoption_and_factory_findings(
     for dom_sym, (short_name, dom_file, dom_line, factories) in head_domain_factories.items():
         domain_by_short[short_name].append((dom_sym, dom_file, dom_line, factories))
 
-    for (mod_name, fn_qual), (
+    for (_mod_name, _fn_qual), (
         file_path,
         lineno,
         enclosing_cls,
-        _qual,
+        fn_qual,
         ret_names,
         called_targets,
-        body_fingerprint,
-    ) in sorted(head_producers.items()):
-        if (
-            (mod_name, fn_qual) in base_producers
-            or (fn_qual, body_fingerprint) in base_producer_relocated
-        ):
-            continue
+        _body_fp,
+    ) in sorted(new_producers.items()):
         for ret_name in sorted(ret_names):
             entries = domain_by_short.get(ret_name)
             if not entries or len(entries) != 1:
@@ -2172,44 +2257,48 @@ def run_diff_base_analysis(
                     allow_specs=allow_specs,
                 )
 
-    changed_lines_by_file, whole_files = _git_changed_lines_by_file(
-        repo_root,
-        base_commit,
-        changed_files,
-        untracked_paths,
-    )
-    touched_symbol_existing = _touched_symbol_existing_findings(
-        unchanged_findings,
-        head_modules,
-        repo_root=repo_root,
-        changed_lines_by_file=changed_lines_by_file,
-        whole_files=whole_files,
-    )
-    touched_family_contexts = _build_touched_family_contexts(
-        head_modules,
-        repo_root=repo_root,
-        changed_lines_by_file=changed_lines_by_file,
-        whole_files=whole_files,
-    )
-    structural_delta = StructuralCouplingDelta.from_module_sets(
-        head_modules,
-        base_modules,
-        repo_root=repo_root,
-        changed_files=changed_files,
-    )
-    cycle_findings = _newly_introduced_top_level_cycle_findings(
-        head_modules,
-        base_modules,
-        repo_root=repo_root,
-        changed_files=changed_files,
-    )
-    adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
-        head_modules,
-        base_modules,
-        repo_root=repo_root,
-        changed_files=changed_files,
-        base_relocation_files=git_changes.restore_from_base,
-    )
+            changed_lines_by_file, whole_files = _git_changed_lines_by_file(
+                repo_root,
+                base_commit,
+                changed_files,
+                untracked_paths,
+            )
+            head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
+            touched_symbol_existing = _touched_symbol_existing_findings(
+                unchanged_findings,
+                head_modules,
+                repo_root=repo_root,
+                changed_lines_by_file=changed_lines_by_file,
+                whole_files=whole_files,
+            )
+            touched_family_contexts = _build_touched_family_contexts(
+                head_modules,
+                repo_root=repo_root,
+                changed_lines_by_file=changed_lines_by_file,
+                whole_files=whole_files,
+                class_index_holder=head_class_index_holder,
+            )
+            structural_delta = StructuralCouplingDelta.from_module_sets(
+                head_modules,
+                base_modules,
+                repo_root=repo_root,
+                changed_files=changed_files,
+            )
+            cycle_findings = _newly_introduced_top_level_cycle_findings(
+                head_modules,
+                base_modules,
+                repo_root=repo_root,
+                changed_files=changed_files,
+            )
+            adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
+                head_modules,
+                base_modules,
+                repo_root=repo_root,
+                changed_files=changed_files,
+                class_index_holder=head_class_index_holder,
+                base_relocation_files=git_changes.restore_from_base,
+            )
+
     extra_diff_findings = (*cycle_findings, *adoption_gate_findings)
     if extra_diff_findings:
         new_findings = (*new_findings, *extra_diff_findings)
@@ -2231,3 +2320,54 @@ def run_diff_base_analysis(
         touched_family_contexts=touched_family_contexts,
         class_complete=class_complete_report,
     )
+
+
+def _installed_nra_version() -> str:
+    try:
+        return package_version("nominal-refactor-advisor")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def _diff_base_receipt_directory() -> Path:
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    state_root = Path(xdg_state) if xdg_state else Path.home() / ".local" / "state"
+    return state_root / "nra" / "receipts"
+
+
+def write_clean_diff_base_receipt(
+    report: DiffBaseReport,
+    requested_paths: Sequence[Path],
+) -> Path | None:
+    """Atomically record a merge-gate receipt when a clean HEAD passes `--diff-base --fail-on-new`."""
+
+    if not report.is_clean_pass():
+        return None
+    repo_root = Path(report.repo_root).resolve()
+    try:
+        porcelain = _run_git(repo_root, ("status", "--porcelain"))
+        if porcelain.strip():
+            return None
+        head_sha = _run_git(repo_root, ("rev-parse", "HEAD")).strip()
+    except RuntimeError:
+        return None
+    if not head_sha:
+        return None
+    rel_paths = [
+        _relative_posix(str(path.resolve()), repo_root) for path in requested_paths
+    ]
+    payload = {
+        "head": head_sha,
+        "base": report.base_commit,
+        "new": 0,
+        "paths": rel_paths,
+        "nra": _installed_nra_version(),
+    }
+    receipt_dir = _diff_base_receipt_directory()
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    receipt_path = receipt_dir / f"{head_sha}.json"
+    _replace_atomically(
+        receipt_path,
+        (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    )
+    return receipt_path

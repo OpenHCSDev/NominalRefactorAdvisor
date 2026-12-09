@@ -61,15 +61,10 @@ class ManualProductEnumerationDetector(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        context, verdicts = _focused_class_overlap_verdicts(modules, config)
-        target_symbols = frozenset(
-            cls_info.symbol
-            for projection in context.projections
-            if includes_path(Path(projection.file_path))
-            for cls_info in projection.classes
-        )
+        target_symbols = self._focused_target_symbols(modules, includes_path)
         if not target_symbols:
             return []
+        _context, verdicts = _focused_class_overlap_verdicts(modules, config)
         candidates = tuple(
             candidate
             for candidate in product_factorization_candidates(verdicts)

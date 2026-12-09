@@ -126,6 +126,7 @@ def _body_referenced_classes_by_owner(
             target_symbol = resolver.symbol_for(
                 module_name=projection.module_name,
                 reference_parts=ref.reference_parts,
+                allow_unique_unqualified=False,
             )
             if target_symbol and target_symbol != owner_symbol:
                 referenced[owner_symbol].add(target_symbol)
@@ -140,16 +141,49 @@ def _is_capability_mixin_candidate(indexed: CompactIndexedClass) -> bool:
     return bool(indexed.method_names or indexed.abstract_method_names or indexed.body_declarations)
 
 
+def _universal_registry_framework_roots(
+    context: CompactClassRepositoryContext,
+) -> frozenset[str]:
+    """Return universal registry framework bases (and their ancestors) that parent many independent families."""
+
+    index = context.class_index
+    classes = index.classes_by_symbol
+    direct_children: dict[str, list[str]] = defaultdict(list)
+    for symbol, indexed in classes.items():
+        for base_symbol in indexed.resolved_base_symbols:
+            if base_symbol in classes:
+                direct_children[base_symbol].append(symbol)
+    framework_roots: set[str] = set()
+    for symbol, indexed in classes.items():
+        if not (indexed.declares_autoregister_meta or indexed.has_class_creation_hook):
+            continue
+        subfamily_roots = [
+            child for child in direct_children.get(symbol, ()) if direct_children.get(child)
+        ]
+        subfamily_packages = {
+            classes[child].module_name.rsplit(".", 1)[0] for child in subfamily_roots
+        }
+        if len(subfamily_roots) >= 3 and len(subfamily_packages) >= 2:
+            framework_roots.add(symbol)
+            for ancestor in index.ancestor_symbols(symbol):
+                if ancestor in classes:
+                    framework_roots.add(ancestor)
+    return frozenset(framework_roots)
+
+
 def _under_hoisted_capability_candidates(
     context: CompactClassRepositoryContext,
 ) -> tuple[UnderHoistedCapabilityCandidate, ...]:
     index = context.class_index
     classes = index.classes_by_symbol
     leaves_by_base = _concrete_leaf_symbols_by_base(context)
+    framework_roots = _universal_registry_framework_roots(context)
     referenced_by_owner = _body_referenced_classes_by_owner(context)
     seen: set[tuple[str, frozenset[str], frozenset[str]]] = set()
     candidates: list[UnderHoistedCapabilityCandidate] = []
     for base_symbol, leaves in sorted(leaves_by_base.items()):
+        if base_symbol in framework_roots:
+            continue
         base_class = classes[base_symbol]
         base_ancestors = {base_symbol, *index.ancestor_symbols(base_symbol)}
         inheritors_by_cap: dict[str, list[str]] = defaultdict(list)

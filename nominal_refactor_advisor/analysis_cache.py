@@ -208,6 +208,14 @@ class AnalysisCacheStatus(Case):
         del plan
         return None
 
+    @classmethod
+    def cached_findings(
+        cls,
+        findings: tuple[RefactorFinding, ...],
+    ) -> list[RefactorFinding] | None:
+        del findings
+        return None
+
 
 class Disabled(AnalysisCacheStatus):
     value = "disabled"
@@ -242,6 +250,13 @@ class Hit(AnalysisCacheStatus):
         plan: RefactorExecutionPlanReport | None,
     ) -> RefactorExecutionPlanReport | None:
         return plan
+
+    @classmethod
+    def cached_findings(
+        cls,
+        findings: tuple[RefactorFinding, ...],
+    ) -> list[RefactorFinding] | None:
+        return list(findings)
 
 
 class Partial(AnalysisCacheStatus):

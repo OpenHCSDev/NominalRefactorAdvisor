@@ -827,6 +827,12 @@ class IssueDetector(
         raise NotImplementedError
 
     @classmethod
+    def compact_projection_families(cls) -> tuple[type[CollectedFamily], ...]:
+        """Return compact projection families required by this detector, if any."""
+
+        return ()
+
+    @classmethod
     def implementation_projection_families(cls):
         """Return compact projection families that govern this detector's implementation hash."""
         return ()
@@ -1055,6 +1061,16 @@ CompactReportContextPromotionPredicate: TypeAlias = Callable[
 CompactDerivedContextT = TypeVar("CompactDerivedContextT")
 
 
+@ScanCache.cached
+def _compact_class_repository_contexts_by_ids() -> dict[
+    tuple[tuple[int, ...], DetectorConfig],
+    tuple[tuple[CompactModuleClassProjection, ...], CompactClassRepositoryContext],
+]:
+    """Share ``CompactClassRepositoryContext`` across detectors inside a ``ScanCache``."""
+
+    return {}
+
+
 @dataclass(frozen=True)
 class CompactClassRepositoryContext:
     """One scan-scoped inheritance graph plus lazily shared derived indexes."""
@@ -1076,6 +1092,28 @@ class CompactClassRepositoryContext:
         config: DetectorConfig,
     ) -> CompactClassRepositoryContext:
         raw_tuple = tuple(projections)
+        if ScanCache.active() is not None:
+            cache = _compact_class_repository_contexts_by_ids()
+            cache_key = (tuple(id(projection) for projection in raw_tuple), config)
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return cached[1]
+            resolved = repository_settled_projections(raw_tuple)
+            index_source = (
+                projections
+                if len(resolved) == len(raw_tuple)
+                and all(
+                    settled is original for settled, original in zip(resolved, raw_tuple)
+                )
+                else resolved
+            )
+            built = cls(
+                projections=resolved,
+                config=config,
+                class_index=build_compact_class_family_index(index_source),
+            )
+            cache[cache_key] = (raw_tuple, built)
+            return built
         resolved = repository_settled_projections(raw_tuple)
         index_source = (
             projections
