@@ -5,7 +5,10 @@ declaration and a shared ancestor already exists to hold it — either an
 intermediate class only these siblings inherit beneath the declaring ancestor,
 or the declaring ancestor itself when its declaration is an abstract hook or
 unvalued annotation and no other class overrides it — lifting the declaration
-onto that ancestor deletes every sibling copy in one proof-checked step.
+onto that ancestor deletes every sibling copy in one proof-checked step. When no
+such ancestor exists, a sibling that lists only the parent and declares only the
+member already is the shared base, so the others are rebased onto it; otherwise a
+new intermediate base is declared to hold the member.
 """
 
 from __future__ import annotations
@@ -218,30 +221,9 @@ class SiblingOverrideCandidate:
             base_name,
             lifted_is_property=any((_is_property_statement(statement) for statement in first.statements)),
             lifted_statements=first.statements,
+            new_symbol=f"<extracted>.{base_name}",
         )
-        names = frozenset((member_name,))
-        for child_index, (child, restatement) in enumerate(zip(children, restated)):
-            ancestry = require_static_c3(snapshot, child.facts)
-            order = verdicts.linearized(child.symbol)
-            proof = MemberDeletionCreationProof(
-                snapshot,
-                child.facts,
-                ancestry,
-                f'`{child.qualname}.{member_name}`',
-                names,
-                frozenset(),
-                MroWalk(order, order, child.symbol, names),
-                bases_modified=True,
-                changed_direct_bases=rebase.changed_direct_bases_for(child_index),
-                bases_only_replaced_in_place=rebase.replaces_parent_for(child_index),
-            )
-            for statement in restatement.statements:
-                RestatedOverrideDeletion.require_once_per_class(proof, child, statement)
-            RestatedOverrideDeletion.require_plain_decorators(proof, child)
-            proof.require_unchanged()
-            NamespaceReaders(snapshot).require_unread(
-                child.facts, names, preserved_on_ancestor=names
-            )
+        RebasedSiblingCopies(rebase, restated).require_deletable(snapshot, verdicts, member_name)
         _require_intermediate_init_subclass_safe(snapshot, rebase.parent, creation_keywords)
         return cls(candidate=self, rebase=rebase, placement=placement, parent_spelling=parent_spelling, base_name=base_name, docstring=docstring.strip(), creation_keywords=creation_keywords, children=children, restated=restated, lifted_index=lifted_index, annotation_plan=annotation_plan)
 
@@ -2681,6 +2663,127 @@ class SiblingBaseRebase:
         return self.children_rebases[child_index].replaces_parent
 
 
+@dataclass(frozen=True)
+class RebasedSiblingCopies:
+    """Siblings' copies of one member, each deleted from a sibling whose bases take
+    one shared base in the parent's place."""
+
+    rebase: SiblingBaseRebase
+    restated: tuple[RestatedDeclarations, ...]
+
+    def require_deletable(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        verdicts: ClassOverlapVerdicts,
+        member_name: str,
+    ) -> None:
+        """Each rebased sibling's copy of `member_name` can go: class creation and every
+        reader of its namespace see the same class once its bases are rebased."""
+
+        names = frozenset((member_name,))
+        for child_index, restatement in enumerate(self.restated):
+            child = restatement.restating
+            ancestry = require_static_c3(snapshot, child.facts)
+            order = verdicts.linearized(child.symbol)
+            proof = MemberDeletionCreationProof(
+                snapshot,
+                child.facts,
+                ancestry,
+                f"`{child.qualname}.{member_name}`",
+                names,
+                frozenset(),
+                MroWalk(order, order, child.symbol, names),
+                bases_modified=True,
+                changed_direct_bases=self.rebase.changed_direct_bases_for(child_index),
+                bases_only_replaced_in_place=self.rebase.replaces_parent_for(child_index),
+            )
+            for statement in restatement.statements:
+                RestatedOverrideDeletion.require_once_per_class(proof, child, statement)
+            RestatedOverrideDeletion.require_plain_decorators(proof, child)
+            proof.require_unchanged()
+            NamespaceReaders(snapshot).require_unread(
+                child.facts, names, preserved_on_ancestor=names
+            )
+
+    def edits(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        base_name: str,
+        base_file_path: str,
+        rationale: str,
+    ) -> tuple[NominalSourceEdit, ...]:
+        """Each sibling's header rebased onto `base_name` in the parent's place and its
+        copy deleted, with the imports the copies and replaced bases leave unread in
+        modules other than the base's own."""
+
+        edits: list[NominalSourceEdit] = []
+        deleted_by_file: defaultdict[str, list[ast.AST]] = defaultdict(list)
+        for child_index, restatement in enumerate(self.restated):
+            child = restatement.restating
+            source = snapshot.sources_by_file_path[child.file_path]
+            header = ClassHeaderSpanSourceAuthority(child.node, source)
+            edits.extend(
+                header.source_edits(
+                    header.with_base_items(
+                        self.rebase.new_base_items_for(child_index, header, base_name)
+                    ),
+                    file_path=child.file_path,
+                    rationale=rationale,
+                )
+            )
+            deletion = StatementDeletionSource(
+                source=source,
+                node=child.node,
+                file_path=child.file_path,
+            )
+            edits.extend(
+                deletion.physical_edits(
+                    file_path=child.file_path,
+                    replacements=deletion.replacements_for_statements(
+                        restatement.written_statements
+                    ),
+                    rationale=rationale,
+                )
+            )
+            if child.file_path != base_file_path:
+                deleted_by_file[child.file_path].extend(restatement.statements)
+                deleted_by_file[child.file_path].extend(
+                    self.rebase.replaced_base_nodes(child_index)
+                )
+        for file_path, dropped in deleted_by_file.items():
+            edits.extend(
+                obsolete_import_edits(snapshot, file_path, tuple(dropped), rationale)
+            )
+        return tuple(edits)
+
+
+def _base_imports_into_sibling_modules(
+    snapshot: CodemodSourceSnapshot,
+    base_file_path: str,
+    base_name: str,
+    children: tuple[OverlapClass, ...],
+    rationale: str,
+) -> tuple[ModuleImportMutation, ...]:
+    """`base_name`, declared in `base_file_path`, imported into each sibling module
+    other than that one."""
+
+    sibling_paths = sorted(
+        {child.file_path for child in children if child.file_path != base_file_path}
+    )
+    return tuple(
+        ModuleImportMutation.from_source(
+            file_path=sibling_path,
+            import_source=snapshot.module_import_graph.required_import_source(
+                importing_file_path=sibling_path,
+                imported_file_path=base_file_path,
+                imported_name=base_name,
+            ),
+            rationale=rationale,
+        )
+        for sibling_path in sibling_paths
+    )
+
+
 class NewBasePlacement(ABC):
     """Where the newly extracted intermediate base is declared."""
 
@@ -2870,20 +2973,9 @@ class ParentModuleAfterParent(NewBasePlacement):
         children: tuple[OverlapClass, ...],
         rationale: str,
     ) -> tuple[ModuleImportMutation, ...]:
-        sibling_paths = sorted(
-            {child.file_path for child in children if child.file_path != self.file_path}
-        )
-        return tuple(
-            ModuleImportMutation.from_source(
-                file_path=sibling_path,
-                import_source=snapshot.module_import_graph.required_import_source(
-                    importing_file_path=sibling_path,
-                    imported_file_path=parent.file_path,
-                    imported_name=base_name,
-                ),
-                rationale=rationale,
-            )
-            for sibling_path in sibling_paths
+        del parent
+        return _base_imports_into_sibling_modules(
+            snapshot, self.file_path, base_name, children, rationale
         )
 
 
@@ -3083,11 +3175,16 @@ class SiblingOverrideBaseExtraction(
         *,
         lifted_is_property: bool,
         lifted_statements: tuple[ast.stmt, ...] = (),
+        new_symbol: str,
     ) -> None:
+        """Every rebased sibling, and every class beneath one, keeps its lookup order
+        with the base `new_symbol` inserted where the parent stood, and reaches
+        `member_name` on it: a base still to be declared, or a sibling that already
+        lists only the parent and declares only the member."""
+
         index = verdicts.class_index
         bodies = verdicts.bodies
         parent_mro = verdicts.linearized(rebase.parent.symbol)
-        new_symbol = f"<extracted>.{base_name}"
         new_mros: dict[str, tuple[str, ...]] = {
             new_symbol: (new_symbol, *parent_mro),
         }
@@ -3190,7 +3287,7 @@ class SiblingOverrideBaseExtraction(
         first = self.lifted_restatement
         documentation = KeptDocumentation(self.children, first.deleted_names)
         rationale = documentation.rationale(rationale)
-        edits: list[NominalSourceEdit] = [
+        return (
             self.placement.insertion_edit(
                 snapshot,
                 self.base_name,
@@ -3215,47 +3312,10 @@ class SiblingOverrideBaseExtraction(
             *self.placement.extra_imports(
                 snapshot, self.base_name, self.rebase.parent, self.children, rationale
             ),
-        ]
-        deleted_by_file: defaultdict[str, list[ast.AST]] = defaultdict(list)
-        for child_index, restatement in enumerate(self.restated):
-            child = restatement.restating
-            source = snapshot.sources_by_file_path[child.file_path]
-            header = ClassHeaderSpanSourceAuthority(child.node, source)
-            edits.extend(
-                header.source_edits(
-                    header.with_base_items(
-                        self.rebase.new_base_items_for(
-                            child_index, header, self.base_name
-                        )
-                    ),
-                    file_path=child.file_path,
-                    rationale=rationale,
-                )
-            )
-            deletion = StatementDeletionSource(
-                source=source,
-                node=child.node,
-                file_path=child.file_path,
-            )
-            edits.extend(
-                deletion.physical_edits(
-                    file_path=child.file_path,
-                    replacements=deletion.replacements_for_statements(
-                        restatement.written_statements
-                    ),
-                    rationale=rationale,
-                )
-            )
-            if child.file_path != self.placement.file_path:
-                deleted_by_file[child.file_path].extend(restatement.statements)
-                deleted_by_file[child.file_path].extend(
-                    self.rebase.replaced_base_nodes(child_index)
-                )
-        for file_path, dropped in deleted_by_file.items():
-            edits.extend(
-                obsolete_import_edits(snapshot, file_path, tuple(dropped), rationale)
-            )
-        return tuple(edits)
+            *RebasedSiblingCopies(self.rebase, self.restated).edits(
+                snapshot, self.base_name, self.placement.file_path, rationale
+            ),
+        )
 
     def rationale(self) -> str:
         siblings = ", ".join(f"`{child.qualname}`" for child in self.children)
@@ -3298,14 +3358,232 @@ class ExtractSiblingOverrideBaseOperation(RepositorySourceReprovedOperation):
         return extraction.edits(snapshot, self.rationale_text(extraction.rationale()))
 
 
+@dataclass(frozen=True)
+class SiblingOverrideRebaseOntoHolder:
+    """A sibling override whose shared base already exists as one of the siblings.
+
+    The holder lists only the parent the siblings share and declares nothing but the
+    member (and its docstring): it is the class an extraction would declare, under a
+    name it already has. The other siblings take it in the parent's place in their
+    base lists, keeping every other base, and their copies go.
+    """
+
+    holder: OverlapClass
+    member_name: str
+    copies: RebasedSiblingCopies
+
+    @classmethod
+    def proved(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        holder_target: SourceRewriteTarget,
+        member_name: str,
+        sibling_targets: tuple[SourceRewriteTarget, ...],
+    ) -> SiblingOverrideRebaseOntoHolder:
+        holder = OverlapClass.require(snapshot, holder_target)
+        if member_name.startswith("__") and member_name.endswith("__"):
+            raise NeedsInput(
+                f"`{holder.qualname}.{member_name}` is a dunder member, which class "
+                "creation and decorators treat by name",
+                NeededInput.PROOF,
+            )
+        others = tuple(OverlapClass.require(snapshot, target) for target in sibling_targets)
+        answering = frozenset((holder.symbol, *(other.symbol for other in others)))
+        verdicts = snapshot.class_overlap_verdicts
+        matches = [
+            cand
+            for cand in sibling_override_candidates(verdicts)
+            if cand.name == member_name
+            and frozenset(indexed.symbol for indexed, _ in cand.answering) == answering
+        ]
+        if len(matches) != 1:
+            raise NeedsInput(
+                f"expected one sibling-override group holding `{holder.qualname}.{member_name}`, "
+                f"found {len(matches)}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        (candidate,) = matches
+        if candidate.unordered:
+            raise NeedsInput(
+                f"lookup order of {', '.join(f'`{name}`' for name in candidate.unordered)} "
+                "is not proved (a base has no source the scan reads)",
+                NeededInput.PROOF,
+            )
+        declaring = OverlapClass.for_symbol(snapshot, candidate.declaring.symbol)
+        require_static_c3(snapshot, declaring.facts)
+        siblings = (holder, *others)
+        for sibling in siblings:
+            if "." in sibling.qualname:
+                raise NeedsInput(
+                    f"`{sibling.qualname}` is nested inside another class",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        whole = SiblingOverrideBaseExtraction._select_rebase(
+            snapshot, verdicts, declaring, siblings
+        )
+        held = RestatedDeclarations.require(snapshot, holder, holder, (member_name,))
+        cls._require_holder_is_parent_and_member(verdicts, holder, whole, held)
+        rebase = SiblingBaseRebase(whole.parent, whole.children_rebases[1:])
+        require_static_c3(snapshot, rebase.parent.facts)
+        rebase.require_parent_safe(snapshot)
+        cls._require_holder_only_inherited(snapshot, holder, others)
+        if _creation_keywords_for_intermediate(
+            snapshot, rebase.parent, moved_members=frozenset((member_name,))
+        ):
+            raise NeedsInput(
+                f"`{rebase.parent.qualname}` registers its subclasses, and rebasing onto "
+                f"`{holder.qualname}` would register them beneath it",
+                NeededInput.PROOF,
+            )
+        _require_intermediate_init_subclass_safe(snapshot, rebase.parent, ())
+        restated = tuple(
+            RestatedDeclarations.require(snapshot, holder, other, (member_name,))
+            for other in others
+        )
+        for restatement in restated:
+            if [ast.dump(statement) for statement in restatement.statements] != [
+                ast.dump(statement) for statement in held.statements
+            ]:
+                raise NeedsInput(
+                    f"`{restatement.restating.qualname}.{member_name}` is not written as "
+                    f"`{holder.qualname}.{member_name}` is, so inheriting it would change "
+                    "what its header declares",
+                    NeededInput.PROOF,
+                )
+        SiblingOverrideBaseExtraction._require_post_rebase_mro_safe(
+            snapshot,
+            verdicts,
+            rebase,
+            declaring,
+            others,
+            member_name,
+            holder.qualname,
+            lifted_is_property=any(
+                _is_property_statement(statement) for statement in held.statements
+            ),
+            lifted_statements=held.statements,
+            new_symbol=holder.symbol,
+        )
+        copies = RebasedSiblingCopies(rebase, restated)
+        copies.require_deletable(snapshot, verdicts, member_name)
+        return cls(holder=holder, member_name=member_name, copies=copies)
+
+    @staticmethod
+    def _require_holder_is_parent_and_member(
+        verdicts: ClassOverlapVerdicts,
+        holder: OverlapClass,
+        rebase: SiblingBaseRebase,
+        held: RestatedDeclarations,
+    ) -> None:
+        """The holder is exactly the parent plus the member: its one base is the parent
+        the others replace, it has no decorator or class keyword, and its body is the
+        member and a docstring, so a sibling rebased onto it receives nothing else."""
+
+        if tuple(verdicts.bases(holder.symbol)) != (rebase.parent.symbol,) or not (
+            rebase.replaces_parent_for(0)
+        ):
+            raise NeedsInput(
+                f"`{holder.qualname}` inherits more than `{rebase.parent.qualname}`, which "
+                "a sibling rebased onto it would also inherit",
+                NeededInput.PROOF,
+            )
+        if holder.node.decorator_list or holder.node.keywords:
+            raise NeedsInput(
+                f"`{holder.qualname}` is decorated or takes class keywords, which a "
+                "sibling rebased onto it would also receive",
+                NeededInput.PROOF,
+            )
+        documented = int(ast.get_docstring(holder.node, clean=False) is not None)
+        if len(holder.node.body) != documented + len(held.written_statements):
+            raise NeedsInput(
+                f"`{holder.qualname}` declares more than `{held.names[0]}`, which a "
+                "sibling rebased onto it would also inherit",
+                NeededInput.PROOF,
+            )
+
+    @staticmethod
+    def _require_holder_only_inherited(
+        snapshot: CodemodSourceSnapshot,
+        holder: OverlapClass,
+        others: tuple[OverlapClass, ...],
+    ) -> None:
+        """Every read of the holder is a base list: a type test, construction, key or
+        annotation would answer differently once the others are its subclasses."""
+
+        for site in ClassReferenceSites(snapshot, frozenset((holder.symbol,))).sites:
+            if not site.is_base:
+                raise NeedsInput(
+                    f"{site.location} reads `{holder.qualname}`, which would then also "
+                    "hold the siblings rebased onto it",
+                    NeededInput.PROOF,
+                )
+        for other in others:
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
+                holder.file_path, other.file_path
+            ):
+                raise NeedsInput(
+                    f"production class `{other.qualname}` cannot inherit test-module "
+                    f"class `{holder.qualname}`",
+                    NeededInput.SOURCE_CHANGE,
+                )
+
+    def edits(
+        self, snapshot: CodemodSourceSnapshot, rationale: str
+    ) -> tuple[NominalSourceEdit, ...]:
+        others = tuple(restatement.restating for restatement in self.copies.restated)
+        name = self.holder.facts.simple_name
+        return (
+            *_base_imports_into_sibling_modules(
+                snapshot, self.holder.file_path, name, others, rationale
+            ),
+            *self.copies.edits(snapshot, name, self.holder.file_path, rationale),
+        )
+
+    def rationale(self) -> str:
+        siblings = ", ".join(
+            f"`{other.restating.qualname}`" for other in self.copies.restated
+        )
+        return (
+            f"Rebases {siblings} onto `{self.holder.qualname}`, which already holds "
+            f"`{self.member_name}` over `{self.copies.rebase.parent.qualname}` and "
+            "nothing else, and deletes their identical copies."
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RebaseSiblingOverrideOntoHolderOperation(RepositorySourceReprovedOperation):
+    """Rebase the other siblings of one identically overridden member onto the sibling
+    `target` that is already exactly the parent plus the member, and delete their copies."""
+
+    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    sibling_targets: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(SourceRewriteTarget)
+    )
+
+    def __post_init__(self) -> None:
+        if not self.member_name.isidentifier() or keyword_module.iskeyword(
+            self.member_name
+        ):
+            raise ValueError("member_name must be a Python identifier")
+
+    def source_edits_from_snapshot(
+        self, snapshot: CodemodSourceSnapshot
+    ) -> tuple[NominalSourceEdit, ...]:
+        rebase = SiblingOverrideRebaseOntoHolder.proved(
+            snapshot, self.target, self.member_name, self.sibling_targets
+        )
+        return rebase.edits(snapshot, self.rationale_text(rebase.rationale()))
+
+
 class SiblingOverrideFindingRecipeSynthesizer(
     FindingEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     PrewarmTypeCheckerMixin,
     SiblingOverrideConcept,
 ):
-    """Lift a sibling override onto its existing shared ancestor, or into a picked
-    intermediate base when no shared ancestor holds only these siblings."""
+    """Lift a sibling override onto its existing shared ancestor; when no shared
+    ancestor holds only these siblings, rebase them onto the sibling that is already
+    exactly the parent plus the member, or else into a picked intermediate base."""
 
     def evaluate_recipe_for_finding(
         self,
@@ -3346,6 +3624,27 @@ class SiblingOverrideFindingRecipeSynthesizer(
         context: CodemodSelectorContext,
         candidate: SiblingOverrideCandidate,
     ) -> FindingRecipeEvaluation:
+        for holder, _line in candidate.answering:
+            holder_operation = RebaseSiblingOverrideOntoHolderOperation(
+                target=source_rewrite_target(holder),
+                member_name=candidate.name,
+                sibling_targets=tuple(
+                    source_rewrite_target(indexed)
+                    for indexed, _ in candidate.answering
+                    if indexed.symbol != holder.symbol
+                ),
+            )
+            try:
+                recipe = RefactorRecipe(
+                    recipe_id=f"{finding.stable_id}-{holder_operation.operation_key()}",
+                    reason=(
+                        f"`{holder.qualname}` is already `{candidate.declaring.qualname}` plus "
+                        f"`{candidate.name}`; the other siblings inherit it there."
+                    ),
+                ).with_proved_operation(holder_operation, context)
+            except ValueError:
+                continue
+            return self.executable_evaluation(recipe)
         base_pick = finding.metrics.picked_base
         if base_pick is None:
             if candidate.unordered:
@@ -3403,6 +3702,8 @@ __all__ = (
     "Override",
     "ParentModuleAfterParent",
     "PrependIntermediateBase",
+    "RebaseSiblingOverrideOntoHolderOperation",
+    "RebasedSiblingCopies",
     "ReplaceDirectBase",
     "ReplaceHomeStub",
     "SameModuleBeforeFirstSibling",
@@ -3413,5 +3714,6 @@ __all__ = (
     "SiblingOverrideFindingRecipeSynthesizer",
     "SiblingOverrideLift",
     "SiblingOverrideMove",
+    "SiblingOverrideRebaseOntoHolder",
     "sibling_override_candidates",
 )
