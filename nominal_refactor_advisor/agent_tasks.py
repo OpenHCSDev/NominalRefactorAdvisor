@@ -53,6 +53,7 @@ UNDERSTAND = AgentTaskSection(
         AgentTask("Where is the biggest payoff in this repo?", "nra query leverage ."),
         AgentTask("Hot loops calling .item()/.cpu()", "nra query calls item,cpu . --in-loop"),
         AgentTask("Am I measuring the same thing twice?", "nra query repeated-measurements ."),
+        AgentTask("Is one fact kept in two stores?", "nra query parallel-facts ."),
         AgentTask("How do I carve this monolith?", "nra query slice pkg.monolith"),
     ),
 )
