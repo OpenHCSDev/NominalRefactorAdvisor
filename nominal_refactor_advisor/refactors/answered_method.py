@@ -937,32 +937,6 @@ class AnsweredMethod:
 
         return _FieldLiteralNames(self.snapshot, source).names
 
-    def constant_string(self, file_path: str, expression: ast.expr) -> str | None:
-        """The string literal a module constant or a class attribute is bound to once:
-        `NAME` or `Owner.attr` as read in `file_path`; None when it is anything else."""
-
-        parsed = self.snapshot.parsed_module_for_source_path(file_path)
-        chain = ExpressionReference.decoded(expression).attribute_chain
-        if chain is None:
-            return None
-        head = ast.copy_location(ast.Name(id=chain[0], ctx=ast.Load()), expression)
-        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
-            parsed, head, line=expression.lineno
-        )
-        if witness is None:
-            return _bound_string(parsed.module.body, chain[0]) if len(chain) == 1 else None
-        if len(chain) == 1:
-            module_name, _, constant = witness.qualified_name.rpartition(".")
-            owner = next((module for module in self.snapshot.parsed_modules if module.module_name == module_name), None)
-            return None if owner is None else _bound_string(owner.module.body, constant)
-        declaration = self.snapshot.required_class_family_index.classes_by_symbol.get(witness.qualified_name)
-        if declaration is None:
-            return None
-        owner_class = ResolvedClassTarget.from_rewrite_target(
-            self.snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname)
-        )
-        return _bound_string(owner_class.node.body, chain[1])
-
     def attribute_may_spell(self, attribute: str) -> bool:
         """Whether some declaration of `attribute` in the scanned program can hold this
         member's name: a class-body value, a dataclass field (through what its
@@ -1555,14 +1529,14 @@ class _ConstantName(_LookupNames):
 
     def reaches(self, method: AnsweredMethod) -> bool:
         for expression in self.expressions:
-            value = method.constant_string(self.file_path, expression)
+            value = bound_constant_string(method.snapshot, self.file_path, expression)
             if value is None or value == method.name:
                 return True
         return False
 
     def spells(self, method: AnsweredMethod) -> bool:
         return any(
-            method.constant_string(self.file_path, expression) == method.name
+            bound_constant_string(method.snapshot, self.file_path, expression) == method.name
             for expression in self.expressions
         )
 
@@ -1778,6 +1752,35 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                 )
         return cls(None, tuple(namespaces), tuple(receivers), tuple(field_lookups))
 
+
+
+def bound_constant_string(
+    snapshot: CodemodSourceSnapshot, file_path: str, expression: ast.expr
+) -> str | None:
+    """The string literal a module constant or a class attribute is bound to once:
+    `NAME` or `Owner.attr` as read in `file_path`; None when it is anything else."""
+
+    parsed = snapshot.parsed_module_for_source_path(file_path)
+    chain = ExpressionReference.decoded(expression).attribute_chain
+    if chain is None:
+        return None
+    head = ast.copy_location(ast.Name(id=chain[0], ctx=ast.Load()), expression)
+    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
+        parsed, head, line=expression.lineno
+    )
+    if witness is None:
+        return _bound_string(parsed.module.body, chain[0]) if len(chain) == 1 else None
+    if len(chain) == 1:
+        module_name, _, constant = witness.qualified_name.rpartition(".")
+        owner = next((module for module in snapshot.parsed_modules if module.module_name == module_name), None)
+        return None if owner is None else _bound_string(owner.module.body, constant)
+    declaration = snapshot.required_class_family_index.classes_by_symbol.get(witness.qualified_name)
+    if declaration is None:
+        return None
+    owner_class = ResolvedClassTarget.from_rewrite_target(
+        snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname)
+    )
+    return _bound_string(owner_class.node.body, chain[1])
 
 
 def _bound_string(body: Sequence[ast.stmt], name: str) -> str | None:

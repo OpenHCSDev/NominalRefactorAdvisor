@@ -138,6 +138,17 @@ class ShallowAstNodeProbe(ast.NodeVisitor):
         del node
 
 
+class CallNodeCollector(ast.NodeVisitor):
+    """Collects every `ast.Call` node under the visited nodes, in source order."""
+
+    def __init__(self) -> None:
+        self.calls: list[ast.Call] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.calls.append(node)
+        self.generic_visit(node)
+
+
 class LoadContextProbe(ShallowAstNodeProbe):
     """Whether an `ast.expr_context` node is `ast.Load`."""
 
