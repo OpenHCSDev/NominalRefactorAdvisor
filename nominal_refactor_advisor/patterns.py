@@ -1520,6 +1520,23 @@ class PatternId(IntEnum):
         ),
     )
 
+    DELETED_OWNER_KEPT_READER = _pattern(
+        stable_id=117,
+        display_name="Diff Deletes a Member a Typed Reader Still Reads",
+        required_relation=(
+            "A member name removed from a class in this diff must leave no reader whose "
+            "receiver is typed as a class of that family (its MRO and its subclasses) "
+            "while no class of the family still declares the name: the reader now raises "
+            "`AttributeError` at run time. The declaration and every reader are one fact; "
+            "deleting one copy needs the other gone in the same change (Paper1 Thm 4.7; "
+            "TIME-1 / FAIL-LOUD)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.MRO_ORDERING,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,
