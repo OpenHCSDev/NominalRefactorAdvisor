@@ -195,10 +195,19 @@ class SeveredCooperativeSuperProjectionFamily(
 
 def _compact_method_calls_super_or_mixin(
     methods: dict[str, CompactMethodSuperSite],
+    resolvable: dict[str, CompactMethodSuperSite],
     start_method: str,
     target_method_name: str,
     mixin_names: frozenset[str],
 ) -> bool:
+    """Whether the override reaches the chain: a `super()` call in a method the overriding
+    class owns, or an explicit mixin call, through own-class helpers resolved along the MRO.
+
+    `methods` are the overriding class's own; `resolvable` is every method name it reaches
+    through its MRO, nearest owner first. A helper on a base can call back into an own method
+    that calls `super()` (toad `ToadApp._close_all` -> `close_client` -> `close_native_views`),
+    while a `super()` inside a base's method continues that base's chain, not this one."""
+
     visited: set[str] = set()
     stack: list[str] = [start_method]
     while stack:
@@ -206,10 +215,10 @@ def _compact_method_calls_super_or_mixin(
         if current in visited:
             continue
         visited.add(current)
-        method_site = methods.get(current)
+        method_site = resolvable.get(current)
         if not method_site:
             continue
-        if target_method_name in method_site.super_called_methods:
+        if methods.get(current) is method_site and target_method_name in method_site.super_called_methods:
             return True
         if any(
             owner_name in mixin_names and attr_name == target_method_name
@@ -217,7 +226,7 @@ def _compact_method_calls_super_or_mixin(
         ):
             return True
         for helper in method_site.called_own_helpers:
-            if helper in methods and helper not in visited:
+            if helper in resolvable and helper not in visited:
                 stack.append(helper)
     return False
 
@@ -281,8 +290,16 @@ def _find_severed_supers_from_compact(
                     coop_ancestors.append((indexed_mixin, mixin_site))
             if not coop_ancestors:
                 continue
+            resolvable = {
+                **{
+                    name: site
+                    for owner in reversed(ancestors)
+                    for name, site in methods_by_symbol.get(owner, {}).items()
+                },
+                **methods,
+            }
             if _compact_method_calls_super_or_mixin(
-                methods, method_name, method_name, ancestor_simple_names
+                methods, resolvable, method_name, method_name, ancestor_simple_names
             ):
                 continue
             primary_mixin, primary_mixin_site = coop_ancestors[0]

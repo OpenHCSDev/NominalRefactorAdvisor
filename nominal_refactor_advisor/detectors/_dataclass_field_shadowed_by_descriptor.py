@@ -42,6 +42,21 @@ def _decorator_leaf(node: ast.expr) -> str:
     return ""
 
 
+def _dataclass_owns_fields(decorators: list[ast.expr]) -> bool:
+    """Whether `@dataclass(slots=True)` makes each field a slot descriptor the class owns: the
+    class attribute is the slot, not a deleted default, so an ancestor's property never shows."""
+
+    return any(
+        _decorator_leaf(decorator) == "dataclass"
+        and isinstance(decorator, ast.Call)
+        and any(
+            keyword.arg == "slots" and isinstance(keyword.value, ast.Constant) and keyword.value.value is True
+            for keyword in decorator.keywords
+        )
+        for decorator in decorators
+    )
+
+
 def _annotation_leaf(node: ast.expr) -> str:
     match node:
         case ast.Subscript(value=value):
@@ -55,8 +70,9 @@ def _annotation_leaf(node: ast.expr) -> str:
 class ClassBindingSite(DetailNamedSite, RestatingSite):
     """One name a class body binds, and what binding it leaves on the class at runtime.
 
-    `unbound_field` is a dataclass field with no default: `@dataclass` deletes its class
-    attribute, so whatever an ancestor binds under the name is what the class carries.
+    `unbound_field` is a dataclass field with no default on a class without `slots=True`:
+    `@dataclass` deletes its class attribute, so whatever an ancestor binds under the name is
+    what the class carries. With `slots=True` the field is the class's own slot descriptor.
     `descriptor` is a property or abstract member, which wins over the instance `__dict__`
     or keeps the class abstract."""
 
@@ -82,7 +98,9 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
         cls, parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]
     ) -> Iterator[ClassBindingSite]:
         class_symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
-        is_dataclass = any(_decorator_leaf(decorator) == "dataclass" for decorator in node.decorator_list)
+        deletes_field_attributes = any(
+            _decorator_leaf(decorator) == "dataclass" for decorator in node.decorator_list
+        ) and not _dataclass_owns_fields(node.decorator_list)
 
         def site(name: str, line: int, *, unbound_field: bool, descriptor: bool) -> ClassBindingSite:
             return ClassBindingSite(
@@ -105,7 +123,8 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
                         yield site(
                             name,
                             statement.lineno,
-                            unbound_field=is_dataclass and not dataclass_field_properties(statement)[0],
+                            unbound_field=deletes_field_attributes
+                            and not dataclass_field_properties(statement)[0],
                             descriptor=False,
                         )
                 case ast.Assign(targets=targets):
