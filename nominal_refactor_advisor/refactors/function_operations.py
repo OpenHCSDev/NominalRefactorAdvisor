@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+
+from nominal_refactor_advisor.foreign_family import StatementBlock
 import builtins
 import copy
 from abc import (
@@ -1063,11 +1065,7 @@ class _MethodNameStrings:
     def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
         statement = parents.get(node)
         owner = parents.get(statement) if isinstance(statement, ast.Expr) else None
-        return (
-            isinstance(owner, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-            and bool(owner.body)
-            and owner.body[0] is statement
-        )
+        return any(first is statement for block in StatementBlock.within((owner,)) for first in block.body[:1])
 
 
 @dataclass(frozen=True)

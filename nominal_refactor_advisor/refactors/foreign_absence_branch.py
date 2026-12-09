@@ -816,8 +816,11 @@ def _extract_comprehension_filter_absence_site(
     """Locate a `ListComp`/`SetComp`/`GeneratorExp` whose last generator filters on `subject.attr is [not] None`."""
 
     for node in ast.walk(function):
-        if not isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
-            continue
+        match node:
+            case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
+                pass
+            case _:
+                continue
         if not node.generators or any(gen.is_async for gen in node.generators):
             continue
         if any(isinstance(sub, _UNPUSHABLE_EXPR_NODES) for sub in ast.walk(node)):
