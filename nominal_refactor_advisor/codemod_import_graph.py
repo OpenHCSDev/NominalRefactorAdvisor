@@ -898,6 +898,26 @@ class SourceModuleImportGraph:
                 return (importer_module, *path)
         return None
 
+    @cached_property
+    def _runtime_load_edges(self) -> dict[str, frozenset[str]]:
+        """Top-level runtime import edges, kept: the graph is fixed for its source state."""
+
+        return self._runtime_edges_and_lines()[0]
+
+    def runtime_load_chain(self, start_module: str, target_module: str) -> tuple[str, ...] | None:
+        """The shortest chain of top-level runtime imports by which loading `start_module`
+        loads `target_module`. Importing a module runs each ancestor package's
+        `__init__.py` first, so the chain may start at one of them; None when loading
+        `start_module` never loads `target_module`."""
+
+        chains = tuple(
+            chain
+            for start in (start_module, *sorted(_strict_ancestor_packages(start_module)))
+            if (chain := _shortest_directed_path(self._runtime_load_edges, start, target_module))
+            is not None
+        )
+        return min(chains, key=len) if chains else None
+
     def _edges_of_sources(self, module_name: str, import_sources: tuple[str, ...]) -> set[str]:
         """The runtime import edges `module_name` would have with these import statements."""
 

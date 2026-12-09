@@ -5,13 +5,15 @@ from __future__ import annotations
 import ast
 import functools
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import (
     CallKeywords,
     ExpressionReference,
+    LoadContextProbe,
     ShallowAstNodeProbe,
     StatementValues,
 )
@@ -36,6 +38,10 @@ from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.package_walks import _TopLevelClassCollector
+from nominal_refactor_advisor.refactors.module_move_redirects import (
+    FilesReachingModule,
+    _RunOnlyImports,
+)
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 
 _INERT_MOVE_DECORATORS = frozenset(
@@ -590,12 +596,12 @@ class _HookTargetWrite(ShallowAstNodeProbe):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if self.probe.binds_on_owned(node):
             self.probe.owned.add(self.probe.path(node))
-        else:
-            self.visit_Subscript(node)
+        elif not self.probe.is_owned(node.value):
+            self.probe.escape_through(node)
 
-    def visit_Subscript(self, node: ast.Attribute | ast.Subscript) -> None:
+    def visit_Subscript(self, node: ast.Subscript) -> None:
         if not self.probe.is_owned(node.value):
-            self.probe.escapes = True
+            self.probe.escape_through(node.value)
 
 
 class _InitSubclassEscapeProbe(ast.NodeVisitor):
@@ -613,6 +619,28 @@ class _InitSubclassEscapeProbe(ast.NodeVisitor):
         self.cls_name = positional[0].arg if positional else "cls"
         self.owned = {self.cls_name}
         self.escapes = False
+        self.escaped_attributes: set[str] = set()
+        """The class attributes (`Base.registry`, `cls._registry`) writes escape into."""
+        self.escapes_opaquely = False
+        """Whether a write escapes into anything but a class attribute."""
+
+    def escape_through(self, receiver: ast.expr) -> None:
+        """Record an escape into `receiver`: an `owner.attribute` names the registry
+        readers read; any other receiver leaves them unnamed."""
+
+        chain = ExpressionReference.decoded(receiver).attribute_chain or ()
+        if len(chain) >= 2:
+            self.escapes = True
+            self.escaped_attributes.add(chain[-1])
+        else:
+            self.escape_opaquely()
+
+    def escape_opaquely(self) -> None:
+        """Record an escape through no class attribute (`global`, a callee handed
+        the class), whose readers stay unnamed."""
+
+        self.escapes = True
+        self.escapes_opaquely = True
 
     @staticmethod
     def path(node: ast.expr) -> str:
@@ -661,10 +689,10 @@ class _InitSubclassEscapeProbe(ast.NodeVisitor):
             self._write_unowned(target)
 
     def visit_Global(self, node: ast.Global) -> None:
-        self.escapes = True
+        self.escape_opaquely()
 
     def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self.escapes = True
+        self.escape_opaquely()
 
     def visit_For(self, node: ast.For) -> None:
         self.visit(node.iter)
@@ -690,11 +718,11 @@ class _InitSubclassEscapeProbe(ast.NodeVisitor):
             if _is_super_call(receiver) or self.is_owned(receiver):
                 return
             if reference.terminal_name in _MUTATING_METHOD_NAMES:
-                self.escapes = True
+                self.escape_through(receiver)
                 return
         handed = (*node.args, *(keyword.value for keyword in node.keywords))
         if any(self.hands_owned(argument) for argument in handed):
-            self.escapes = True
+            self.escape_opaquely()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         return
@@ -706,7 +734,11 @@ class _InitSubclassEscapeProbe(ast.NodeVisitor):
         return
 
     @classmethod
-    def escapes_from(cls, class_node: ast.ClassDef, hook_names: frozenset[str]) -> bool:
+    def _hook_probes(
+        cls, class_node: ast.ClassDef, hook_names: frozenset[str]
+    ) -> Iterator[_InitSubclassEscapeProbe]:
+        """Each named hook of `class_node`, judged."""
+
         hooks = _NamedStatementProbe.of(class_node.body, function_names=hook_names).functions
         for hook in hooks:
             probe = cls(hook)
@@ -714,13 +746,28 @@ class _InitSubclassEscapeProbe(ast.NodeVisitor):
                 probe.owned.discard(probe.cls_name)
             for statement in hook.body:
                 probe.visit(statement)
-            if probe.escapes:
-                return True
-        return False
+            yield probe
+
+    @classmethod
+    def escapes_from(cls, class_node: ast.ClassDef, hook_names: frozenset[str]) -> bool:
+        return any(probe.escapes for probe in cls._hook_probes(class_node, hook_names))
 
     @classmethod
     def of(cls, class_node: ast.ClassDef) -> bool:
         return cls.escapes_from(class_node, frozenset(("__init_subclass__",)))
+
+    @classmethod
+    def registry_attributes(cls, class_node: ast.ClassDef) -> frozenset[str] | None:
+        """The class attributes `class_node`'s `__init_subclass__` registers into, which
+        a reader of the registry reads; None when it registers through anything else
+        (a module global, a callee handed the class), whose readers stay unnamed."""
+
+        attributes: set[str] = set()
+        for probe in cls._hook_probes(class_node, frozenset(("__init_subclass__",))):
+            if probe.escapes_opaquely:
+                return None
+            attributes.update(probe.escaped_attributes)
+        return frozenset(attributes)
 
 
 class _SuperCallProbe(ShallowAstNodeProbe):
@@ -1210,6 +1257,180 @@ def _destination_is_existing_runtime_owner(
     return False
 
 
+@dataclass(frozen=True)
+class _RegistryRead:
+    """One read of a registered family's registry: `Base.registry` at a module's line."""
+
+    file_path: str
+    line: int
+    module_name: str
+    reference: str
+    family_module_name: str
+
+
+class _RegistryReadProbe(ast.NodeVisitor):
+    """Each read of a family member's registry attribute in one module, outside the
+    bodies of the family's own classes (whose hooks write the registry)."""
+
+    def __init__(
+        self,
+        context: CodemodSelectorContext,
+        file_path: str,
+        family: _RegisteredFamily,
+    ) -> None:
+        self.binding_proof = context.execution_snapshot().module_binding_proof
+        self.file_path = file_path
+        self.module = context.parsed_module_for_source_path(file_path)
+        self.family = family
+        self.scope: list[str] = []
+        self.reads: list[_RegistryRead] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        qualname = ".".join((*self.scope, node.name))
+        if f"{self.module.module_name}.{qualname}" in self.family.declaring_symbols:
+            return
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in self.family.registry_attributes and LoadContextProbe.is_load_context(
+            node.ctx
+        ):
+            witness = self.binding_proof.reference_witness_at(
+                self.module, node.value, line=node.lineno
+            )
+            if witness is not None and witness.qualified_name in self.family.module_by_symbol:
+                self.reads.append(
+                    _RegistryRead(
+                        file_path=self.file_path,
+                        line=node.lineno,
+                        module_name=self.module.module_name,
+                        reference=ast.unparse(node),
+                        family_module_name=self.family.module_by_symbol[witness.qualified_name],
+                    )
+                )
+        self.generic_visit(node)
+
+
+@dataclass(frozen=True)
+class _RegisteredFamily:
+    """The unmoved classes moved declarations register into, and the attributes
+    through which a module reads what registered there."""
+
+    module_by_symbol: Mapping[str, str]
+    """Each family member's symbol and the module declaring it."""
+    declaring_symbols: frozenset[str]
+    """The family's members and every descendant: their bodies declare, never read."""
+    registry_attributes: frozenset[str]
+
+    @classmethod
+    def of(
+        cls,
+        context: CodemodSelectorContext,
+        moved_class_symbols: Iterable[str],
+    ) -> _RegisteredFamily:
+        moved = frozenset(moved_class_symbols)
+        family_index = context.required_class_family_index
+        overlap_index = context.execution_snapshot().class_overlap_verdicts.class_index
+        import_graph = context.module_import_graph
+        module_by_symbol: dict[str, str] = {}
+        attributes = {*_SelfOwnedRegistryAttrRule.attr_names(), "__subclasses__"}
+        for symbol in sorted(moved):
+            for ancestor in family_index.ancestor_symbols(symbol):
+                declared = family_index.class_for(ancestor)
+                if ancestor in moved or declared is None:
+                    continue
+                module_name = import_graph.module_name_for_file_path(declared.file_path)
+                if module_name is None:
+                    continue
+                module_by_symbol[ancestor] = module_name
+                indexed = overlap_index.class_for(ancestor)
+                if indexed is None or "__init_subclass__" not in indexed.method_names:
+                    continue
+                class_node = _class_node_for(context, indexed)
+                hook_attributes = (
+                    None
+                    if class_node is None
+                    else _InitSubclassEscapeProbe.registry_attributes(class_node)
+                )
+                if hook_attributes is None:
+                    raise NeedsInput(
+                        f"cannot name the readers of `{ancestor}`'s registry: its "
+                        f"`__init_subclass__` ({declared.file_path}) registers through "
+                        "something other than a class attribute, so no registration anchor "
+                        "can be proved loaded before them",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                attributes.update(hook_attributes)
+        declaring = {*module_by_symbol, *moved}
+        for symbol in module_by_symbol:
+            declaring.update(family_index.descendant_symbols(symbol))
+        return cls(
+            module_by_symbol=module_by_symbol,
+            declaring_symbols=frozenset(declaring),
+            registry_attributes=frozenset(attributes),
+        )
+
+    def reads(
+        self,
+        context: CodemodSelectorContext,
+        *,
+        excluded_paths: frozenset[str],
+    ) -> tuple[_RegistryRead, ...]:
+        """Every read of the family's registry in the snapshot, in file order."""
+
+        import_graph = context.module_import_graph
+        file_paths: set[str] = set()
+        for module_name in set(self.module_by_symbol.values()):
+            owner = import_graph.unique_source_file_for_module_name(module_name)
+            if owner is not None:
+                file_paths.add(owner.file_path)
+            file_paths.update(
+                source_file.file_path
+                for source_file, _parsed in FilesReachingModule(context, module_name)
+            )
+        reads: list[_RegistryRead] = []
+        for file_path in sorted(file_paths - excluded_paths):
+            probe = _RegistryReadProbe(context, file_path, self)
+            probe.visit(probe.module.module)
+            reads.extend(probe.reads)
+        return tuple(reads)
+
+
+def _require_anchor_loaded_before_registry_reads(
+    context: CodemodSelectorContext,
+    anchor_modules: tuple[str, ...],
+    moved_class_symbols: Iterable[str],
+    *,
+    destination_path: str,
+) -> None:
+    """Prove every reader of the moved declarations' registry loads a registration
+    anchor first: the reader is an anchor, or loading the reader's module runtime-imports
+    one. A reader that loads none would stop seeing the moved declarations."""
+
+    import_graph = context.module_import_graph
+    family = _RegisteredFamily.of(context, moved_class_symbols)
+    for read in family.reads(context, excluded_paths=frozenset((destination_path,))):
+        if read.module_name in anchor_modules or any(
+            import_graph.runtime_load_chain(read.module_name, anchor) is not None
+            for anchor in anchor_modules
+        ):
+            continue
+        family_chain = import_graph.runtime_load_chain(
+            read.module_name, read.family_module_name
+        ) or (read.module_name,)
+        anchors = ", ".join(f"`{anchor}`" for anchor in anchor_modules)
+        raise NeedsInput(
+            f"registration anchor {anchors} is not loaded before "
+            f"{read.file_path}:{read.line} reads `{read.reference}`: loading "
+            f"`{read.module_name}` reaches the registry through "
+            f"{' -> '.join(family_chain)} and never imports {anchors}, so it would stop "
+            "seeing the moved declarations",
+            NeededInput.SOURCE_CHANGE,
+        )
+
+
 class DestinationRegistrationWiring(Case):
     """How a symbol move wires runtime registration imports for its destination."""
 
@@ -1221,8 +1442,12 @@ class DestinationRegistrationWiring(Case):
         import_destination_from_source: bool = False,
         existing_destination_owner: bool = False,
         extract_base_below_subclasses: bool = False,
+        declares_registration_anchors: bool = False,
     ) -> type[DestinationRegistrationWiring]:
-        """Decode CLI/API booleans once at the boundary into the nominal wiring case."""
+        """Decode CLI/API booleans once at the boundary into the nominal wiring case.
+        Declared registration anchors with no other wiring select
+        `RegistrationAnchorImportWiring`, which adds nothing unless the move would
+        otherwise strand an import-time registration."""
 
         if existing_destination_owner:
             if any(
@@ -1247,6 +1472,8 @@ class DestinationRegistrationWiring(Case):
             return PackageInitRegistrationWiring
         if import_destination_from_source:
             return SourceImportRegistrationWiring
+        if declares_registration_anchors:
+            return RegistrationAnchorImportWiring
         return NoDestinationRegistrationWiring
 
     @classmethod
@@ -1318,6 +1545,36 @@ class DestinationRegistrationWiring(Case):
             needs_registration_wiring,
             self_owned_complete_registration_move,
             wire_source_for_left_behind_subclasses,
+        )
+        return ()
+
+    @classmethod
+    def registration_anchor_import_edits(
+        cls,
+        context: CodemodSelectorContext,
+        anchors: tuple[str, ...],
+        *,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        moved_class_symbols: tuple[str, ...],
+        needs_registration_wiring: bool,
+        destination_runtime_import_sources: tuple[str, ...],
+        source_retained_import_sources: tuple[str, ...],
+        rationale: str,
+    ) -> tuple[ModuleImportMutation, ...]:
+        """The imports by which declared registration anchors load the destination;
+        only `RegistrationAnchorImportWiring` wires any."""
+
+        del (
+            context,
+            anchors,
+            source_table,
+            destination_table,
+            moved_class_symbols,
+            needs_registration_wiring,
+            destination_runtime_import_sources,
+            source_retained_import_sources,
+            rationale,
         )
         return ()
 
@@ -1608,8 +1865,9 @@ class _WiresPackageInit(DestinationRegistrationWiring):
         )
 
 
-class _WiresSourceImport(DestinationRegistrationWiring):
-    """Capability: wire a runtime import of the moved destination into the source module."""
+class _WiresDestinationImport(DestinationRegistrationWiring):
+    """Capability: the wiring itself adds a runtime import that loads the destination,
+    so the source need not import it for the moved registrations to run."""
 
     @classmethod
     def satisfies_source_runtime_import(
@@ -1623,6 +1881,10 @@ class _WiresSourceImport(DestinationRegistrationWiring):
     ) -> bool:
         del context, source_table, destination_table, dest_module_name, destination_is_new
         return True
+
+
+class _WiresSourceImport(_WiresDestinationImport):
+    """Capability: wire a runtime import of the moved destination into the source module."""
 
     @classmethod
     def wiring_edits(
@@ -1865,6 +2127,105 @@ class ExtractedBaseRegistrationWiring(
     ) -> bool:
         del source_table, destination_table, source_module_name, dest_module_name
         return True
+
+
+class RegistrationAnchorImportWiring(_WiresDestinationImport):
+    """Runtime-import the destination from each declared registration anchor: a third
+    module (an application entry, an agent profile) that already loads registered
+    modules, for when neither the destination's package `__init__.py` nor the source
+    can import the destination without a cycle.
+
+    Wires only when the move would otherwise strand an import-time registration, and
+    plans only once it proves every reader of the registered family loads an anchor
+    first and no anchor import closes a top-level cycle."""
+
+    value = "registration_anchor_import"
+
+    @classmethod
+    def registration_anchor_import_edits(
+        cls,
+        context: CodemodSelectorContext,
+        anchors: tuple[str, ...],
+        *,
+        source_table: ModuleSymbolTable,
+        destination_table: ModuleSymbolTable,
+        moved_class_symbols: tuple[str, ...],
+        needs_registration_wiring: bool,
+        destination_runtime_import_sources: tuple[str, ...],
+        source_retained_import_sources: tuple[str, ...],
+        rationale: str,
+    ) -> tuple[ModuleImportMutation, ...]:
+        """An anchor that imports the source only to run it already runs the
+        destination after it (the relocation's run-import redirect); every other
+        anchor gains a runtime import of the destination with its other imports."""
+
+        if not anchors:
+            raise ValueError(
+                "RegistrationAnchorImportWiring requires registration_anchors: the "
+                "modules that load the destination"
+            )
+        if not needs_registration_wiring:
+            return ()
+        import_graph = context.module_import_graph
+        dest_module = import_graph.required_module_name_for_file_path(
+            destination_table.file_path
+        )
+        source_module = import_graph.required_module_name_for_file_path(source_table.file_path)
+        for anchor in anchors:
+            if anchor not in context.sources_by_file_path:
+                raise ValueError(f"Registration anchor {anchor!r} is not in the snapshot")
+        anchor_modules = tuple(
+            import_graph.required_module_name_for_file_path(anchor) for anchor in anchors
+        )
+        _require_anchor_loaded_before_registry_reads(
+            context,
+            anchor_modules,
+            moved_class_symbols,
+            destination_path=destination_table.file_path,
+        )
+        edits: list[ModuleImportMutation] = []
+        for anchor, anchor_module in zip(anchors, anchor_modules, strict=True):
+            anchor_table = ModuleSymbolTable.indexed(context, anchor)
+            if _table_runtime_imports_module(anchor_table, dest_module, import_graph):
+                continue
+            cycle = import_graph.runtime_cycle_for_added_edge(
+                anchor_module,
+                dest_module,
+                added_runtime_import_sources=(
+                    ((dest_module, destination_runtime_import_sources),)
+                    if destination_runtime_import_sources
+                    else ()
+                ),
+                retained_runtime_import_sources=(
+                    (source_module, source_retained_import_sources),
+                ),
+            )
+            if cycle is not None:
+                raise NeedsInput(
+                    f"registration anchor `{anchor_module}` importing `{dest_module}` "
+                    f"creates a top-level import cycle: {' -> '.join(cycle)}",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            if _RunOnlyImports.of(
+                context.parsed_module_for_source_path(anchor), anchor, source_module
+            ).statements:
+                continue
+            edits.append(
+                ModuleImportMutation.from_source(
+                    file_path=anchor,
+                    import_source=_registration_import_source(
+                        dest_module,
+                        target_explicit_names=anchor_table.explicit_names,
+                    ),
+                    scope=ModuleImportScope.RUNTIME,
+                    rationale=rationale
+                    or (
+                        f"Registration anchor {anchor_module!r} loads {dest_module!r}, "
+                        "whose declarations register at import."
+                    ),
+                )
+            )
+        return tuple(edits)
 
 
 def _source_runtime_imports_destination(
