@@ -1117,6 +1117,8 @@ def _summarize_module(
         rosters=tuple(collector.rosters),
         func_return_types=collector.module_func_type_rows(),
         argv_builders=tuple(collector.argv_builders),
+        param_signatures=tuple(collector.param_signatures),
+        call_args=tuple(collector.call_args),
     )
     return (
         record,

@@ -33,6 +33,7 @@ from nominal_refactor_advisor.query_records import (
     QuerySymbolRecord,
     ReferenceSiteTuple,
     ResolvedFieldAccessTuple,
+    _CALLABLE_MEMBER_KINDS,
     _CLASS_FACTORY_METHOD_PREFIXES,
     _EXTERNAL_BASE_SKIP_NAMES,
     _FAMILY_ITER_METHOD_NAMES,
@@ -896,20 +897,125 @@ class RepositoryQueryIndex:
         memo[cls_fqn] = merged
         return merged
 
+    @cached_property
+    def _param_signatures(self) -> dict[str, tuple[tuple[str, ...], int, int, frozenset[str]]]:
+        return {
+            func_fqn: (positional, via_instance, via_class, frozenset(untyped))
+            for mod in self.modules
+            for func_fqn, positional, via_instance, via_class, untyped in mod.param_signatures
+        }
+
+    def _callable_members(self, cls_fqn: str) -> frozenset[str]:
+        """Methods `cls_fqn` reaches through its MRO: reading one names a callable."""
+        memo = self._callable_members_memo
+        found = memo.get(cls_fqn)
+        if found is None:
+            found = frozenset(
+                item[0]
+                for ancestor in self.c3_mro(cls_fqn)
+                if (anc_cls := self.classes_by_fqn.get(ancestor)) is not None
+                for item in anc_cls.members
+                if item[1] in _CALLABLE_MEMBER_KINDS
+            )
+            memo[cls_fqn] = found
+        return found
+
+    @cached_property
+    def _callable_members_memo(self) -> dict[str, frozenset[str]]:
+        return {}
+
+    def _declaring_method(self, cls_fqn: str, member: str) -> str:
+        for ancestor in self.c3_mro(cls_fqn):
+            anc_cls = self.classes_by_fqn.get(ancestor)
+            if anc_cls is not None and any(item[0] == member for item in anc_cls.members):
+                return f"{ancestor}.{member}"
+        return ""
+
+    def _called_param(
+        self, owner_key: str, member: str, slot: str, params: Mapping[str, str]
+    ) -> str:
+        """`func#param` the argument in `slot` binds, or empty when the callee is unknown."""
+
+        if owner_key.startswith("@F:") and not member:
+            target = owner_key[3:]
+            cls_fqn = self._resolve_class_fqn(target)
+            func_fqn, through_instance = (
+                (self._declaring_method(cls_fqn, "__init__"), True) if cls_fqn else (target, False)
+            )
+        elif owner_key.startswith("@C:"):
+            cls_fqn = self._resolve_class_fqn(owner_key[3:])
+            func_fqn, through_instance = (
+                (self._declaring_method(cls_fqn, member), False) if cls_fqn else ("", False)
+            )
+        else:
+            owner_type = self._resolve_chain(owner_key, params)
+            cls_fqn = self._resolve_class_fqn(owner_type) if owner_type else None
+            func_fqn, through_instance = (
+                (self._declaring_method(cls_fqn, member), True) if cls_fqn else ("", True)
+            )
+        signature = self._param_signatures.get(func_fqn)
+        if signature is None:
+            return ""
+        positional, via_instance, via_class, untyped = signature
+        if slot.startswith("kw="):
+            name = slot[3:]
+        else:
+            position = int(slot) + (via_instance if through_instance else via_class)
+            name = positional[position] if position < len(positional) else ""
+        return f"{func_fqn}#{name}" if name in untyped else ""
+
+    @cached_property
+    def inferred_param_types(self) -> dict[str, str]:
+        """`func#param` -> the one class every call site passes for an unannotated parameter.
+
+        A parameter gets a type only when every production call that binds it passes an
+        argument of a resolved type and all of them agree; one unresolved or different argument
+        leaves it untyped. Test modules don't vote: they pass fixtures and doubles, and the
+        production callers define what the parameter receives. Arguments typed through other
+        inferred parameters settle over a few rounds."""
+
+        callers = tuple(
+            mod for mod in self.modules
+            if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))
+        )
+        params: dict[str, str] = {}
+        for _round in range(4):
+            votes: dict[str, set[str]] = defaultdict(set)
+            for mod in callers:
+                for owner_key, member, slot, arg_key in mod.call_args:
+                    param = self._called_param(owner_key, member, slot, params)
+                    if param:
+                        votes[param].add(self._resolve_chain(arg_key, params))
+            settled = {
+                param: next(iter(types))
+                for param, types in votes.items()
+                if len(types) == 1 and "" not in types
+            }
+            if settled == params:
+                break
+            params = settled
+        return params
+
     def resolve_receiver_chain(self, chain: str) -> str:
-        """Resolve a cross-module static receiver chain (`@T:...|@F:...|.attr|.m()|[]`)."""
+        """Resolve a cross-module static receiver chain (`@T:...|@F:...|@P:...|.attr|.m()|[]`)."""
 
         if not chain:
             return ""
         memo = self._receiver_chain_memo
         cached = memo.get(chain)
-        if cached is not None:
-            return cached
+        if cached is None:
+            cached = self._resolve_chain(chain, self.inferred_param_types)
+            memo[chain] = cached
+        return cached
+
+    def _resolve_chain(self, chain: str, params: Mapping[str, str]) -> str:
         parts = chain.split("|")
         head = parts[0]
         cur_val = ""
         cur_elem = ""
-        if head.startswith("@T:"):
+        if head.startswith("@P:"):
+            cur_val = params.get(head[3:], "")
+        elif head.startswith("@T:"):
             cur_val = head[3:]
         elif head.startswith("@E:"):
             cur_elem = head[3:]
@@ -923,7 +1029,6 @@ class RepositoryQueryIndex:
                 if resolved_cls:
                     cur_val = resolved_cls
         else:
-            memo[chain] = ""
             return ""
 
         for hop in parts[1:]:
@@ -939,6 +1044,9 @@ class RepositoryQueryIndex:
             next_val = ""
             next_elem = ""
             if resolved_cls:
+                if not is_call and attr_name in self._callable_members(resolved_cls):
+                    cur_val, cur_elem = "", ""
+                    break
                 next_val, next_elem = self.class_member_types(resolved_cls).get(
                     attr_name, ("", "")
                 )
@@ -948,7 +1056,6 @@ class RepositoryQueryIndex:
                 )
             cur_val, cur_elem = next_val, next_elem
 
-        memo[chain] = cur_val
         return cur_val
 
     @staticmethod

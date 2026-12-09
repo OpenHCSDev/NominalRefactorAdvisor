@@ -327,6 +327,43 @@ def _is_enumerate_call(node: ast.expr) -> bool:
     return probe.is_enumerate
 
 
+class _ItemsCallProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_items = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.is_items = not node.args and _name_or_attr_tail(node.func) == "items" and (
+            _bare_name_id(node.func) != "items"
+        )
+
+
+def _is_items_call(node: ast.expr) -> bool:
+    """`mapping.items()`: iteration yields `(key, value)` pairs."""
+    probe = _ItemsCallProbe()
+    probe.visit(node)
+    return probe.is_items
+
+
+class _StarredProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_starred = False
+
+    def visit_Starred(self, node: ast.Starred) -> None:
+        self.is_starred = True
+
+
+def _leading_positional_args(call: ast.Call) -> tuple[ast.expr, ...]:
+    """Positional arguments before the first `*args`: their positions are known."""
+    leading: list[ast.expr] = []
+    for arg in call.args:
+        probe = _StarredProbe()
+        probe.visit(arg)
+        if probe.is_starred:
+            break
+        leading.append(arg)
+    return tuple(leading)
+
+
 class _DocstringConstantIdProbe(ShallowAstNodeProbe):
     """Record the `id()` of a leading docstring `Expr(Constant)` node."""
 

@@ -13,7 +13,7 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
-_QUERY_CACHE_SCHEMA_VERSION = 14
+_QUERY_CACHE_SCHEMA_VERSION = 15
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -60,6 +60,14 @@ _NON_CLASS_TYPE_NAMES: frozenset[str] = frozenset(
 _TYPE_WRAPPER_NAMES: frozenset[str] = frozenset(
     {"Annotated", "ClassVar", "Final", "Optional", "Type", "type"}
 )
+_MAPPING_VALUE_WRAPPERS: frozenset[str] = frozenset(
+    {"ChainMap", "DefaultDict", "Dict", "Mapping", "MutableMapping", "OrderedDict", "defaultdict", "dict"}
+)
+"""Mappings: subscripting or `.values()` / `.items()` yields the value type, their second argument."""
+_CALLABLE_MEMBER_KINDS: frozenset[str] = frozenset({"classmethod", "method", "staticmethod"})
+"""Member kinds whose plain attribute read is a callable, not the value its call returns."""
+_MAPPING_VALUE_VIEWS: frozenset[str] = frozenset({"items", "values"})
+"""Mapping methods whose iteration carries the mapping's value type (`.items()` in its second slot)."""
 _CONTAINER_ELEMENT_WRAPPERS: frozenset[str] = frozenset(
     {
         "AbstractSet",
@@ -152,6 +160,16 @@ ReferenceSiteTuple = tuple[str, int, str, str, str]
 FieldAccessTuple = tuple[str, int, str, str, str, int, str, str]
 ResolvedFieldAccessTuple = tuple[str, int, str, str, str, int, str]
 CallSiteTuple = tuple[str, str, int, str, int, str]
+ParamSignatureTuple = tuple[str, tuple[str, ...], int, int, tuple[str, ...]]
+"""(function fqn, positional parameter names, positions an instance call binds, positions a
+class call binds, unannotated parameter names): `self`/`cls` are bound implicitly, so a call's
+first argument fills parameter 1 through an instance and parameter 0 or 1 through the class, by
+the function's kind."""
+CallArgTuple = tuple[str, str, str, str]
+"""(callee owner key, callee member, argument slot, argument key). The owner key is `@C:fqn`
+for a class named directly, `@F:fqn` for a module-level callable (member empty), otherwise the
+receiver's `@T:fqn` or chain. The slot is the positional index or `kw=name`; the argument key is
+`@T:fqn` or a receiver chain."""
 FamilyRosterTuple = tuple[int, str, str, tuple[str, ...]]
 FamilyKeySpecTuple = tuple[str, str, bool]
 ArgvBuilderTuple = tuple[int, str, str, tuple[str, ...], tuple[str, ...], str]
@@ -429,6 +447,8 @@ class QueryModuleRecord:
     rosters: tuple[FamilyRosterTuple, ...] = ()
     func_return_types: tuple[MemberTypeTuple, ...] = ()
     argv_builders: tuple[ArgvBuilderTuple, ...] = ()
+    param_signatures: tuple[ParamSignatureTuple, ...] = ()
+    call_args: tuple[CallArgTuple, ...] = ()
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:
