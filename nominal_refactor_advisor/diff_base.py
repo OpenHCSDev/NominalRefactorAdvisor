@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC
 import ast
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from functools import cache
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version as package_version
@@ -19,6 +19,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
@@ -1520,19 +1521,13 @@ def _fix_line(finding: RefactorFinding) -> str:
     )
 
 
-def _subclasses(root: type) -> Iterator[type]:
-    for subclass in root.__subclasses__():
-        yield subclass
-        yield from _subclasses(subclass)
-
-
 @cache
 def _codemod_detector_ids() -> frozenset[str]:
     """The detectors that synthesize a codemod for their own findings. Listing the
     detectors imports their modules, so it comes before walking the synthesizers."""
 
     detectors = default_detector_types_for_analysis()
-    synthesizers = frozenset(_subclasses(FindingRecipeSynthesizer))
+    synthesizers = frozenset(runtime_subclasses(FindingRecipeSynthesizer))
     return frozenset(
         detector_id
         for detector in detectors

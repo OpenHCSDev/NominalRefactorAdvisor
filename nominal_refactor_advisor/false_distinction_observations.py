@@ -28,6 +28,7 @@ from pathlib import Path
 from types import EllipsisType
 from typing import Any, ClassVar, cast
 
+from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     BuiltinCallName,
@@ -1098,15 +1099,11 @@ class SiblingTestModules(ParsedModuleSetFact):
 SPELLED_WORD = re.compile(r"(?<![\w])[A-Z]\w*")
 
 
-
-def _builtin_exception_names(root: type[BaseException]) -> Iterator[str]:
-    if vars(builtins).get(root.__name__) is root:
-        yield root.__name__
-    for subclass in root.__subclasses__():
-        yield from _builtin_exception_names(subclass)
-
-
-BUILTIN_EXCEPTION_NAMES = frozenset(_builtin_exception_names(BaseException))
+BUILTIN_EXCEPTION_NAMES = frozenset(
+    exception.__name__
+    for exception in (BaseException, *runtime_subclasses(BaseException))
+    if vars(builtins).get(exception.__name__) is exception
+)
 """Every exception class the interpreter defines, by the name code spells it with."""
 
 
