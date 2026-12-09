@@ -43,6 +43,7 @@ from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.new_type_errors import type_errors_written
+from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
 from nominal_refactor_advisor.string_identity import string_identity_written
 from nominal_refactor_advisor.unresolved_names import unresolved_names_written
@@ -2059,12 +2060,17 @@ def _newly_introduced_adoption_and_factory_findings(
     for (cls_symbol, method_name), (file_path, lineno, qualname, _body_fp) in sorted(
         new_cap_methods.items()
     ):
-        # Skip polymorphic leaf overrides whose strict MRO ancestor already declares method_name.
-        ancestors = class_index.ancestor_symbols(cls_symbol)
+        # Skip a method the family dispatches: an override of an ancestor's, or a hook a
+        # descendant overrides (`Stage3cConfidencePolicy.from_attempt_hiddens`, reached through
+        # `cls.member_named(...)`, which names no member at the call).
+        family = (
+            *class_index.ancestor_symbols(cls_symbol),
+            *class_index.descendant_symbols(cls_symbol),
+        )
         if any(
-            method_name in class_index.classes_by_symbol[anc].method_names
-            for anc in ancestors
-            if anc in class_index.classes_by_symbol
+            method_name in class_index.classes_by_symbol[relative].method_names
+            for relative in family
+            if relative in class_index.classes_by_symbol
         ):
             continue
         own_prefix = f"{cls_symbol}."
@@ -2729,6 +2735,9 @@ def run_diff_base_analysis(
                         head_by_path, frozenset(changed_files), base_sources_by_path
                     ),
                     *repeated_measurements_written(
+                        head_by_path, frozenset(changed_files), base_sources_by_path
+                    ),
+                    *remembered_facts_written(
                         head_by_path, frozenset(changed_files), base_sources_by_path
                     ),
                     *type_errors_written(
