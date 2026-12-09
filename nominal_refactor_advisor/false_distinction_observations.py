@@ -748,12 +748,10 @@ class IdentityRead:
 
     @staticmethod
     def of(node: ast.AST, bound: str) -> bool:
-        match node:
-            case ast.Call():
-                match BuiltinCall.decoded(node).queried_type_subject:
-                    case ast.Name(id=read):
-                        return read == bound
-            case ast.Attribute(value=ast.Name(id=read), attr="__class__"):
+        match BuiltinCall.type_query_subject(node), node:
+            case ast.Name(id=read), _:
+                return read == bound
+            case None, ast.Attribute(value=ast.Name(id=read), attr="__class__"):
                 return read == bound
         return False
 
