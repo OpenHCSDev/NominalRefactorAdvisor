@@ -232,6 +232,12 @@ class SourceLineReference:
     def __post_init__(self) -> None:
         object.__setattr__(self, "file_path", source_path_text(self.file_path))
 
+    @property
+    def line_reference(self) -> SourceLineReference:
+        """This file and line alone, apart from whatever else a subclass records."""
+
+        return SourceLineReference(file_path=self.file_path, line=self.line)
+
     @classmethod
     def of_frame(cls, frame: FrameType) -> Self:
         """Where `frame` is executing: its code's file and its current line."""

@@ -408,7 +408,7 @@ class FoldAbsentAttributeProbeOperation(_AttributeProbeOperation):
             snapshot,
             self.target,
             self.receiver_source,
-            self._parsed_site_lines(),
+            self.site_lines,
         )
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
@@ -456,7 +456,6 @@ class AbsentAttributeProbeFindingRecipeSynthesizer(
             if enclosing is not None
             else SourceRewriteTarget(file_path=file_path)
         )
-        site_lines_csv = ",".join(str(line) for line in site_lines)
         try:
             proof = FoldAbsentAttributeProbeProof.proved(
                 snapshot,
@@ -467,7 +466,7 @@ class AbsentAttributeProbeFindingRecipeSynthesizer(
             operation = FoldAbsentAttributeProbeOperation(
                 target=target,
                 receiver_source=receiver_source,
-                site_lines_csv=site_lines_csv,
+                site_lines=site_lines,
             )
             recipe = RefactorRecipe(
                 recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
