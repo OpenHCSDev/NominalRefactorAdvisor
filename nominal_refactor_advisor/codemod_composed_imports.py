@@ -10,7 +10,6 @@ tree. An import that already failed before the batch is the program's, not the b
 from __future__ import annotations
 
 import ast
-from abc import abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -42,24 +41,28 @@ class ComposedImports(DataclassJsonReport):
     unresolved: tuple[UnresolvedImport, ...]
 
 
+@dataclass(frozen=True)
 class ModuleImportableNames(ParsedModuleFact):
-    """Which names `from <this module> import name` finds, decided once per parse."""
+    """Which names `from <this module> import name` finds, decided once per parse:
+    its top-level bindings."""
 
-    @abstractmethod
-    def binds(self, name: str) -> bool: ...
+    names: frozenset[str]
+
+    def binds(self, name: str) -> bool:
+        return name in self.names
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> ModuleImportableNames:
-        bindings = SourceTopLevelDeclarationIndex(
-            parsed_module.file_path, parsed_module.module
-        ).binding_statements_by_name
-        if "__getattr__" in bindings or any(
+        names = frozenset(
+            parsed_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name
+        )
+        if "__getattr__" in names or any(
             alias.name == "*"
             for statement in ImportFromStatement.within(parsed_module.module.body)
             for alias in statement.names
         ):
-            return EveryNameImportable()
-        return BoundNamesImportable(frozenset(bindings))
+            return EveryNameImportable(names)
+        return cls(names)
 
 
 @dataclass(frozen=True)
@@ -68,16 +71,6 @@ class EveryNameImportable(ModuleImportableNames):
 
     def binds(self, name: str) -> bool:
         return True
-
-
-@dataclass(frozen=True)
-class BoundNamesImportable(ModuleImportableNames):
-    """A module whose top-level bindings are every name it exports."""
-
-    names: frozenset[str]
-
-    def binds(self, name: str) -> bool:
-        return name in self.names
 
 
 @dataclass(frozen=True)

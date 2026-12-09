@@ -139,9 +139,7 @@ class RegexBundleModuleProjection(ParsedModuleFact):
 
     @cached_property
     def stable_binding_names(self) -> frozenset[str]:
-        declarations = SourceTopLevelDeclarationIndex(
-            source_path=self.module.file_path, module=self.module.module
-        )
+        declarations = self.module.fact(SourceTopLevelDeclarationIndex)
         return frozenset(
             name
             for name, statements in declarations.binding_statements_by_name.items()

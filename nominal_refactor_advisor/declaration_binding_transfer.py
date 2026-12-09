@@ -41,9 +41,7 @@ class DeclarationModuleBindingEnvironment:
 
     @cached_property
     def declaration_index(self) -> SourceTopLevelDeclarationIndex:
-        return SourceTopLevelDeclarationIndex(
-            source_path=self.module.file_path, module=self.module.module
-        )
+        return self.module.fact(SourceTopLevelDeclarationIndex)
 
     @cached_property
     def binding_authority(self) -> ModuleNominalBindingAuthority:
