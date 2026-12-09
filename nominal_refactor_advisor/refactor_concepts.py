@@ -168,6 +168,10 @@ class PartialSiblingCapabilityConcept(ClassFamilyAuthorityConcept):
     """Make a dedicated sibling capability mixin inherit its shared owning base so leaves stop repeating both bases."""
 
 
+class ForgottenCapabilityConcept(ClassFamilyAuthorityConcept):
+    """Hoist a capability mixin nearly every family member inherits onto the family base, so the members that forgot it get it and future members cannot forget it."""
+
+
 class UnreadCapabilityMarkerConcept(ClassFamilyAuthorityConcept):
     """Delete an empty capability marker class that nothing queries and drop it from subclass base lists."""
 

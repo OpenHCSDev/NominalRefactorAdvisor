@@ -10,7 +10,8 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import (
@@ -126,7 +127,20 @@ def _mixin_lineage_member_names(
     return frozenset(names)
 
 
-def _mros_preserve_lookups(
+def _jumps_ahead(
+    other: str,
+    anchor: str,
+    before_pos: Mapping[str, int],
+    after_pos: Mapping[str, int],
+) -> bool:
+    """`other` followed `anchor` in the MRO before and precedes it after."""
+
+    if other not in after_pos:
+        return False
+    return before_pos[anchor] < before_pos[other] and after_pos[other] < after_pos[anchor]
+
+
+def _first_changed_lookup(
     class_index: CompactClassFamilyIndex,
     affected: tuple[str, ...],
     before_mros: Mapping[str, tuple[str, ...]],
@@ -135,10 +149,11 @@ def _mros_preserve_lookups(
     mixin_symbol: str,
     covered_symbols: frozenset[str],
     snapshot: CodemodSourceSnapshot | None = None,
-) -> bool:
-    """Verify hoisting `mixin_symbol` onto `base` preserves every inherited member
-    lookup winner, keeps opaque external bases from jumping ahead of `mixin`, and
-    preserves relative MRO order across any `super()`-calling class (Paper 1 Thm 4.17)."""
+) -> str | None:
+    """The first affected class for which hoisting `mixin_symbol` onto `base` changes an
+    inherited member lookup winner, lets an opaque external base jump ahead of `mixin`,
+    or reorders the MRO across a `super()`-calling class (Paper 1 Thm 4.17); None when
+    every affected class keeps them. A class that lacked a member may gain it."""
 
     classes = class_index.classes_by_symbol
     covered_lineage: set[str] = set(covered_symbols)
@@ -180,9 +195,9 @@ def _mros_preserve_lookups(
             becomes = next((anc for anc in after_mro if name in _members_of(anc)), None)
             if is_covered:
                 if was != becomes:
-                    return False
+                    return sym
             elif was is not None and becomes != was:
-                return False
+                return sym
 
         before_pos = {item: idx for idx, item in enumerate(before_mro)}
         after_pos = {item: idx for idx, item in enumerate(after_mro)}
@@ -190,15 +205,16 @@ def _mros_preserve_lookups(
             for m_anc in mixin_lineage:
                 if m_anc not in before_pos or m_anc not in after_pos:
                     continue
-                for other in before_mro:
-                    if (
-                        other not in classes
-                        and other != NativeMroBase.OBJECT.value
-                        and other in after_pos
-                        and before_pos[m_anc] < before_pos[other]
-                        and after_pos[other] < after_pos[m_anc]
-                    ):
-                        return False
+                opaque_bases = tuple(
+                    other
+                    for other in before_mro
+                    if other not in classes and other != NativeMroBase.OBJECT.value
+                )
+                if any(
+                    _jumps_ahead(other, m_anc, before_pos, after_pos)
+                    for other in opaque_bases
+                ):
+                    return sym
 
         if snapshot is not None:
             common = tuple(item for item in before_mro if item in after_pos)
@@ -208,8 +224,8 @@ def _mros_preserve_lookups(
                     right = common[right_idx]
                     if after_pos[right] < after_pos[left]:
                         if _calls_super(left) or _calls_super(right):
-                            return False
-    return True
+                            return sym
+    return None
 
 
 def _detector_hoist_mro_is_sound(
@@ -288,13 +304,16 @@ def _detector_hoist_mro_is_sound(
         sym: tuple(DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)
         for sym in affected
     }
-    return _mros_preserve_lookups(
-        class_index,
-        affected,
-        before_mros,
-        after_mros,
-        mixin_symbol=mixin_symbol,
-        covered_symbols=covered_symbols,
+    return (
+        _first_changed_lookup(
+            class_index,
+            affected,
+            before_mros,
+            after_mros,
+            mixin_symbol=mixin_symbol,
+            covered_symbols=covered_symbols,
+        )
+        is None
     )
 
 
@@ -833,17 +852,18 @@ def _reordered_source_moving_mixin_above_base(
     return reordered_source
 
 
-def _hoist_mro_is_sound(
+def _hoist_mro_breakage(
     snapshot: CodemodSourceSnapshot,
     base: OverlapClass,
     mixin: OverlapClass,
     covered: tuple[OverlapClass, ...],
     *,
     prepend: bool,
-) -> bool:
-    """Verify via Python's real C3 algorithm that hoisting `mixin` onto `base` and
-    dropping it from `covered` leaves a valid MRO, identical member lookup winners,
-    no opaque external base jumping ahead of `mixin`, and no `super()` reordering."""
+) -> str | None:
+    """The first class for which, by Python's real C3 algorithm, hoisting `mixin` onto
+    `base` and dropping it from `covered` leaves no valid MRO, changes a member lookup
+    winner, lets an opaque external base jump ahead of `mixin`, or reorders `super()`;
+    None when every class under `base` keeps all of them."""
 
     c3 = snapshot.class_overlap_verdicts
     index = snapshot.overlap_class_index
@@ -856,6 +876,7 @@ def _hoist_mro_is_sound(
     )
     affected_set = frozenset(affected)
     built: dict[str, type] = {}
+    broken: list[str] = []
 
     def _resolve_inert(sym: str) -> type:
         if sym in built:
@@ -881,6 +902,7 @@ def _hoist_mro_is_sound(
                 tuple(_resolve_inert(b) for b in new_bases),
             )
         except (TypeError, NeedsInput):
+            broken.append(sym)
             raise NeedsInput(
                 f"hoisting `{mixin.qualname}` onto `{base.qualname}` breaks C3 MRO for `{sym}`",
                 NeededInput.SOURCE_CHANGE,
@@ -896,13 +918,13 @@ def _hoist_mro_is_sound(
         for sym in affected:
             _resolve_inert(sym)
     except NeedsInput:
-        return False
+        return broken[0] if broken else base.symbol
 
     after_mros = {
         sym: tuple(DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)
         for sym in affected
     }
-    return _mros_preserve_lookups(
+    return _first_changed_lookup(
         index,
         affected,
         before_mros,
@@ -991,6 +1013,30 @@ class RepeatedLeafMixinHoistProof:
                 )
             )
         return tuple(edits)
+
+    @classmethod
+    def require_uncovered_members_kept(
+        cls,
+        index: CompactClassFamilyIndex,
+        base: OverlapClass,
+        mixin: OverlapClass,
+        covered_symbols: frozenset[str],
+    ) -> None:
+        """Refuse when `base`, an ancestor, or an uncovered descendant declares a member
+        the mixin also declares: the leaves repeat the mixin, every other member of the
+        family is assumed to keep its members untouched (Paper 1 Theorem 4.11)."""
+
+        if _has_lineage_member_conflict(
+            index,
+            _mixin_lineage_member_names(index, mixin.symbol),
+            base.symbol,
+            covered_symbols,
+        ):
+            raise NeedsInput(
+                f"hoisting `{mixin.qualname}` onto `{base.qualname}` overrides a member "
+                "inherited by an uncovered descendant (Paper 1 Theorem 4.11)",
+                NeededInput.SOURCE_CHANGE,
+            )
 
     @classmethod
     def proved(
@@ -1119,26 +1165,31 @@ class RepeatedLeafMixinHoistProof:
             )
 
         covered_tuple = tuple(covered_overlaps)
-        covered_symbols = frozenset(leaf.symbol for leaf in covered_tuple)
-        if _has_lineage_member_conflict(
-            index,
-            _mixin_lineage_member_names(index, mixin.symbol),
-            base.symbol,
-            covered_symbols,
-        ):
-            raise NeedsInput(
-                f"hoisting `{mixin.qualname}` onto `{base.qualname}` overrides a member "
-                "inherited by an uncovered descendant (Paper 1 Theorem 4.11)",
-                NeededInput.SOURCE_CHANGE,
+        cls.require_uncovered_members_kept(
+            index, base, mixin, frozenset(leaf.symbol for leaf in covered_tuple)
+        )
+        prepended_breakage = _hoist_mro_breakage(
+            snapshot, base, mixin, covered_tuple, prepend=True
+        )
+        prepend_base = prepended_breakage is None
+        appended_breakage = (
+            None
+            if prepend_base
+            else _hoist_mro_breakage(snapshot, base, mixin, covered_tuple, prepend=False)
+        )
+        if prepended_breakage is not None and appended_breakage is not None:
+            broken = " and ".join(
+                f"`{broken_class.qualname}` ({broken_class.file_path}:{broken_class.line}) "
+                f"with `{mixin.facts.simple_name}` {position}"
+                for position, broken_class in (
+                    ("first", index.classes_by_symbol[prepended_breakage]),
+                    ("last", index.classes_by_symbol[appended_breakage]),
+                )
             )
-        if _hoist_mro_is_sound(snapshot, base, mixin, covered_tuple, prepend=True):
-            prepend_base = True
-        elif _hoist_mro_is_sound(snapshot, base, mixin, covered_tuple, prepend=False):
-            prepend_base = False
-        else:
             raise NeedsInput(
                 f"hoisting `{mixin.qualname}` onto `{base.qualname}` breaks C3 MRO or "
-                "changes inherited member lookup precedence (Paper 1 Theorem 4.17)",
+                f"changes an inherited member lookup of {broken}; a class whose lookup "
+                f"changes must not get `{mixin.facts.simple_name}` (Paper 1 Theorem 4.17)",
                 NeededInput.SOURCE_CHANGE,
             )
 
@@ -1173,6 +1224,7 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
     and prune obsolete leaf-module imports (relocating the mixin down first when an
     import cycle would otherwise form)."""
 
+    proof_type: ClassVar[type[RepeatedLeafMixinHoistProof]] = RepeatedLeafMixinHoistProof
     mixin_target: SourceRewriteTarget = codemod_payload_field(
         PayloadRecordValueCodec(SourceRewriteTarget)
     )
@@ -1203,13 +1255,12 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
                 destination_path=base.file_path,
                 rationale=rationale,
             )
-            hoist_after_move = HoistRepeatedLeafMixinOperation(
-                target=self.target,
+            hoist_after_move = replace(
+                self,
                 mixin_target=SourceRewriteTarget(
                     file_path=base.file_path,
                     qualname=mixin.qualname,
                 ),
-                covered_targets=self.covered_targets,
                 rationale=rationale,
             )
             return in_order_edits(
@@ -1235,7 +1286,8 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
                 OverlapClass.require(snapshot, target)
                 for target in self.covered_targets
             )
-            hoist_after_reorder = HoistRepeatedLeafMixinOperation(
+            hoist_after_reorder = replace(
+                self,
                 target=SourceRewriteTarget(
                     file_path=base.file_path,
                     qualname=base.qualname,
@@ -1273,7 +1325,7 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
                     edits.append(edit)
             return tuple(edits)
 
-        proof = RepeatedLeafMixinHoistProof.proved(
+        proof = self.proof_type.proved(
             snapshot,
             self.target,
             self.mixin_target,

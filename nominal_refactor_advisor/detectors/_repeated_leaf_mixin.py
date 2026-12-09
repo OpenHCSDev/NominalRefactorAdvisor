@@ -10,6 +10,9 @@ from nominal_refactor_advisor.detectors._base import (
     finding_spec_template,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.forgotten_capability import (
+    ForgottenCapabilityCandidate,
+)
 from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
     RepeatedLeafMixinCandidate,
     RepeatedLeafMixinFindingRecipeSynthesizer,
@@ -50,7 +53,19 @@ class RepeatedLeafMixinDetector(
         config: DetectorConfig,
     ) -> tuple[RepeatedLeafMixinCandidate, ...]:
         del config
-        return repeated_leaf_mixin_candidates(context.class_index, context.projections)
+        # Leaves repeating family base `B` beside capability `C` read here as "hoist `B`
+        # onto `C`"; when members of `B` forgot `C`, the fix is `B` inheriting `C`
+        # (Pattern 134), and making `C` inherit `B` would hide the members that forgot it.
+        return tuple(
+            candidate
+            for candidate in repeated_leaf_mixin_candidates(
+                context.class_index, context.projections
+            )
+            if ForgottenCapabilityCandidate.for_pair(
+                context.class_index, candidate.mixin.symbol, candidate.base.symbol
+            )
+            is None
+        )
 
 
 __all__ = ("RepeatedLeafMixinDetector",)
