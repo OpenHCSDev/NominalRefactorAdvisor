@@ -132,6 +132,33 @@ class RestatingSiteFamily(
         return [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]
 
 
+class NestedClassSiteFamily(RestatingSiteFamily[RestatingSiteModuleT]):
+    """A site family that reads every class body of a module, nested classes included;
+    each member says only what one class body yields."""
+
+    _registry_skip = True
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        yield from cls._nested_class_sites(parsed_module, parsed_module.module.body, ())
+
+    @classmethod
+    def _nested_class_sites(
+        cls, parsed_module: ParsedModule, body: Sequence[ast.stmt], outer: tuple[str, ...]
+    ) -> Iterator[RestatingSite]:
+        for statement in body:
+            if isinstance(statement, ast.ClassDef):
+                qualname = (*outer, statement.name)
+                yield from cls.class_sites(parsed_module, statement, qualname)
+                yield from cls._nested_class_sites(parsed_module, statement.body, qualname)
+
+    @classmethod
+    @abstractmethod
+    def class_sites(
+        cls, parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]
+    ) -> Iterator[RestatingSite]:
+        raise NotImplementedError
+
 def _string_constants(elements: list[ast.expr]) -> tuple[str, ...] | None:
     """The string values of a literal collection, or None if any element is not one."""
 

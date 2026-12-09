@@ -23,7 +23,7 @@ from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.severed_cooperative_super import _is_abstract_method
 from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
+    NestedClassSiteFamily,
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -73,6 +73,7 @@ class ClassContractModule(RestatingSiteModule):
     """One module's class contracts, its dispatch copies, and the absolute modules it imports
     names from."""
 
+    sites: tuple[ClassContractSite, ...]
     imported_modules: tuple[str, ...] = ()
     dispatch_copies: tuple[DispatchCopySite, ...] = ()
 
@@ -80,14 +81,14 @@ class ClassContractModule(RestatingSiteModule):
 _MIN_LADDER_ARMS = 3
 
 
-class ClassContractProjectionFamily(RestatingSiteFamily[ClassContractModule]):
+class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
     """Per-module class contracts; read alike from scanned and installed source."""
 
     item_type = ClassContractModule
 
     @classmethod
     def build_module(
-        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
+        cls, parsed_module: ParsedModule, sites: tuple[ClassContractSite, ...]
     ) -> ClassContractModule:
         imported = sorted(
             {
@@ -142,42 +143,31 @@ class ClassContractProjectionFamily(RestatingSiteFamily[ClassContractModule]):
                         break
 
     @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassContractSite]:
-        yield from cls._class_sites(parsed_module, parsed_module.module.body, ())
-
-    @classmethod
-    def _class_sites(
-        cls, parsed_module: ParsedModule, body: Sequence[ast.stmt], outer: tuple[str, ...]
+    def class_sites(
+        cls, parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]
     ) -> Iterator[ClassContractSite]:
-        for statement in body:
-            if not isinstance(statement, ast.ClassDef):
-                continue
-            qualname = (*outer, statement.name)
-            symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
-            functions = [
-                member
-                for member in statement.body
-                if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef)
-            ]
-            yield ClassContractSite(
-                file_path=parsed_module.file_path,
-                lineno=statement.lineno,
-                symbol=symbol,
-                group=symbol,
-                detail=(statement.name,),
-                abstract=tuple(sorted({f.name for f in functions if _is_abstract_method(f)})),
-                declared=tuple(sorted({f.name for f in functions if not _is_abstract_method(f)})),
-                read=tuple(
-                    sorted(
-                        {
-                            node.attr
-                            for node in ast.walk(statement)
-                            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
-                        }
-                    )
-                ),
-            )
-            yield from cls._class_sites(parsed_module, statement.body, qualname)
+        symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
+        functions = [
+            member for member in node.body if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef)
+        ]
+        yield ClassContractSite(
+            file_path=parsed_module.file_path,
+            lineno=node.lineno,
+            symbol=symbol,
+            group=symbol,
+            detail=(node.name,),
+            abstract=tuple(sorted({f.name for f in functions if _is_abstract_method(f)})),
+            declared=tuple(sorted({f.name for f in functions if not _is_abstract_method(f)})),
+            read=tuple(
+                sorted(
+                    {
+                        attribute.attr
+                        for attribute in ast.walk(node)
+                        if isinstance(attribute, ast.Attribute) and isinstance(attribute.ctx, ast.Load)
+                    }
+                )
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -192,7 +182,7 @@ def _foreign_classes(module_name: str) -> tuple[ClassContractSite, ...]:
     found = InstalledModule.family_items(module_name, ClassContractProjectionFamily)
     if found is None:
         return ()
-    return tuple(site for module in found for site in module.sites if isinstance(site, ClassContractSite))
+    return tuple(site for module in found for site in module.sites)
 
 
 def _parallel_contracts(
@@ -203,7 +193,6 @@ def _parallel_contracts(
         site.class_symbol: site
         for module in contract_modules
         for site in module.sites
-        if isinstance(site, ClassContractSite)
     }
     authority = class_index.declared_mro_authority
     for module in contract_modules:
@@ -215,7 +204,7 @@ def _parallel_contracts(
                 if foreign.abstract:
                     foreign_by_name.setdefault(foreign.name, []).append(foreign)
         for site in module.sites:
-            if not isinstance(site, ClassContractSite) or site.name not in foreign_by_name:
+            if site.name not in foreign_by_name:
                 continue
             family = (site.class_symbol, *class_index.descendant_symbols(site.class_symbol))
             stated = frozenset().union(*(repo_sites[symbol].states for symbol in family if symbol in repo_sites))
