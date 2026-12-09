@@ -339,6 +339,11 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             help="Print the declaration's exact source lines",
         )
         parser.add_argument(
+            "--all-sources",
+            action="store_true",
+            help="Print exact source lines for the root owner AND every override in its polymorphic family",
+        )
+        parser.add_argument(
             "--receiver",
             default="",
             help="Filter/classify attribute references by receiver class or family",
@@ -660,8 +665,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         header = f"{prefix} {owner_cls.fqn}.{m_name} [{m_kind}]"
         if requested_cls.fqn != owner_cls.fqn:
             header = f"{header} (inherited by {requested_cls.fqn})"
+        include_source = bool(args.source) or bool(args.all_sources)
         loc_str, end_line, source_snippet = cls._format_member_source(
-            mod_path, cls_file, m_line, bool(args.source)
+            mod_path, cls_file, m_line, include_source
         )
 
         limit = int(args.limit)
@@ -751,9 +757,39 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 lines.append(
                     f"      ... +{len(other_typed_refs) - other_cap} more (pass --limit 0 to expand)"
                 )
-        if args.source and source_snippet:
+        if include_source and source_snippet:
             lines.append("  source:")
             lines.extend(f"  {line}" for line in source_snippet.splitlines())
+
+        override_payloads: list[dict[str, object]] = []
+        shown_override_sources = overrides if limit <= 0 else overrides[:limit]
+        override_source_map: dict[tuple[str, int], str] = {}
+        if args.all_sources and shown_override_sources:
+            for ov_cls, ov_row in shown_override_sources:
+                ov_mod_path = index.module_source_path(ov_cls.owner_module)
+                ov_rel = index.relpath(ov_mod_path)
+                ov_loc, _ov_end, ov_snippet = cls._format_member_source(
+                    ov_mod_path, ov_rel, ov_row[2], True
+                )
+                if ov_snippet:
+                    override_source_map[(ov_cls.fqn, ov_row[2])] = ov_snippet
+                    lines.append(
+                        f"  override source {ov_cls.fqn}.{ov_row[0]} ({ov_loc}):"
+                    )
+                    lines.extend(f"  {line}" for line in ov_snippet.splitlines())
+
+        for ov_cls, ov_row in overrides:
+            ov_entry: dict[str, object] = {
+                "fqn": f"{ov_cls.fqn}.{ov_row[0]}",
+                "kind": ov_row[1],
+                "file": index.relpath(index.module_source_path(ov_cls.owner_module)),
+                "line": ov_row[2],
+                "signature": ov_row[3],
+            }
+            ov_src = override_source_map.get((ov_cls.fqn, ov_row[2]), "")
+            if ov_src:
+                ov_entry["source"] = ov_src
+            override_payloads.append(ov_entry)
 
         def _attr_json(
             rows: Sequence[tuple[str, int, str, str, str, str]],
@@ -780,16 +816,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             "signature": m_sig,
             "in_subtrees": list(subtrees),
             "receiver_filter": receiver_label,
-            "overrides": [
-                {
-                    "fqn": f"{ov_cls.fqn}.{ov_row[0]}",
-                    "kind": ov_row[1],
-                    "file": index.relpath(index.module_source_path(ov_cls.owner_module)),
-                    "line": ov_row[2],
-                    "signature": ov_row[3],
-                }
-                for ov_cls, ov_row in overrides
-            ],
+            "overrides": override_payloads,
             "references": [
                 {
                     "file": index.relpath(r[0]),
@@ -821,7 +848,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         }
         if requested_cls.fqn != owner_cls.fqn:
             payload["inherited_by"] = requested_cls.fqn
-        if args.source:
+        if include_source:
             payload["source"] = source_snippet
         return QueryResult.from_lines(lines, payload)
 

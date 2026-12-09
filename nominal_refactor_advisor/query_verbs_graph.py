@@ -1732,7 +1732,7 @@ class FileContextQueryVerb(_BatchTargetQueryVerb):
 
             bases_text = ", ".join(cls_rec.raw_bases) if cls_rec.raw_bases else "object"
             parts = [
-                f"{cls_rec.local_qualname} ({rel_file}:{cls_rec.start_line}): "
+                f"{cls_rec.local_qualname} ({rel_file}:{cls_rec.start_line}-{cls_rec.stop_line}): "
                 f"mro_len={mro_len} | bases=[{bases_text}]"
             ]
             if primary_base:
@@ -1744,24 +1744,71 @@ class FileContextQueryVerb(_BatchTargetQueryVerb):
             if unrooted_peers:
                 parts.append(f"unrooted_peers=[{', '.join(unrooted_peers[:4])}]")
             lines.append("  " + " | ".join(parts))
+            ordered_members = sorted(cls_rec.members, key=lambda m: (m[2], m[0]))
+            if ordered_members:
+                member_preview = ", ".join(
+                    f"{m[0]}:{m[2]}" for m in ordered_members[:16]
+                )
+                extra_members = (
+                    f" (+{len(ordered_members) - 16} more)"
+                    if len(ordered_members) > 16
+                    else ""
+                )
+                lines.append(
+                    f"    members ({len(ordered_members)}): {member_preview}{extra_members}"
+                )
             entries_payload.append(
                 {
                     "fqn": cls_rec.fqn,
                     "line": cls_rec.start_line,
+                    "end_line": cls_rec.stop_line,
                     "mro_length": mro_len,
                     "direct_bases": list(cls_rec.raw_bases),
                     "primary_base": primary_base,
                     "sibling_count": sibling_count,
                     "repeated_sibling_methods": repeated_methods[:8],
                     "unrooted_peers": unrooted_peers[:4],
+                    "members": [
+                        {
+                            "name": m[0],
+                            "kind": m[1],
+                            "line": m[2],
+                            "signature": m[3],
+                        }
+                        for m in ordered_members
+                    ],
                 }
             )
+        top_symbols = sorted(
+            (sym for sym in mod.symbols if sym.decl_kind != "class"),
+            key=lambda s: (s.start_line, s.local_qualname),
+        )
+        if top_symbols:
+            lines.append(f"  top-level symbols ({len(top_symbols)}):")
+            for sym in top_symbols[:30]:
+                lines.append(
+                    f"    {sym.local_qualname} [{sym.decl_kind}] "
+                    f"({rel_file}:{sym.start_line}-{sym.stop_line})  :: {sym.call_sig}"
+                )
+            if len(top_symbols) > 30:
+                lines.append(f"    ... +{len(top_symbols) - 30} more")
         return QueryResult.from_lines(
             lines,
             {
                 "module": mod.import_name,
                 "file": rel_file,
                 "classes": entries_payload,
+                "top_level_symbols": [
+                    {
+                        "name": sym.local_qualname,
+                        "fqn": sym.fqn,
+                        "kind": sym.decl_kind,
+                        "line": sym.start_line,
+                        "end_line": sym.stop_line,
+                        "signature": sym.call_sig,
+                    }
+                    for sym in top_symbols
+                ],
             },
         )
 
