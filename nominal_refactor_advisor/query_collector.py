@@ -81,6 +81,14 @@ from nominal_refactor_advisor.query_records import (
 )
 
 
+
+def first_docstring_line(
+    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> str:
+    """The first line of a declaration's docstring, or "" when it has none."""
+    doc = ast.get_docstring(node, clean=True)
+    return doc.splitlines()[0].strip() if doc else ""
+
 class _AnnotationTypeProbe(ShallowAstNodeProbe):
     def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
         self._collector = collector
@@ -995,6 +1003,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self.signatures: list[SignatureTuple] = []
         self.call_shapes: list[CallShapeTuple] = []
         self.constructions: list[ConstructionTuple] = []
+        self.docstrings: list[tuple[str, str]] = []
 
     def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
         if body:
@@ -1725,6 +1734,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         ).local_names
         self._loop_depth = 0
         self._scope_stack.append(node.name)
+        doc = first_docstring_line(node)
+        if doc:
+            self.docstrings.append((self._scope(), doc))
         self._local_bound_stack.append(local_names)
         self._push_type_frame(
             var_types=param_types, elem_types=param_elem_types, var_chains=param_chains

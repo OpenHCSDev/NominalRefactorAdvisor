@@ -15,6 +15,8 @@ The probe is a Python file (`python probe.py`), a pytest node id (`path::test`, 
 directories (the root, `src/`, and every vendored submodule) first on `PYTHONPATH`.
 
 Exit status: 0 when stdout and the exit status agree, 1 when they differ, with a unified diff.
+The base tree's own path in its output is read as the working tree's, so a path a probe prints
+is not counted as a difference.
 """
 
 from __future__ import annotations
@@ -68,8 +70,13 @@ class ProbeRun:
         )
         return cls(tree, completed.returncode, completed.stdout, completed.stderr)
 
-    def observed(self) -> list[str]:
-        return [*self.stdout.splitlines(), f"[exit status {self.returncode}]"]
+    def observed(self, tree_root: Path, shown_as: Path) -> list[str]:
+        """Stdout and exit status, with `tree_root` written as `shown_as`: the base tree's path is
+        not a difference the change made."""
+        return [
+            *self.stdout.replace(str(tree_root), str(shown_as)).splitlines(),
+            f"[exit status {self.returncode}]",
+        ]
 
 
 @dataclass(frozen=True)
@@ -159,14 +166,16 @@ def run_verify_argv(argv: Sequence[str]) -> int:
     print(f"  base {args.diff_base} = {base.commit[:12]} at {base.path}")
     if copied:
         print(f"  copied {len(copied)} untracked build artifact(s) into the base tree")
-    if base_run.observed() == head_run.observed():
+    base_observed = base_run.observed(base.path, base.root)
+    head_observed = head_run.observed(base.root, base.root)
+    if base_observed == head_observed:
         print(f"  identical ({len(head_run.stdout.splitlines())} lines, exit {head_run.returncode})")
         return 0
     print("  differs:")
     sys.stdout.writelines(
         f"    {line}\n"
         for line in difflib.unified_diff(
-            base_run.observed(), head_run.observed(), "base", "head", lineterm=""
+            base_observed, head_observed, "base", "head", lineterm=""
         )
     )
     for label, run in (("base", base_run), ("head", head_run)):

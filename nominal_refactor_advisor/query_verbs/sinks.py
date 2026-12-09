@@ -12,7 +12,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import CallSiteTuple, UseAccess
+from nominal_refactor_advisor.query_records import CallSiteTuple, CallableDecl, UseAccess
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
@@ -558,7 +558,7 @@ def _resolve_entrypoint_scopes(
     sym_hits = [
         sym
         for sym in index.find_symbols(target)
-        if sym.decl_kind in {"def", "async def"}
+        if sym.declares(CallableDecl)
     ]
     if len(sym_hits) == 1:
         sym = sym_hits[0]
