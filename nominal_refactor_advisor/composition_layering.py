@@ -41,6 +41,7 @@ from nominal_refactor_advisor.hidden_imports import (
     raw_import_targets,
 )
 from nominal_refactor_advisor.observation_families import ShapeFamily
+from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin
 from nominal_refactor_advisor.owner_candidates import ModuleImportGraph
 
 SERVICE_ACCESSORS = frozenset(("cached_property", "property"))
@@ -447,7 +448,7 @@ class ComposedService:
 
 
 @dataclass(frozen=True)
-class LayerRead:
+class LayerRead(LinenoSymbolObservationMixin):
     """A function-local import, in code a service needs loaded, of a
     declaration only a service built on that one needs loaded."""
 

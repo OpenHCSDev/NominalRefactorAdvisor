@@ -109,19 +109,14 @@ class ValueExpressionShapeABC(ABC):
     __slots__ = ()
 
     @property
-    @abstractmethod
     def lexical_reference(self) -> LexicalValueReference | None:
-        raise NotImplementedError
+        return None
 
 
 class NonLexicalValueShape(ValueExpressionShapeABC):
     """A value without an exact lexical reference."""
 
     __slots__ = ()
-
-    @property
-    def lexical_reference(self) -> None:
-        return None
 
 
 class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):

@@ -11,7 +11,10 @@ import ast
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import (
     GroupMembershipEscapeDetector,
@@ -55,16 +58,6 @@ class _EmptyCollectionProbe(ShallowAstNodeProbe):
         return probe.is_empty
 
 
-class _AttrNameOnlyProbe(ShallowAstNodeProbe):
-    """Capture `node.attr` on an `ast.Attribute`."""
-
-    def __init__(self) -> None:
-        self.attr = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.attr = node.attr
-
-
 class _WithCallArgProbe(ShallowAstNodeProbe):
     """Inspect a `with` item context expression when it is an attribute call with positional args."""
 
@@ -76,12 +69,11 @@ class _WithCallArgProbe(ShallowAstNodeProbe):
     def visit_Call(self, node: ast.Call) -> None:
         if not node.args:
             return
-        attr_probe = _AttrNameOnlyProbe()
-        attr_probe.visit(node.func)
-        if not attr_probe.attr:
+        projection = ExpressionReference.decoded(node.func).attribute_projection
+        if not projection:
             return
         self.call = node
-        self.method_name = attr_probe.attr
+        self.method_name = projection[1]
         self.first_arg_empty = _EmptyCollectionProbe.matches(node.args[0])
 
 

@@ -209,12 +209,18 @@ class ModuleBodyLineSymbolObservationMixin(
     pass
 
 
-class FunctionBodyLinenoSymbolObservationMixin(
-    FunctionBodyExecutionMixin,
+class LinenoSymbolObservationMixin(
     LinenoObservationMixin,
     SymbolOwnerMixin,
 ):
     file_path: str
+
+
+class FunctionBodyLinenoSymbolObservationMixin(
+    FunctionBodyExecutionMixin,
+    LinenoSymbolObservationMixin,
+):
+    pass
 
 
 @dataclass(frozen=True)
@@ -374,7 +380,7 @@ class BuilderCallShape(FunctionBodyCallLikeShape):
 
 
 @dataclass(frozen=True)
-class ModuleExpressionShape:
+class ModuleExpressionShape(LinenoSymbolObservationMixin):
     """One maximal expression computed only from imported-module attributes."""
 
     file_path: str
@@ -385,7 +391,7 @@ class ModuleExpressionShape:
 
 
 @dataclass(frozen=True)
-class RestatingSite:
+class RestatingSite(LinenoSymbolObservationMixin):
     """One place that writes a fact again.
 
     `group` names what one finding covers inside `symbol` (the dispatch subject,
@@ -805,7 +811,7 @@ class TypeTestModule:
 
 
 @dataclass(frozen=True)
-class ForeignFamilySiteShape:
+class ForeignFamilySiteShape(LinenoSymbolObservationMixin):
     """One site whose tested classes are exactly one declared family's members."""
 
     file_path: str

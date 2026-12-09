@@ -2919,27 +2919,6 @@ def _own_nodes(function: FunctionNode) -> Iterator[ast.AST]:
                 stack.extend(ast.iter_child_nodes(node))
 
 
-def _bound_names(function: FunctionNode) -> frozenset[str]:
-    names: set[str] = set()
-    for node in _own_nodes(function):
-        match node:
-            case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
-                names.add(name)
-            case ast.ExceptHandler(name=str() as name):
-                names.add(name)
-            case ast.Import() | ast.ImportFrom():
-                names.update(ImportBoundNameProjection(node).names())
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(
-                name=name
-            ):
-                names.add(name)
-            case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name):
-                names.add(name)
-            case ast.MatchMapping(rest=str() as name):
-                names.add(name)
-    return frozenset(names)
-
-
 def _target_names(targets: Sequence[ast.expr]) -> frozenset[str]:
     return frozenset(
         node.id

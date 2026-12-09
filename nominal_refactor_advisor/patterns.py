@@ -1356,6 +1356,82 @@ class PatternId(IntEnum):
         ),
     )
 
+    SECONDARY_CACHE_EVICTION = _pattern(
+        stable_id=106,
+        display_name="Cache Deletion or Eviction Outside the Repo Eviction Owner",
+        required_relation=(
+            "A concrete cache class performs filesystem or SQL deletion (`shutil.rmtree`, "
+            "`.unlink`, `os.remove`, `DELETE FROM`) outside the repository's shared cache "
+            "eviction base or entry-handle `remove()` override, duplicating eviction or "
+            "silently wiping valid cached artifacts across reruns (Paper1 Thm 4.7; IDEN-5 / IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
+    )
+
+    ORPHAN_DISK_CACHE = _pattern(
+        stable_id=107,
+        display_name="Orphan Disk Cache Bypassing Repo Disk-Cache ABC Root",
+        required_relation=(
+            "When a repository declares a shared disk-cache ABC root with multiple concrete "
+            "subclasses, a concrete `*Cache`/`*CachePolicy`/`*CacheStore` class performing "
+            "disk persistence without inheriting that root splits cache versioning, atomic "
+            "writes, and eviction policies across parallel owners (Paper1 Thm 4.6; IMPL-4 / MEMB-1)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    CACHE_KEY_INPUT_DRIFT = _pattern(
+        stable_id=108,
+        display_name="Uncertified Bespoke Cache Fingerprint or Key/Build Parameter Drift",
+        required_relation=(
+            "A disk-cache class either accepts build/load inputs absent from its key method "
+            "or hand-maintains a multi-parameter `fingerprint`/`_compute_digest` signature "
+            "instead of deriving the key on the base from one frozen `Inputs` record, leaving "
+            "cache-key preservation uncertified so new build parameters silently serve stale "
+            "artifacts (Paper4 Thm 2.6, Thm 6.5; IDEN-5)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
+    CPU_STAGED_PRETRAINED_LOAD = _pattern(
+        stable_id=109,
+        display_name="Pretrained Model Staged on CPU Before `.to(device)`",
+        required_relation=(
+            "Calling `AutoModel*.from_pretrained(...).to(device)` without `device_map=` or "
+            "`low_cpu_mem_usage=True` materializes multi-GB weights on host CPU before moving "
+            "them to the accelerator instead of loading directly onto the target device "
+            "(IMPL-13 / BOUND-2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
+    STATE_DICT_CPU_HASH = _pattern(
+        stable_id=110,
+        display_name="Raw Tensor-Byte Hashing Over `model.state_dict()` Loop",
+        required_relation=(
+            "Iterating `model.state_dict()` to feed raw weight tensors into a cryptographic "
+            "hasher pulls multi-GB parameters from accelerator to CPU on every run instead "
+            "of indexing immutable weight files by digest or using an on-device summary "
+            "(IMPL-13 / BOUND-2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.PROVENANCE,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,

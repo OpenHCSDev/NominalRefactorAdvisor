@@ -1068,20 +1068,21 @@ class CompactCallTargetReference(FastSlottedState, ABC):
         return CompactDescriptorAccess.UNKNOWN
 
     @property
-    @abstractmethod
     def lexical_reference(self) -> LexicalValueReference | None:
         """Return exact lookup syntax when no receiver-type proof is required."""
+        return None
 
-    @abstractmethod
     def local_candidate_symbols(
         self,
         module_name: str,
         lexical_scope_qualnames: tuple[str, ...],
     ) -> tuple[str, ...]:
         """Return candidates provable without import or type resolution."""
+        del module_name, lexical_scope_qualnames
+        return ()
 
 
-class LexicalCallTargetReference(CompactCallTargetReference, ABC):
+class LexicalCallTargetReference(CompactCallTargetReference):
     """Call syntax whose target is supplied by an exact lexical path."""
 
     __slots__ = ()
@@ -1113,7 +1114,7 @@ class LexicalCallTargetReference(CompactCallTargetReference, ABC):
         )
 
 
-class CurrentClassCallTargetReference(CompactCallTargetReference, ABC):
+class CurrentClassCallTargetReference(CompactCallTargetReference):
     """Call target whose terminal method is selected from the current class."""
 
     __slots__ = ()
@@ -1297,14 +1298,6 @@ class QualifiedCallTargetReference(LexicalCallTargetReference):
     def lexical_reference(self) -> LexicalValueReference:
         return self.reference
 
-    def local_candidate_symbols(
-        self,
-        module_name: str,
-        lexical_scope_qualnames: tuple[str, ...],
-    ) -> tuple[str, ...]:
-        del module_name, lexical_scope_qualnames
-        return ()
-
 
 @dataclass(frozen=True, slots=True)
 class ReceiverAttributeCallTargetReference(CompactCallTargetReference):
@@ -1333,18 +1326,6 @@ class ReceiverAttributeCallTargetReference(CompactCallTargetReference):
     def terminal_name(self) -> str:
         return self.attribute_name
 
-    @property
-    def lexical_reference(self) -> None:
-        return None
-
-    def local_candidate_symbols(
-        self,
-        module_name: str,
-        lexical_scope_qualnames: tuple[str, ...],
-    ) -> tuple[str, ...]:
-        del module_name, lexical_scope_qualnames
-        return ()
-
 
 @dataclass(frozen=True, slots=True)
 class DynamicCallTargetReference(CompactCallTargetReference):
@@ -1357,18 +1338,6 @@ class DynamicCallTargetReference(CompactCallTargetReference):
     @property
     def terminal_name(self) -> None:
         return None
-
-    @property
-    def lexical_reference(self) -> None:
-        return None
-
-    def local_candidate_symbols(
-        self,
-        module_name: str,
-        lexical_scope_qualnames: tuple[str, ...],
-    ) -> tuple[str, ...]:
-        del module_name, lexical_scope_qualnames
-        return ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1633,7 +1602,7 @@ class CompactDefinitionTarget(CompactLexicalBindingTargetABC):
 
 
 @dataclass(frozen=True, slots=True)
-class CompactReceiverTarget(CompactAssignmentTargetABC, ABC):
+class CompactReceiverTarget(CompactAssignmentTargetABC):
     receiver_use: CompactValueUse
 
     def resolve_mutation(
@@ -1645,10 +1614,6 @@ class CompactReceiverTarget(CompactAssignmentTargetABC, ABC):
         return resolver._receiver_mutation_resolution(
             context, mutation, self.receiver_use
         )
-
-    @property
-    def lexical_reference(self) -> LexicalValueReference | None:
-        return None
 
     def affected_roots_within(
         self,
@@ -1998,6 +1963,10 @@ class CompactBindingSource(ABC):
     def mutation(self) -> CompactMutation | None:
         return None
 
+    @property
+    def initial_parameter_binding(self) -> InitialCompactParameterBinding | None:
+        return None
+
     @abstractmethod
     def value_origin(
         self,
@@ -2056,7 +2025,7 @@ class ExactCompactBindingMutation(CompactBindingSource):
         return source_resolution.through_alias(reference.attribute_path, mutation)
 
 
-class UnresolvedCompactBindingSource(CompactBindingSource, ABC):
+class UnresolvedCompactBindingSource(CompactBindingSource):
     """Sources whose callable identity remains an explicit obligation."""
 
     __slots__ = ()
@@ -2111,6 +2080,10 @@ class InitialCompactParameterBinding(UnresolvedCompactBindingSource):
     parameter: CompactFunctionParameter
 
     target_lookup_violation = CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING
+
+    @property
+    def initial_parameter_binding(self) -> InitialCompactParameterBinding:
+        return self
 
     def resolve_binding(
         self,
@@ -2809,12 +2782,11 @@ class CompactFlowOwner(ABC):
         return None
 
     @property
-    @abstractmethod
     def declaration(self) -> CompactFunctionDeclaration | None:
-        raise NotImplementedError
+        return None
 
 
-class CompactDefinitionFlowOwner(CompactFlowOwner, ABC):
+class CompactDefinitionFlowOwner(CompactFlowOwner):
     """One exact source body shared by its binding event and separate flow."""
 
     __slots__ = ()
@@ -2854,10 +2826,6 @@ class CompactClassDeclaration(CompactDefinitionFlowOwner):
     ) -> TargetResolutionT:
         return resolver._class_flow_frame(context, position)
 
-    @property
-    def declaration(self) -> None:
-        return None
-
     def resolve_definition(
         self,
         resolver: CompactDefinitionResolverABC[TargetResolutionT],
@@ -2884,10 +2852,6 @@ class CompactNamespaceFlowOwner(CompactFlowOwner):
 
     def __post_init__(self) -> None:
         self.kind.require_namespace_flow_owner()
-
-    @property
-    def declaration(self) -> None:
-        return None
 
 
 class FunctionOwnerClass(ABC):
@@ -3221,7 +3185,7 @@ class CompactFunctionFlow(StoredDataclassState, DataclassGraphValue):
         binding = self.stored_binding_resolution_for(
             reference.root_name, predicate_use.position
         )
-        return binding if isinstance(binding, InitialCompactParameterBinding) else None
+        return None if binding is None else binding.initial_parameter_binding
 
     def require_returned_parameter_binding(
         self,
@@ -3258,10 +3222,10 @@ class CompactFunctionFlow(StoredDataclassState, DataclassGraphValue):
             binding = self.stored_binding_resolution_for_activation(
                 parameter_name, value_use.position, resolver
             )
-            if (
-                not isinstance(binding, InitialCompactParameterBinding)
-                or binding.parameter is not parameter
-            ):
+            initial_binding = (
+                None if binding is None else binding.initial_parameter_binding
+            )
+            if initial_binding is None or initial_binding.parameter is not parameter:
                 raise ValueError("Returned parameter can be replaced")
         return InitialCompactParameterBinding(parameter)
 

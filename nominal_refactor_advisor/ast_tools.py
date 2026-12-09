@@ -1767,6 +1767,16 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
         """Record a dynamic type setattr observation when applicable."""
         pass
 
+    @property
+    def queried_type_subject(self) -> ast.expr | None:
+        return None
+
+    def setattr_receiver_for_constant_name(
+        self, expected_name: str
+    ) -> ast.expr | None:
+        del expected_name
+        return None
+
 
 @dataclass(frozen=True)
 class NonBuiltinCall(BuiltinCall):
@@ -1854,6 +1864,14 @@ class Setattr(AttributeMutation):
     signature = (BuiltinCallName.SETATTR, 3)
     assigns = True
 
+    def setattr_receiver_for_constant_name(
+        self, expected_name: str
+    ) -> ast.expr | None:
+        match self.name_argument:
+            case ast.Constant(value=written_name) if written_name == expected_name:
+                return self.object_argument
+        return None
+
     def record_type_setattr_injection(self, observations, parsed_module, node, function):
         match self.object_argument:
             case ast.Name(id=target) if target.endswith('type'):
@@ -1900,6 +1918,10 @@ class TypeQuery(TypeCall):
     @property
     def queried(self) -> ast.expr:
         return self.node.args[0]
+
+    @property
+    def queried_type_subject(self) -> ast.expr:
+        return self.queried
 
 
 @dataclass(frozen=True)
