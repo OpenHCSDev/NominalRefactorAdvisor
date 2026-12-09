@@ -966,15 +966,28 @@ class RepositoryQueryIndex:
         if cached is not None:
             return cached
         merged: dict[str, tuple[str, str]] = {}
+        memo[cls_fqn] = merged
         for anc_fqn in reversed(self.c3_mro(cls_fqn)):
             anc_cls = self.classes_by_fqn.get(anc_fqn)
             if anc_cls is None:
                 continue
+            class_body = {member[0] for member in anc_cls.members if not member[5]}
             for member_name, val_t, elem_t in anc_cls.member_types:
+                if member_name in class_body:
+                    val_t = self.descriptor_value_type(val_t)
                 prev_val, prev_elem = merged.get(member_name, ("", ""))
                 merged[member_name] = (val_t or prev_val, elem_t or prev_elem)
-        memo[cls_fqn] = merged
         return merged
+
+    def descriptor_value_type(self, cls_fqn: str) -> str:
+        """What reading a class-body attribute holding a `cls_fqn` yields: the return annotation
+        of the class's `__get__` when it is a descriptor (`_SubPath.__get__ -> Path` makes
+        `PipelineLayout.stage2_receipt.name` a `Path` read), else `cls_fqn` itself."""
+
+        if cls_fqn not in self.classes_by_fqn:
+            return cls_fqn
+        bound, _elem = self.class_member_types(cls_fqn).get("__get__", ("", ""))
+        return bound or cls_fqn
 
     @cached_property
     def _param_signatures(self) -> dict[str, tuple[tuple[str, ...], int, int, frozenset[str]]]:
