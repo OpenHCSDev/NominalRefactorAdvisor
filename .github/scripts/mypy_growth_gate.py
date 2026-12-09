@@ -8,6 +8,7 @@ count can only move because the source moved.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 import subprocess
 import sys
@@ -65,6 +66,10 @@ def main() -> int:
         "--base-ref", required=True, help="commit the head may not regress"
     )
     arguments = parser.parse_args()
+    if importlib.util.find_spec("mypy") is None:
+        # Without this, `python -m mypy` exits 1 with no error lines, which reads as a
+        # tree with zero errors and passes every comparison.
+        raise SystemExit(f"mypy is not installed for {sys.executable}; install the [dev] extra")
     head_tree = Path.cwd()
     with tempfile.TemporaryDirectory() as scratch:
         base_tree = Path(scratch) / "base"

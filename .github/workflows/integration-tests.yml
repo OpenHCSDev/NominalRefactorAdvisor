@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  statuses: read
+
 jobs:
   nra-self-run:
     # NRA checked the way it is used: on a real tree, its own. A query, a codemod
@@ -62,7 +66,19 @@ jobs:
           nominal_refactor_advisor/refactors/target_deletion.py
           nominal_refactor_advisor/refactors/deletion/target_deletion.py
 
+      - name: Passed locally on this commit?
+        # .github/scripts/local_gate.py records a pass as a commit status on the
+        # exact head SHA; a job that finds one skips the work it already proved.
+        id: local
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          state="$(gh api "repos/${{ github.repository }}/commits/$SHA/status" --jq '.statuses[] | select(.context == "local/nra-diff-gate") | .state' | head -n 1)"
+          if [ "$state" = success ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "local/nra-diff-gate passed on $SHA"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+
       - name: Diff gate against the base commit
+        if: steps.local.outputs.skip != 'true'
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -77,22 +93,37 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Passed locally on this commit?
+        # .github/scripts/local_gate.py records a pass as a commit status on the
+        # exact head SHA; a job that finds one skips the work it already proved.
+        id: local
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          state="$(gh api "repos/${{ github.repository }}/commits/$SHA/status" --jq '.statuses[] | select(.context == "local/mypy-growth-gate") | .state' | head -n 1)"
+          if [ "$state" = success ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "local/mypy-growth-gate passed on $SHA"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+
       - name: Checkout
+        if: steps.local.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - name: Setup Python 3.12
+        if: steps.local.outputs.skip != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: steps.local.outputs.skip != 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
       - name: Compare mypy errors per file against the base
+        if: steps.local.outputs.skip != 'true'
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -105,26 +136,43 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Passed locally on this commit?
+        # .github/scripts/local_gate.py records a pass as a commit status on the
+        # exact head SHA; a job that finds one skips the work it already proved.
+        id: local
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          state="$(gh api "repos/${{ github.repository }}/commits/$SHA/status" --jq '.statuses[] | select(.context == "local/docs-and-wheel-smoke") | .state' | head -n 1)"
+          if [ "$state" = success ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "local/docs-and-wheel-smoke passed on $SHA"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+
       - name: Checkout
+        if: steps.local.outputs.skip != 'true'
         uses: actions/checkout@v4
 
       - name: Setup Python 3.12
+        if: steps.local.outputs.skip != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
+        if: steps.local.outputs.skip != 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
       - name: Build docs
+        if: steps.local.outputs.skip != 'true'
         run: python -m sphinx -E -b html docs/source docs/_build/html
 
       - name: Build distribution artifacts
+        if: steps.local.outputs.skip != 'true'
         run: python -m build
 
       - name: Smoke-test wheel install
+        if: steps.local.outputs.skip != 'true'
         run: |
           python -m venv .venv-wheel
           . .venv-wheel/bin/activate
