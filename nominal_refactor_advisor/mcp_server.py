@@ -344,6 +344,7 @@ class _NraQueryToolArgs:
     min_cluster: int | None
     convergent_only: bool
     cross_module: bool
+    with_roots: tuple[str, ...]
     output_format: type[_McpOutputFormat]
 
     def to_argv(self) -> list[str]:
@@ -413,6 +414,8 @@ class _NraQueryToolArgs:
             argv.append("--convergent-only")
         if self.cross_module:
             argv.append("--cross-module")
+        for sibling_root in self.with_roots:
+            argv.extend(("--with", sibling_root))
         return argv
 
 
@@ -485,6 +488,7 @@ def _decode_query_args(
         min_cluster=_optional_int(raw, "min_cluster"),
         convergent_only=_optional_bool(raw, "convergent_only", False),
         cross_module=_optional_bool(raw, "cross_module", False),
+        with_roots=_optional_str_tuple(raw, "with_roots"),
         output_format=output_format,
     )
 
@@ -696,6 +700,14 @@ def _query_item_properties(
             "type": "boolean",
             "default": False,
             "description": "Track B of `parallel-paths`: join only motif copies living in different modules.",
+        },
+        "with_roots": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Sibling repository roots: also report the named declarations' subclasses, "
+                "constructions, keyword arguments and typed member calls inside each one."
+            ),
         },
         "format": {
             "type": "string",
@@ -1168,7 +1180,11 @@ class NraMcpServer:
             root_path,
             include_tests=bool(parsed.include_tests),
         )
-        result = execute_query_with_index(index, verb_cls, parsed)
+        siblings = tuple(
+            self._index_cache.get(Path(sibling_root), include_tests=bool(parsed.include_tests))[0]
+            for sibling_root in parsed.with_roots
+        )
+        result = execute_query_with_index(index, verb_cls, parsed, siblings)
         return result, warm_hit, len(index.modules)
 
     def execute_nra_query(self, raw_args: Mapping[str, object]) -> dict[str, object]:
