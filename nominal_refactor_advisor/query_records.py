@@ -13,7 +13,7 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
-_QUERY_CACHE_SCHEMA_VERSION = 28
+_QUERY_CACHE_SCHEMA_VERSION = 29
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -390,6 +390,9 @@ class QueryClassRecord(QueryDeclaration):
     family_key_spec: FamilyKeySpecTuple = ("", "", False)
     enum_member_values: tuple[tuple[str, str], ...] = ()
     member_types: tuple[MemberTypeTuple, ...] = ()
+    subclass_hook_computes: bool = False
+    """Whether its `__init_subclass__` binds a name no source spells on each subclass
+    (`setattr(cls, f"{prefix}_flag", ...)`), as `CreatedClassStore` reads it."""
 
     @property
     def is_dataclass_class(self) -> bool:
@@ -559,6 +562,9 @@ class QueryModuleRecord:
     signatures: tuple[SignatureTuple, ...] = ()
     call_shapes: tuple[CallShapeTuple, ...] = ()
     constructions: tuple[ConstructionTuple, ...] = ()
+    runtime_class_bases: tuple[str, ...] = ()
+    """Each class the module names as a base of a class it creates at run time with
+    `type(name, (base, ...), namespace)`, resolved like a class statement's bases."""
     docstrings: tuple[tuple[str, str], ...] = ()
     """(function or method fqn, first docstring line) for every function the module defines,
     nested and in classes included; top-level declarations also carry theirs on the symbol."""

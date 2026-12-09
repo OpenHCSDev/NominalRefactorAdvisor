@@ -1771,6 +1771,12 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     def queried_type_subject(self) -> ast.expr | None:
         return None
 
+    @property
+    def created_class_bases(self) -> tuple[ast.expr, ...]:
+        """The bases a class this call creates names: none unless it creates one."""
+
+        return ()
+
     def setattr_receiver_for_constant_name(
         self, expected_name: str
     ) -> ast.expr | None:
@@ -1927,6 +1933,13 @@ class TypeQuery(TypeCall):
 @dataclass(frozen=True)
 class ClassCreation(TypeCall):
     signature = (BuiltinCallName.TYPE, 3)
+
+    @property
+    def created_class_bases(self) -> tuple[ast.expr, ...]:
+        match self.node.args[1]:
+            case ast.Tuple(elts=bases):
+                return tuple(bases)
+        return ()
 
 
 class VariableAnnotationVisitorABC(ABC):
