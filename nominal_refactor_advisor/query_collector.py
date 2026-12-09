@@ -65,6 +65,8 @@ from nominal_refactor_advisor.query_records import (
     CallShapeTuple,
     ConstructionTuple,
     CallSiteTuple,
+    ReceiverConstructionTuple,
+    SuperCallTuple,
     FamilyRosterTuple,
     FieldAccessTuple,
     SignatureTuple,
@@ -1000,6 +1002,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._scope_stack: list[str] = []
         self._class_stack: list[str] = []
         self._receiver_stack: list[str] = []
+        self._class_receiver_stack: list[str] = []
         """For each function being visited, its receiver: the first parameter when the function is
         defined directly in a class body, else "". A second parameter named `cls`, or a lambda's
         `cls`, is a plain parameter."""
@@ -1029,6 +1032,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self.signatures: list[SignatureTuple] = []
         self.call_shapes: list[CallShapeTuple] = []
         self.constructions: list[ConstructionTuple] = []
+        self.receiver_constructions: list[ReceiverConstructionTuple] = []
+        self.super_calls: list[SuperCallTuple] = []
         self.docstrings: list[tuple[str, str]] = []
 
     def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
@@ -1708,6 +1713,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._scope_stack.append(node.name)
         self._class_stack.append(node.name)
         self._receiver_stack.append("")
+        self._class_receiver_stack.append("")
         cur_cls_fqn = self._current_class_fqn()
         member_types = self._class_member_types.setdefault(cur_cls_fqn, {})
         precollect = _ClassBodyPrecollectProbe(self, member_types)
@@ -1717,6 +1723,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         body_probe = _ClassBodyVisitProbe(self, node.name, cur_cls_fqn)
         for stmt in node.body:
             body_probe.visit(stmt)
+        self._class_receiver_stack.pop()
         self._receiver_stack.pop()
         self._class_stack.pop()
         self._scope_stack.pop()
@@ -1730,6 +1737,18 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
     def _is_receiver(self, name: str) -> bool:
         """Whether `name` is the receiver of the method being visited."""
         return bool(self._receiver_stack) and self._receiver_stack[-1] == name
+
+    def _record_class_relative_call(self, node: ast.Call) -> None:
+        """A classmethod calling its own class receiver (`cls(...)`), or `super().m(...)`."""
+
+        enclosing = self._current_class_fqn()
+        if not enclosing:
+            return
+        match node.func:
+            case ast.Name(id=name) if self._class_receiver_stack[-1:] == [name]:
+                self.receiver_constructions.append((self._scope(), node.lineno, enclosing))
+            case ast.Attribute(value=ast.Call(func=ast.Name(id="super")), attr=member):
+                self.super_calls.append((self._scope(), node.lineno, enclosing, member))
 
     def _visit_function(
         self,
@@ -1777,6 +1796,11 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         positional = (*node.args.posonlyargs, *node.args.args)
         bound = self._in_class_body() and "staticmethod" not in _decorator_tails(node)
         self._receiver_stack.append(positional[0].arg if bound and positional else "")
+        self._class_receiver_stack.append(
+            positional[0].arg
+            if bound and positional and "classmethod" in _decorator_tails(node)
+            else ""
+        )
         self._scope_stack.append(node.name)
         doc = first_docstring_line(node)
         if doc:
@@ -1793,6 +1817,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._local_bound_stack.pop()
         self._scope_stack.pop()
         self._receiver_stack.pop()
+        self._class_receiver_stack.pop()
         self._local_imports = saved_local_imports
         self._loop_depth = saved_depth
 
@@ -1940,6 +1965,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         _CallFuncDispatchProbe(self, node).visit(node.func)
         self._record_call_args(node)
+        self._record_class_relative_call(node)
         is_argparse_decl = _name_or_attr_tail(node.func) in _ARGPARSE_DECL_CALL_NAMES
         if is_argparse_decl:
             self._argparse_decl_depth += 1

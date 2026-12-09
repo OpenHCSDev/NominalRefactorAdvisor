@@ -221,6 +221,10 @@ ImportEdgeTuple = tuple[str, tuple[str, ...], int, bool]
 ClassMemberTuple = tuple[str, str, int, str, bool, bool]
 MemberTypeTuple = tuple[str, str, str]
 DataclassFieldTuple = tuple[str, str, str]
+DefaultFactoryTuple = tuple[str, int, str]
+"""(field name, line of the `default_factory=` value, the factory as a dotted name, or ''
+when it is a lambda or any other expression, whose calls the index records in the class
+body)."""
 ReferenceSiteTuple = tuple[str, int, str, str, str]
 FieldAccessTuple = tuple[str, int, str, str, str, int, str, str]
 ResolvedFieldAccessTuple = tuple[str, int, str, str, str, int, str]
@@ -249,6 +253,12 @@ ConstructionTuple = tuple[str, str, int, str, str, bool, bool]
 called on it at its first later use in the block or "", whether that call passes a literal,
 whether the object is handed on first instead: returned, passed or stored elsewhere, so the
 obligation moves with it)."""
+ReceiverConstructionTuple = tuple[str, int, str]
+"""(calling scope, line, enclosing class fqn) of a classmethod calling its own class receiver
+(`cls(...)`): it constructs that class or whichever subclass the call came through."""
+SuperCallTuple = tuple[str, int, str, str]
+"""(calling scope, line, enclosing class fqn, member) of `super().member(...)`: it runs the
+next declaration of `member` after the enclosing class in the instance's MRO."""
 FamilyRosterTuple = tuple[int, str, str, tuple[str, ...]]
 FamilyKeySpecTuple = tuple[str, str, bool]
 ArgvBuilderTuple = tuple[int, str, str, tuple[str, ...], tuple[str, ...], str]
@@ -434,6 +444,8 @@ class QueryClassRecord(QueryDeclaration):
     members: tuple[ClassMemberTuple, ...]
     dataclass_fields: tuple[DataclassFieldTuple, ...]
     family_key_spec: FamilyKeySpecTuple = ("", "", False)
+    default_factories: tuple[DefaultFactoryTuple, ...] = ()
+    """Each `field(default_factory=...)` its dataclass body declares."""
     enum_member_values: tuple[tuple[str, str], ...] = ()
     member_types: tuple[MemberTypeTuple, ...] = ()
     subclass_hook_computes: bool = False
@@ -608,6 +620,8 @@ class QueryModuleRecord:
     signatures: tuple[SignatureTuple, ...] = ()
     call_shapes: tuple[CallShapeTuple, ...] = ()
     constructions: tuple[ConstructionTuple, ...] = ()
+    receiver_constructions: tuple[ReceiverConstructionTuple, ...] = ()
+    super_calls: tuple[SuperCallTuple, ...] = ()
     runtime_class_bases: tuple[str, ...] = ()
     """Each class the module names as a base of a class it creates at run time with
     `type(name, (base, ...), namespace)`, resolved like a class statement's bases."""

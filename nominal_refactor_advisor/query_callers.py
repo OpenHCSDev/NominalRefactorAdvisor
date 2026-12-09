@@ -67,15 +67,17 @@ class TypedReceiverEdge(CallerEdgeKind):
     label = "typed-receiver"
     meaning = (
         "a member access on a receiver whose class is known, resolved through the MRO "
-        "(`self.m()`, `cls.m()`, `Sub.classmethod()`, `obj.m()` for a typed `obj`, property reads)"
+        "(`self.m()`, `cls.m()`, `Sub.classmethod()`, `obj.m()` for a typed `obj`, property reads; "
+        "`super().m()` is the `super` kind's)"
     )
 
     @classmethod
     def edges(cls, index: RepositoryQueryIndex) -> Iterator[CallerEdge]:
         declaring: dict[tuple[str, str], str] = {}
+        super_sites = SuperCallEdge.sites(index)
         for m_name, sites in index.accesses_by_name(UseAccess).items():
             for src_path, line, caller_scope, _mode, owner_hint, _loop, recv_type in sites:
-                if not recv_type:
+                if not recv_type or (src_path, line, m_name) in super_sites:
                     continue
                 key = (recv_type, m_name)
                 if key not in declaring:
@@ -133,86 +135,93 @@ class CallableInstanceEdge(CallerEdgeKind):
                 )
 
 
-class ClassRelativeCallEdge(CallerEdgeKind):
-    label = "cls/super"
+class ClsConstructionEdge(CallerEdgeKind):
+    label = "cls-construction"
     meaning = (
-        "inside a class: `cls(...)` constructs the class or any subclass, "
-        "`super().m(...)` runs the next declaration of `m` in the MRO"
+        "a classmethod calling its own class receiver (`cls(...)`) constructs that class or "
+        "any subclass it was called through"
     )
 
     @classmethod
     def edges(cls, index: RepositoryQueryIndex) -> Iterator[CallerEdge]:
-        for src_path, sites in index.call_sites_by_path.items():
-            for leaf, dotted, line, scope, _loop, expr in sites:
-                if dotted != "cls" and not dotted.startswith("super()."):
-                    continue
-                owner = index.enclosing_class(scope)
-                if not owner:
-                    continue
-                for callee in cls._callees(index, owner, leaf, dotted):
-                    yield cls.edge(callee, scope, src_path, line, expr)
+        for mod in index.modules:
+            for scope, line, owner in mod.receiver_constructions:
+                for constructed in (owner, *(sub.fqn for sub in index.all_subclasses(owner))):
+                    yield cls.edge(constructed, scope, mod.source_path, line, "cls(...)")
+
+
+class SuperCallEdge(CallerEdgeKind):
+    label = "super"
+    meaning = "`super().m(...)` runs the next declaration of `m` after the enclosing class in its MRO"
+
+    @classmethod
+    def edges(cls, index: RepositoryQueryIndex) -> Iterator[CallerEdge]:
+        for mod in index.modules:
+            for scope, line, owner, member in mod.super_calls:
+                for declaring in cls.next_declarations(index, owner, member)[:1]:
+                    yield cls.edge(
+                        f"{declaring}.{member}", scope, mod.source_path, line, f"super().{member}"
+                    )
 
     @staticmethod
-    def _callees(index: RepositoryQueryIndex, owner: str, leaf: str, dotted: str) -> tuple[str, ...]:
-        if dotted == "cls":
-            return (owner, *(sub.fqn for sub in index.all_subclasses(owner)))
+    def next_declarations(index: RepositoryQueryIndex, owner: str, member: str) -> tuple[str, ...]:
+        """The indexed classes after `owner` in its MRO that declare `member`, in MRO order."""
+
         return tuple(
-            f"{anc_fqn}.{leaf}"
+            anc_fqn
             for anc_fqn in index.c3_mro(owner)[1:]
             if anc_fqn in index.classes_by_fqn
-            and any(member[0] == leaf for member in index.classes_by_fqn[anc_fqn].members)
-        )[:1]
+            and any(row[0] == member for row in index.classes_by_fqn[anc_fqn].members)
+        )
+
+    @staticmethod
+    def sites(index: RepositoryQueryIndex) -> frozenset[tuple[str, int, str]]:
+        """`(src_path, line, member)` of every `super().member(...)` call."""
+
+        return frozenset(
+            (mod.source_path, line, member)
+            for mod in index.modules
+            for _scope, line, _owner, member in mod.super_calls
+        )
 
 
 class DefaultFactoryEdge(CallerEdgeKind):
     label = "default-factory"
     meaning = (
-        "constructing a dataclass runs every `field(default_factory=...)` its MRO declares; "
-        "a lambda factory's calls sit in the declaring class body, so constructing a subclass "
-        "reaches that class"
+        "constructing a dataclass runs every `field(default_factory=...)` its MRO declares: a "
+        "named factory directly; a lambda's calls sit in its declaring class body, which "
+        "constructing any subclass reaches"
     )
-
-    _MARKER: ClassVar[str] = "default_factory="
 
     @classmethod
     def edges(cls, index: RepositoryQueryIndex) -> Iterator[CallerEdge]:
-        factory_lines: dict[str, dict[int, str]] = {}
-        for cls_rec in index.classes_by_fqn.values():
-            member_lines = {member[0]: member[2] for member in cls_rec.members}
-            lines = {
-                member_lines[name]: name
-                for name, _annotation, default in cls_rec.dataclass_fields
-                if cls._MARKER in default and name in member_lines
-            }
-            if lines:
-                factory_lines[cls_rec.fqn] = lines
-        factories: dict[str, list[tuple[str, int, str, str]]] = defaultdict(list)
-        for declaring_fqn, lines in factory_lines.items():
+        declared = {
+            cls_rec.fqn: cls_rec.default_factories
+            for cls_rec in index.classes_by_fqn.values()
+            if cls_rec.default_factories
+        }
+        named: dict[str, list[tuple[str, int, str, str]]] = defaultdict(list)
+        for declaring_fqn, factories in declared.items():
             src_path = index.module_source_path(index.classes_by_fqn[declaring_fqn].owner_module)
-            for target_sym, line, scope, role, _expr in index.references_by_path.get(src_path, ()):
-                if role == "reference" and scope == declaring_fqn and line in lines:
-                    factories[declaring_fqn].append((src_path, line, lines[line], target_sym))
+            wanted = {(line, factory): field_name for field_name, line, factory in factories if factory}
+            for target_sym, line, scope, role, expr in index.references_by_path.get(src_path, ()):
+                if role == "reference" and scope == declaring_fqn and (line, expr) in wanted:
+                    named[declaring_fqn].append((src_path, line, wanted[(line, expr)], target_sym))
         for cls_rec in index.classes_by_fqn.values():
             for anc_fqn in index.c3_mro(cls_rec.fqn):
-                if anc_fqn not in factory_lines:
+                if anc_fqn not in declared:
                     continue
-                anc_path = index.module_source_path(index.classes_by_fqn[anc_fqn].owner_module)
-                if anc_fqn != cls_rec.fqn:
+                lambda_lines = [line for _name, line, factory in declared[anc_fqn] if not factory]
+                if anc_fqn != cls_rec.fqn and lambda_lines:
                     yield cls.edge(
                         anc_fqn,
                         cls_rec.fqn,
-                        anc_path,
-                        min(factory_lines[anc_fqn]),
+                        index.module_source_path(index.classes_by_fqn[anc_fqn].owner_module),
+                        min(lambda_lines),
                         f"{cls_rec.short_name}(...) runs {anc_fqn.rsplit('.', 1)[-1]} field factories",
                     )
-                for src_path, line, field_name, factory in factories[anc_fqn]:
-                    yield cls.edge(
-                        factory,
-                        cls_rec.fqn,
-                        src_path,
-                        line,
-                        f"{field_name}: default_factory",
-                    )
+                for src_path, line, field_name, factory in named[anc_fqn]:
+                    yield cls.edge(factory, cls_rec.fqn, src_path, line, f"{field_name}: default_factory")
 
 
 class OverrideDispatchEdge(CallerEdgeKind):
