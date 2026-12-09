@@ -135,6 +135,44 @@ class _BatchTargetQueryVerb(QueryVerb):
         return QueryResult.from_batch(index.root, targets, results)
 
 
+class _RootOnlyQueryVerb(QueryVerb):
+    """Shared base for repo-wide verbs that take only a root path and ignore targets."""
+
+    @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
+        del targets
+        return [cls.verb_name, root]
+
+
+class _OptionalTargetQueryVerb(QueryVerb):
+    """Shared base for verbs accepting an optional `target [ROOT]` plus `--root`."""
+
+    @classmethod
+    def _split_target_and_root(cls, args: argparse.Namespace) -> tuple[str, Path]:
+        raw_target = str(args.target or "").strip()
+        root_override = str(args.root_override or "").strip()
+        if root_override:
+            return raw_target, Path(root_override)
+        raw_root = str(args.root or ".").strip() or "."
+        if raw_target and raw_root == ".":
+            if Path(raw_target).is_dir():
+                return "", Path(raw_target)
+        return raw_target, Path(raw_root)
+
+    @classmethod
+    def resolve_root(cls, args: argparse.Namespace) -> Path:
+        _target, root_path = cls._split_target_and_root(args)
+        return root_path
+
+    @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
+        argv = [cls.verb_name]
+        if targets:
+            argv.append(targets[0])
+        argv.extend(("--root", root))
+        return argv
+
+
 class MroQueryVerb(_BatchTargetQueryVerb):
     verb_name = "mro"
     help_text = "C3 MRO, method override table, MRO dataclass fields, and subclasses"
@@ -360,6 +398,30 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 lines.append(
                     f"    ... +{len(subclass_rows) - limit} more (pass --limit 0 to expand)"
                 )
+
+        bypasses_found = [
+            (sub, bypasses)
+            for sub, _depth, _parent_fqn, _desc_count, bypasses in subclass_rows
+            if bypasses
+        ]
+        if bypasses_found:
+            sample_leaf, sample_specs = bypasses_found[0]
+            sample_leaf_file = index.relpath(
+                index.module_source_path(sample_leaf.owner_module)
+            )
+            top_spec = sample_specs[0].split(" ", 1)[0]
+            lines.append("")
+            lines.append(
+                f"Next: {len(bypasses_found)} leaf subclass(es) bypass richer specialization(s) "
+                f"({top_spec}) — check MRO or hoist shared methods with:"
+            )
+            lines.append(
+                f"  nra codemod adopt-mixin --base <module>:{top_spec} "
+                f"--targets {sample_leaf_file}:{sample_leaf.short_name} [--apply]"
+            )
+            lines.append(
+                f"  nra codemod hoist-base {target.short_name} <method_name> [--apply]"
+            )
 
         payload: dict[str, object] = {
             "fqn": target.fqn,
@@ -847,6 +909,15 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if include_source and source_snippet:
             lines.append("  source:")
             lines.extend(f"  {line}" for line in source_snippet.splitlines())
+
+        if not is_external_owner:
+            lines.append("")
+            lines.append(
+                f"Next: nra codemod rename-member {cls_file}:{owner_cls.short_name} "
+                f"{m_name} <new_name> [--apply]  |  "
+                f"nra codemod rename-param {cls_file}:{owner_cls.short_name}.{m_name} "
+                f"<old_param> <new_param> [--apply]"
+            )
 
         override_payloads: list[dict[str, object]] = []
         shown_override_sources = overrides if limit <= 0 else overrides[:limit]
@@ -1798,6 +1869,13 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         if limit > 0 and len(colliding_families) > limit:
             lines.append(
                 f"    ... +{len(colliding_families) - limit} more (pass --limit 0 to expand)"
+            )
+
+        if roster_hits or colliding_families:
+            lines.append("")
+            lines.append(
+                f"Next: derive rosters from {family_cls.short_name}.members_with(...) "
+                f"or rewrite repeated call sites via `nra codemod replace-pattern`"
             )
 
         return QueryResult.from_lines(
