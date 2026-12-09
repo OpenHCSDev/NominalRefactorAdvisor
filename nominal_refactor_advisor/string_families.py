@@ -38,6 +38,7 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin
+from nominal_refactor_advisor.role_suffixes import AstNodeVisitorDispatch
 
 FALLS_THROUGH = "<falls through>"
 """The branch of a literal a chain names no arm for and has no else: the code after it."""
@@ -52,7 +53,6 @@ _AST_CLASS_NAMES: frozenset[str] = frozenset(
     for name, value in vars(ast).items()
     if value.__class__ is type and issubclass(value, ast.AST)
 )
-_AST_VISITOR_CLASSES: frozenset[str] = frozenset({"ast.NodeVisitor", "ast.NodeTransformer"})
 _AST_NODE_PRODUCERS: frozenset[str] = frozenset({"ast.parse"})
 _AST_NODE_ITERATORS: frozenset[str] = frozenset({"ast.walk", "ast.iter_child_nodes"})
 _AST_WRAPPER_TYPES: frozenset[str] = frozenset(
@@ -94,13 +94,13 @@ class _StdlibAstModuleContext:
             for node in ast.walk(parsed_module.module):
                 match node:
                     case ast.ClassDef(bases=bases, body=body) if any(
-                        self._resolves_target(base) in _AST_VISITOR_CLASSES
+                        self._resolves_target(base) in AstNodeVisitorDispatch.roots
                         for base in bases
                     ):
                         for stmt in body:
                             match stmt:
                                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if (
-                                    name.startswith("visit_") or name == "generic_visit"
+                                    AstNodeVisitorDispatch.dispatches(name) or name == "generic_visit"
                                 ):
                                     self._visitor_methods.add(id(stmt))
 
