@@ -150,6 +150,31 @@ class ModuleImportStatements(ParsedModuleFact):
 
 
 @dataclass(frozen=True)
+class ModuleImportFromTargets(ParsedModuleFact):
+    """Every `from ... import` in one module with the module it names, resolved once
+    per parse. A relative import reaching above the top package names none and is
+    left out."""
+
+    entries: tuple[tuple[ast.ImportFrom, str], ...]
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> ModuleImportFromTargets:
+        identity = parsed_module.module_path_identity
+        return cls(
+            tuple(
+                (statement, resolved)
+                for statement in parsed_module.fact(ModuleImportStatements).import_froms
+                if (
+                    resolved := identity.resolve_import_from_module(
+                        imported_module=statement.module, level=statement.level
+                    )
+                )
+                is not None
+            )
+        )
+
+
+@dataclass(frozen=True)
 class ModuleNodeIndex(ParsedModuleFact):
     """The nodes of one module that consumer passes look up, from a single walk.
 
