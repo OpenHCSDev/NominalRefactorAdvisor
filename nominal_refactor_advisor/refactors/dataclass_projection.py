@@ -124,7 +124,7 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
                 NeededInput.SOURCE_CHANGE,
             )
         return tuple(
-            (name, ast.unparse(cls.field_annotation(class_index.class_for(symbol).node, field.line)))
+            (name, ast.unparse(cls.field_annotation(class_index.classes_by_symbol[symbol].node, field.line)))
             for name, symbol, field in fields
         )
 
@@ -319,7 +319,7 @@ class DataclassAuthorityReferenceProof:
             reference=reference,
             generated_import_source=generated_import_source,
             top_level_target_binding_is_nominal=(
-                cls.top_level_target_binding_is_nominal(
+                cls.binds_target_nominally(
                     reference.symbol_table,
                     reference.projection_module.file_path,
                     target,
@@ -344,7 +344,7 @@ class DataclassAuthorityReferenceProof:
         )
 
     @staticmethod
-    def top_level_target_binding_is_nominal(
+    def binds_target_nominally(
         symbol_table: ModuleSymbolTable,
         source_path: str,
         target: DataclassPayloadAuthorityTarget,

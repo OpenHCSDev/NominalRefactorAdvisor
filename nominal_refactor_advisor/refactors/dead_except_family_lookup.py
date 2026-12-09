@@ -151,7 +151,7 @@ class _CaughtClasses(ShallowAstNodeProbe):
     """The class expressions an `except` names, one per element of a tuple."""
 
     def __init__(self) -> None:
-        self.classes: list[ast.expr] = []
+        self.classes: list[ast.AST] = []
 
     def visit_Tuple(self, node: ast.Tuple) -> None:
         self.classes.extend(node.elts)
@@ -262,8 +262,9 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         for statement in try_node.body:
             lookups.visit(statement)
         resolver = snapshot.class_reference_resolver_for_source_path(source_path)
-        family_symbols = {resolver.symbol_for_reference(receiver) for receiver in lookups.receivers}
-        if not family_symbols or None in family_symbols:
+        symbols = {resolver.symbol_for_reference(receiver) for receiver in lookups.receivers}
+        family_symbols = {symbol for symbol in symbols if symbol is not None}
+        if not family_symbols or family_symbols != symbols:
             raise NeedsInput(
                 f"a `{LOOKUP_NAME}` receiver in the `try` at line {try_node.lineno} "
                 "does not resolve to a scanned family class",
@@ -318,7 +319,7 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
             )
         return handlers.found[0]
 
-    def dead_catch(self, handler: ast.ExceptHandler) -> tuple[ast.expr, bool]:
+    def dead_catch(self, handler: ast.ExceptHandler) -> tuple[ast.AST, bool]:
         """The `KeyError` the handler names, and whether it is the handler's only class."""
 
         caught = _CaughtClasses()

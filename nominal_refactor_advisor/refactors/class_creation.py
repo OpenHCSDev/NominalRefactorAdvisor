@@ -2322,7 +2322,7 @@ class CreationReads:
         return f"NRA needs a proof that the new base `{self.proof.owner_name}` leaves it unchanged"
 
     @staticmethod
-    def is_super_call(node: ast.AST, *names: str) -> bool:
+    def is_super_call(node: ast.AST | None, *names: str) -> bool:
         match node:
             case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id="super")), attr=attr)):
                 return attr in (names or SUPER_CREATION)
