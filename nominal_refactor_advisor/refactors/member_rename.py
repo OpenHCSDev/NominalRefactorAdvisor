@@ -26,6 +26,7 @@ What the rename needs before it edits, each said with where it is read:
 from __future__ import annotations
 
 import ast
+import importlib.util
 import enum
 import keyword as keyword_module
 from collections.abc import Iterable, Iterator, Sequence
@@ -33,6 +34,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import ClassVar
 
+from nominal_refactor_advisor.type_checker_session import TYPES_EXTRA
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_projection import (
@@ -97,6 +99,10 @@ class RenamedMember(FamilySuperReads):
     def require(
         cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, member_name: str, new_name: str,
     ) -> RenamedMember:
+        if importlib.util.find_spec("mypy") is None:
+            CodemodProgress.phase(
+                f"mypy is not installed, so receivers are typed only by their annotations; {TYPES_EXTRA}"
+            )
         source_class = ResolvedClassTarget.from_rewrite_target(snapshot, target)
         if not new_name.isidentifier() or keyword_module.iskeyword(new_name):
             raise NeedsInput(f"renaming needs a Python identifier for the new name, not {new_name!r}", NeededInput.SOURCE_CHANGE)
