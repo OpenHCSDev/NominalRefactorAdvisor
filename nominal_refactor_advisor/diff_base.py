@@ -63,8 +63,11 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.detectors._sibling_family_duplication import (
+    InstalledAncestry,
     find_parallel_unrooted_peers,
+    installed_external_ancestry,
     repeated_sibling_methods_for_base,
 )
 
@@ -2094,9 +2097,11 @@ def _newly_orphaned_attribute_read_findings(
     A name a changed class declared at the base and no longer declares at head
     is deleted. A head read `x.name` whose receiver is typed as a class `R` is
     left without an owner when `R` relates to the deleting class and no class of
-    `R`'s family (its MRO and its subclasses, the query index's static view)
-    declares `name` any more. Receivers with a base outside the repository are
-    skipped: the name may come from it. A read through an untyped receiver is
+    `R`'s concrete members that inherit from the deleting class (`R` and its
+    subclasses, the query index's static view) reaches a concrete `name`
+    through its own MRO any more: an abstract declaration serves no read, and
+    neither does a sibling's. A base outside the repository is asked through its
+    installed source; one that cannot be read claims nothing. A read through an untyped receiver is
     left without an owner when the diff deleted the repository's last
     declaration of the name: no class declares it and nothing assigns it
     (agent-comms Overhaul 18 read `channel.listed` off an untyped `view`)."""
@@ -2135,22 +2140,53 @@ def _newly_orphaned_attribute_read_findings(
         if name in deleted_names
     }
 
-    def family(receiver: str) -> tuple[str, ...] | None:
-        mro = index.c3_mro(receiver)
-        if any(
-            cls not in index.classes_by_fqn and cls not in {"object", "builtins.object"}
-            for cls in mro
-        ):
-            return None
-        return (*mro, *(sub.fqn for sub in index.all_subclasses(receiver)))
+    unscanned = CompactRepositoryPublicExposureIndex(())
+    external_cache: dict[str, InstalledAncestry | None] = {}
 
-    def declares(cls: str, name: str) -> bool:
+    def concretely_declares(cls: str, name: str) -> bool:
+        """Whether `cls` itself serves `name`: a concrete body, a field, an
+        attribute, or `self.<name> =`; or an external base of it whose installed
+        source declares the name or cannot be read (then nothing is claimed)."""
+
         record = index.classes_by_fqn[cls]
-        return (
-            any(member[0] == name for member in record.members)
+        if (
+            any(member[0] == name and not member[4] for member in record.members)
             or any(field[0] == name for field in record.dataclass_fields)
             or name in instance_writes.get(cls, ())
+        ):
+            return True
+        for base in record.resolved_bases:
+            if base in index.classes_by_fqn:
+                continue
+            ancestry = installed_external_ancestry(base, unscanned, external_cache)
+            if ancestry is None or name in ancestry.member_names:
+                return True
+        return False
+
+    def reaches_concrete(cls: str, name: str) -> bool:
+        return any(
+            concretely_declares(ancestor, name)
+            for ancestor in index.c3_mro(cls)
+            if ancestor in index.classes_by_fqn
         )
+
+    def stranded(receiver: str, name: str) -> tuple[str, ...]:
+        """The deleting classes whose concrete members, among what `receiver`
+        can be at run time, no longer reach a concrete `name`."""
+
+        owners: set[str] = set()
+        for record in (index.classes_by_fqn[receiver], *index.all_subclasses(receiver)):
+            if record.is_abstract:
+                continue
+            mro = index.c3_mro(record.fqn)
+            lost = {
+                owner
+                for owner, names in deleted_by_class.items()
+                if name in names and owner in mro
+            }
+            if lost and not reaches_concrete(record.fqn, name):
+                owners |= lost
+        return tuple(sorted(owners))
 
     findings: list[RefactorFinding] = []
     for name in sorted(deleted_names):
@@ -2158,17 +2194,8 @@ def _newly_orphaned_attribute_read_findings(
             if mode != "read":
                 continue
             if receiver in index.classes_by_fqn:
-                members = family(receiver)
-                if members is None:
-                    continue
-                owners = tuple(
-                    owner
-                    for owner, names in deleted_by_class.items()
-                    if name in names and owner in members
-                )
-                if not owners or any(
-                    declares(cls, name) for cls in members if cls in index.classes_by_fqn
-                ):
+                owners = stranded(receiver, name)
+                if not owners:
                     continue
                 receiver_text = f"a receiver typed `{receiver}`"
                 no_owner_text = "no class in that family declares it any more"
