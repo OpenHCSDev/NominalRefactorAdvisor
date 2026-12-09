@@ -2624,11 +2624,7 @@ class CliCommand(CliArguments, ABC, metaclass=AutoRegisterMeta):
             cls.reject_unexpected_plan_input(parser)
 
     @classmethod
-    def run_before_scan(
-        cls,
-        parser: argparse.ArgumentParser,
-        args: argparse.Namespace,
-    ) -> int | None:
+    def run_before_scan(cls, invocation: CliArguments) -> int | None:
         return None
 
     @classmethod
@@ -2701,12 +2697,8 @@ class CliEarlyExitCommand(CliCommand):
         return None
 
     @classmethod
-    def run_before_scan(
-        cls,
-        parser: argparse.ArgumentParser,
-        args: argparse.Namespace,
-    ) -> int | None:
-        return cls(parser, args).run()
+    def run_before_scan(cls, invocation: CliArguments) -> int | None:
+        return cls(invocation.parser, invocation.args, invocation.argv).run()
 
 
 class CliReportCommand(CliEarlyExitCommand):
@@ -5003,7 +4995,7 @@ def _main_without_deadline(invocation: CliArguments) -> int:
             codemod_execution_mode,
         )
         selected_command_type.require_plan_input(parser, args)
-        early_exit_code = selected_command_type.run_before_scan(parser, args)
+        early_exit_code = selected_command_type.run_before_scan(invocation)
         if early_exit_code is not None:
             return early_exit_code
     with invocation.installed_module_cache():
@@ -5325,6 +5317,7 @@ def _scan_main(
         return cast(type[CodemodScanCliCommand], selected_command_type)(
             parser,
             args,
+            invocation.argv,
             source_snapshot,
             findings,
             modules,

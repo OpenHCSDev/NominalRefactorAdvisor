@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import asdict, dataclass
@@ -159,8 +160,10 @@ class _Cli(Protocol):
 
 
 def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
-    """Run `request` here, as `nra` would in its directory, capturing what it prints. Output a
-    child process writes straight to file descriptors 1 and 2 is not captured."""
+    """Run `request` here, as `nra` would in its directory, capturing what it prints. A run that
+    raises answers as a process would: its traceback on stderr and exit code 1, so the caller
+    prints the failure instead of running it a second time. Output a child process writes straight
+    to file descriptors 1 and 2 is not captured."""
 
     cli = cast(_Cli, import_module(".cli", __package__))
     out, err = io.StringIO(), io.StringIO()
@@ -173,6 +176,9 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
                 exit_code = cli.main(hard_exit_on_deadline=False)
             except SystemExit as exit:
                 exit_code = exit.code if isinstance(exit.code, int) else 1
+            except Exception:
+                traceback.print_exc()
+                exit_code = 1
     finally:
         sys.argv = saved_argv
         os.chdir(saved_cwd)

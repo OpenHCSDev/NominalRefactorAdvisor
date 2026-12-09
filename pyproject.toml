@@ -75,3 +75,8 @@ target-version = ["py312"]
 root = "nominal_refactor_advisor.case_root:Case"
 value = "value"
 decoder = "of"
+
+[[tool.mypy.overrides]]
+# Our own OpenHCS libraries, which ship no py.typed marker yet: type-check through their code.
+module = ["zmqruntime.*", "pycodify.*"]
+follow_untyped_imports = true
