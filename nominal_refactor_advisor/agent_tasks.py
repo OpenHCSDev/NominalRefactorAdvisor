@@ -92,6 +92,7 @@ GATE = AgentTaskSection(
         AgentTask("Clear a whole pattern class at once", "nra PATHS --class P37 --expect-zero"),
         AgentTask("Apply every finding NRA can prove", "nra PKG --codemod-synthesize-plan --codemod-apply"),
         AgentTask("Every finding, cached", "nra PATHS --raw-findings [--json]"),
+        AgentTask("Run the NRA checkout you are editing", "nra --from CHECKOUT ARGS..."),
     ),
 )
 

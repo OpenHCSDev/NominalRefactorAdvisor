@@ -3,6 +3,8 @@
 Dispatches `nra query ...` directly to `nominal_refactor_advisor.query` without
 importing the full detector and codemod engine so interactive static queries
 start in tens of milliseconds; all other invocations load `cli.process_main`.
+`nra --from CHECKOUT ...` runs the same command with a checkout's NRA instead of
+the installed one.
 """
 
 from __future__ import annotations
@@ -10,6 +12,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from importlib import import_module
+import os
+from pathlib import Path
 import sys
 from typing import ClassVar, Protocol, cast
 
@@ -52,6 +56,39 @@ class _VerifySubcommand(_FastSubcommand):
         return run_verify_argv(argv)
 
 
+class _FromCheckoutSubcommand(_FastSubcommand):
+    """`nra --from CHECKOUT ARGS...`: ARGS run by CHECKOUT's NRA, in the current directory.
+
+    Testing a change to NRA used to mean hand-writing
+    `python -c "import sys; sys.path.insert(0, ...); from ... import process_main"`.
+    """
+
+    name = "--from"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        if not argv:
+            raise SystemExit("usage: nra --from CHECKOUT ARGS...")
+        checkout = Path(argv[0]).resolve()
+        if not (checkout / __package__ / "__init__.py").is_file():
+            raise SystemExit(f"nra --from: {checkout} has no {__package__} package")
+        os.execv(sys.executable, [sys.executable, "-c", _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
+
+
+# The child puts the checkout first on its path, drops it from argv, and checks the
+# package it imported is the checkout's before running the command.
+_RUN_FROM_CHECKOUT = f"""
+import sys
+from pathlib import Path
+checkout = Path(sys.argv.pop(1))
+sys.path.insert(0, str(checkout))
+import {__package__}.nra_cli as cli
+if not Path(cli.__file__).resolve().is_relative_to(checkout):
+    raise SystemExit(f"nra --from: imported {{cli.__file__}}, not the checkout's")
+sys.exit(cli.process_main())
+"""
+
+
 def process_main() -> int:
     """Run a fast subcommand, or delegate to the full NRA CLI."""
 
@@ -64,6 +101,6 @@ def process_main() -> int:
 
     cli_module = cast(
         _CliProcessMainModule,
-        import_module(".cli", __package__),
+        import_module(f"{__package__}.cli"),
     )
     return cli_module.process_main()
