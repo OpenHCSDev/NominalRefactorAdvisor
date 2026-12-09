@@ -924,12 +924,37 @@ class RepositoryQueryIndex:
     def _callable_members_memo(self) -> dict[str, frozenset[str]]:
         return {}
 
-    def _declaring_method(self, cls_fqn: str, member: str) -> str:
-        for ancestor in self.c3_mro(cls_fqn):
-            anc_cls = self.classes_by_fqn.get(ancestor)
-            if anc_cls is not None and any(item[0] == member for item in anc_cls.members):
-                return f"{ancestor}.{member}"
+    def method_owner(
+        self, cls_fqn: str, member_name: str, *, skip_self: bool = False
+    ) -> tuple[QueryClassRecord, ClassMemberTuple] | None:
+        """The first class in `cls_fqn`'s MRO (after itself with `skip_self`) declaring
+        `member_name`, with that member."""
+
+        mro = self.c3_mro(cls_fqn)
+        for anc_fqn in mro[1:] if skip_self else mro:
+            anc = self.classes_by_fqn.get(anc_fqn)
+            if anc is None:
+                continue
+            for member in anc.members:
+                if member[0] == member_name:
+                    return anc, member
+        return None
+
+    def enclosing_class(self, scope: str) -> str:
+        """The innermost indexed class enclosing `scope`, or '' for module functions."""
+
+        if scope in self.classes_by_fqn:
+            return scope
+        parts = scope.split(".")
+        for end in range(len(parts) - 1, 0, -1):
+            cand = ".".join(parts[:end])
+            if cand in self.classes_by_fqn:
+                return cand
         return ""
+
+    def _declaring_method(self, cls_fqn: str, member: str) -> str:
+        found = self.method_owner(cls_fqn, member)
+        return f"{found[0].fqn}.{member}" if found else ""
 
     def _called_param(
         self, owner_key: str, member: str, slot: str, params: Mapping[str, str]
