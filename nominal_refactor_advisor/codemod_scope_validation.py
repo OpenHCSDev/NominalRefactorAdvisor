@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import ast
 import builtins
+import io
 from collections import Counter
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import capture_names
@@ -25,7 +27,11 @@ from nominal_refactor_advisor.ast_tools import (
     SourceModule,
     is_docstring_statement,
 )
-from nominal_refactor_advisor.codemod_import_scopes import TypeCheckingGuardProjection
+from nominal_refactor_advisor.codemod_import_scopes import (
+    TypeCheckingGuardProjection,
+    TypeCheckingGuardReference,
+)
+from nominal_refactor_advisor.codemod_source_edits import Include
 from nominal_refactor_advisor.declaration_dependencies import (
     ModuleLexicalDependencyProjection,
     ModuleNameReferenceSurface,
@@ -45,7 +51,7 @@ from nominal_refactor_advisor.local_dataflow import (
     pattern_bound_names,
     target_binding_names,
 )
-from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 
@@ -131,8 +137,9 @@ def _has_future_annotations(module: ast.Module) -> bool:
     return False
 
 
-def _type_checking_guards(parsed: ParsedModule) -> frozenset[ast.If]:
-    references = TypeCheckingGuardProjection.from_module(parsed.module).references
+def _type_checking_guards(
+    parsed: ParsedModule, references: tuple[TypeCheckingGuardReference, ...]
+) -> frozenset[ast.If]:
     if not references:
         return frozenset()
     return frozenset(
@@ -497,72 +504,164 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
         self._deleted = saved_deleted
 
 
+@dataclass(frozen=True)
+class _ModuleScopeContext:
+    """What one top-level statement's lexical-scope issues depend on outside its own
+    text: the module's bindings, its `__future__` annotations and its
+    `TYPE_CHECKING` spellings. Every module-scope read resolves EXTERNAL whichever
+    statement binds it, so a statement analysed alone, against this context, reports
+    exactly what it reports inside its module."""
+
+    runtime_globals: frozenset[str]
+    annotation_globals: frozenset[str]
+    names_checked: bool
+    future_annotations: bool
+    type_checking_guard_sources: frozenset[str]
+
+    @classmethod
+    def of(cls, parsed: ParsedModule) -> _ModuleScopeContext:
+        tree = parsed.module
+        references = TypeCheckingGuardProjection.from_module(tree).references
+        guards = _type_checking_guards(parsed, references)
+        runtime_collector = _RuntimeModuleBindingCollector(guards)
+        for stmt in tree.body:
+            runtime_collector.visit(stmt)
+        return cls(
+            runtime_globals=frozenset(runtime_collector.bound_names) | _BUILTIN_AND_MODULE_NAMES,
+            annotation_globals=ScopeBindingProjection.from_nodes(tree.body, node=tree).local_names
+            | _BUILTIN_AND_MODULE_NAMES,
+            names_checked=not any(
+                alias.name == "*"
+                for node in parsed.fact(ModuleImportStatements).imports
+                for alias in node.names
+            ),
+            future_annotations=_has_future_annotations(tree),
+            type_checking_guard_sources=frozenset(reference.source for reference in references),
+        )
+
+    @cached_property
+    def type_checking_references(self) -> tuple[TypeCheckingGuardReference, ...]:
+        return tuple(
+            TypeCheckingGuardReference(ast.parse(source, mode="eval").body)
+            for source in sorted(self.type_checking_guard_sources)
+        )
+
+    def issues_in(self, parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
+        """Undefined-name, unbound-local and read-after-del issues in `parsed`'s
+        statements, judged against this module context."""
+
+        tree = parsed.module
+        node_index = parsed.fact(ModuleNodeIndex)
+        tc_guards = _type_checking_guards(parsed, self.type_checking_references)
+        skipped_node_ids = frozenset(
+            id(descendant)
+            for guard in tc_guards
+            for stmt in guard.body
+            for descendant in ast.walk(stmt)
+        )
+        issues: list[LexicalScopeIssue] = []
+
+        if self.names_checked:
+            projection = ModuleLexicalDependencyProjection.from_module(tree)
+            for surface in projection.name_bindings:
+                if (
+                    not surface.use.is_direct_source
+                    or surface.resolution is not LexicalNameResolution.EXTERNAL
+                    or id(surface.reference) in skipped_node_ids
+                ):
+                    continue
+                if _is_deferred_annotation_surface(
+                    surface, node_index.parents, future_annotations=self.future_annotations
+                ):
+                    allowed = self.annotation_globals | frozenset(
+                        owner.name for owner in surface.owner_classes
+                    )
+                else:
+                    allowed = self.runtime_globals
+                if surface.reference.id not in allowed:
+                    issues.append(
+                        LexicalScopeIssue(
+                            scope=_scope_qualname(node_index.parents, surface.reference),
+                            kind="undefined_name",
+                            name=surface.reference.id,
+                            line=surface.reference.lineno,
+                        )
+                    )
+
+        for _, fn in (
+            *parsed.syntax_index.indexed_nodes_of_type(ast.FunctionDef),
+            *parsed.syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef),
+        ):
+            if id(fn) in skipped_node_ids:
+                continue
+            _FunctionLocalFlowChecker(
+                fn,
+                scope_name=_scope_qualname(node_index.parents, fn),
+                node_index=node_index,
+                type_checking_guards=tc_guards,
+                future_annotations=self.future_annotations,
+                issues=issues,
+            ).check()
+
+        return tuple(issues)
+
+
+@dataclass(frozen=True)
+class _StatementRun:
+    """A maximal run of top-level statements sharing no line with a statement outside
+    it, decorators included. Equal text means equal issues at the same offsets, so
+    the text alone is the run's cache identity."""
+
+    text: str
+    first_line: int = field(compare=False)
+    statements: tuple[ast.stmt, ...] = field(compare=False)
+
+    @classmethod
+    def all_in(cls, parsed: ParsedModule) -> Iterator[_StatementRun]:
+        lines = io.StringIO(parsed.source, newline="").readlines()
+        run: list[ast.stmt] = []
+        run_start = run_end = 0
+        for stmt in parsed.module.body:
+            start = Include.start_line(stmt)
+            if run and start > run_end:
+                yield cls("".join(lines[run_start - 1 : run_end]), run_start, tuple(run))
+                run = []
+            if not run:
+                run_start = start
+            run.append(stmt)
+            run_end = max(run_end, stmt.end_lineno or stmt.lineno)
+        if run:
+            yield cls("".join(lines[run_start - 1 : run_end]), run_start, tuple(run))
+
+
+@lru_cache(maxsize=8192)
+def _statement_run_issues(
+    context: _ModuleScopeContext, run: _StatementRun
+) -> tuple[LexicalScopeIssue, ...]:
+    """Issues in one run, lines counted from the run's first. A rewrite leaves most
+    runs' text unchanged, so each is analysed once per module context."""
+
+    module = ast.Module(body=list(run.statements), type_ignores=[])
+    return tuple(
+        replace(issue, line=issue.line - run.first_line + 1)
+        for issue in context.issues_in(
+            ParsedModule(path=Path("<statements>.py"), module_name="<statements>", module=module, source="")
+        )
+    )
+
+
 def _collect_lexical_scope_issues_for_parsed(
     parsed: ParsedModule,
 ) -> tuple[LexicalScopeIssue, ...]:
-    """Collect undefined-name, unbound-local, and read-after-del issues via `ModuleNodeIndex`."""
+    """Collect undefined-name, unbound-local, and read-after-del issues, one
+    top-level statement run at a time against the whole module's context."""
 
-    tree = parsed.module
-    node_index = parsed.fact(ModuleNodeIndex)
-    future_annotations = _has_future_annotations(tree)
-    tc_guards = _type_checking_guards(parsed)
-    skipped_node_ids = frozenset(
-        id(descendant)
-        for guard in tc_guards
-        for stmt in guard.body
-        for descendant in ast.walk(stmt)
+    context = _ModuleScopeContext.of(parsed)
+    return tuple(
+        replace(issue, line=issue.line + run.first_line - 1)
+        for run in _StatementRun.all_in(parsed)
+        for issue in _statement_run_issues(context, run)
     )
-    issues: list[LexicalScopeIssue] = []
-
-    if not node_index.star_imports:
-        all_mod_bound = ScopeBindingProjection.from_nodes(tree.body, node=tree).local_names
-        runtime_collector = _RuntimeModuleBindingCollector(tc_guards)
-        for stmt in tree.body:
-            runtime_collector.visit(stmt)
-        module_runtime_globals = frozenset(runtime_collector.bound_names) | _BUILTIN_AND_MODULE_NAMES
-        module_annotation_globals = all_mod_bound | _BUILTIN_AND_MODULE_NAMES
-        projection = ModuleLexicalDependencyProjection.from_module(tree)
-        for surface in projection.name_bindings:
-            if (
-                not surface.use.is_direct_source
-                or surface.resolution is not LexicalNameResolution.EXTERNAL
-                or id(surface.reference) in skipped_node_ids
-            ):
-                continue
-            if _is_deferred_annotation_surface(
-                surface, node_index.parents, future_annotations=future_annotations
-            ):
-                allowed = module_annotation_globals | frozenset(
-                    owner.name for owner in surface.owner_classes
-                )
-            else:
-                allowed = module_runtime_globals
-            if surface.reference.id not in allowed:
-                issues.append(
-                    LexicalScopeIssue(
-                        scope=_scope_qualname(node_index.parents, surface.reference),
-                        kind="undefined_name",
-                        name=surface.reference.id,
-                        line=surface.reference.lineno,
-                    )
-                )
-
-    for _, fn in (
-        *parsed.syntax_index.indexed_nodes_of_type(ast.FunctionDef),
-        *parsed.syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef),
-    ):
-        if id(fn) in skipped_node_ids:
-            continue
-        _FunctionLocalFlowChecker(
-            fn,
-            scope_name=_scope_qualname(node_index.parents, fn),
-            node_index=node_index,
-            type_checking_guards=tc_guards,
-            future_annotations=future_annotations,
-            issues=issues,
-        ).check()
-
-    return tuple(issues)
 
 
 def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, ...]:
@@ -574,7 +673,7 @@ def collect_lexical_scope_issues(tree: ast.Module) -> tuple[LexicalScopeIssue, .
         module=tree,
         source="",
     )
-    return _collect_lexical_scope_issues_for_parsed(parsed)
+    return _ModuleScopeContext.of(parsed).issues_in(parsed)
 
 
 @ScanCache.cached
