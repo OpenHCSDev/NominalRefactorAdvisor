@@ -39,6 +39,7 @@ from nominal_refactor_advisor.audit.gate import (
     LocatedSource,
     NamePosition,
     OccurrenceMeasure,
+    OncePerSite,
     PerFileMeasure,
     PerFileModuleMeasure,
     PerFileOccurrenceMeasure,
@@ -87,7 +88,7 @@ class StringFieldMetadata(PerFileOccurrenceMeasure):
         )
 
 
-class PlainStrIdAnnotation(PerFileOccurrenceMeasure):
+class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
     """ID-shaped fields and parameters retain their nominal kind instead of plain str."""
 
     @staticmethod
@@ -827,7 +828,7 @@ class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):
         return 0
 
 
-class StoreLockCalls(PerFileOccurrenceMeasure):
+class StoreLockCalls(OncePerSite, PerFileOccurrenceMeasure):
     """Lock calls outside the store modules that own locking. A store's guard is declared on
     its family (plans/STORE-GUARDS-PLAN.md), so every lock a call site takes by hand restates
     which lock guards which write; the count only falls, file by file, to zero."""
