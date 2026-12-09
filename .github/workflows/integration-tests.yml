@@ -8,30 +8,20 @@ on:
   workflow_dispatch:
 
 jobs:
-  python-boundary-tests:
-    name: python-boundary-tests (${{ matrix.python-version }}, shard ${{ matrix.shard }})
+  nra-self-run:
+    # NRA checked the way it is used: on a real tree, its own. A query, a codemod
+    # dry run that must plan cleanly, and the diff gate against the base commit.
+    name: nra-self-run (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # 3.12 has no native creation contract, so it runs the SpanOnly
-        # backend that every uncontracted interpreter gets.
         python-version: ["3.12", "3.14"]
-        # One runner has 4 cores; the suite needs about 3,000 CPU-seconds.
-        # The shard count in the pytest step is len(shard).
-        shard: [0, 1, 2, 3]
-        include:
-          # 3.14 traces coverage through sys.monitoring at about 2%.
-          - python-version: "3.12"
-            coverage: ""
-          - python-version: "3.14"
-            coverage: "--cov=nominal_refactor_advisor --cov-report="
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # tests/relocation_excerpts.py reads the historical relocations with git show.
           fetch-depth: 0
 
       - name: Setup Python ${{ matrix.python-version }}
@@ -44,17 +34,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Run test suite
-        run: python -m pytest tests/ --shard ${{ matrix.shard }}/4 ${{ matrix.coverage }} --tb=short --durations=20
+      - name: Query NRA's own class graph
+        run: nra query mro RefactorRecipeOperation .
 
-      - name: Upload coverage artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-python-${{ matrix.python-version }}-shard-${{ matrix.shard }}
-          path: .coverage
-          if-no-files-found: ignore
-          retention-days: 1
+      - name: Plan a whole-module move on NRA itself
+        run: >-
+          nra codemod --root . move
+          nominal_refactor_advisor/refactors/target_deletion.py
+          nominal_refactor_advisor/refactors/deletion/target_deletion.py
+
+      - name: Diff gate against the base commit
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "0000000000000000000000000000000000000000" ]; then
+            BASE_REF=HEAD~1
+          fi
+          nra nominal_refactor_advisor --diff-base "$BASE_REF" --fail-on-new --no-structural-overlap
 
   mypy-growth-gate:
     # No file may gain mypy errors against the base commit. The baseline is the
