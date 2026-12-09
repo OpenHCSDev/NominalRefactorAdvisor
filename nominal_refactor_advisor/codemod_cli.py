@@ -50,6 +50,7 @@ from nominal_refactor_advisor.codemod_runtime import (
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
+from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.method_to_classvar import MethodToClassVarOperation
 from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
@@ -1079,6 +1080,22 @@ def fold_keywords_operation(
     )
 
 
+def bind_leading_arg_operation(
+    target_path: str | Path,
+    target_class: str,
+    parameter: str,
+    *,
+    rationale: str = "",
+) -> BindLeadingArgOperation:
+    """Build an atomic operation binding a parameter every family method takes first into the receiver."""
+
+    return BindLeadingArgOperation(
+        target=_qualified_rewrite_target(target_path, target_class),
+        parameter=parameter,
+        rationale=rationale,
+    )
+
+
 def inline_forwarder_operation(
     target_path: str | Path,
     target_class: str,
@@ -1853,6 +1870,24 @@ class FoldKeywordsCodemodVerb(SingleOperationCodemodVerb):
             factory_name=args.factory_name,
             source_type=args.source_type,
         )
+
+
+class BindLeadingArgCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "bind-leading-arg"
+    help_text = (
+        "Bind a parameter every family method takes right after its receiver into a copy of "
+        "the receiver: `h.m(root)` becomes `h.at(root).m()`, and method bodies read `self.root`"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the family base")
+        parser.add_argument("target_class", help="Qualname of the family base")
+        parser.add_argument("parameter", help="The parameter to bind")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return bind_leading_arg_operation(args.target_file, args.target_class, args.parameter)
 
 
 class InlineForwarderCodemodVerb(SingleOperationCodemodVerb):

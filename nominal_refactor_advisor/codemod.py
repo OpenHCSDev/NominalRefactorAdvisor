@@ -251,6 +251,7 @@ from nominal_refactor_advisor.codemod_cli import (
     adopt_mixin as adopt_mixin,
     adopt_mixin_operation as adopt_mixin_operation,
     rebase_class as rebase_class,
+    bind_leading_arg_operation as bind_leading_arg_operation,
     inline_forwarder_operation as inline_forwarder_operation,
     method_to_classvar_operation as method_to_classvar_operation,
     fold_keywords_operation as fold_keywords_operation,
