@@ -204,8 +204,8 @@ class _EqualityOperator(ShallowAstNodeProbe):
         return probe.equality
 
 
-class _StringIdentityFinding(DiffGateFinding):
-    """A string-for-type site at one line."""
+class TextSiteFinding(DiffGateFinding):
+    """A finding at one source line, carrying the line's text."""
 
     detector_id: ClassVar[str]
     capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
@@ -219,7 +219,7 @@ class _StringIdentityFinding(DiffGateFinding):
 
 
 @dataclass(frozen=True)
-class DeclaredNameFlattenedToText(_StringIdentityFinding):
+class DeclaredNameFlattenedToText(TextSiteFinding):
     site: TextSite
     name: str
 
@@ -241,7 +241,7 @@ class DeclaredNameFlattenedToText(_StringIdentityFinding):
 
 
 @dataclass(frozen=True)
-class LiteralKeyedFamily(_StringIdentityFinding):
+class LiteralKeyedFamily(TextSiteFinding):
     site: TextSite
     constructor: str
     key: str
@@ -267,7 +267,7 @@ class LiteralKeyedFamily(_StringIdentityFinding):
 
 
 @dataclass(frozen=True)
-class ComparesReturnedKey(_StringIdentityFinding):
+class ComparesReturnedKey(TextSiteFinding):
     site: TextSite
     literal: str
     returners: tuple[str, ...]

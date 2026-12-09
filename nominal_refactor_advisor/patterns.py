@@ -1270,12 +1270,14 @@ class PatternId(IntEnum):
 
     VOLATILE_CACHE_FINGERPRINT = _pattern(
         stable_id=100,
-        display_name="Volatile Source or Mtime Metadata Hashed into Cache Key",
+        display_name="Filesystem Mtime Hashed into Cache Key",
         required_relation=(
-            "A cache fingerprint or digest hashing `inspect.getsource`, raw module "
-            "`__file__` bytes, or filesystem `st_mtime`/`st_mtime_ns` is wider than "
-            "the semantic identity of the cached artifact: comment edits, docstring "
-            "fixes, or file copies/restores silently bust caches and waste compute (IDEN-7)."
+            "A cache fingerprint hashing `st_mtime`/`st_mtime_ns` answers when a file was "
+            "written, not what it holds: a copy or restore busts the cache while the content "
+            "stays, and `cp -p` or a checkout within one clock tick keeps the key while the "
+            "content changes, serving stale entries (IDEN-7). A content digest answers the "
+            "question; a digest of the producing source is that derivation, not a defect "
+            "(pattern 132)."
         ),
         witness_capabilities=(
             CapabilityTag.PROVENANCE,
@@ -1736,6 +1738,28 @@ class PatternId(IntEnum):
             "test that never builds it. The whole-tree mypy build at head reports it and the "
             "base build does not (personal-model #3015: four runtime crashes and mislabels from "
             "one typing change) (Paper1 Cor 4.10)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
+    HAND_BUMPED_REVISION = _pattern(
+        stable_id=132,
+        display_name="A Revision Someone Must Remember to Bump",
+        required_relation=(
+            "A `*VERSION`/`*REVISION` constant assigned a literal beside the code it describes "
+            "changes only when someone remembers to bump it; the code changes and every entry it "
+            "keys is served stale (personal-model: 17 `FORMAT_VERSION` cache classes; NRA's "
+            "`_QUERY_CACHE_SCHEMA_VERSION`). A digest of the producing code derives it "
+            "(Paper1 Cor 4.10)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
+    LIBRARY_VERSION_IN_KEY = _pattern(
+        stable_id=133,
+        display_name="A Library Version Typed Into a Value",
+        required_relation=(
+            "`<library>.__version__` written into a key, record or call argument restates one "
+            "entry of the lock file, which owns every installed version; the key misses every "
+            "library nobody listed (Paper1 Thm 4.7)."
         ),
         witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
     )
