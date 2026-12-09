@@ -974,7 +974,12 @@ class _RunOnlyImports:
                 )
             start, end = geometry.required_node_offsets(statement)
             indent = " " * statement.col_offset
-            replacement_source = f"\n{indent}".join(f"import {name}" for name in names)
+            line_end = source.find("\n", end)
+            trailing = source[end : len(source) if line_end == -1 else line_end]
+            separator = (
+                f"{trailing}\n{indent}" if trailing.lstrip().startswith("#") else f"\n{indent}"
+            )
+            replacement_source = separator.join(f"import {name}" for name in names)
             replacements.append(
                 SourceTextSpanReplacement.from_offsets(
                     start_offset=start,

@@ -33,6 +33,7 @@ from nominal_refactor_advisor.refactors.module_move_registration_wiring import (
     NoDestinationRegistrationWiring as NoDestinationRegistrationWiring,
     PackageInitAndSourceImportWiring as PackageInitAndSourceImportWiring,
     PackageInitRegistrationWiring as PackageInitRegistrationWiring,
+    RegistrationAnchorImportWiring as RegistrationAnchorImportWiring,
     SourceImportRegistrationWiring as SourceImportRegistrationWiring,
 )
 from nominal_refactor_advisor.refactors.target_deletion import (
