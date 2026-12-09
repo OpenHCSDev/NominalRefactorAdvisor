@@ -673,6 +673,11 @@ class FamilyWalkRoot(ABC):
         """Collect module references for this walk root."""
         pass
 
+    def registers_file_without_import(self, file_path: str) -> bool:
+        """Whether a member declared in `file_path` registers through this walk alone."""
+        del file_path
+        return False
+
 
 @dataclass(frozen=True)
 class NoWalkRoot(FamilyWalkRoot):
@@ -718,6 +723,9 @@ class PackageWalkRoot(FamilyWalkRoot):
 
     def collect_walk_references(self, enumerated):
         enumerated.add(self)
+
+    def registers_file_without_import(self, file_path: str) -> bool:
+        return self.walks_file_path(file_path)
 
 
 @dataclass(frozen=True)
