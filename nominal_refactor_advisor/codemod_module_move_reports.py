@@ -156,6 +156,12 @@ class ModuleMoveObstacleKind(StrEnum):
         "stranded_import_side_effect_declarations",
         "moving declarations with import-time registration/decorator side effects into a module source does not runtime-import",
     )
+    LEFT_BEHIND_REGISTERED_SUBCLASSES = (
+        "left_behind_registered_subclasses",
+        "moving registering base class leaves registered subclasses in source "
+        "(pass extract_base_below_subclasses=True if source's own callers/package load them, "
+        "or wire_package_init=True within the same package)",
+    )
 
     def __new__(
         cls,

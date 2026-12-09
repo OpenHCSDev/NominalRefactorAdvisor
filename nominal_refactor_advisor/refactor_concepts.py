@@ -371,3 +371,7 @@ class PackageMoveConcept(RefactorConcept):
         """Each flat module takes at most a relocate and a dissolve: two stages."""
 
         return max(declared, 2 * target_count)
+
+
+class DeadPrivateFunctionConcept(RefactorConcept):
+    """Delete an unreferenced undecorated top-level private helper."""

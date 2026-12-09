@@ -1,0 +1,511 @@
+"""Adopt a shared mixin/capability base across target classes atomically."""
+
+from __future__ import annotations
+
+import ast
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import ClassVar, TypeVar
+
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
+from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
+from nominal_refactor_advisor.codemod_payload import (
+    PayloadRecordArrayValueCodec,
+    StringArrayPayloadValueCodec,
+    codemod_payload_field,
+)
+from nominal_refactor_advisor.codemod_reproof import (
+    RepositorySourceReprovedOperation,
+)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_selection_context import (
+    CodemodSelectorContext,
+    ResolvedClassTarget,
+)
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.codemod_declaration_source import (
+    ClassHeaderSpanSourceAuthority,
+)
+from nominal_refactor_advisor.codemod_source_edits import (
+    Include,
+    NominalSourceEdit,
+    SourceNodeSpan,
+    SourceSpanDeletion,
+    SourceSpanEdit,
+    SourceTextGeometry,
+)
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.class_mro import NativeMroBase
+from nominal_refactor_advisor.refactors.class_base import (
+    BASES_READ_AT_CREATION,
+    ClassAuthorityReferenceProof,
+)
+from nominal_refactor_advisor.refactors.import_pruning import (
+    prune_imports_for_removed_statements,
+)
+from nominal_refactor_advisor.semantic_descent import (
+    AuthorityClaim,
+    SemanticAuthorityKind,
+)
+
+
+class _ClassBodyMemberNameProbe(ShallowAstNodeProbe):
+    """Extract the declared member name from one direct class-body statement."""
+
+    def __init__(self) -> None:
+        self.member_name: str | None = None
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.member_name = node.name
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.member_name = node.name
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.member_name = ExpressionReference.decoded(node.target).identifier
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) == 1:
+            self.member_name = ExpressionReference.decoded(node.targets[0]).identifier
+
+    @classmethod
+    def member_name_of(cls, stmt: ast.stmt) -> str | None:
+        probe = cls()
+        probe.visit(stmt)
+        return probe.member_name
+
+
+_OBJECT_BASE_SPELLINGS = frozenset(
+    (NativeMroBase.OBJECT.value, NativeMroBase.OBJECT.python_type.__name__)
+)
+T = TypeVar("T")
+
+
+def _declared_below(lower: ResolvedClassTarget, upper: ResolvedClassTarget) -> bool:
+    """Whether `lower` is declared further down the same file than `upper`, so
+    `upper` cannot name it as a base."""
+
+    return lower.file_path == upper.file_path and lower.node.lineno > upper.node.lineno
+
+
+def _class_body_member_names(class_node: ast.ClassDef) -> frozenset[str]:
+    names: set[str] = set()
+    for stmt in class_node.body:
+        member_name = _ClassBodyMemberNameProbe.member_name_of(stmt)
+        if member_name is not None:
+            names.add(member_name)
+    return frozenset(names)
+
+
+def _mixin_provides_member(
+    snapshot: CodemodSourceSnapshot,
+    mixin_class: ResolvedClassTarget,
+    mixin_symbol: str,
+    member_name: str,
+) -> bool:
+    """Whether `mixin_class` or any indexed ancestor in its MRO declares `member_name`."""
+
+    if member_name in _class_body_member_names(mixin_class.node):
+        return True
+    family_index = snapshot.required_class_family_index
+    verdicts = snapshot.class_overlap_verdicts
+    for ancestor_symbol in family_index.ancestor_symbols(mixin_symbol):
+        ancestor_body = verdicts.bodies.classes_by_symbol.get(ancestor_symbol)
+        if ancestor_body is None:
+            continue
+        if member_name in ancestor_body.member_binding_names:
+            return True
+    return False
+
+
+def _statement_indent(source_lines: tuple[str, ...], stmt: ast.stmt) -> str:
+    line = source_lines[stmt.lineno - 1]
+    stripped = line.lstrip(" \t")
+    return line[: len(line) - len(stripped)]
+
+
+class MixinPlacement(ABC):
+    """Where an adopted mixin enters a class's direct bases."""
+
+    label: ClassVar[str]
+    rank: ClassVar[int]
+
+    @staticmethod
+    @abstractmethod
+    def placed(mixin: T, kept: tuple[T, ...]) -> tuple[T, ...]: ...
+
+    @classmethod
+    def ordered(cls) -> tuple[type[MixinPlacement], ...]:
+        return tuple(sorted(cls.__subclasses__(), key=lambda member: member.rank))
+
+
+class LeadingPlacement(MixinPlacement):
+    """Before every kept base: the mixin answers where the class's own dropped
+    override answered, ahead of every parent."""
+
+    label = "leading"
+    rank = 0
+
+    @staticmethod
+    def placed(mixin: T, kept: tuple[T, ...]) -> tuple[T, ...]:
+        return (mixin, *kept)
+
+
+class TrailingPlacement(MixinPlacement):
+    """After every kept base: existing parents keep answering shared names."""
+
+    label = "trailing"
+    rank = 1
+
+    @staticmethod
+    def placed(mixin: T, kept: tuple[T, ...]) -> tuple[T, ...]:
+        return (*kept, mixin)
+
+
+class _MemberResolver:
+    """Which class in a C3 order answers a member name. A native terminal
+    (`object`, `ABC`) answers nothing a mixin is adopted for; a class NRA cannot
+    read may answer any name."""
+
+    def __init__(self, snapshot: CodemodSourceSnapshot) -> None:
+        self._bodies = snapshot.class_overlap_verdicts.bodies.classes_by_symbol
+
+    def offered_members(self, mixin_order: tuple[str, ...]) -> frozenset[str]:
+        return frozenset(
+            name
+            for symbol in mixin_order
+            if NativeMroBase.for_qualified_name(symbol) is None
+            and (body := self._bodies.get(symbol)) is not None
+            for name in body.member_binding_names
+        )
+
+    def answer(
+        self, member: str, order: tuple[str, ...], own_members: frozenset[str]
+    ) -> str | None:
+        if member in own_members:
+            return order[0]
+        for symbol in order[1:]:
+            if NativeMroBase.for_qualified_name(symbol) is not None:
+                continue
+            body = self._bodies.get(symbol)
+            if body is None or member in body.member_binding_names:
+                return symbol
+        return None
+
+    def preserves(
+        self,
+        member: str,
+        *,
+        old_order: tuple[str, ...],
+        new_order: tuple[str, ...],
+        own_before: frozenset[str],
+        own_after: frozenset[str],
+        dropped: bool,
+        mixin_lineage: frozenset[str],
+    ) -> bool:
+        new_answer = self.answer(member, new_order, own_after)
+        if dropped:
+            return new_answer in mixin_lineage and (
+                self._bodies.get(new_answer) is not None
+            )
+        old_answer = self.answer(member, old_order, own_before)
+        if old_answer is None:
+            return new_answer is None or new_answer in mixin_lineage
+        return old_answer == new_answer
+
+
+@dataclass(frozen=True, kw_only=True)
+class AdoptMixinOperation(RepositorySourceReprovedOperation):
+    """Add a shared mixin/capability base to multiple target classes, wire imports,
+    drop specified redundant overrides, and prune newly-unused imports atomically."""
+
+    adopters: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(SourceRewriteTarget)
+    )
+    drop_members: tuple[str, ...] = codemod_payload_field(
+        StringArrayPayloadValueCodec(), default=()
+    )
+
+    def current_source_authority_claims(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[AuthorityClaim, ...]:
+        snapshot = context.execution_snapshot()
+        self.source_edits_from_snapshot(snapshot)
+        mixin_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        return (
+            AstTargetAuthorityClaim.from_target(
+                mixin_class,
+                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
+            ),
+        )
+
+    def _proved_placements(
+        self,
+        snapshot: CodemodSourceSnapshot,
+        *,
+        mixin_symbol: str,
+        adopters: tuple[tuple[str, frozenset[str]], ...],
+        drop_members: frozenset[str],
+    ) -> dict[str, type[MixinPlacement]]:
+        """Each adopter's mixin placement: the first one under which C3 holds for
+        the adopter and its descendants, every member the mixin's MRO declares
+        still resolves where it did, and each dropped member resolves into the
+        mixin's MRO."""
+
+        verdicts = snapshot.class_overlap_verdicts
+        family_index = snapshot.required_class_family_index
+        mixin_lineage = frozenset(verdicts.linearized(mixin_symbol))
+        resolver = _MemberResolver(snapshot)
+        offered = resolver.offered_members(verdicts.linearized(mixin_symbol))
+        placements: dict[str, type[MixinPlacement]] = {}
+        for adopter_symbol, own_members in adopters:
+            kept_bases = tuple(
+                base
+                for base in verdicts.bases(adopter_symbol)
+                if NativeMroBase.for_qualified_name(base) is not NativeMroBase.OBJECT
+            )
+            old_order = verdicts.linearized(adopter_symbol)
+            refusals: list[str] = []
+            for placement in MixinPlacement.ordered():
+                overrides = {
+                    adopter_symbol: placement.placed(mixin_symbol, kept_bases)
+                }
+                try:
+                    new_order = verdicts.linearized_with(adopter_symbol, overrides)
+                    for descendant in sorted(
+                        family_index.descendant_symbols(adopter_symbol)
+                    ):
+                        verdicts.linearized_with(descendant, overrides)
+                except (NeedsInput, ValueError) as refused:
+                    refusals.append(f"{placement.label}: {refused}")
+                    continue
+                kept_members = own_members - drop_members
+                moved = tuple(
+                    member
+                    for member in sorted(offered | drop_members)
+                    if not resolver.preserves(
+                        member,
+                        old_order=old_order,
+                        new_order=new_order,
+                        own_before=own_members,
+                        own_after=kept_members,
+                        dropped=member in drop_members,
+                        mixin_lineage=mixin_lineage,
+                    )
+                )
+                if moved:
+                    refusals.append(
+                        f"{placement.label}: changes which class answers "
+                        + ", ".join(repr(member) for member in moved)
+                    )
+                    continue
+                placements[adopter_symbol] = placement
+                break
+            else:
+                raise NeedsInput(
+                    f"Adopting {mixin_symbol!r} onto {adopter_symbol!r} has no "
+                    "placement that keeps C3 and every member's owner: "
+                    + "; ".join(refusals),
+                    NeededInput.PROOF,
+                )
+        return placements
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        if not self.adopters:
+            raise ValueError("AdoptMixinOperation requires at least one adopter target")
+        mixin_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
+        mixin_symbol = mixin_class.required_symbol(snapshot)
+        if "." in mixin_class.qualname:
+            raise ValueError("Adopted mixin base class must be a top-level declaration")
+        if mixin_symbol in BASES_READ_AT_CREATION:
+            raise ValueError(
+                f"Cannot adopt creation-time direct base {mixin_symbol!r}"
+            )
+        drop_member_names = tuple(dict.fromkeys(self.drop_members))
+        for member_name in drop_member_names:
+            if not _mixin_provides_member(
+                snapshot, mixin_class, mixin_symbol, member_name
+            ):
+                raise ValueError(
+                    f"Cannot drop member {member_name!r}: mixin {mixin_symbol!r} "
+                    "does not declare or inherit it"
+                )
+
+        family_index = snapshot.required_class_family_index
+        mixin_ancestors = frozenset(family_index.ancestor_symbols(mixin_symbol))
+        adopter_classes: list[tuple[ResolvedClassTarget, str, bool]] = []
+        seen_adopter_symbols: set[str] = set()
+        for adopter_target in self.adopters:
+            adopter_class = ResolvedClassTarget.from_rewrite_target(
+                snapshot, adopter_target
+            )
+            adopter_symbol = adopter_class.required_symbol(snapshot)
+            if adopter_symbol in seen_adopter_symbols:
+                continue
+            seen_adopter_symbols.add(adopter_symbol)
+            if adopter_symbol == mixin_symbol:
+                raise ValueError(f"Cannot adopt {mixin_symbol!r} onto itself")
+            if adopter_symbol in mixin_ancestors:
+                raise ValueError(
+                    f"Adopting {mixin_symbol!r} onto its ancestor {adopter_symbol!r} "
+                    "would create an inheritance cycle"
+                )
+            already_inherits = mixin_symbol in family_index.ancestor_symbols(
+                adopter_symbol
+            )
+            if not already_inherits and _declared_below(mixin_class, adopter_class):
+                raise NeedsInput(
+                    f"Cannot adopt {mixin_class.qualname!r} (line {mixin_class.node.lineno}) "
+                    f"onto {adopter_class.qualname!r} (line {adopter_class.node.lineno}) "
+                    f"in {adopter_class.file_path!r} because {mixin_class.name!r} is "
+                    "declared below it",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            adopter_classes.append((adopter_class, adopter_symbol, already_inherits))
+
+        placements = self._proved_placements(
+            snapshot,
+            mixin_symbol=mixin_symbol,
+            adopters=tuple(
+                (sym, _class_body_member_names(adopter.node))
+                for adopter, sym, already in adopter_classes
+                if not already
+            ),
+            drop_members=frozenset(drop_member_names),
+        )
+
+        import_edits: list[NominalSourceEdit] = []
+        header_edits: list[NominalSourceEdit] = []
+        member_edits: list[NominalSourceEdit] = []
+        wired_import_files: set[str] = set()
+        removed_statements: list[tuple[str, ast.AST]] = []
+        drop_member_set = frozenset(drop_member_names)
+
+        for adopter_class, adopter_symbol, already_inherits in adopter_classes:
+            adopter_source = snapshot.sources_by_file_path[adopter_class.file_path]
+            if not already_inherits:
+                adopter_header = ClassHeaderSpanSourceAuthority(
+                    adopter_class.node,
+                    adopter_source,
+                )
+                if not adopter_header.can_rewrite:
+                    raise ValueError(
+                        f"Class header for {adopter_class.qualname!r} is not reconstructible"
+                    )
+                if adopter_class.file_path not in wired_import_files:
+                    import_source = ClassAuthorityReferenceProof.from_context(
+                        snapshot,
+                        mixin_class,
+                        adopter_class.file_path,
+                    ).required_import_source(snapshot)
+                    if (
+                        import_source is not None
+                        and snapshot.module_import_graph.import_would_create_cycle(
+                            importing_file_path=adopter_class.file_path,
+                            imported_file_path=mixin_class.file_path,
+                        )
+                    ):
+                        raise ValueError(
+                            f"Adopting {mixin_symbol!r} onto {adopter_symbol!r} would "
+                            f"create a runtime import cycle between "
+                            f"{adopter_class.file_path!r} and {mixin_class.file_path!r}"
+                        )
+                    if import_source is not None:
+                        import_edits.extend(
+                            self.required_import_mutations(
+                                adopter_class.file_path,
+                                import_source=import_source,
+                                default_rationale=(
+                                    f"Import adopted mixin {mixin_class.name!r}."
+                                ),
+                            )
+                        )
+                    wired_import_files.add(adopter_class.file_path)
+
+                kept_base_items = tuple(
+                    item
+                    for item in adopter_header.base_items
+                    if item not in _OBJECT_BASE_SPELLINGS
+                )
+                new_base_items = placements[adopter_symbol].placed(
+                    mixin_class.name, kept_base_items
+                )
+                header_edits.extend(
+                    adopter_header.source_edits(
+                        adopter_header.with_base_items(new_base_items),
+                        file_path=adopter_class.file_path,
+                        rationale=self.rationale_text(
+                            f"Adopt mixin {mixin_class.name!r} on {adopter_class.qualname!r}."
+                        ),
+                    )
+                )
+
+            if not drop_member_set:
+                continue
+            matched_stmts = tuple(
+                stmt
+                for stmt in adopter_class.node.body
+                if _ClassBodyMemberNameProbe.member_name_of(stmt) in drop_member_set
+            )
+            if not matched_stmts:
+                continue
+            leaves_empty_body = len(matched_stmts) == len(adopter_class.node.body)
+            geometry = SourceTextGeometry(adopter_source)
+            source_lines = tuple(adopter_source.splitlines(keepends=True))
+            for idx, stmt in enumerate(matched_stmts):
+                removed_statements.append((adopter_class.file_path, stmt))
+                member_name = _ClassBodyMemberNameProbe.member_name_of(stmt) or ""
+                rationale = self.rationale_text(
+                    f"Drop redundant {adopter_class.qualname}.{member_name} "
+                    f"now inherited from {mixin_class.name!r}."
+                )
+                if leaves_empty_body and idx == 0:
+                    span = geometry.node_line_span(SourceNodeSpan(stmt, Include))
+                    indent = _statement_indent(source_lines, stmt)
+                    member_edits.append(
+                        SourceSpanEdit.from_replacement_lines(
+                            file_path=adopter_class.file_path,
+                            start_line=span.start_line,
+                            end_line=span.end_line,
+                            replacement_lines=(f"{indent}pass\n",),
+                            rationale=rationale,
+                        )
+                    )
+                else:
+                    member_edits.append(
+                        SourceSpanDeletion.for_statement_node(
+                            file_path=adopter_class.file_path,
+                            source=adopter_source,
+                            statement=stmt,
+                            rationale=rationale,
+                        )
+                    )
+
+        import_cleanup_edits = prune_imports_for_removed_statements(
+            snapshot,
+            removed_statements,
+            skip_files=frozenset((mixin_class.file_path,)),
+            rationale_for_name=lambda bound_name: self.rationale_text(
+                f"Remove unused import {bound_name!r} after adopting "
+                f"{mixin_class.name!r} and dropping redundant overrides."
+            ),
+        )
+        all_edits = (
+            *import_edits,
+            *header_edits,
+            *member_edits,
+            *import_cleanup_edits,
+        )
+        if not all_edits:
+            raise ValueError(
+                f"All adopter targets already inherit {mixin_symbol!r} and have no "
+                "matching members to drop"
+            )
+        return all_edits

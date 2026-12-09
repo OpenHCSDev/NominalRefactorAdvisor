@@ -29,6 +29,10 @@ from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
+from nominal_refactor_advisor.refactors.import_pruning import (
+    _RemainingNameReferenceCollector,
+    prune_unused_imports_for_removed_nodes,
+)
 from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_declaration_source import (
@@ -514,47 +518,6 @@ class CollapseIntermediateClassAuthorityOperation(CollapseClassAuthorityOperatio
     delete_target_rationale: ClassVar[str] = (
         "Delete the behavior-free intermediate class authority."
     )
-
-
-class _RemainingNameReferenceCollector(ast.NodeVisitor):
-    """Collect references to `target_names` outside import statements and removed base nodes."""
-
-    def __init__(
-        self,
-        *,
-        target_names: frozenset[str],
-        excluded_node_ids: frozenset[int],
-        target_attribute: str = "",
-    ) -> None:
-        self._target_names = target_names
-        self._excluded_node_ids = excluded_node_ids
-        self._target_attribute = target_attribute
-        self.remaining: set[str] = set()
-        self.remaining_attribute_refs = False
-
-    def visit(self, node: ast.AST) -> None:
-        if id(node) in self._excluded_node_ids:
-            return
-        super().visit(node)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        return
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        return
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._target_names:
-            self.remaining.add(node.id)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self._target_attribute and node.attr == self._target_attribute:
-            self.remaining_attribute_refs = True
-        self.generic_visit(node)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value in self._target_names:
-            self.remaining.add(str(node.value))
 
 
 _BaseEntryT = TypeVar("_BaseEntryT")
@@ -1553,48 +1516,16 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             )
         )
 
-        import_cleanup_edits: list[NominalSourceEdit] = []
-        for desc_path in sorted(removed_root_names_by_file):
-            if desc_path in (target_class.file_path, hoisted_class.file_path):
-                continue
-            desc_module = snapshot.module_nodes_by_file_path[desc_path]
-            desc_table = ModuleSymbolTable(
-                file_path=desc_path,
-                source=snapshot.sources_by_file_path[desc_path],
-                module=desc_module,
-            )
-            candidate_names = frozenset(removed_root_names_by_file[desc_path])
-            collector = _RemainingNameReferenceCollector(
-                target_names=candidate_names,
-                excluded_node_ids=frozenset(removed_base_node_ids_by_file[desc_path]),
-            )
-            collector.visit(desc_module)
-            public_export = ModulePublicExportSourceAuthority.from_module(desc_module)
-            for bound_name in sorted(candidate_names):
-                if (
-                    bound_name in collector.remaining
-                    or bound_name in desc_table.explicit_reexport_bound_names
-                ):
-                    continue
-                if public_export is not None and bool(
-                    public_export.name_references(bound_name)
-                ):
-                    continue
-                bindings = desc_table.import_bindings_by_name.get(bound_name, ())
-                if not bindings:
-                    continue
-                for scope in dict.fromkeys(binding.request.scope for binding in bindings):
-                    import_cleanup_edits.append(
-                        ModuleImportMutation.remove_bound_names(
-                            file_path=desc_path,
-                            names=(bound_name,),
-                            scope=scope,
-                            rationale=self.rationale_text(
-                                f"Remove unused import {bound_name!r} after hoisting "
-                                f"{hoisted_class.name!r} onto {target_class.name!r}."
-                            ),
-                        )
-                    )
+        import_cleanup_edits = prune_unused_imports_for_removed_nodes(
+            snapshot,
+            removed_root_names_by_file=removed_root_names_by_file,
+            removed_node_ids_by_file=removed_base_node_ids_by_file,
+            skip_files=frozenset((target_class.file_path, hoisted_class.file_path)),
+            rationale_for_name=lambda bound_name: self.rationale_text(
+                f"Remove unused import {bound_name!r} after hoisting "
+                f"{hoisted_class.name!r} onto {target_class.name!r}."
+            ),
+        )
 
         return (
             *target_import_edits,

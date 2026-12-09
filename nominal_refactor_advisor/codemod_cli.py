@@ -46,6 +46,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
 )
 from nominal_refactor_advisor.json_reports import json_report_object
+from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
 from nominal_refactor_advisor.refactors.class_base import (
     DeleteUnusedBaseOperation,
     HoistSharedBaseOperation,
@@ -57,15 +58,17 @@ from nominal_refactor_advisor.refactors.member_rename import (
     RenameClassMemberOperation,
 )
 from nominal_refactor_advisor.refactors.module_move import (
+    CutoverModuleToExistingModuleOperation,
     DependencyClosureModuleSymbolSelectionOperationABC,
-    DestinationRegistrationWiring,
     DissolveModuleOperation,
     ExtractSymbolClosureToNewModuleOperation,
     MoveSymbolClosureToModuleOperation,
     RelocateModuleToNewModuleOperation,
     RelocateSymbolClosureToModuleOperation,
     RelocateSymbolClosureToNewModuleOperation,
+    WholeModuleRelocationOperationABC,
 )
+from nominal_refactor_advisor.refactors.module_move_registration_wiring import DestinationRegistrationWiring
 from nominal_refactor_advisor.refactors.parameter_object import (
     IntroduceParameterObjectOperation,
 )
@@ -338,6 +341,7 @@ def extract_symbol_closure_operation(
     wire_package_init: bool = False,
     import_destination_from_source: bool = False,
     existing_destination_owner: bool = False,
+    extract_base_below_subclasses: bool = False,
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
     rationale: str = "",
 ) -> DependencyClosureModuleSymbolSelectionOperationABC:
@@ -345,9 +349,10 @@ def extract_symbol_closure_operation(
 
     Defaults to relocating bindings with zero compatibility re-exports (`TIME-3`).
     Pass `preserve_exports=True` only when external callers require source re-exports.
-    Pass `wire_package_init=True`, `import_destination_from_source=True`, or
-    `existing_destination_owner=True` (or a `DestinationRegistrationWiring` case)
-    to declare runtime registration import wiring atomically.
+    Pass `wire_package_init=True`, `import_destination_from_source=True`,
+    `existing_destination_owner=True`, or `extract_base_below_subclasses=True`
+    (or a `DestinationRegistrationWiring` case) to declare runtime registration
+    import wiring atomically.
     """
 
     root_names = tuple(dict.fromkeys(roots))
@@ -361,6 +366,7 @@ def extract_symbol_closure_operation(
             wire_package_init=wire_package_init,
             import_destination_from_source=import_destination_from_source,
             existing_destination_owner=existing_destination_owner,
+            extract_base_below_subclasses=extract_base_below_subclasses,
         )
     )
     resolved_source = _resolved_posix(source_path)
@@ -425,6 +431,7 @@ def extract_symbol_closure(
     wire_package_init: bool = False,
     import_destination_from_source: bool = False,
     existing_destination_owner: bool = False,
+    extract_base_below_subclasses: bool = False,
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
@@ -448,6 +455,7 @@ def extract_symbol_closure(
         wire_package_init=wire_package_init,
         import_destination_from_source=import_destination_from_source,
         existing_destination_owner=existing_destination_owner,
+        extract_base_below_subclasses=extract_base_below_subclasses,
         registration_wiring=registration_wiring,
     )
     return run_codemod(
@@ -462,22 +470,22 @@ def extract_symbol_closure(
     )
 
 
-def relocate_module_operation(
+def cutover_module_operation(
     source_path: str | Path,
     destination_path: str | Path,
     *,
     rationale: str = "",
-) -> RelocateModuleToNewModuleOperation:
-    """Build a whole-module relocation operation that rewrites every importer."""
+) -> CutoverModuleToExistingModuleOperation:
+    """Build a module cutover operation targeting an already-existing destination module."""
 
-    return RelocateModuleToNewModuleOperation(
+    return CutoverModuleToExistingModuleOperation(
         target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
         destination_path=_resolved_posix(destination_path),
         rationale=rationale,
     )
 
 
-def relocate_module(
+def cutover_module(
     source_path: str | Path,
     destination_path: str | Path,
     *,
@@ -489,10 +497,69 @@ def relocate_module(
     exclude_paths: Iterable[str | Path] = (),
     snapshot: CodemodSourceSnapshot | None = None,
 ) -> CodemodExecutionResult:
-    """Relocate a whole Python module into a new location and rewrite all callers."""
+    """Delete a Python module and cut all importers over to an existing destination module."""
 
     return run_codemod(
-        relocate_module_operation(source_path, destination_path),
+        cutover_module_operation(source_path, destination_path),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+        snapshot=snapshot,
+    )
+
+
+def relocate_module_operation(
+    source_path: str | Path,
+    destination_path: str | Path,
+    *,
+    allow_existing_destination: bool = False,
+    rationale: str = "",
+) -> WholeModuleRelocationOperationABC:
+    """Build a whole-module relocation operation that rewrites every importer.
+
+    Set `allow_existing_destination=True` when `destination_path` already exists
+    (for example an already-merged external submodule): NRA proves every imported
+    symbol is declared/exported at `destination_path`, deletes `source_path`, and
+    retargets all consumers without overwriting `destination_path`.
+    """
+
+    if allow_existing_destination:
+        return cutover_module_operation(
+            source_path,
+            destination_path,
+            rationale=rationale,
+        )
+    return RelocateModuleToNewModuleOperation(
+        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
+        destination_path=_resolved_posix(destination_path),
+        rationale=rationale,
+    )
+
+
+def relocate_module(
+    source_path: str | Path,
+    destination_path: str | Path,
+    *,
+    allow_existing_destination: bool = False,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Relocate a whole Python module into a new or existing location and rewrite all callers."""
+
+    return run_codemod(
+        relocate_module_operation(
+            source_path,
+            destination_path,
+            allow_existing_destination=allow_existing_destination,
+        ),
         paths=paths,
         apply=apply,
         include_tests=include_tests,
@@ -508,14 +575,18 @@ def relocate_package_operations(
     destination_dir: str | Path,
     snapshot: CodemodSourceSnapshot,
     *,
+    allow_existing_destination: bool = False,
     rationale: str = "",
-) -> tuple[RelocateModuleToNewModuleOperation, ...]:
+) -> tuple[WholeModuleRelocationOperationABC, ...]:
     """Emit dependency-ordered whole-module relocations for an entire package directory.
 
     Modules inside `source_dir` are topologically sorted upstream-first via
     `SourceModuleImportGraph` so intra-subtree imports never trigger cross-repo
     import cycles, and missing destination `__init__.py` files are created
     automatically (then populated when `source_dir`'s own `__init__.py` moves).
+    Pass `allow_existing_destination=True` to cut over every module in `source_dir`
+    to already-merged counterparts under `destination_dir` without touching
+    `destination_dir`.
     """
 
     source_root = Path(source_dir).resolve()
@@ -544,6 +615,7 @@ def relocate_package_operations(
         relocate_module_operation(
             file_path,
             destination_root / Path(file_path).resolve().relative_to(source_root),
+            allow_existing_destination=allow_existing_destination,
             rationale=rationale,
         )
         for file_path in ordered_paths
@@ -554,6 +626,7 @@ def relocate_package(
     source_dir: str | Path,
     destination_dir: str | Path,
     *,
+    allow_existing_destination: bool = False,
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
     include_tests: bool = True,
@@ -576,6 +649,7 @@ def relocate_package(
         source_dir,
         destination_dir,
         resolved_snapshot,
+        allow_existing_destination=allow_existing_destination,
         rationale=rationale,
     )
     return run_codemod(
@@ -640,6 +714,95 @@ def _qualified_rewrite_target(
     qualname: str,
 ) -> SourceRewriteTarget:
     return SourceRewriteTarget.for_symbol(_resolved_posix(target_path), qualname)
+
+
+def _resolve_class_spec(
+    spec: str,
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> SourceRewriteTarget:
+    """Resolve `pkg.mod:ClassName` by the snapshot's module names, else
+    `path/to/file.py:ClassName` as a path."""
+
+    location_text, _, qualname = (part.strip() for part in spec.partition(":"))
+    if not location_text or not qualname:
+        raise ValueError(
+            f"Expected `path/to/file.py:ClassName` or `pkg.module:ClassName`; got {spec!r}"
+        )
+    module_files = (
+        ()
+        if snapshot is None
+        else tuple(
+            file_path
+            for file_path in snapshot.sources_by_file_path
+            if snapshot.module_import_graph.module_name_for_file_path(file_path)
+            == location_text
+        )
+    )
+    if module_files:
+        return SourceRewriteTarget.for_symbol(module_files[0], qualname)
+    return _qualified_rewrite_target(location_text, qualname)
+
+
+def adopt_mixin_operation(
+    base_spec: str,
+    target_specs: Iterable[str],
+    *,
+    drop_methods: Iterable[str] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+    rationale: str = "",
+) -> AdoptMixinOperation:
+    """Build an atomic operation adding a shared mixin base across target classes,
+    wiring imports, dropping redundant overrides, and pruning dead imports."""
+
+    resolved_targets = tuple(
+        _resolve_class_spec(spec, snapshot) for spec in target_specs
+    )
+    if not resolved_targets:
+        raise ValueError("adopt_mixin_operation requires at least one adopter target")
+    return AdoptMixinOperation(
+        target=_resolve_class_spec(base_spec, snapshot),
+        adopters=resolved_targets,
+        drop_members=tuple(dict.fromkeys(drop_methods)),
+        rationale=rationale,
+    )
+
+
+def adopt_mixin(
+    base_spec: str,
+    target_specs: Iterable[str],
+    *,
+    drop_methods: Iterable[str] = (),
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Adopt a shared mixin across target classes, drop redundant overrides, and prune dead imports."""
+
+    resolved_snapshot = (
+        snapshot
+        if snapshot is not None
+        else snapshot_from_paths(
+            paths,
+            include_tests=include_tests,
+            auto_context=auto_context,
+            context_roots=context_roots,
+            exclude_paths=exclude_paths,
+        )
+    )
+    return run_codemod(
+        adopt_mixin_operation(
+            base_spec,
+            target_specs,
+            drop_methods=drop_methods,
+                snapshot=resolved_snapshot,
+        ),
+        apply=apply,
+        snapshot=resolved_snapshot,
+    )
 
 
 def hoist_shared_base_operation(
@@ -1118,6 +1281,15 @@ class ExtractCodemodVerb(SingleOperationCodemodVerb):
                 "without adding a reverse import in the source"
             ),
         )
+        parser.add_argument(
+            "--extract-base-below-subclasses",
+            action="store_true",
+            help=(
+                "Extract a registering base class below concrete subclasses that remain in "
+                "source (source runtime-imports destination; source subclasses stay loaded "
+                "via source's own callers/package without upward destination->source imports)"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -1133,28 +1305,45 @@ class ExtractCodemodVerb(SingleOperationCodemodVerb):
             wire_package_init=bool(args.wire_package_init),
             import_destination_from_source=bool(args.import_destination_from_source),
             existing_destination_owner=bool(args.existing_destination_owner),
+            extract_base_below_subclasses=bool(args.extract_base_below_subclasses),
         )
 
 
 class MoveCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "move"
-    help_text = "Relocate a whole Python module to a new path and rewrite all repo importers"
+    help_text = (
+        "Relocate a whole Python module to a new or existing (--into-existing) path "
+        "and rewrite all repo importers"
+    )
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("source", help="Source Python module file path")
-        parser.add_argument("destination", help="New Python module file path")
+        parser.add_argument("destination", help="Destination Python module file path")
+        parser.add_argument(
+            "--into-existing",
+            action="store_true",
+            help=(
+                "Cut over to an already-existing destination module (e.g. merged external "
+                "submodule): prove every imported symbol exists there, delete source, and "
+                "retarget all consumers without overwriting destination"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return relocate_module_operation(args.source, args.destination)
+        return relocate_module_operation(
+            args.source,
+            args.destination,
+            allow_existing_destination=bool(args.into_existing),
+        )
 
 
 class MovePackageCodemodVerb(CodemodCliVerb):
     verb_name = "move-package"
     help_text = (
         "Relocate an entire Python package directory topologically (upstream-first) "
-        "and rewrite all repo importers across roots"
+        "to a new or existing (--into-existing) package and rewrite all repo importers"
     )
 
     @classmethod
@@ -1162,6 +1351,15 @@ class MovePackageCodemodVerb(CodemodCliVerb):
         parser.add_argument("source_dir", help="Source Python package directory path")
         parser.add_argument(
             "destination_dir", help="Destination Python package directory path"
+        )
+        parser.add_argument(
+            "--into-existing",
+            action="store_true",
+            help=(
+                "Cut over every module in source_dir to already-merged counterparts under "
+                "destination_dir (e.g. external submodule): prove symbol coverage, delete "
+                "source_dir modules, and retarget all consumers without touching destination_dir"
+            ),
         )
 
     @classmethod
@@ -1174,6 +1372,7 @@ class MovePackageCodemodVerb(CodemodCliVerb):
             args.source_dir,
             args.destination_dir,
             snapshot,
+            allow_existing_destination=bool(args.into_existing),
         )
 
 
@@ -1187,7 +1386,7 @@ class DissolveCodemodVerb(SingleOperationCodemodVerb):
         parser.add_argument(
             "--successor",
             default=None,
-            help="Optional successor module path",
+            help="Optional successor module path (required with --into-existing)",
         )
         parser.add_argument(
             "--peer",
@@ -1195,9 +1394,23 @@ class DissolveCodemodVerb(SingleOperationCodemodVerb):
             default=[],
             help="Repeatable peer module path receiving dissolved symbols",
         )
+        parser.add_argument(
+            "--into-existing",
+            action="store_true",
+            help=(
+                "Cut over a non-empty module to an already-existing --successor module "
+                "(e.g. merged external submodule), verifying symbol coverage and deleting source"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        if args.into_existing:
+            if not args.successor:
+                raise ValueError("--into-existing requires --successor DEST")
+            if args.peer:
+                raise ValueError("--into-existing cannot be combined with --peer")
+            return cutover_module_operation(args.source, args.successor)
         return dissolve_module_operation(
             args.source,
             successor_path=args.successor,
@@ -1232,6 +1445,58 @@ class HoistBaseCodemodVerb(SingleOperationCodemodVerb):
             args.base_file,
             args.base_class,
             prepend=bool(args.prepend),
+        )
+
+
+class AdoptMixinCodemodVerb(CodemodCliVerb):
+    verb_name = "adopt-mixin"
+    help_text = (
+        "Add a shared mixin base to target classes, wire imports, drop redundant "
+        "overrides, and prune newly-unused imports atomically"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--base",
+            required=True,
+            help="Mixin base class as `path/to/file.py:Mixin` or `pkg.mod:Mixin`",
+        )
+        parser.add_argument(
+            "--targets",
+            nargs="+",
+            action="extend",
+            required=True,
+            help="Target class(es) adopting the mixin (`file.py:ClassA` or `pkg.mod:ClassA`)",
+        )
+        parser.add_argument(
+            "--drop-method",
+            "--drop-member",
+            dest="drop_methods",
+            action="append",
+            default=[],
+            help="Repeatable/comma-separated redundant method or attribute name(s) to delete from adopters",
+        )
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        raw_targets: list[str] = []
+        for item in args.targets:
+            for part in item.split(","):
+                stripped = part.strip()
+                if stripped:
+                    raw_targets.append(stripped)
+        return (
+            adopt_mixin_operation(
+                args.base,
+                raw_targets,
+                drop_methods=_split_symbol_list(args.drop_methods),
+                snapshot=snapshot,
+            ),
         )
 
 
@@ -1499,22 +1764,29 @@ def _build_codemod_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Direct proof-checked repo-wide codemods (dry-run by default; add --apply to write).\n\n"
+            "Highest-leverage workflows:\n"
+            "  1. Adopt a shared mixin & drop duplicate overrides across a family:  nra codemod adopt-mixin --base pkg/mixins.py:StreamRecordable --targets a.py:BatchA b.py:BatchB --drop-method record_stream --apply\n"
+            "  2. Hoist a capability base onto a common ancestor:                   nra codemod hoist-base pkg/base.py SharedBase pkg/mixin.py CapabilityMixin --apply\n"
+            "  3. Move or cut over a package (even cross-repo):                     nra codemod move-package repo_a/pkg/sub repo_b/src/lib/sub [--into-existing] --root repo_a --root repo_b --apply\n"
+            "  4. Carve a monolith / extract a registering base below subclasses:   nra codemod extract pkg/monolith.py pkg/base.py --roots BaseFamily --extract-base-below-subclasses --apply\n"
+            "  5. Rewrite an AST expression pattern repo-wide with metavariables:   nra codemod replace-pattern 'json.dumps($X)' 'compact_json($X)' --add-import 'from pkg.wire import compact_json' --apply\n"
+            "  6. Auto-synthesize & apply finding recipes:                          nra <paths> --codemod-synthesize-plan --codemod-apply\n\n"
             "1. Carve & Move (zero TIME-3 re-export shims by default):\n"
-            "  nra codemod extract pkg/monolith.py pkg/wire.py --roots WireCodec,parse_wire --apply\n"
-            "  nra codemod extract pkg/teachers.py pkg/cache.py --roots FeatureCache --stop FeatureTeacher --apply\n"
-            "  nra codemod move pkg/flat_helper.py pkg/subpkg/helper.py --apply\n"
-            "  nra codemod move-package pkg/old_subpkg pkg/new_subpkg --apply\n"
-            "  nra codemod dissolve pkg/old_facade.py --successor pkg/new_owner.py --apply\n\n"
+            "  nra codemod extract pkg/monolith.py pkg/wire.py --roots WireCodec,parse_wire [--stop BaseSym] [--extract-base-below-subclasses] --apply\n"
+            "  nra codemod move pkg/flat_helper.py pkg/subpkg/helper.py [--into-existing] --apply\n"
+            "  nra codemod move-package pkg/old_subpkg pkg/new_subpkg [--into-existing] --apply\n"
+            "  nra codemod dissolve pkg/old_facade.py --successor pkg/new_owner.py [--into-existing] --apply\n\n"
             "2. Rename & Rewrite (typed AST & family-aware):\n"
             "  nra codemod rename-member pkg/models.py BaseRecord old_field new_field --apply\n"
             "  nra codemod rename-param pkg/runner.py run_stage old_arg new_arg --apply\n"
             "  nra codemod replace-pattern 'json.dumps($X)' 'compact_json($X)' --add-import 'from pkg.wire import compact_json' --apply\n\n"
-            "3. Hoist & Collapse:\n"
+            "3. Hoist, Adopt & Collapse:\n"
+            "  nra codemod adopt-mixin --base pkg/mixins.py:Capability --targets a.py:A b.py:B --drop-method handle --apply\n"
             "  nra codemod hoist-base pkg/base.py SharedBase pkg/mixin.py CapabilityMixin --apply\n"
             "  nra codemod introduce-param-object pkg/build.py build_corpus CorpusSpec --base CacheInputs --apply\n\n"
             "Native Python (atomic multi-stage batches, zero JSON files, one shared parse snapshot):\n"
             "  from nominal_refactor_advisor.codemod import (\n"
-            "      run_codemod, extract_symbol_closure_operation, relocate_module_operation, relocate_package_operations,\n"
+            "      run_codemod, adopt_mixin_operation, extract_symbol_closure_operation, relocate_module_operation, relocate_package_operations,\n"
             "  )\n"
             "  run_codemod([\n"
             "      extract_symbol_closure_operation('pkg/a.py', 'pkg/b.py', ('SymA',), stop_at=('Base',)),\n"
