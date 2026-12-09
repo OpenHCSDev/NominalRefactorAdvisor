@@ -2704,7 +2704,36 @@ class RelocateModuleToNewModuleOperation(
     def _redirect_names_for(
         self, context: CodemodSelectorContext, source_path: str
     ) -> frozenset[str]:
-        return ModuleSymbolTable.indexed(context, source_path).explicit_names
+        """Every name the module binds: the ones its source declares, and the ones
+        consumers import that only exist at runtime (a decorator writing `LazyX`
+        into the module's globals). The whole body moves, so its runtime
+        namespace arrives intact and those imports resolve as before."""
+
+        return (
+            ModuleSymbolTable.indexed(context, source_path).explicit_names
+            | self.runtime_only_names(context, source_path)
+        )
+
+    def runtime_only_names(self, context: CodemodSelectorContext, source_path: str) -> frozenset[str]:
+        """Names consumers import from the module that its source never binds."""
+
+        graph = context.module_import_graph
+        source_module = graph.required_module_name_for_file_path(source_path)
+        declared = ModuleSymbolTable.indexed(context, source_path).explicit_names
+        imported: set[str] = set()
+        for source_file, parsed in FilesReachingModule(context, source_module):
+            if source_file.file_path == source_path:
+                continue
+            identity = source_file.module_path_identity
+            imported.update(
+                alias.name
+                for node in parsed.fact(ModuleImportStatements).import_froms
+                if identity.resolve_import_from_module(imported_module=node.module, level=node.level)
+                == source_module
+                for alias in node.names
+                if alias.name != "*" and f"{source_module}.{alias.name}" not in graph.known_module_names
+            )
+        return frozenset(imported - declared)
 
     def _carried_text_files(
         self, context: CodemodSelectorContext, source_path: str
