@@ -997,12 +997,17 @@ class RelocationNameRedirect(ModuleNameRedirect):
         reader = import_graph.module_name_for_file_path(self.reader_path)
         if reader is None:
             raise ValueError(f"Destination module identity is unavailable for {self.reader_path!r}")
-        if reader.partition(".")[0] != source_module_name.partition(".")[0]:
+        runs = self.run_module_names(source_module_name, reader)
+        if not run_only.package_head_change_safe(
+            source_module_name.partition(".")[0],
+            reader.partition(".")[0],
+            keeps_source_head=source_module_name in runs,
+        ):
             raise ValueError(
                 f"{run_only.file_path!r}:{run_only.statements[0].lineno} imports "
                 f"{source_module_name!r} to run it, and {reader!r} binds another package head"
             )
-        return (run_only.edit(source, source_module_name, self.run_module_names(source_module_name, reader)),)
+        return (run_only.edit(source, source_module_name, runs),)
 
     def run_module_names(self, source_module: str, reader: str) -> tuple[str, ...]:
         """A partial relocation keeps the old module's initialization too."""
@@ -1032,6 +1037,77 @@ def _reads_dotted_path(module: ast.Module, module_name: str) -> bool:
     )
 
 
+class _LoadContextProbe(ShallowAstNodeProbe):
+    """Whether an `ast.expr_context` node is `ast.Load`."""
+
+    is_load: bool = False
+
+    def visit_Load(self, node: ast.Load) -> None:
+        del node
+        self.is_load = True
+
+    @classmethod
+    def matches(cls, node: ast.expr_context) -> bool:
+        probe = cls()
+        probe.visit(node)
+        return probe.is_load
+
+
+class _PackageHeadConflictProbe(ast.NodeVisitor):
+    """Detects whether replacing `import old_head...` with `import new_head...`
+    would lose a read of `old_head` or shadow/collide with `new_head`."""
+
+    def __init__(
+        self,
+        old_head: str,
+        new_head: str,
+        *,
+        keeps_source_head: bool,
+    ) -> None:
+        self.old_head = old_head
+        self.new_head = new_head
+        self.keeps_source_head = keeps_source_head
+        self.has_conflict = False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == self.new_head:
+            self.has_conflict = True
+            return
+        if not self.keeps_source_head and node.id == self.old_head:
+            if _LoadContextProbe.matches(node.ctx):
+                self.has_conflict = True
+
+    def visit_arg(self, node: ast.arg) -> None:
+        if node.arg == self.new_head:
+            self.has_conflict = True
+        self.generic_visit(node)
+
+    def _visit_named_declaration(
+        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        if node.name == self.new_head:
+            self.has_conflict = True
+        self.generic_visit(node)
+
+    visit_ClassDef = _visit_named_declaration
+    visit_FunctionDef = _visit_named_declaration
+    visit_AsyncFunctionDef = _visit_named_declaration
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.name == self.new_head:
+            self.has_conflict = True
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if any((alias.asname or alias.name) == self.new_head for alias in node.names):
+            self.has_conflict = True
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.asname == self.new_head and alias.name != self.new_head:
+                self.has_conflict = True
+
+
 @dataclass(frozen=True)
 class _RunOnlyImports:
     """The bare `import pkg.module` statements of one file taken only to run the
@@ -1040,6 +1116,7 @@ class _RunOnlyImports:
 
     file_path: str
     statements: tuple[ast.Import, ...]
+    module: ast.Module
 
     @classmethod
     def of(cls, parsed: ParsedModule, file_path: str, module_name: str) -> _RunOnlyImports:
@@ -1050,8 +1127,29 @@ class _RunOnlyImports:
             and any(not alias_names(alias) and alias.name == module_name for alias in statement.names)
         )
         if not statements or _reads_dotted_path(parsed.module, module_name):
-            return cls(file_path, ())
-        return cls(file_path, statements)
+            return cls(file_path, (), parsed.module)
+        return cls(file_path, statements, parsed.module)
+
+    def package_head_change_safe(
+        self,
+        old_head: str,
+        new_head: str,
+        *,
+        keeps_source_head: bool,
+    ) -> bool:
+        """Whether replacing `import old_head...` with `import new_head...` preserves
+        every lexical binding: `old_head` is unused when dropped, and `new_head`
+        neither reads nor shadows any non-package binding in the module."""
+
+        if old_head == new_head:
+            return True
+        probe = _PackageHeadConflictProbe(
+            old_head,
+            new_head,
+            keeps_source_head=keeps_source_head,
+        )
+        probe.visit(self.module)
+        return not probe.has_conflict
 
     def edit(self, source: str, module_name: str, runs: tuple[str, ...]) -> NominalSourceEdit:
         """Each statement imports `runs`, in order, where it imported `module_name`."""
@@ -1249,6 +1347,11 @@ class _AliasOwners(ABC):
         """The module the source becomes, whole, if any: only a binding of the module
         object (`from package import source`) reaching it there is retargeted."""
         return None
+
+    def whole_module_readers(self) -> frozenset[str]:
+        """The single module a bare module-object use reaches when the source moves whole."""
+        home = self.whole_module_home
+        return frozenset() if home is None else frozenset((home,))
 
     def attribute_readers(self, name: str) -> frozenset[str]:
         """Every module `s.name` can be read from once the move lands; a use
@@ -1578,6 +1681,8 @@ class _SourceModuleAliasRetargets:
             elif access := _NamedModuleMemberAccess.of(node, index.parents):
                 owned.append(owners.access_owners(access))
                 readable.append(owners.access_readers(access))
+            elif whole := owners.whole_module_readers():
+                readable.append(whole)
             else:
                 return ()
         for reached in (owned, readable):
@@ -2523,6 +2628,98 @@ def _metaclass_declares_registration(
     return False
 
 
+class _FalsyConstantProbe(ShallowAstNodeProbe):
+    """Whether an AST expression is a literal `None` or `False` constant."""
+
+    is_falsy_constant: bool = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_falsy_constant = node.value in (None, False)
+
+    @classmethod
+    def matches(cls, node: ast.expr) -> bool:
+        probe = cls()
+        probe.visit(node)
+        return probe.is_falsy_constant
+
+
+class _RegistryDictAssignProbe(ast.NodeVisitor):
+    """Whether a statement subtree assigns `<cls_param>.__registry__ = {}` (or `None`)."""
+
+    def __init__(self, target_qualified_name: str) -> None:
+        self.target_qualified_name = target_qualified_name
+        self.allocates_registry = False
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if _EmptyDictOrNoneProbe.matches(node.value):
+            for target in node.targets:
+                if (
+                    ExpressionReference.decoded(target).qualified_name
+                    == self.target_qualified_name
+                ):
+                    self.allocates_registry = True
+                    return
+        self.generic_visit(node)
+
+
+class _InitSubclassRegistryProbe(ShallowAstNodeProbe):
+    """Whether a class body defines `__init_subclass__` allocating `cls.__registry__ = {}`
+    for any keyword in `root_keywords`."""
+
+    def __init__(self, root_keywords: frozenset[str]) -> None:
+        self.root_keywords = root_keywords
+        self.allocates = False
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if node.name != "__init_subclass__":
+            return
+        param_names = {
+            arg.arg
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+        }
+        if not (param_names & self.root_keywords):
+            return
+        cls_param = node.args.args[0].arg if node.args.args else "cls"
+        assign_probe = _RegistryDictAssignProbe(f"{cls_param}.__registry__")
+        assign_probe.visit(node)
+        if assign_probe.allocates_registry:
+            self.allocates = True
+
+
+def _init_subclass_allocates_own_registry_for_keywords(
+    anc_node: ast.ClassDef,
+    root_keywords: frozenset[str],
+) -> bool:
+    """Whether `anc_node.__init_subclass__` allocates a fresh per-root
+    `cls.__registry__ = {}` when called with one of `root_keywords`."""
+
+    if not root_keywords:
+        return False
+    probe = _InitSubclassRegistryProbe(root_keywords)
+    for stmt in anc_node.body:
+        probe.visit(stmt)
+        if probe.allocates:
+            return True
+    return False
+
+
+def _moved_class_establishes_self_owned_registry(
+    moved_anc: ast.ClassDef,
+    anc_node: ast.ClassDef,
+) -> bool:
+    """Whether `moved_anc` initializes its own isolated registry on `anc_node`
+    (for example `class State(KeyedAutoRegistry, registry_key='name'):`)."""
+
+    root_keywords = frozenset(
+        kw.name
+        for kw in CallKeywords.of(moved_anc.keywords).named
+        if kw.name != "metaclass" and not _FalsyConstantProbe.matches(kw.value)
+    )
+    if not _init_subclass_allocates_own_registry_for_keywords(anc_node, root_keywords):
+        return False
+    return not _class_declares_external_registry_target(moved_anc)
+
+
 def _class_has_import_time_registration(
     context: CodemodSelectorContext,
     source_module: ParsedModule,
@@ -2543,6 +2740,7 @@ def _class_has_import_time_registration(
     if not order:
         return True
     class_index = context.execution_snapshot().class_overlap_verdicts.class_index
+    moved_ancestors: list[ast.ClassDef] = []
     for anc_symbol in order:
         moved_anc = moved_class_defs_by_symbol.get(anc_symbol)
         if moved_anc is not None:
@@ -2552,6 +2750,7 @@ def _class_has_import_time_registration(
                 context, anc_symbol, order
             ):
                 return True
+            moved_ancestors.append(moved_anc)
             continue
         short_name = anc_symbol.rpartition(".")[2]
         if (
@@ -2563,6 +2762,12 @@ def _class_has_import_time_registration(
         if anc is None:
             return True
         if _symbol_declares_registration(context, anc_symbol):
+            located = _class_def_for_indexed(context, anc.file_path, anc.qualname)
+            if located is not None and any(
+                _moved_class_establishes_self_owned_registry(moved_root, located[1])
+                for moved_root in moved_ancestors
+            ):
+                continue
             return True
         if not linearized_ok and _has_unknown_external_base(
             context, anc_symbol, order
@@ -5084,13 +5289,33 @@ class BatchModuleMove(CodemodPayloadRecord):
         return module
 
     def destination_module(self, import_graph: SourceModuleImportGraph) -> str:
-        """The module the destination path names under the source's import root,
-        in its package or any other: the destination need not exist yet, so the
-        import graph cannot name it."""
+        """The module the destination path names under its enclosing import root
+        (either the source's root or any indexed repository root in `import_graph`)."""
+        existing = import_graph.module_name_for_file_path(self.destination_path)
+        if existing is not None:
+            return existing
+        destination = PurePosixPath(self.destination_path)
         source = PurePosixPath(self.source_path)
         name = self.source_module(import_graph)
-        root = source.parents[name.count(".") + (source.name == "__init__.py")]
-        parts = PurePosixPath(self.destination_path).relative_to(root).with_suffix("").parts
+        candidate_roots: set[PurePosixPath] = {
+            source.parents[name.count(".") + (source.name == PACKAGE_INIT_FILE_NAME)]
+        }
+        for indexed in import_graph.source_index.files:
+            indexed_path = PurePosixPath(indexed.file_path)
+            depth = indexed.module_name.count(".") + (
+                indexed_path.name == PACKAGE_INIT_FILE_NAME
+            )
+            if depth < len(indexed_path.parents):
+                candidate_roots.add(indexed_path.parents[depth])
+        matching_roots = [
+            root for root in candidate_roots if destination.is_relative_to(root)
+        ]
+        matched_root = (
+            max(matching_roots, key=lambda root: len(root.parts))
+            if matching_roots
+            else source.parents[name.count(".") + (source.name == PACKAGE_INIT_FILE_NAME)]
+        )
+        parts = destination.relative_to(matched_root).with_suffix("").parts
         return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
     @staticmethod
@@ -5995,6 +6220,29 @@ class RelocateModuleToNewModuleOperation(NewModuleCreationOperationABC, Retained
     ) -> str:
         return context.sources_by_file_path[source_path]
 
+    def _populates_existing_empty_package_init(
+        self, context: CodemodSelectorContext
+    ) -> bool:
+        """Whether relocating a package `__init__.py` onto an empty `__init__.py`
+        stub (for example one created when moving the package's submodules first)."""
+
+        source_path = self.required_source_path(context, self.operation_key())
+        if (
+            PurePosixPath(source_path).name != PACKAGE_INIT_FILE_NAME
+            or PurePosixPath(self.destination_path).name != PACKAGE_INIT_FILE_NAME
+        ):
+            return False
+        existing = context.sources_by_file_path.get(self.destination_path)
+        return existing is not None and not existing.strip()
+
+    def source_file_creations(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[SourceFileCreation, ...]:
+        if self._populates_existing_empty_package_init(context):
+            return ()
+        return super().source_file_creations(context)
+
     def require_relocation(self, context: CodemodSelectorContext) -> None:
         """Check location answers after native planning indexes the virtual destination."""
         source_path = self.required_source_path(context, self.operation_key())
@@ -6061,11 +6309,34 @@ class RelocateModuleToNewModuleOperation(NewModuleCreationOperationABC, Retained
             ),
         )
 
+    def _destination_edits(
+        self, context: CodemodSourceSnapshot
+    ) -> tuple[NominalSourceEdit, ...]:
+        if not self._populates_existing_empty_package_init(context):
+            return self.source_file_creations(context)
+        source_path = self.required_source_path(context, self.operation_key())
+        source_text = context.sources_by_file_path[source_path]
+        existing = context.sources_by_file_path[self.destination_path]
+        if source_text == existing:
+            return ()
+        return (
+            SourceTextGeometry(existing).nominal_edit(
+                file_path=self.destination_path,
+                replacements=(
+                    SourceTextSpanReplacement.from_offsets(
+                        start_offset=0,
+                        end_offset=len(existing),
+                        replacement_source=source_text,
+                    ),
+                ),
+            ),
+        )
+
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         self.require_relocation(context)
         redirect = self.redirect(context)
         return (
-            *self.source_file_creations(context),
+            *self._destination_edits(context),
             *redirect.consumer_edits(context, excluded_paths=frozenset({redirect.source_path})),
             *self.identity_strings(context).edits(context),
         )

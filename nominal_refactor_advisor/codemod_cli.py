@@ -23,8 +23,14 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     parse_python_module_roots,
 )
+from nominal_refactor_advisor.codemod_module_declarations import (
+    ModuleSymbolTable,
+)
 from nominal_refactor_advisor.codemod_operations import (
     RefactorRecipeOperation,
+)
+from nominal_refactor_advisor.codemod_scope_validation import (
+    CodemodLexicalScopeError,
 )
 from nominal_refactor_advisor.codemod_selector_models import (
     SourceRewriteTarget,
@@ -232,6 +238,42 @@ def _as_sequence(
     return CodemodPlanSequence.from_operations(operations)
 
 
+def _undefined_name_import_hints(
+    snapshot: CodemodSourceSnapshot,
+    undefined_names: tuple[str, ...],
+) -> str:
+    if not undefined_names:
+        return ""
+    wanted = frozenset(undefined_names)
+    declaring_modules: dict[str, list[str]] = {name: [] for name in undefined_names}
+    import_graph = snapshot.module_import_graph
+    for parsed in snapshot.parsed_modules:
+        module_name = import_graph.module_name_for_file_path(parsed.file_path)
+        if not module_name:
+            continue
+        table = ModuleSymbolTable(
+            file_path=parsed.file_path,
+            source=snapshot.sources_by_file_path[parsed.file_path],
+            module=parsed.module,
+        )
+        for name in wanted & table.explicit_names:
+            if module_name not in declaring_modules[name]:
+                declaring_modules[name].append(module_name)
+    hints: list[str] = []
+    for name in undefined_names:
+        modules = sorted(declaring_modules[name])
+        if modules:
+            suggestions = " or ".join(
+                f'--add-import "from {mod} import {name}"' for mod in modules[:3]
+            )
+            hints.append(f"Hint for `{name}`: pass {suggestions}")
+        else:
+            hints.append(
+                f'Hint for `{name}`: pass --add-import "from <module> import {name}"'
+            )
+    return "\n".join(hints)
+
+
 def run_codemod(
     plan_or_operations: (
         CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation]
@@ -259,7 +301,16 @@ def run_codemod(
             exclude_paths=exclude_paths,
         )
     )
-    simulation = sequence.simulate(resolved_snapshot)
+    try:
+        simulation = sequence.simulate(resolved_snapshot)
+    except CodemodLexicalScopeError as error:
+        hint = _undefined_name_import_hints(resolved_snapshot, error.undefined_names)
+        if hint:
+            raise CodemodLexicalScopeError(
+                f"{error}\n{hint}",
+                issues=error.issues,
+            ) from error
+        raise
     written_paths: tuple[str, ...] = ()
     applied = False
     if apply:
@@ -449,6 +500,88 @@ def relocate_module(
         context_roots=context_roots,
         exclude_paths=exclude_paths,
         snapshot=snapshot,
+    )
+
+
+def relocate_package_operations(
+    source_dir: str | Path,
+    destination_dir: str | Path,
+    snapshot: CodemodSourceSnapshot,
+    *,
+    rationale: str = "",
+) -> tuple[RelocateModuleToNewModuleOperation, ...]:
+    """Emit dependency-ordered whole-module relocations for an entire package directory.
+
+    Modules inside `source_dir` are topologically sorted upstream-first via
+    `SourceModuleImportGraph` so intra-subtree imports never trigger cross-repo
+    import cycles, and missing destination `__init__.py` files are created
+    automatically (then populated when `source_dir`'s own `__init__.py` moves).
+    """
+
+    source_root = Path(source_dir).resolve()
+    if not source_root.is_dir():
+        raise FileNotFoundError(
+            f"source_dir must be an existing package directory: {source_root.as_posix()!r}"
+        )
+    destination_root = Path(destination_dir).resolve()
+    if destination_root == source_root:
+        raise ValueError(
+            f"destination_dir must differ from source_dir: {source_root.as_posix()!r}"
+        )
+    subtree_paths = tuple(
+        file_path
+        for file_path in snapshot.sources_by_file_path
+        if Path(file_path).resolve().is_relative_to(source_root)
+    )
+    if not subtree_paths:
+        raise ValueError(
+            f"No indexed Python modules found under source_dir {source_root.as_posix()!r}"
+        )
+    ordered_paths = snapshot.module_import_graph.topological_subtree_order(
+        subtree_paths
+    )
+    return tuple(
+        relocate_module_operation(
+            file_path,
+            destination_root / Path(file_path).resolve().relative_to(source_root),
+            rationale=rationale,
+        )
+        for file_path in ordered_paths
+    )
+
+
+def relocate_package(
+    source_dir: str | Path,
+    destination_dir: str | Path,
+    *,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+    rationale: str = "",
+) -> CodemodExecutionResult:
+    """Relocate a whole Python package subtree topologically and rewrite every importer."""
+
+    resolved_snapshot = snapshot or snapshot_from_paths(
+        paths,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+    )
+    operations = relocate_package_operations(
+        source_dir,
+        destination_dir,
+        resolved_snapshot,
+        rationale=rationale,
+    )
+    return run_codemod(
+        operations,
+        apply=apply,
+        snapshot=resolved_snapshot,
     )
 
 
@@ -883,11 +1016,33 @@ class CodemodCliVerb(ABC):
 
     @classmethod
     @abstractmethod
-    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
         raise NotImplementedError
 
 
-class ExtractCodemodVerb(CodemodCliVerb):
+class SingleOperationCodemodVerb(CodemodCliVerb):
+    """Direct `nra codemod <verb>` subcommand backed by one recipe operation."""
+
+    @classmethod
+    @abstractmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        raise NotImplementedError
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        del snapshot
+        return (cls.build_operation(args),)
+
+
+class ExtractCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "extract"
     help_text = (
         "Extract a symbol dependency closure into a new or existing module "
@@ -981,7 +1136,7 @@ class ExtractCodemodVerb(CodemodCliVerb):
         )
 
 
-class MoveCodemodVerb(CodemodCliVerb):
+class MoveCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "move"
     help_text = "Relocate a whole Python module to a new path and rewrite all repo importers"
 
@@ -995,7 +1150,34 @@ class MoveCodemodVerb(CodemodCliVerb):
         return relocate_module_operation(args.source, args.destination)
 
 
-class DissolveCodemodVerb(CodemodCliVerb):
+class MovePackageCodemodVerb(CodemodCliVerb):
+    verb_name = "move-package"
+    help_text = (
+        "Relocate an entire Python package directory topologically (upstream-first) "
+        "and rewrite all repo importers across roots"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("source_dir", help="Source Python package directory path")
+        parser.add_argument(
+            "destination_dir", help="Destination Python package directory path"
+        )
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        return relocate_package_operations(
+            args.source_dir,
+            args.destination_dir,
+            snapshot,
+        )
+
+
+class DissolveCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "dissolve"
     help_text = "Dissolve a module and retarget importers to its successor/peer module(s)"
 
@@ -1023,7 +1205,7 @@ class DissolveCodemodVerb(CodemodCliVerb):
         )
 
 
-class HoistBaseCodemodVerb(CodemodCliVerb):
+class HoistBaseCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "hoist-base"
     help_text = (
         "Hoist a capability base onto a common ancestor and prune redundant direct "
@@ -1066,7 +1248,7 @@ def _add_annotation_import_flags(parser: argparse.ArgumentParser) -> None:
     )
 
 
-class RenameMemberCodemodVerb(CodemodCliVerb):
+class RenameMemberCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "rename-member"
     help_text = (
         "Rename a class member across its family, typed reads, and dataclass constructor kwargs "
@@ -1093,7 +1275,7 @@ class RenameMemberCodemodVerb(CodemodCliVerb):
         )
 
 
-class RenameParamCodemodVerb(CodemodCliVerb):
+class RenameParamCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "rename-param"
     help_text = (
         "Rename a function or method parameter across its declaration, body, family overrides, "
@@ -1123,7 +1305,7 @@ class RenameParamCodemodVerb(CodemodCliVerb):
         )
 
 
-class ReplacePatternCodemodVerb(CodemodCliVerb):
+class ReplacePatternCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "replace-pattern"
     help_text = (
         "Structurally match and rewrite an AST expression pattern ($X metavariables) across modules "
@@ -1174,7 +1356,7 @@ class ReplacePatternCodemodVerb(CodemodCliVerb):
         )
 
 
-class IntroduceParamObjectCodemodVerb(CodemodCliVerb):
+class IntroduceParamObjectCodemodVerb(SingleOperationCodemodVerb):
     verb_name = "introduce-param-object"
     help_text = (
         "Convert a free function into a frozen dataclass parameter object + method, "
@@ -1239,11 +1421,22 @@ class IntroduceParamObjectCodemodVerb(CodemodCliVerb):
         )
 
 
+def _concrete_codemod_verbs(
+    base: type[CodemodCliVerb],
+) -> list[type[CodemodCliVerb]]:
+    verbs: list[type[CodemodCliVerb]] = []
+    for sub in base.__subclasses__():
+        if not sub.__abstractmethods__:
+            verbs.append(sub)
+        verbs.extend(_concrete_codemod_verbs(sub))
+    return verbs
+
+
 def _registered_codemod_verbs() -> dict[str, type[CodemodCliVerb]]:
     return {
         verb.verb_name: verb
         for verb in sorted(
-            CodemodCliVerb.__subclasses__(), key=lambda item: item.verb_name
+            _concrete_codemod_verbs(CodemodCliVerb), key=lambda item: item.verb_name
         )
     }
 
@@ -1360,14 +1553,17 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
     roots = tuple(args.root) if args.root else (".",)
     excluded = tuple(args.exclude_path) if args.exclude_path else ()
     try:
-        operation = verb_cls.build_operation(args)
-        result = run_codemod(
-            operation,
-            paths=roots,
-            apply=bool(args.apply),
+        snapshot = snapshot_from_paths(
+            roots,
             include_tests=not bool(args.exclude_tests),
             auto_context=not bool(args.no_auto_context),
             exclude_paths=excluded,
+        )
+        operations = verb_cls.build_operations(args, snapshot)
+        result = run_codemod(
+            operations,
+            apply=bool(args.apply),
+            snapshot=snapshot,
         )
     except (
         CodemodOperationPreflightError,
@@ -1397,10 +1593,14 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
         path for path in result.changed_file_paths if path not in set(created)
     )
     if args.json:
-        payload = {
+        payload: dict[str, object] = {
             "ok": result.is_clean,
             "applied": result.applied,
-            "operation": json_report_object(operation),
+            "operation": (
+                json_report_object(operations[0])
+                if len(operations) == 1
+                else [json_report_object(operation) for operation in operations]
+            ),
             "created_files": list(created),
             "modified_files": list(modified),
             "deleted_files": list(deleted),
@@ -1412,8 +1612,13 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
         return 0 if result.is_clean else 1
 
     mode_label = "APPLIED" if result.applied else "DRY-RUN"
+    operation_label = (
+        operations[0].operation_key()
+        if len(operations) == 1
+        else f"{verb_cls.verb_name} ({len(operations)} stages)"
+    )
     print(
-        f"{mode_label} {operation.operation_key()}: "
+        f"{mode_label} {operation_label}: "
         f"{len(created)} created, {len(modified)} modified, {len(deleted)} deleted"
     )
     for path in created:

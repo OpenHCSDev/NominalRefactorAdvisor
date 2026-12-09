@@ -249,6 +249,8 @@ from nominal_refactor_advisor.codemod_cli import (
     introduce_parameter_object_operation as introduce_parameter_object_operation,
     relocate_module as relocate_module,
     relocate_module_operation as relocate_module_operation,
+    relocate_package as relocate_package,
+    relocate_package_operations as relocate_package_operations,
     rename_class_member as rename_class_member,
     rename_class_member_operation as rename_class_member_operation,
     rename_function_parameter as rename_function_parameter,

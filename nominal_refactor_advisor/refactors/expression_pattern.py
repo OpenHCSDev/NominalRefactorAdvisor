@@ -137,6 +137,9 @@ class _AstFieldValueAdapter(ForeignAdapter):
     ) -> bool:
         return self.node == candidate_val
 
+    def equals_ignoring_ctx(self, candidate_val: object) -> bool:
+        return self.node == candidate_val
+
 
 class _AstNodeFieldAdapter(_AstFieldValueAdapter):
     adapts = ast.AST
@@ -154,6 +157,25 @@ class _AstNodeFieldAdapter(_AstFieldValueAdapter):
             cast(ast.AST, other.node),
             bindings,
         )
+
+    def equals_ignoring_ctx(self, candidate_val: object) -> bool:
+        other = _AstNodeFieldAdapter.decoded(candidate_val)
+        if other is None:
+            return False
+        left = cast(ast.AST, self.node)
+        right = cast(ast.AST, other.node)
+        if type(left) is not type(right):
+            return False
+        right_fields = dict(ast.iter_fields(right))
+        for field_name, left_val in ast.iter_fields(left):
+            if field_name == "ctx":
+                continue
+            adapter = _AstFieldValueAdapter.decoded(left_val)
+            if adapter is None or not adapter.equals_ignoring_ctx(
+                right_fields.get(field_name)
+            ):
+                return False
+        return True
 
 
 class _AstListFieldAdapter(_AstFieldValueAdapter):
@@ -177,6 +199,20 @@ class _AstListFieldAdapter(_AstFieldValueAdapter):
                 return False
         return True
 
+    def equals_ignoring_ctx(self, candidate_val: object) -> bool:
+        other = _AstListFieldAdapter.decoded(candidate_val)
+        if other is None:
+            return False
+        l_items = cast(list[object], self.node)
+        r_items = cast(list[object], other.node)
+        if len(l_items) != len(r_items):
+            return False
+        for l_item, r_item in zip(l_items, r_items, strict=True):
+            adapter = _AstFieldValueAdapter.decoded(l_item)
+            if adapter is None or not adapter.equals_ignoring_ctx(r_item):
+                return False
+        return True
+
 
 class _AstScalarFieldAdapter(_AstFieldValueAdapter):
     adapts = object
@@ -187,6 +223,11 @@ class _ExprNodeAdapter(ForeignAdapter):
 
     __registry_key__ = "adapts"
     adapts = ast.expr
+
+
+def _ast_values_equal_ignoring_ctx(left: object, right: object) -> bool:
+    adapter = _AstFieldValueAdapter.decoded(left)
+    return adapter is not None and adapter.equals_ignoring_ctx(right)
 
 
 def _match_ast(
@@ -204,9 +245,7 @@ def _match_ast(
             candidate_expr = cast(ast.expr, adapted_expr.node)
             existing = bindings.get(var)
             if existing is not None:
-                return ast.dump(existing, include_attributes=False) == ast.dump(
-                    candidate_expr, include_attributes=False
-                )
+                return _ast_values_equal_ignoring_ctx(existing, candidate_expr)
             bindings[var] = candidate_expr
             return True
 

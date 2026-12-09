@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import heapq
+from pathlib import PurePosixPath
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import (
@@ -22,6 +24,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import (
     python_module_name_is_importable,
 )
+from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.source_index import (
     SourceFileDigest,
     SourceIndex,
@@ -880,3 +883,73 @@ class SourceModuleImportGraph:
             if path is not None:
                 return (importer_module, *path)
         return None
+
+    def topological_subtree_order(
+        self,
+        file_paths: Iterable[str],
+    ) -> tuple[str, ...]:
+        """Order `file_paths` upstream-first (dependencies before dependents)
+        using top-level runtime import edges inside the subtree.
+
+        Non-`__init__.py` modules and deeper subpackages break ties ahead of
+        enclosing `__init__.py` modules unless a submodule explicitly imports
+        its package `__init__.py`, in which case that runtime edge wins.
+        """
+
+        unique_paths = tuple(sorted(dict.fromkeys(file_paths)))
+        if len(unique_paths) <= 1:
+            return unique_paths
+
+        def _priority(path: str) -> tuple[int, int, str]:
+            pure = PurePosixPath(path)
+            is_init = 1 if pure.name == PACKAGE_INIT_FILE_NAME else 0
+            return (is_init, -len(pure.parts), path)
+
+        path_by_module: dict[str, str] = {}
+        unmapped: list[str] = []
+        for path in unique_paths:
+            module_name = self.module_name_for_file_path(path)
+            if module_name is None or module_name in path_by_module:
+                unmapped.append(path)
+            else:
+                path_by_module[module_name] = path
+
+        members = frozenset(path_by_module)
+        edges = self.import_edges_by_module
+        in_degree: dict[str, int] = {mod: 0 for mod in members}
+        dependents: dict[str, list[str]] = {mod: [] for mod in members}
+        for mod in members:
+            deps = (edges.get(mod, frozenset()) & members) - {mod}
+            in_degree[mod] = len(deps)
+            for dep in deps:
+                dependents[dep].append(mod)
+
+        ready: list[tuple[tuple[int, int, str], str]] = [
+            (_priority(path_by_module[mod]), mod)
+            for mod, degree in in_degree.items()
+            if degree == 0
+        ]
+        heapq.heapify(ready)
+
+        ordered: list[str] = []
+        visited: set[str] = set()
+        while ready:
+            _key, mod = heapq.heappop(ready)
+            visited.add(mod)
+            ordered.append(path_by_module[mod])
+            for dependent in dependents[mod]:
+                in_degree[dependent] -= 1
+                if in_degree[dependent] == 0:
+                    heapq.heappush(
+                        ready, (_priority(path_by_module[dependent]), dependent)
+                    )
+
+        if len(visited) < len(members):
+            remaining = sorted(
+                (path_by_module[mod] for mod in members if mod not in visited),
+                key=_priority,
+            )
+            ordered.extend(remaining)
+
+        ordered.extend(sorted(unmapped, key=_priority))
+        return tuple(ordered)
