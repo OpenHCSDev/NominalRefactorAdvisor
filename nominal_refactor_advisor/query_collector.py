@@ -181,6 +181,21 @@ def _positional_tuple(elts: Sequence[ast.expr]) -> bool:
     return len(elts) > 1 and ast.unparse(elts[1]) != "..."
 
 
+def _decorator_tails(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    """A function's decorator names, last dotted part (`functools.cache` is `cache`)."""
+    return frozenset(_name_or_attr_tail(dec) for dec in node.decorator_list)
+
+
+class _SliceProbe(ShallowAstNodeProbe):
+    """Whether a subscript's index is a slice (`[a:b]`), which selects a container, not an element."""
+
+    def __init__(self) -> None:
+        self.found = False
+
+    def visit_Slice(self, node: ast.Slice) -> None:
+        self.found = True
+
+
 class _ExprTypeProbe(ShallowAstNodeProbe):
     def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
         self._collector = collector
@@ -191,11 +206,9 @@ class _ExprTypeProbe(ShallowAstNodeProbe):
         if bound:
             self.result = bound
             return
-        if _is_receiver_param_name(node.id):
-            cur_cls = self._collector._current_class_fqn()
-            if cur_cls:
-                self.result = cur_cls
-                return
+        if self._collector._is_receiver(node.id):
+            self.result = self._collector._current_class_fqn()
+            return
         resolved = self._collector._resolve_head(node.id)
         if resolved and (
             node.id in self._collector._local_class_names
@@ -229,6 +242,11 @@ class _ExprTypeProbe(ShallowAstNodeProbe):
         self.result = fn_probe.result
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
+        slicing = _SliceProbe()
+        slicing.visit(node.slice)
+        if slicing.found:
+            # `items[-n:]` is the container again, not one of its elements.
+            return
         ident = _bare_name_id(node.value)
         container_elem = (
             self._collector._lookup_var_elem_type(ident)
@@ -428,6 +446,10 @@ class _ExprChainProbe(ShallowAstNodeProbe):
         bound_chain = self._collector._lookup_var_chain(node.id)
         if bound_chain:
             self.chain = bound_chain
+            return
+        if node.id in self._collector._local_return_types:
+            # This module's function, named and not called: the function object, whose
+            # members (`told_from.register` on a `singledispatch`) are not its return type's.
             return
         resolved = self._collector._resolve_head(node.id)
         if resolved and not _looks_like_class_identifier(node.id):
@@ -977,6 +999,10 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._local_class_names = local_class_names
         self._scope_stack: list[str] = []
         self._class_stack: list[str] = []
+        self._receiver_stack: list[str] = []
+        """For each function being visited, its receiver: the first parameter when the function is
+        defined directly in a class body, else "". A second parameter named `cls`, or a lambda's
+        `cls`, is a plain parameter."""
         self._local_imports: dict[str, str] = {}
         self._local_bound_stack: list[frozenset[str]] = []
         self._var_type_stack: list[dict[str, str]] = [{}]
@@ -1681,6 +1707,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._loop_depth = 0
         self._scope_stack.append(node.name)
         self._class_stack.append(node.name)
+        self._receiver_stack.append("")
         cur_cls_fqn = self._current_class_fqn()
         member_types = self._class_member_types.setdefault(cur_cls_fqn, {})
         precollect = _ClassBodyPrecollectProbe(self, member_types)
@@ -1690,10 +1717,19 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         body_probe = _ClassBodyVisitProbe(self, node.name, cur_cls_fqn)
         for stmt in node.body:
             body_probe.visit(stmt)
+        self._receiver_stack.pop()
         self._class_stack.pop()
         self._scope_stack.pop()
         self._local_imports = saved_local_imports
         self._loop_depth = saved_depth
+
+    def _in_class_body(self) -> bool:
+        """Whether the function about to be visited is defined directly in a class body."""
+        return bool(self._class_stack) and self._scope_stack[-1:] == self._class_stack[-1:]
+
+    def _is_receiver(self, name: str) -> bool:
+        """Whether `name` is the receiver of the method being visited."""
+        return bool(self._receiver_stack) and self._receiver_stack[-1] == name
 
     def _visit_function(
         self,
@@ -1738,6 +1774,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             node=node,
         ).local_names
         self._loop_depth = 0
+        positional = (*node.args.posonlyargs, *node.args.args)
+        bound = self._in_class_body() and "staticmethod" not in _decorator_tails(node)
+        self._receiver_stack.append(positional[0].arg if bound and positional else "")
         self._scope_stack.append(node.name)
         doc = first_docstring_line(node)
         if doc:
@@ -1753,6 +1792,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._pop_type_frame()
         self._local_bound_stack.pop()
         self._scope_stack.pop()
+        self._receiver_stack.pop()
         self._local_imports = saved_local_imports
         self._loop_depth = saved_depth
 
@@ -1793,8 +1833,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             if not tuple(declared_annotations(arg)) and not _is_receiver_param_name(arg.arg)
         }
         if chains:
-            decorators = {_name_or_attr_tail(dec) for dec in node.decorator_list}
-            in_class = bool(self._class_stack) and self._scope_stack[-1:] == self._class_stack[-1:]
+            decorators = _decorator_tails(node)
+            in_class = self._in_class_body()
             via_instance = int(in_class and "staticmethod" not in decorators)
             via_class = int(in_class and "classmethod" in decorators)
             self.param_signatures.append(
