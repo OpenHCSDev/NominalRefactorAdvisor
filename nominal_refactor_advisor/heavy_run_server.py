@@ -38,10 +38,16 @@ from typing import ClassVar, Protocol, cast
 from pycodify import Assignment, generate_python_source
 from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionServer, ExecutionWaitResult
-from zmqruntime.messages import EndpointLaunch, EndpointLaunchMismatchError, ExecuteRequest
+from zmqruntime.messages import (
+    EndpointLaunch,
+    EndpointLaunchMismatchError,
+    ExecuteRequest,
+    ExecutionRecord,
+)
 from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.package_child import PackageChild
 
 
 class HeavyRun:
@@ -208,6 +214,7 @@ class HeavyRunServer(ExecutionServer):
     def __init__(self) -> None:
         super().__init__(config=HeavyRunConfig())
         self._last_finished = time.monotonic()
+        self._answers: dict[str, HeavyAnswer] = {}
 
     def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:
         heavy = HeavyRequest.from_source(request.pipeline_code)
@@ -216,14 +223,14 @@ class HeavyRunServer(ExecutionServer):
             if heavy.code == code_identity()
             else HeavyAnswer(0, "", "", answered=False)
         )
-        self.active_executions[execution_id].set_extra("answer", answer)
+        self._answers[execution_id] = answer
         self._last_finished = time.monotonic()
         return {}
 
-    def finalize_execution_record(self, record) -> None:  # type: ignore[no-untyped-def]
-        answer = record.pop_extra("answer", None)
-        if isinstance(answer, HeavyAnswer):
-            record.results_summary = asdict(answer)
+    def finalize_execution_record(self, record: ExecutionRecord) -> None:
+        """Put the answer in the completed record, which is what the waiting client receives."""
+
+        record.results_summary = asdict(self._answers.pop(record.execution_id))
 
     def has_unfinished_work(self) -> bool:
         lingering = time.monotonic() - self._last_finished < self.idle_seconds
@@ -248,8 +255,6 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
         log = self.config.socket_root() / "server.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        package_parent = str(Path(__file__).resolve().parent.parent)
-        environment = {**os.environ, "PYTHONPATH": package_parent}
         with log.open("ab") as output:
             return subprocess.Popen(
                 [
@@ -263,7 +268,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                env=environment,
+                env=PackageChild.environment(),
                 start_new_session=True,
             )
 

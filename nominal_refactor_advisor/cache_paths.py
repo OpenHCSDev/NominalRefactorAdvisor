@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import time
 
+from nominal_refactor_advisor.package_child import PackageChild
+
 
 @dataclass(frozen=True, kw_only=True)
 class ParseCachePolicy:
@@ -163,11 +165,12 @@ class AdvisorCacheRetention:
         except OSError:
             return
         subprocess.Popen(
-            [sys.executable, "-c", _SWEEP_IN_CHILD, str(_PACKAGE_PARENT), str(self.cache_home), str(active_cache_base)],
+            [sys.executable, "-c", _SWEEP_IN_CHILD, str(self.cache_home), str(active_cache_base)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env=PackageChild.environment(),
         )
 
     def sweep(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
@@ -363,15 +366,13 @@ class AdvisorCacheRetention:
         return True
 
 
-# The detached sweep imports the same package copy as its parent, so it is right under
-# `nra --from CHECKOUT` too.
-_PACKAGE_PARENT = Path(__file__).resolve().parents[1]
+# The detached sweep imports the same package copy as its parent (`PackageChild`), so it is right
+# under `nra --from CHECKOUT` too.
 _SWEEP_IN_CHILD = """
 import sys
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
 from nominal_refactor_advisor.cache_paths import AdvisorCacheRetention
-AdvisorCacheRetention(Path(sys.argv[2])).sweep(Path(sys.argv[3]))
+AdvisorCacheRetention(Path(sys.argv[1])).sweep(Path(sys.argv[2]))
 """
 
 
