@@ -23,6 +23,7 @@ from typing import ClassVar, cast
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.hidden_imports import top_level_imported_modules
 from nominal_refactor_advisor.annotation_semantics import (
     NominalAnnotationSourceAuthority,
     TypeWrapper,
@@ -50,7 +51,15 @@ from nominal_refactor_advisor.class_index import (
     module_import_aliases,
 )
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import (
+    ConditionalBlock,
+    ConditionalExpression,
+    FunctionDefinition,
+    ImportFromStatement,
+    ImportStatement,
+    MatchCase,
+    NameExpression,
+)
 from nominal_refactor_advisor.observation_families import (
     ShapeFamily,
     TypeArgumentResolver,
@@ -901,6 +910,9 @@ class BranchRead(MemberUse):
     """`x.member` (or `x.member()`) read in a test that selects a branch."""
 
     called: bool
+    body_sources: tuple[str, ...]
+    """The modules the selected branches draw their imported names from: moving a
+    branch onto another module makes that module import these."""
 
 
 @dataclass(frozen=True)
@@ -917,6 +929,39 @@ class ConsumerShapesModule:
     module_name: str
     branch_reads: tuple[BranchRead, ...]
     lambda_calls: tuple[LambdaCall, ...]
+    imported_modules: tuple[str, ...]
+    """The modules this module imports at top level."""
+
+
+def branch_bodies(node: ast.AST) -> Iterator[ast.AST]:
+    """The code a branch test at this node selects between."""
+
+    for block in ConditionalBlock.within((node,)):
+        yield from (*block.body, *block.orelse)
+    for expression in ConditionalExpression.within((node,)):
+        yield from (expression.body, expression.orelse)
+    for case in MatchCase.within((node,)):
+        yield from case.body
+
+
+def _imported_name_sources(parsed_module: ParsedModule) -> Mapping[str, str]:
+    """Each name a top-level import binds, with the module it comes from."""
+
+    sources: dict[str, str] = {}
+    body = parsed_module.module.body
+    for statement in ImportStatement.within(body):
+        for alias in statement.names:
+            root = alias.name.partition(".")[0]
+            sources[alias.asname or root] = alias.name if alias.asname else root
+    for imported in ImportFromStatement.within(body):
+        resolved = parsed_module.module_path_identity.resolve_import_from_module(
+            imported_module=imported.module, level=imported.level
+        )
+        if resolved is not None:
+            for alias in imported.names:
+                if alias.name != "*":
+                    sources[alias.asname or alias.name] = resolved
+    return sources
 
 
 def branch_tests(node: ast.AST) -> Iterator[ast.expr]:
@@ -987,6 +1032,7 @@ class ConsumerShapeFamily(ShapeFamily[ConsumerShapesModule]):
         reads = []
         calls = []
         file_path = parsed_module.file_path
+        sources = _imported_name_sources(parsed_module)
         for node_type in (ast.If, ast.While, ast.IfExp, ast.comprehension, ast.match_case):
             for node_index, node in index.indexed_nodes_of_type(node_type):
                 tests = tuple(branch_tests(node))
@@ -1003,6 +1049,16 @@ class ConsumerShapeFamily(ShapeFamily[ConsumerShapesModule]):
                                 member,
                                 cls.receiver(read, resolver),
                                 called,
+                                tuple(
+                                    sorted(
+                                        {
+                                            sources[name.id]
+                                            for part in branch_bodies(node)
+                                            for name in NameExpression.within(ast.walk(part))
+                                            if name.id in sources
+                                        }
+                                    )
+                                ),
                             )
                         )
         for node_index, node in index.indexed_nodes_of_type(ast.Call):
@@ -1024,7 +1080,12 @@ class ConsumerShapeFamily(ShapeFamily[ConsumerShapesModule]):
                             )
                         )
         return [
-            ConsumerShapesModule(parsed_module.module_name, tuple(reads), tuple(calls))
+            ConsumerShapesModule(
+                parsed_module.module_name,
+                tuple(reads),
+                tuple(calls),
+                top_level_imported_modules(parsed_module),
+            )
         ]
 
 

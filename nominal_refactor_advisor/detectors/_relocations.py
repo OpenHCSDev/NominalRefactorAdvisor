@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from operator import attrgetter
@@ -277,6 +277,40 @@ class RelocationIndex:
     branch_reads: dict[str, list[BranchRead]]
     lambda_calls: dict[str, list[LambdaCall]]
     typing: DeclaredReceiverTyping
+    imported_modules: Mapping[str, tuple[str, ...]]
+    """Each scanned module's top-level imports."""
+
+    def imports_reach(self, source: str, target: str) -> bool:
+        """Whether importing `source` loads `target`, through scanned top-level imports."""
+
+        seen: set[str] = set()
+        pending = [source]
+        while pending:
+            module = pending.pop()
+            if module == target:
+                return True
+            if module not in seen:
+                seen.add(module)
+                pending.extend(self.imported_modules.get(module, ()))
+        return False
+
+    def movable(self, read: BranchRead, sites: Sequence[RestatingSite]) -> bool:
+        """Whether `read`'s branches can move onto the modules declaring the sites. A
+        branch drawing on a module that loads one of them would make that module
+        import its own consumer: the branch is pinned there, and the member it tests
+        is that consumer's declaration, not a restated subtype."""
+
+        homes = {
+            indexed.module_name
+            for site in sites
+            if (indexed := self.families.class_index.classes_by_symbol.get(site.detail[0]))
+            is not None
+        }
+        return not any(
+            source not in homes and self.imports_reach(source, home)
+            for source in read.body_sources
+            for home in homes
+        )
 
     def reaching(
         self, uses: Iterable[UseT], sites: Sequence[RestatingSite]
@@ -318,7 +352,9 @@ class RelocationIndex:
 def _relocation_index(projections_by_family: CompactProjectionGroups) -> RelocationIndex:
     reads: dict[str, list[BranchRead]] = defaultdict(list)
     calls: dict[str, list[LambdaCall]] = defaultdict(list)
+    imported: dict[str, tuple[str, ...]] = {}
     for module in ConsumerShapeFamily.modules_in(projections_by_family):
+        imported[module.module_name] = module.imported_modules
         for read in module.branch_reads:
             reads[read.member].append(read)
         for call in module.lambda_calls:
@@ -339,6 +375,7 @@ def _relocation_index(projections_by_family: CompactProjectionGroups) -> Relocat
             CompactModuleClassProjectionFamily.modules_in(projections_by_family),
             class_index,
         ),
+        imported,
     )
 
 
@@ -469,7 +506,11 @@ class ConstantSubtypeAnswerDetector(
     def consumers(
         self, sites: Sequence[RestatingSite], context: RelocationIndex
     ) -> ReachingUses[BranchRead]:
-        return context.reaching(context.branch_reads.get(sites[0].group, ()), sites)
+        reaching = context.reaching(context.branch_reads.get(sites[0].group, ()), sites)
+        return ReachingUses(
+            tuple(read for read in reaching.counted if context.movable(read, sites)),
+            reaching.uncounted,
+        )
 
     def describe(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> str:
         answers = _listed(
