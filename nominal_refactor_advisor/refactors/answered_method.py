@@ -13,7 +13,12 @@ from abc import ABC, abstractmethod
 
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
-from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition, StarredArgument
+from nominal_refactor_advisor.foreign_family import (
+    ClassDefinition,
+    FunctionDefinition,
+    LoopIteration,
+    StarredArgument,
+)
 from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import CompactIndexedClass
@@ -1011,40 +1016,34 @@ class FieldWalk:
     declares and goes straight back to `x`: a rename moves the declaration and the lookup
     together, no name leaves the loop as a string, and a method is never a field."""
 
-    lookups: tuple[ast.Call, ...]
+    lookups: tuple[ast.AST, ...]
 
     FIELD_CALLS: ClassVar[frozenset[tuple[str, ...]]] = frozenset({("fields",), ("dataclasses", "fields")})
 
     @classmethod
-    def of(cls, call: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> FieldWalk | None:
+    def of(cls, call: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> FieldWalk | None:
         """The walk `call` drives, when `call` is `fields(x)` iterated by a loop whose
         target never reaches anything but a lookup on `x`; None otherwise."""
 
-        if (
-            ExpressionReference.decoded(call.func).attribute_chain not in cls.FIELD_CALLS
-            or len(call.args) != 1
-            or call.keywords
-        ):
-            return None
-        loop = parents.get(call)
-        match loop:
-            case ast.For(target=target, iter=iterable, body=body, orelse=orelse) if iterable is call:
-                region: tuple[ast.AST, ...] = (*body, *orelse)
-            case ast.comprehension(target=target, iter=iterable) if iterable is call:
-                region = (parents[loop],)
+        reference = ExpressionReference.decoded(call)
+        loop = LoopIteration.decoded(parents.get(call))
+        match reference.arguments:
+            case (receiver,) if reference.callee.attribute_chain in cls.FIELD_CALLS and not reference.keywords.entries:
+                pass
             case _:
                 return None
-        bound = ExpressionReference.decoded(target).identifier
+        if loop is None or loop.iterable is not call:
+            return None
+        bound = ExpressionReference.decoded(loop.target).identifier
         if bound is None:
             return None
-        receiver = ast.dump(call.args[0])
         uses = [
             node
-            for root in region
+            for root in loop.region(parents)
             for node in ast.walk(root)
-            if node is not target and ExpressionReference.decoded(node).identifier == bound
+            if node is not loop.target and ExpressionReference.decoded(node).identifier == bound
         ]
-        lookups = tuple(cls._own_lookup(use, bound, receiver, parents) for use in uses)
+        lookups = tuple(cls._own_lookup(use, bound, ast.dump(receiver), parents) for use in uses)
         if not uses or None in lookups:
             return None
         return cls(tuple(lookup for lookup in lookups if lookup is not None))
@@ -1052,20 +1051,22 @@ class FieldWalk:
     @staticmethod
     def _own_lookup(
         use: ast.AST, bound: str, receiver: str, parents: Mapping[ast.AST, ast.AST]
-    ) -> ast.Call | None:
+    ) -> ast.AST | None:
         """The `getattr(<receiver>, <bound>.name)` this use of the target is the name of."""
 
         attribute = parents.get(use)
         if attribute is None or ExpressionReference.decoded(attribute).attribute_chain != (bound, "name"):
             return None
-        match parents.get(attribute):
-            case ast.Call(func=func, args=[owner, name, *_]) as lookup if (
-                name is attribute
-                and AttributeLookup.module_lookup_callee(func) in AttributeLookup.OBJECT_LOOKUPS
-                and ast.dump(owner) == receiver
-            ):
-                return lookup
-        return None
+        lookup = parents.get(attribute)
+        call = ExpressionReference.decoded(lookup)
+        match call.arguments:
+            case (owner, name, *_) if name is attribute and ast.dump(owner) == receiver:
+                pass
+            case _:
+                return None
+        if AttributeLookup.module_lookup_callee(call.callee.referenced) not in AttributeLookup.OBJECT_LOOKUPS:
+            return None
+        return lookup
 
 
 @dataclass(frozen=True)

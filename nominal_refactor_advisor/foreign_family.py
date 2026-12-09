@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from abc import ABCMeta, abstractmethod
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from typing import ClassVar, Self
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
@@ -200,3 +200,47 @@ class AnnAssignStatement(AssignmentStatement):
     @property
     def annotation(self) -> ast.expr | None:
         return self.node.annotation
+
+
+class LoopIteration(ForeignAdapter):
+    """A loop that binds a target to each item of an iterable: `for` (sync or async), or
+    one generator of a comprehension."""
+
+    __registry_key__ = "adapts"
+
+    @property
+    def target(self) -> ast.expr:
+        return self.node.target
+
+    @property
+    def iterable(self) -> ast.expr:
+        return self.node.iter
+
+    @abstractmethod
+    def region(self, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:
+        """The nodes in which the target holds an item of the iterable."""
+
+
+class ForLoop(LoopIteration):
+    """`for target in iterable:`, its body and its `else` branch."""
+
+    adapts = ast.For
+
+    def region(self, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:
+        return (*self.node.body, *self.node.orelse)
+
+
+class AsyncForLoop(ForLoop):
+    """`async for target in iterable:`."""
+
+    adapts = ast.AsyncFor
+
+
+class ComprehensionGenerator(LoopIteration):
+    """One `for target in iterable` clause of a comprehension: the target holds in the
+    whole comprehension that owns it."""
+
+    adapts = ast.comprehension
+
+    def region(self, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:
+        return (parents[self.node],)
