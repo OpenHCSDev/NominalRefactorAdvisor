@@ -33,7 +33,10 @@ _MIN_ROLE_WORD = 3
 _MAX_VALUE_TYPE_FIELDS = 6
 """Dataclasses up to this many fields count as value types a prefixed slot group can restate."""
 _GENERIC_FIELD_NAMES = frozenset(
-    {"data", "id", "key", "kind", "line", "location", "name", "node", "path", "source", "text", "type", "value"}
+    {
+        "after", "before", "data", "id", "key", "kind", "line", "location", "name", "node", "path",
+        "root", "scope", "source", "text", "type", "value",
+    }
 )
 """Field names too common to identify a value type alone: `(line, name)` or `(name, value)` matches
 prefixed pairs by coincidence; a type needs at least one specific field to own a role."""
