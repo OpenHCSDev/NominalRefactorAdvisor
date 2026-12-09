@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Self
 
 from nominal_refactor_advisor.assignment_projection import (
     AssignmentStatementNameProjection,
+    NamedAssignmentSelection,
 )
 from nominal_refactor_advisor.ast_projection import CallKeyword
 from nominal_refactor_advisor.ast_tools import (
@@ -36,9 +37,6 @@ from nominal_refactor_advisor.class_families.parsed_index import (
 from nominal_refactor_advisor.class_identity_observations import (
     DeclaredIdentities,
     DeclaredIdentityFamily,
-)
-from nominal_refactor_advisor.codemod_declaration_source import (
-    DirectClassDeclarationAuthority,
 )
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -518,6 +516,36 @@ class ResolvedClassTarget:
                 ),
             )
         return None
+
+
+@dataclass(frozen=True)
+class DirectClassDeclarationAuthority:
+    """Project direct annotated class fields to exact source declarations."""
+
+    source_segments: SourceLineSegmentAuthority
+    node: ast.ClassDef
+
+    def annotated_field(self, name: str) -> ast.AnnAssign:
+        """Select one original direct field, rejecting missing or rebound declarations."""
+        (statement,) = NamedAssignmentSelection((name,)).statements(self.node.body)
+        if not isinstance(statement, ast.AnnAssign) or not isinstance(
+            statement.target, ast.Name
+        ):
+            raise ValueError(f"Class member {name!r} is not one direct annotated field")
+        return statement
+
+    def declarations_by_name(self) -> dict[str, str]:
+        declaration_by_name: dict[str, str] = {}
+        for statement in self.node.body:
+            if not isinstance(statement, ast.AnnAssign):
+                continue
+            if not isinstance(statement.target, ast.Name):
+                continue
+            source_segment = self.source_segments.segment_for_node(statement)
+            if source_segment is None:
+                return {}
+            declaration_by_name[statement.target.id] = source_segment.strip()
+        return declaration_by_name
 
 
 @dataclass(frozen=True)

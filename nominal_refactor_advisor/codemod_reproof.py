@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import (
     ClassVar,
+    Protocol,
     TypeVar,
 )
 
@@ -205,3 +206,27 @@ class RepositorySourceReprovedOperation(SourceReprovedOperation):
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (
         CodemodSourceDependencyScope.REPOSITORY
     )
+
+
+class SourceEditDerivationProtocol(Protocol):
+    """Source-backed derivation producing nominal edits from a snapshot."""
+
+    def source_edits(self) -> tuple[NominalSourceEdit, ...]: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class DerivationBackedReprovedOperationABC(RepositorySourceReprovedOperation):
+    """Repository-scoped reproved operation delegating edits to `required_derivation(snapshot)`."""
+
+    @abstractmethod
+    def required_derivation(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> SourceEditDerivationProtocol:
+        raise NotImplementedError
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        return self.required_derivation(snapshot).source_edits()

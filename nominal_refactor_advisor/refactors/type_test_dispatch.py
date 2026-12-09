@@ -566,20 +566,20 @@ class InlineCallReplacementMixin:
         return call_expr
 
 
-class VoidSiteMixin:
-    """Shared `is_void_method = True` capability for void statement sites."""
-
-    @property
-    def is_void_method(self) -> bool:
-        return True
-
-
 class NonPropagatingReturnTypeMixin:
     """Shared `propagates_function_return_type = False` capability."""
 
     @property
     def propagates_function_return_type(self) -> bool:
         return False
+
+
+class VoidSiteMixin(NonPropagatingReturnTypeMixin):
+    """Shared `is_void_method = True` capability for void statement sites."""
+
+    @property
+    def is_void_method(self) -> bool:
+        return True
 
 
 class PropagatingReturnTypeMixin:
@@ -590,9 +590,7 @@ class PropagatingReturnTypeMixin:
         return True
 
 
-class VoidStatementSiteMixin(
-    VoidSiteMixin, NonPropagatingReturnTypeMixin, InlineCallReplacementMixin
-):
+class VoidStatementSiteMixin(VoidSiteMixin, InlineCallReplacementMixin):
     """Shared void statement-site capabilities for dispatch, absence, and threaded sites."""
 
     @property
@@ -762,19 +760,6 @@ class OrElseGuardedRenderMixin:
         )
 
 
-class PrefixGuardedAndAssigningRenderMixin:
-    """Shared `if PREFIX:\\n    t1, ... = call_expr` rendering."""
-
-    guard_expr: ast.expr
-    target_names: tuple[str, ...]
-
-    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
-        return (
-            f"if {ast.unparse(self.guard_expr)}:\n"
-            f"{line_indent}    {', '.join(self.target_names)} = {call_expr}"
-        )
-
-
 @dataclass(frozen=True)
 class DispatchSite(InlineCallReplacementMixin, PushableCallSiteMixin):
     """One consumer-side type-test site normalized into arms plus a base default."""
@@ -879,8 +864,23 @@ class _GuardedNoTautologicalUnwrap:
         return None
 
 
+class _SingleReturnExprInPlaceDefaultMixin:
+    """Shared `render_in_place_default` for expression sites returning one value expression."""
+
+    def render_in_place_default(
+        self, default_body: tuple[ast.stmt, ...], line_indent: str = ""
+    ) -> str | None:
+        del line_indent
+        if len(default_body) == 1 and isinstance(default_body[0], ast.Return):
+            for value in optional_values(default_body[0]):
+                return ast.unparse(ast.fix_missing_locations(value))
+        return None
+
+
 @dataclass(frozen=True)
-class TernaryDispatchSite(NodeOffsetsMixin, DispatchSite):
+class TernaryDispatchSite(
+    _SingleReturnExprInPlaceDefaultMixin, NodeOffsetsMixin, DispatchSite
+):
     """`a if isinstance(x, Sub) else b` replaced inline by `x.method(...)`."""
 
     node: ast.IfExp
@@ -903,15 +903,6 @@ class TernaryDispatchSite(NodeOffsetsMixin, DispatchSite):
         if SourceTextSpan(start, end).contains_comment(geometry.source):
             return None
         return start, end, segment, (self.node,)
-
-    def render_in_place_default(
-        self, default_body: tuple[ast.stmt, ...], line_indent: str = ""
-    ) -> str | None:
-        del line_indent
-        if len(default_body) == 1 and isinstance(default_body[0], ast.Return):
-            for value in optional_values(default_body[0]):
-                return ast.unparse(ast.fix_missing_locations(value))
-        return None
 
 
 class _PartialExpressionDispatchSiteMixin:
@@ -949,7 +940,7 @@ class PrefixGuardedOrTernaryDispatchSite(
 
 
 @dataclass(frozen=True)
-class BooleanPredicateDispatchSite(DispatchSite):
+class BooleanPredicateDispatchSite(_SingleReturnExprInPlaceDefaultMixin, DispatchSite):
     """`return isinstance(x, Sub)` replaced by `return x.method()`."""
 
     predicate_expr: ast.expr
@@ -1025,15 +1016,6 @@ class BooleanPredicateDispatchSite(DispatchSite):
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         return geometry.required_node_offsets(self.predicate_expr)
-
-    def render_in_place_default(
-        self, default_body: tuple[ast.stmt, ...], line_indent: str = ""
-    ) -> str | None:
-        del line_indent
-        if len(default_body) == 1 and isinstance(default_body[0], ast.Return):
-            for value in optional_values(default_body[0]):
-                return ast.unparse(ast.fix_missing_locations(value))
-        return None
 
     @property
     def returns_constant_bool(self) -> bool:
@@ -1375,6 +1357,19 @@ class AssigningCallSiteMixin(_ReassignedTargetsMixin):
 
 
 @dataclass(frozen=True)
+class PrefixGuardedAndAssigningRenderMixin(AssigningCallSiteMixin):
+    """Shared `if PREFIX:\\n    t1, ... = call_expr` rendering."""
+
+    guard_expr: ast.expr = ast.Constant(value=True)
+
+    def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
+        return (
+            f"if {ast.unparse(self.guard_expr)}:\n"
+            f"{line_indent}    {', '.join(self.target_names)} = {call_expr}"
+        )
+
+
+@dataclass(frozen=True)
 class AssigningStatementDispatchSite(
     AssigningCallSiteMixin, _GuardedNoTautologicalUnwrap, _StatementSpanDispatchSite
 ):
@@ -1387,8 +1382,6 @@ class PrefixGuardedAndAssigningDispatchSite(
 ):
     """`if PREFIX and [not] TEST: target = ...` replaced by
     `if PREFIX:\\n    target = x.method(...)`."""
-
-    guard_expr: ast.expr = ast.Constant(value=True)
 
 
 @dataclass(frozen=True)

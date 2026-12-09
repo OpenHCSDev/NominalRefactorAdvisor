@@ -41,7 +41,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.declaration_dependencies import (
     ModuleLexicalDependencyProjection,
     ModuleNameReferenceSurface,
-    MovableDeclaration,
 )
 from nominal_refactor_advisor.public_exports import (
     ModulePublicExportSourceAuthority,
@@ -228,24 +227,9 @@ class TopLevelBindingRenameTarget:
         return cls(source_module, declaration)
 
     @property
-    def node(self) -> MovableDeclaration:
-        return self.declaration.node
-
-    @property
-    def file_path(self) -> str:
-        return self.source_module.file_path
-
-    @property
-    def module_name(self) -> str:
-        return self.source_module.module_name
-
-    @property
-    def name(self) -> str:
-        return self.declaration.name
-
-    @property
     def self_binding_owner(self) -> ast.ClassDef | None:
-        return self.node if isinstance(self.node, ast.ClassDef) else None
+        node = self.declaration.node
+        return node if isinstance(node, ast.ClassDef) else None
 
 
 @dataclass(frozen=True)
@@ -315,7 +299,7 @@ class DeclarationAuthorityRenameBindingClosure:
             for module in parsed_modules
             for reference in DeclarationAuthorityImportReference.for_name(
                 module,
-                target.name,
+                target.declaration.name,
             )
         )
         consumers_by_origin: dict[str, list[DeclarationAuthorityImportReference]] = (
@@ -324,8 +308,8 @@ class DeclarationAuthorityRenameBindingClosure:
         for reference in import_references:
             consumers_by_origin[reference.imported_module_name].append(reference)
 
-        renamed_module_names = {target.module_name}
-        pending_module_names = deque((target.module_name,))
+        renamed_module_names = {target.source_module.module_name}
+        pending_module_names = deque((target.source_module.module_name,))
         while pending_module_names:
             origin_module_name = pending_module_names.popleft()
             for reference in consumers_by_origin[origin_module_name]:
@@ -346,7 +330,7 @@ class DeclarationAuthorityRenameBindingClosure:
     @cached_property
     def renamed_symbols(self) -> frozenset[str]:
         return frozenset(
-            f"{module_name}.{self.target.name}"
+            f"{module_name}.{self.target.declaration.name}"
             for module_name in self.renamed_module_names
         )
 
@@ -374,7 +358,9 @@ class DeclarationAuthorityModuleReferenceProof:
 
     @cached_property
     def final_binding_is_renamed(self) -> bool:
-        binding = self.binding_authority.snapshot_before().binding_for(self.target.name)
+        binding = self.binding_authority.snapshot_before().binding_for(
+            self.target.declaration.name
+        )
         return (
             binding is not None
             and binding.qualified_name in self.binding_closure.renamed_symbols
@@ -398,7 +384,7 @@ class DeclarationAuthorityModuleReferenceProof:
             and not self.annotation_mode.annotations_execute_at_declaration
             and self.final_binding_is_renamed
             and surface.resolves_module_name(
-                self.target.name,
+                self.target.declaration.name,
                 self.target.self_binding_owner,
             )
         )
@@ -431,9 +417,9 @@ class DeclarationAuthorityModuleReferenceProof:
     ) -> bool:
         return (
             self.final_binding_is_renamed
-            and surface.reference_count(self.target.name) > 0
+            and surface.reference_count(self.target.declaration.name) > 0
             and surface.resolves_module_name(
-                self.target.name,
+                self.target.declaration.name,
                 self.target.self_binding_owner,
             )
         )
@@ -445,11 +431,11 @@ class DeclarationAuthorityModuleReferenceProof:
         for surface in self.lexical_dependencies.direct_annotation_name_surfaces:
             reference = surface.reference
             if (
-                reference.id != self.target.name
+                reference.id != self.target.declaration.name
                 or not self.final_binding_is_renamed
                 or self.proves_direct_surface_binding(surface)
                 or not surface.resolves_module_name(
-                    self.target.name,
+                    self.target.declaration.name,
                     self.target.self_binding_owner,
                 )
                 or self.binding_authority.snapshot_before(
@@ -458,7 +444,7 @@ class DeclarationAuthorityModuleReferenceProof:
             ):
                 continue
             raise ValueError(
-                f"Declaration authority {self.target.name!r} has an unresolved "
+                f"Declaration authority {self.target.declaration.name!r} has an unresolved "
                 "eager annotation reference"
             )
 
@@ -504,19 +490,21 @@ class DeclarationAuthorityModuleRenameProof:
         public_export_source = ModulePublicExportSourceAuthority.from_module(
             module.module
         )
+        target_name = target.declaration.name
+        target_file_path = target.source_module.file_path
         named_public_exports = (
             ()
             if public_export_source is None
-            else public_export_source.name_references(target.name)
+            else public_export_source.name_references(target_name)
         )
-        renames_local_binding = module.file_path == target.file_path or any(
+        renames_local_binding = module.file_path == target_file_path or any(
             reference.changes_local_binding for reference in imports
         )
         public_exports = named_public_exports if renames_local_binding else ()
         stable_public_exports = (
             ()
             if renames_local_binding
-            or target.name
+            or target_name
             not in SourceTopLevelDeclarationIndex(
                 source_path=module.file_path,
                 module=module.module,
@@ -527,7 +515,7 @@ class DeclarationAuthorityModuleRenameProof:
             module,
             declared_assignment_authority_names=(
                 target.declaration.assigned_binding_names
-                if module.file_path == target.file_path
+                if module.file_path == target_file_path
                 else frozenset()
             ),
         )
@@ -541,7 +529,7 @@ class DeclarationAuthorityModuleRenameProof:
         reference_proof.require_complete_eager_annotations()
         direct_references = tuple(
             surface.reference
-            for surface in lexical_dependencies.external_surfaces_named(target.name)
+            for surface in lexical_dependencies.external_surfaces_named(target_name)
             if reference_proof.proves_direct_reference(surface)
         )
         external_surfaces_by_reference_id = {
@@ -552,7 +540,7 @@ class DeclarationAuthorityModuleRenameProof:
             (node, root_surface)
             for node in ast.walk(module.module)
             if isinstance(node, ast.Attribute)
-            if node.attr == target.name
+            if node.attr == target_name
             if (root_reference := nominal_reference_root(node)) is not None
             if (
                 root_surface := external_surfaces_by_reference_id.get(
@@ -576,7 +564,7 @@ class DeclarationAuthorityModuleRenameProof:
         return cls(
             module=module,
             declaration=(
-                target.declaration if module.file_path == target.file_path else None
+                target.declaration if module.file_path == target_file_path else None
             ),
             imports=imports,
             public_exports=public_exports,
@@ -608,12 +596,12 @@ class DeclarationAuthorityModuleRenameProof:
             )
             in binding_closure.renamed_module_names
             for alias in statement.names
-            if alias.name == target.name
+            if alias.name == target.declaration.name
             if id(alias) not in supported_alias_ids
         )
         if unsupported_imports:
             raise ValueError(
-                f"Declaration authority {target.name!r} has a nested import consumer"
+                f"Declaration authority {target.declaration.name!r} has a nested import consumer"
             )
 
     @staticmethod
@@ -624,21 +612,22 @@ class DeclarationAuthorityModuleRenameProof:
         binding_closure: DeclarationAuthorityRenameBindingClosure,
         repository_bindings: RepositoryModuleBindingProof,
     ) -> None:
+        target_name = target.declaration.name
         for origin in module_star_import_origins(module):
             if not origin.within(binding_closure.renamed_module_names):
                 continue
             exposures = tuple(
                 origin.exposure_in(repository_bindings, name)
-                for name in (target.name, new_name)
+                for name in (target_name, new_name)
             )
             if any(exposure.introduces_uncertainty for exposure in exposures):
                 raise ValueError(
-                    f"Declaration authority {target.name!r} has an unresolved "
+                    f"Declaration authority {target_name!r} has an unresolved "
                     "star-import boundary"
                 )
             if any(exposure.proves_public_exposure for exposure in exposures):
                 raise ValueError(
-                    f"Declaration authority {target.name!r} has an affected "
+                    f"Declaration authority {target_name!r} has an affected "
                     "star-import boundary"
                 )
 
@@ -654,30 +643,31 @@ class DeclarationAuthorityModuleRenameProof:
         )
         if not changing_imports:
             return
+        target_name = target.declaration.name
         declaration_index = SourceTopLevelDeclarationIndex(
             source_path=module.file_path,
             module=module.module,
         )
         old_name_bindings = declaration_index.binding_statements_by_name.get(
-            target.name,
+            target_name,
             (),
         )
         import_statements = tuple(
             dict.fromkeys(reference.statement for reference in changing_imports)
         )
         if old_name_bindings != import_statements:
-            raise ValueError(f"Imported declaration binding {target.name!r} is rebound")
+            raise ValueError(f"Imported declaration binding {target_name!r} is rebound")
         if new_name in declaration_index.binding_statements_by_name:
             raise ValueError(
                 f"Replacement name {new_name!r} collides in {module.file_path!r}"
             )
         if (
             module_public_export_contract(module)
-            .exposure_for(target.name)
+            .exposure_for(target_name)
             .introduces_uncertainty
         ):
             raise ValueError(
-                f"Imported declaration binding {target.name!r} has unresolved "
+                f"Imported declaration binding {target_name!r} has unresolved "
                 "export policy"
             )
 
@@ -854,7 +844,8 @@ class DeclarationAuthorityModuleRedirectProof(DeclarationAuthorityModuleRenamePr
         proof = super().require(module, new_name, binding_closure, repository_bindings)
         return replace(
             proof,
-            redirected_imports_are_removed=module.file_path != binding_closure.target.file_path
+            redirected_imports_are_removed=module.file_path
+            != binding_closure.target.source_module.file_path
             and new_name
             in SourceTopLevelDeclarationIndex(
                 source_path=module.file_path, module=module.module
@@ -927,7 +918,8 @@ class DeclarationAuthorityModuleBuiltinRedirectProof(DeclarationAuthorityModuleR
                 )
         return replace(
             proof,
-            redirected_imports_are_removed=module.file_path != binding_closure.target.file_path,
+            redirected_imports_are_removed=module.file_path
+            != binding_closure.target.source_module.file_path,
         )
 
     def qualified_reference_offsets(
@@ -1031,7 +1023,7 @@ class DeclarationAuthorityRenameProof:
 
         surface = module.fact(_ModuleDynamicNameSurfaceIndex)
         return (
-            target.name in surface.identifier_text
+            target.declaration.name in surface.identifier_text
             or surface.has_star_import
             or bool(binding_closure.imports_for(module))
         )
@@ -1042,7 +1034,8 @@ class DeclarationAuthorityRenameProof:
         target: TopLevelBindingRenameTarget,
         modules: tuple[DeclarationAuthorityModuleRenameProof, ...],
     ) -> None:
-        name_pattern = re.compile(rf"(?<![\w]){re.escape(target.name)}(?![\w])")
+        target_name = target.declaration.name
+        name_pattern = re.compile(rf"(?<![\w]){re.escape(target_name)}(?![\w])")
         annotation_literal_ids = frozenset(
             id(reference.literal)
             for module in modules
@@ -1053,7 +1046,6 @@ class DeclarationAuthorityRenameProof:
             for module in modules
             for reference in (*module.public_exports, *module.stable_public_exports)
         )
-        target_name = target.name
         for parsed_module in parsed_modules:
             surface = parsed_module.fact(_ModuleDynamicNameSurfaceIndex)
             spelled = target_name in surface.identifier_text
@@ -1122,7 +1114,8 @@ class DeclarationRedirectProof(DeclarationAuthorityRenameProof):
             cls
             if bound_name
             in SourceTopLevelDeclarationIndex(
-                source_path=redirected.file_path, module=redirected.source_module.module
+                source_path=redirected.source_module.file_path,
+                module=redirected.source_module.module,
             ).binding_statements_by_name
             else DeclarationBuiltinRedirectProof
         )

@@ -35,7 +35,6 @@ from pathlib import Path
 from typing import (
     ClassVar,
     Self,
-    TYPE_CHECKING,
     TypeVar,
     cast,
 )
@@ -55,6 +54,10 @@ from nominal_refactor_advisor.codemod_payload import (
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
+from nominal_refactor_advisor.codemod_selection_context import (
+    CodemodSelectorContext,
+)
+from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem
 from nominal_refactor_advisor.codemod_semantics import RewriteOperation
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary, SourceInsertionLayer
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
@@ -74,12 +77,6 @@ from nominal_refactor_advisor.source_index import (
     SourceIndex,
     SourceTargetSpan,
 )
-
-if TYPE_CHECKING:
-    from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-    from nominal_refactor_advisor.codemod_selection_context import (
-        CodemodSelectorContext,
-    )
 
 
 class SourceNodeDecoratorPolicy(Case):
@@ -1120,7 +1117,7 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
 class OperationFileChangeMixin:
     """Shared operation attribution and target file identity for file-level changes."""
 
-    operation_type: type[RefactorRecipeOperation]
+    operation_type: type[SourceRewritePlanItem]
     file_path: str
     rationale: str = ""
 
@@ -1144,7 +1141,7 @@ class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditAB
     @classmethod
     def from_operation(
         cls,
-        operation: RefactorRecipeOperation,
+        operation: SourceRewritePlanItem,
         *,
         requested_path: str,
         source_index: SourceIndex,
@@ -1318,7 +1315,7 @@ class TextFileCarryEnd(TextFileChange):
     @classmethod
     def carry(
         cls,
-        operation: RefactorRecipeOperation,
+        operation: SourceRewritePlanItem,
         *,
         source_path: str,
         destination_path: str,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from abc import abstractmethod
 from collections.abc import (
     Iterable,
     Mapping,
@@ -218,6 +219,11 @@ class SourceRewritePlanItem(SourceRewriteTargetReference):
         if self.rationale:
             return self.rationale
         return default
+
+    @classmethod
+    @abstractmethod
+    def operation_key(cls) -> str:
+        raise NotImplementedError
 
 
 @dataclass(frozen=True)
