@@ -113,6 +113,7 @@ class AdvisorCacheRetentionPolicy:
     max_root_count: int = 128
     max_total_bytes: int = 4 * 1024**3
     max_root_bytes: int = 2 * 1024**3
+    max_root_file_count: int = 120_000
     maintenance_interval_seconds: float = 3600.0
     active_lock_seconds: float = 600.0
 
@@ -238,12 +239,17 @@ class AdvisorCacheRetention:
 
         retained_usage: list[tuple[float, Path, int]] = []
         for modified_time, root_path in retained_rows:
-            root_size, _ = self._tree_usage(root_path)
-            if root_size > self.policy.max_root_bytes:
+            root_size, root_file_count = self._tree_usage(root_path)
+            if (
+                root_size > self.policy.max_root_bytes
+                or root_file_count > self.policy.max_root_file_count
+            ):
                 file_count, byte_count = self._prune_root_files(
                     root_path,
                     target_bytes=self.policy.max_root_bytes,
                     current_bytes=root_size,
+                    target_files=self.policy.max_root_file_count,
+                    current_files=root_file_count,
                 )
                 removed_file_count += file_count
                 removed_bytes += byte_count
@@ -295,6 +301,8 @@ class AdvisorCacheRetention:
         *,
         target_bytes: int,
         current_bytes: int,
+        target_files: int | None = None,
+        current_files: int = 0,
     ) -> tuple[int, int]:
         candidates: list[tuple[float, int, Path]] = []
         for directory_path, _, file_names in os.walk(root, followlinks=False):
@@ -310,7 +318,12 @@ class AdvisorCacheRetention:
         removed_file_count = 0
         removed_bytes = 0
         for _, file_size, file_path in sorted(candidates):
-            if current_bytes - removed_bytes <= target_bytes:
+            bytes_ok = current_bytes - removed_bytes <= target_bytes
+            files_ok = (
+                target_files is None
+                or current_files - removed_file_count <= target_files
+            )
+            if bytes_ok and files_ok:
                 break
             try:
                 file_path.unlink()

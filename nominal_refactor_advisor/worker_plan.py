@@ -159,7 +159,7 @@ class DetectorAnalysisWorkerPlan:
             return [function(item) for item in item_list]
         if (
             _analysis_process_pool_mp_context() is not None
-            and initializer is ScanCache.initialize_worker
+            and initializer == ScanCache.initialize_worker
             and not initargs
         ):
             return _fork_map_batches(

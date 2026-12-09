@@ -15,6 +15,7 @@ import io
 import re
 import tokenize
 import unicodedata
+import weakref
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -774,13 +775,22 @@ class NameUse:
     name: str
     kind: NameUseKind
 
+    _IN_MODULE_CACHE: ClassVar[
+        weakref.WeakKeyDictionary[ast.Module, frozenset[NameUse]]
+    ] = weakref.WeakKeyDictionary()
+
     @classmethod
     def in_module(cls, parsed_module: ParsedModule) -> frozenset[NameUse]:
         """Every name the module spells, by what the spelling does."""
 
-        return frozenset(
+        cached = cls._IN_MODULE_CACHE.get(parsed_module.module)
+        if cached is not None:
+            return cached
+        uses = frozenset(
             cls(name, kind) for name, kind, _line in cls.spellings(parsed_module)
         )
+        cls._IN_MODULE_CACHE[parsed_module.module] = uses
+        return uses
 
     @staticmethod
     def spellings(parsed_module: ParsedModule) -> Iterator[tuple[str, NameUseKind, int]]:

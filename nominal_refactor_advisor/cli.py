@@ -1115,9 +1115,10 @@ class JsonPayloadStructuralOverlapPolicy:
 
 
 class JsonPreparseCachePayloadMode(Enum):
-    """Pre-parse cache payload mode for JSON scans."""
+    """Pre-parse cache payload mode for scans."""
 
     DISABLED = ("disabled", False, False)
+    EXACT_FINDINGS = ("exact_findings", False, False)
     LOOP_SUMMARY = ("loop_summary", True, False)
     SEMANTIC_GRAPH_PAYLOAD = ("semantic_graph_payload", False, True)
 
@@ -1160,7 +1161,7 @@ class JsonPreparseCachePayloadMode(Enum):
 
 @dataclass(frozen=True)
 class JsonSummaryPreparseCachePolicy:
-    """Decide whether lightweight JSON can consult cache before parsing."""
+    """Decide whether a scan can consult cache before parsing and use compact analysis."""
 
     json_enabled: bool
     payload_profile: JsonPayloadProfile
@@ -1175,22 +1176,14 @@ class JsonSummaryPreparseCachePolicy:
 
     @property
     def mode(self) -> JsonPreparseCachePayloadMode:
-        if not (
-            self.json_enabled
-            and not self.structural_overlap_enabled
-            and not self.parsed_modules_required
-            and self.analysis_cache_dir is not None
-        ):
+        if self.analysis_cache_dir is None or not self.compact_analysis_compatible:
             return JsonPreparseCachePayloadMode.DISABLED
+        if not self.json_enabled:
+            return JsonPreparseCachePayloadMode.EXACT_FINDINGS
         sections = self.payload_profile.sections
         if sections.lightweight_status_payload:
             return JsonPreparseCachePayloadMode.LOOP_SUMMARY
-        if (
-            sections.semantic_descent_graph
-            and not sections.source_index
-            and not sections.needs_observation_graph
-            and not sections.finding_recipe_plan
-        ):
+        if sections.semantic_descent_graph:
             return JsonPreparseCachePayloadMode.SEMANTIC_GRAPH_PAYLOAD
         return JsonPreparseCachePayloadMode.DISABLED
 
@@ -1206,13 +1199,12 @@ class JsonSummaryPreparseCachePolicy:
 
     @property
     def compact_analysis_compatible(self) -> bool:
-        """Whether this JSON payload can be built without retained modules."""
-        return (
-            self.json_enabled
-            and not self.structural_overlap_enabled
-            and self.payload_profile.sections.compact_analysis_compatible
-            and not self.parsed_modules_required
-        )
+        """Whether this report payload can be built without retained modules."""
+        if self.structural_overlap_enabled or self.parsed_modules_required:
+            return False
+        if not self.json_enabled:
+            return True
+        return self.payload_profile.sections.compact_analysis_compatible
 
     @property
     def uses_evidence_local_partial_reuse(self) -> bool:
@@ -2092,17 +2084,17 @@ def format_raw_findings_suppressed_markdown(findings: list[RefactorFinding]) -> 
             "gate is active."
         ),
         (
-            "   - Use the gate to inspect authority proof obligations before "
-            "evaluating any transformation."
-        ),
-        (
-            "   - Use --raw-findings (or --json --json-payload full) to emit "
-            "all raw findings directly."
+            "   - Use --raw-findings (or --raw-findings --json) to emit all "
+            "raw findings directly."
         ),
         f"   - Suppressed finding count: {len(findings)}",
     ]
     if histogram:
         lines.append(f"   - Top patterns: {histogram}")
+        top_pid = histogram.split(" ", 1)[0]
+        lines.append(
+            f"   - Zero a class across this scope: nra <paths> --class {top_pid} --expect-zero"
+        )
     return "\n".join(lines)
 
 
@@ -2435,37 +2427,27 @@ class CliArguments:
             ),
             formatter_class=argparse.RawDescriptionHelpFormatter,
             description=(
-                "NominalRefactorAdvisor (nra): sub-second static Python compiler/tracing CLI "
-                "and proof-checked repo-wide codemod engine.\n\n"
-                "Instant static queries (zero runtime import tax, incrementally cached):\n"
-                "  nra query mro <Class> [ROOT]               C3 MRO, override owners, MRO fields, subclasses\n"
-                "  nra query symbol <Mod.Sym> [ROOT]          file:line, signature, lexical deps, callers (--source)\n"
-                "  nra query deps <Mod> [ROOT]                upstream/downstream module graph & import cycles\n"
-                "  nra query external-deps <Mod> [ROOT]       transitive 3rd-party roots & shortest import chains\n"
-                "  nra query field <Name> [ROOT]              cross-repo declarations, writes, and reads (--in, --in-loop)\n"
-                "  nra query calls <n1,n2> [ROOT]             external/tensor calls & dotted probes ranked by loop depth\n"
-                "  nra query slice <Mod> [ROOT]               single-file SCCs & extractable monolith closures\n\n"
-                "Direct proof-checked codemods (dry-run by default; add --apply, zero TIME-3 shims):\n"
-                "  nra codemod extract SRC DST --roots Sym1,Sym2 [--stop BaseSym] [--apply]\n"
-                "  nra codemod move SRC DST [--apply]\n"
-                "  nra codemod dissolve SRC [--successor PATH] [--apply]\n"
+                "NominalRefactorAdvisor (nra): sub-second static Python compiler/tracing CLI,\n"
+                "warm MCP query server (`nra-mcp`), and proof-checked repo-wide codemod engine.\n\n"
+                "1. Inspect before reading or grepping (zero import tax, batchable, <10 ms via `nra-mcp`):\n"
+                "  nra-mcp                                      Warm stdio MCP (`nra_query`, `nra_query_batch`, `nra_codemod`)\n"
+                "  nra query file-context FILE... [ROOT]        MRO, sibling methods & unrooted peers before editing\n"
+                "  nra query mro Class... [ROOT]                C3 MRO, override owners, MRO fields, all subclasses\n"
+                "  nra query symbol Sym... [ROOT] [--source]    file:line, signature, typed callers, external bases\n"
+                "  nra query field Name... [ROOT] [--receiver C] Cross-repo declarations, writes & typed reads\n"
+                "  nra query family-keys Family... [ROOT]       Dict/frozenset/sibling-family key restatements\n"
+                "  nra query slice|deps|external-deps|calls|producers|adoption-matrix ... (`nra query --help`)\n\n"
+                "2. Refactor repo-wide (dry-run by default; add `--apply`, zero TIME-3 shims):\n"
+                "  nra codemod extract|move|move-package|dissolve ... [--apply]\n"
+                "  nra codemod hoist-base|rename-member|rename-param|replace-pattern|introduce-param-object ... [--apply]\n"
+                "  nra codemod --help                           Full 9-verb codemod cheat sheet\n"
                 "  nra PKG --codemod-synthesize-plan --codemod-apply\n\n"
-                "Native Python multi-stage codemods (zero JSON round-trips, one shared snapshot):\n"
-                "  from nominal_refactor_advisor.codemod import (\n"
-                "      extract_symbol_closure, relocate_module, dissolve_module,\n"
-                "      extract_symbol_closure_operation, relocate_module_operation, run_codemod,\n"
-                "  )\n"
-                "  run_codemod([\n"
-                "      extract_symbol_closure_operation('pkg/big.py', 'pkg/wire.py', ('WireCodec',), stop_at=('Base',)),\n"
-                "      relocate_module_operation('pkg/wire.py', 'pkg/sub/wire.py'),\n"
-                "  ], paths='.', apply=True)\n\n"
-                "Pre-merge diff self-audit (require NEW: 0):\n"
-                "  nra . --diff-base origin/main --no-structural-overlap --no-cache --raw-findings\n\n"
-                "Live receipts:\n"
-                "  - personal-model#2676-#2682: 14,946L across 3 monoliths + 25 flat modules nested into\n"
-                "    3 acyclic packages, 0 shims, NEW: 0 (~30 min).\n"
-                "  - personal-model#2643: 153 flat files -> 22 acyclic packages + 11 monoliths ->\n"
-                "    65 modules + 300 ownership folds (~6 min, 0 shims, 0 regressions)."
+                "3. Gate every diff and zero whole defect classes (no salami-slicing):\n"
+                "  nra [PATH ...] --diff-base origin/main --fail-on-new --class-complete\n"
+                "  nra PATH ... --class P37,P24 --expect-zero\n\n"
+                "4. Full cached scans (<0.5s warm):\n"
+                "  nra PATH ... --raw-findings                  Markdown raw findings (cached compact engine)\n"
+                "  nra PATH ... --raw-findings --json           Structured JSON raw findings + pattern histogram"
             ),
         )
         for spec in _CLI_ARGUMENT_SPECS:
@@ -4597,7 +4579,7 @@ class ColdScanAnalysis:
             ).compact_global_complete
         ):
             held: SemanticDescentGraphHolding = NO_HELD_GRAPH
-            if self.json_sections.semantic_descent_graph:
+            if self.args.json and self.json_sections.semantic_descent_graph:
                 held = self.semantic_descent_cache_context.held_graph()
             return held.answer(CompactGlobalAnalysis(self))
         return self.full()
@@ -4757,7 +4739,7 @@ class CompactGlobalAnalysis(SemanticDescentGraphQuestion[ScanAnalysisOutcome]):
 
     def absent(self) -> ScanAnalysisOutcome:
         compact_result = self.cold.compact_global(
-            self.cold.json_sections.semantic_descent_graph
+            self.cold.args.json and self.cold.json_sections.semantic_descent_graph
         )
         compact_result.semantic_descent_graph.store_into(
             self.cold.semantic_descent_cache_context
@@ -5108,7 +5090,8 @@ def _scan_main(
             )
             fast_cache_authority = FastCachedPathAnalysisAuthority(fast_cache_request)
             if (
-                json_payload_profile is JsonPayloadProfile.loop
+                args.json
+                and json_payload_profile is JsonPayloadProfile.loop
                 and not path_scope.has_report_filter
                 and not args.include_execution_plan
                 and not args.include_plans

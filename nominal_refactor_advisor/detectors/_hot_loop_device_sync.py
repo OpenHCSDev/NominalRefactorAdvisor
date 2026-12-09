@@ -213,6 +213,11 @@ class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> SyncSiblingFacts:
+        source = parsed_module.source
+        if "class " not in source or not any(
+            suffix in source for suffix in _DEFERRED_SUFFIXES
+        ):
+            return SyncSiblingFacts(())
         collector = _SyncSiblingCollector()
         collector.visit(parsed_module.module)
         return SyncSiblingFacts(tuple(sorted(collector.pairs)))
@@ -220,6 +225,9 @@ class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path):
+            return
+        source = parsed_module.source
+        if "synchronize" not in source and "backward" not in source:
             return
         visitor = _LoopVisitor(parsed_module)
         visitor.visit(parsed_module.module)
