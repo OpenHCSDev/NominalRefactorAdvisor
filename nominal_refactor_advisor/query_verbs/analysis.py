@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import math
+import statistics
 import re
 from abc import ABC, abstractmethod
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,16 +20,14 @@ from nominal_refactor_advisor.query_records import (
     CallSiteTuple,
     ClassMemberTuple,
     QueryClassRecord,
-    QueryModuleRecord,
     _is_receiver_param_name,
     _matches_subtrees,
     _normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs_audit import AdoptionMatrixQueryVerb
-from nominal_refactor_advisor.query_verbs_structure import (
+from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
+from nominal_refactor_advisor.query_verbs.structure import (
     MroQueryVerb,
-    QueryVerb,
     _OptionalTargetQueryVerb,
     _RootOnlyQueryVerb,
 )
@@ -110,334 +109,8 @@ _PLUMBING_CALL_OPS: frozenset[str] = frozenset(
         "zip",
     }
 )
-
-_DISK_WRITE_MODE_MARKERS: tuple[str, ...] = (
-    '"w',
-    "'w",
-    '"a',
-    "'a",
-    '"x',
-    "'x",
-    "+'",
-    '+"',
-    'mode="w',
-    "mode='w",
-    'mode="a',
-    "mode='a",
-)
-_DISK_RECEIVER_TOKENS: tuple[str, ...] = ("path", "file", "tmp")
-_CUDA_DEVICE_MARKERS: tuple[str, ...] = ('"cuda', "'cuda", '"cpu', "'cpu", "device=")
 _PARAM_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_MAX_ABSTRACT_DISPATCH_FANOUT = 8
 _MAX_CLUSTER_MEMBERS = 12
-
-
-class _SinkCategory(ABC, metaclass=AutoRegisterMeta):
-    """Nominal family of side-effect sink categories for `nra query sinks`."""
-
-    __registry__: ClassVar[dict[str, type[_SinkCategory]]]
-    __registry_key__: ClassVar[str] = "category_name"
-    category_name: ClassVar[str]
-    exact_dotted: ClassVar[frozenset[str]] = frozenset()
-    dotted_prefixes: ClassVar[tuple[str, ...]] = ()
-    leaf_names: ClassVar[frozenset[str]] = frozenset()
-
-    @classmethod
-    def decode(cls, raw_name: str) -> type[_SinkCategory]:
-        normalized = raw_name.strip().lower() or _DiskSinkCategory.category_name
-        chosen = cls.__registry__.get(normalized)
-        if chosen is None:
-            known = ", ".join(sorted(cls.__registry__))
-            raise ValueError(f"Unknown --to sink category {raw_name!r}; expected one of: {known}")
-        return chosen
-
-    @classmethod
-    def matched_category(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
-        if callee_dotted in cls.exact_dotted:
-            return cls.category_name
-        if callee_leaf in cls.leaf_names:
-            return cls.category_name
-        for prefix in cls.dotted_prefixes:
-            if callee_dotted.startswith(prefix):
-                return cls.category_name
-        return cls._match_contextual(callee_leaf, callee_dotted, call_expr)
-
-    @classmethod
-    def _match_contextual(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
-        del callee_leaf, callee_dotted, call_expr
-        return ""
-
-
-class _DiskContextualRule(ABC, metaclass=AutoRegisterMeta):
-    """Nominal contextual matcher for ambiguous disk-sink leaf names."""
-
-    __registry__: ClassVar[dict[str, type[_DiskContextualRule]]]
-    __registry_key__: ClassVar[str] = "leaf_name"
-    leaf_name: ClassVar[str]
-
-    @classmethod
-    @abstractmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool: ...
-
-
-class _OpenWriteDiskRule(_DiskContextualRule):
-    leaf_name = "open"
-
-    @classmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        del callee_dotted
-        return any(marker in call_expr for marker in _DISK_WRITE_MODE_MARKERS)
-
-
-class _DottedMemberDiskRule(_DiskContextualRule):
-    @classmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        del call_expr
-        return "." in callee_dotted
-
-
-class _DumpDiskRule(_DottedMemberDiskRule):
-    leaf_name = "dump"
-
-
-class _SaveDiskRule(_DottedMemberDiskRule):
-    leaf_name = "save"
-
-
-class _CommitDiskRule(_DottedMemberDiskRule):
-    leaf_name = "commit"
-
-
-class _PathReplaceDiskRule(_DiskContextualRule):
-    leaf_name = "replace"
-
-    @classmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        del call_expr
-        if not callee_dotted.endswith(".replace"):
-            return False
-        head = callee_dotted.rsplit(".", 1)[0].lower()
-        return head == "os" or any(tok in head for tok in _DISK_RECEIVER_TOKENS)
-
-
-class _DiskSinkCategory(_SinkCategory):
-    category_name = "disk"
-    exact_dotted = frozenset(
-        {
-            "json.dump",
-            "np.save",
-            "np.savetxt",
-            "np.savez",
-            "np.savez_compressed",
-            "numpy.save",
-            "os.fdatasync",
-            "os.fsync",
-            "os.link",
-            "os.makedirs",
-            "os.mkdir",
-            "os.remove",
-            "os.rename",
-            "os.replace",
-            "os.rmdir",
-            "os.symlink",
-            "os.unlink",
-            "pickle.dump",
-            "safetensors.torch.save_file",
-            "shutil.copy",
-            "shutil.copy2",
-            "shutil.copyfile",
-            "shutil.copytree",
-            "shutil.move",
-            "shutil.rmtree",
-            "sqlite3.connect",
-            "torch.save",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "copy2",
-            "copyfile",
-            "copytree",
-            "fdatasync",
-            "fsync",
-            "makedirs",
-            "mkdir",
-            "rmtree",
-            "save_checkpoint",
-            "save_file",
-            "save_pretrained",
-            "savetxt",
-            "savez",
-            "savez_compressed",
-            "to_csv",
-            "to_json",
-            "to_parquet",
-            "to_pickle",
-            "touch",
-            "unlink",
-            "write",
-            "write_bytes",
-            "write_text",
-            "writelines",
-        }
-    )
-
-    @classmethod
-    def _match_contextual(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
-        rule = _DiskContextualRule.__registry__.get(callee_leaf)
-        if rule is not None and rule.matches(callee_dotted, call_expr):
-            return cls.category_name
-        return ""
-
-
-class _CudaSinkCategory(_SinkCategory):
-    category_name = "cuda"
-    exact_dotted = frozenset(
-        {
-            "torch.cuda.empty_cache",
-            "torch.cuda.ipc_collect",
-            "torch.cuda.max_memory_allocated",
-            "torch.cuda.mem_get_info",
-            "torch.cuda.memory_allocated",
-            "torch.cuda.reset_peak_memory_stats",
-            "torch.cuda.synchronize",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "cpu",
-            "empty_cache",
-            "ipc_collect",
-            "item",
-            "max_memory_allocated",
-            "mem_get_info",
-            "memory_allocated",
-            "numpy",
-            "record_stream",
-            "synchronize",
-            "tolist",
-            "wait_event",
-            "wait_stream",
-        }
-    )
-
-    @classmethod
-    def _match_contextual(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
-        if callee_leaf == "to" and "." in callee_dotted:
-            if any(marker in call_expr for marker in _CUDA_DEVICE_MARKERS):
-                return cls.category_name
-        return ""
-
-
-class _ProcSinkCategory(_SinkCategory):
-    category_name = "proc"
-    dotted_prefixes = ("subprocess.",)
-    exact_dotted = frozenset(
-        {
-            "asyncio.create_subprocess_exec",
-            "asyncio.create_subprocess_shell",
-            "os.execv",
-            "os.execve",
-            "os.execvp",
-            "os.fork",
-            "os.kill",
-            "os.killpg",
-            "os.spawnv",
-            "os.system",
-            "subprocess.Popen",
-            "subprocess.call",
-            "subprocess.check_call",
-            "subprocess.check_output",
-            "subprocess.run",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "Popen",
-            "check_call",
-            "check_output",
-            "create_subprocess_exec",
-            "create_subprocess_shell",
-            "killpg",
-        }
-    )
-
-
-class _NetSinkCategory(_SinkCategory):
-    category_name = "net"
-    dotted_prefixes = ("httpx.", "requests.", "urllib.request.")
-    exact_dotted = frozenset(
-        {
-            "socket.create_connection",
-            "socket.socket",
-            "urllib.request.urlopen",
-            "urllib.request.urlretrieve",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "create_repo",
-            "hf_hub_download",
-            "push_to_hub",
-            "snapshot_download",
-            "upload_file",
-            "upload_folder",
-            "urlopen",
-            "urlretrieve",
-        }
-    )
-
-
-class _AllSinkCategory(_SinkCategory):
-    category_name = "all"
-
-    @classmethod
-    def matched_category(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
-        for cat in _SinkCategory.__registry__.values():
-            if cat is cls:
-                continue
-            matched = cat.matched_category(callee_leaf, callee_dotted, call_expr)
-            if matched:
-                return matched
-        return ""
-
-
-@dataclass(frozen=True)
-class _SinkHitRow(QueryReportRow):
-    """One inter-procedural side-effect sink reached from an entrypoint."""
-
-    category: str
-    in_loop: bool
-    callee: str
-    scope: str
-    expr: str
-    depth: int
-    chain: tuple[str, ...]
 
 
 def _parse_signature_param_names(sig: str) -> tuple[str, ...]:
@@ -520,357 +193,6 @@ def _resolve_method_owner_in_mro(
     return None
 
 
-class _InterproceduralCallResolver:
-    """Lightweight static call-graph resolver over `RepositoryQueryIndex` shards."""
-
-    def __init__(self, index: RepositoryQueryIndex) -> None:
-        self.index = index
-        self.calls_by_scope: dict[str, list[tuple[str, CallSiteTuple]]] = defaultdict(list)
-        self.ref_calls_by_site: dict[tuple[str, int], list[str]] = defaultdict(list)
-        self._field_recv_by_path_loaded: dict[str, dict[tuple[int, str], str]] = {}
-
-        for src_path, sites in index.call_sites_by_path.items():
-            for site in sites:
-                self.calls_by_scope[site[3]].append((src_path, site))
-        for src_path, refs in index.references_by_path.items():
-            for target_sym, lineno, _scope, role, _expr in refs:
-                if role == "call":
-                    self.ref_calls_by_site[(src_path, lineno)].append(target_sym)
-
-    def _receiver_type_at(self, src_path: str, lineno: int, attr_name: str) -> str:
-        cached = self._field_recv_by_path_loaded.get(src_path)
-        if cached is None:
-            cached = {}
-            for (
-                fname,
-                f_line,
-                _scope,
-                mode,
-                _owner_hint,
-                _loop_depth,
-                recv_type,
-                recv_chain,
-            ) in self.index.field_accesses_by_path.get(src_path, ()):
-                if mode == "declare":
-                    continue
-                resolved = recv_type or (
-                    self.index.resolve_receiver_chain(recv_chain) if recv_chain else ""
-                )
-                if resolved:
-                    cached[(f_line, fname)] = resolved
-            self._field_recv_by_path_loaded[src_path] = cached
-        return cached.get((lineno, attr_name), "")
-
-    def _method_targets(
-        self,
-        cls_fqn: str,
-        member_name: str,
-        *,
-        skip_self: bool = False,
-    ) -> list[str]:
-        found = _resolve_method_owner_in_mro(
-            self.index,
-            cls_fqn,
-            member_name,
-            skip_self=skip_self,
-        )
-        if found is None:
-            return []
-        owner_cls, member = found
-        targets: list[str] = []
-        owner_scope = f"{owner_cls.fqn}.{member_name}"
-        if owner_scope in self.calls_by_scope:
-            targets.append(owner_scope)
-        if member[4]:
-            sub_hits: list[str] = []
-            for sub in self.index.all_subclasses(owner_cls.fqn):
-                for sub_member in sub.members:
-                    if sub_member[0] == member_name and not sub_member[4]:
-                        sub_scope = f"{sub.fqn}.{member_name}"
-                        if sub_scope in self.calls_by_scope:
-                            sub_hits.append(sub_scope)
-                        break
-                if len(sub_hits) >= _MAX_ABSTRACT_DISPATCH_FANOUT:
-                    break
-            targets.extend(sub_hits)
-        return targets
-
-    def resolve_callees(
-        self,
-        cur_scope: str,
-        src_path: str,
-        site: CallSiteTuple,
-    ) -> tuple[str, ...]:
-        callee_leaf, callee_dotted, lineno, _scope, _loop_depth, _expr = site
-        resolved: list[str] = []
-        seen: set[str] = set()
-
-        def _add(target_scope: str) -> None:
-            if not target_scope or target_scope == cur_scope:
-                return
-            if target_scope in seen or target_scope not in self.calls_by_scope:
-                return
-            seen.add(target_scope)
-            resolved.append(target_scope)
-
-        cur_cls = _enclosing_class_fqn_for_scope(self.index, cur_scope)
-        if cur_cls and (
-            callee_dotted.startswith("self.") or callee_dotted.startswith("cls.")
-        ):
-            for tgt in self._method_targets(cur_cls, callee_leaf):
-                _add(tgt)
-        elif cur_cls and callee_dotted.startswith("super()."):
-            for tgt in self._method_targets(cur_cls, callee_leaf, skip_self=True):
-                _add(tgt)
-
-        recv_fqn = self._receiver_type_at(src_path, lineno, callee_leaf)
-        if recv_fqn:
-            resolved_cls = self.index._resolve_class_fqn(recv_fqn)
-            if resolved_cls:
-                for tgt in self._method_targets(resolved_cls, callee_leaf):
-                    _add(tgt)
-
-        for target_sym in self.ref_calls_by_site.get((src_path, lineno), ()):
-            _add(target_sym)
-            if target_sym in self.index.classes_by_fqn:
-                if callee_leaf == target_sym.rsplit(".", 1)[-1]:
-                    for tgt in self._method_targets(target_sym, "__init__"):
-                        _add(tgt)
-                else:
-                    for tgt in self._method_targets(target_sym, callee_leaf):
-                        _add(tgt)
-
-        if "." not in callee_dotted and not resolved:
-            mod_name = cur_scope.split(".", 1)[0]
-            mod_rec = self.index.modules_by_name.get(
-                cur_cls.rsplit(".", 1)[0] if cur_cls else cur_scope.rsplit(".", 1)[0]
-            )
-            if mod_rec is not None:
-                _add(f"{mod_rec.import_name}.{callee_dotted}")
-            elif mod_name:
-                _add(f"{mod_name}.{callee_dotted}")
-
-        return tuple(resolved)
-
-
-def _resolve_entrypoint_scopes(
-    index: RepositoryQueryIndex,
-    target: str,
-) -> tuple[tuple[tuple[str, str, int], ...], QueryResult | None]:
-    """Resolve `Class.method`, bare method, or function target into `(entries, error_result)`."""
-
-    if "." in target:
-        cls_part, member_name = target.rsplit(".", 1)
-        cls_hits = index.find_classes(cls_part)
-        if cls_hits:
-            if len(cls_hits) > 1:
-                return (), QueryResult.ambiguous_classes(index, cls_part, cls_hits)
-            cls_rec = cls_hits[0]
-            found = _resolve_method_owner_in_mro(index, cls_rec.fqn, member_name)
-            if found is not None:
-                owner_cls, member = found
-                rel = index.relpath(index.module_source_path(owner_cls.owner_module))
-                return ((f"{owner_cls.fqn}.{member[0]}", rel, member[2]),), None
-
-    sym_hits = [
-        sym
-        for sym in index.find_symbols(target)
-        if sym.decl_kind in {"def", "async def"}
-    ]
-    if len(sym_hits) == 1:
-        sym = sym_hits[0]
-        rel = index.relpath(index.module_source_path(sym.owner_module))
-        return ((sym.fqn, rel, sym.start_line),), None
-    if len(sym_hits) > 1:
-        return (), QueryResult.ambiguous_symbols(index, target, sym_hits)
-
-    method_hits: list[tuple[str, str, int]] = []
-    for cls_rec in index.classes_by_fqn.values():
-        for member in cls_rec.members:
-            if member[0] == target and member[5]:
-                rel = index.relpath(index.module_source_path(cls_rec.owner_module))
-                method_hits.append((f"{cls_rec.fqn}.{member[0]}", rel, member[2]))
-                break
-    method_hits.sort()
-    if method_hits:
-        return tuple(method_hits[:8]), None
-
-    return (), QueryResult.not_found(
-        "callable",
-        target,
-        index.root,
-        suggestions=index.suggest_symbols(target),
-    )
-
-
-class SinksQueryVerb(QueryVerb):
-    verb_name = "sinks"
-    help_text = (
-        "Trace inter-procedural disk/cuda/proc/net side-effect sinks from a method or function, "
-        "splitting [IN-LOOP] vs [OUTSIDE-LOOP] call chains"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "target",
-            help="Entrypoint callable (`Class.method`, bare method, or function name)",
-        )
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
-        parser.add_argument(
-            "--to",
-            dest="sink_category",
-            default="disk",
-            choices=sorted(_SinkCategory.__registry__),
-            help="Side-effect sink category to trace (default: disk)",
-        )
-        parser.add_argument(
-            "--max-depth",
-            type=int,
-            default=6,
-            help="Max inter-procedural call hops to follow (default: 6)",
-        )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=40,
-            help="Max sinks per section to print (default: 40; 0=all)",
-        )
-
-    @classmethod
-    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
-        if not targets:
-            raise ValueError("Verb 'sinks' requires a target callable (e.g. Class.method)")
-        return [cls.verb_name, targets[0], root]
-
-    @classmethod
-    def execute(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-    ) -> QueryResult:
-        category_cls = _SinkCategory.decode(str(args.sink_category or "disk"))
-        max_depth = max(int(args.max_depth), 0)
-        limit = int(args.limit)
-
-        resolved_entry, entry_err = _resolve_entrypoint_scopes(index, str(args.target))
-        if entry_err is not None:
-            return entry_err
-
-        resolver = _InterproceduralCallResolver(index)
-        visited: set[tuple[str, bool]] = set()
-        queue: deque[tuple[str, bool, int, tuple[str, ...]]] = deque()
-        for scope_fqn, _rel, _line in resolved_entry:
-            visited.add((scope_fqn, False))
-            queue.append((scope_fqn, False, 0, ()))
-
-        best_hits: dict[tuple[bool, str, int, str], _SinkHitRow] = {}
-        visited_scopes: set[str] = {entry[0] for entry in resolved_entry}
-
-        while queue:
-            cur_scope, cur_in_loop, depth, chain_prefix = queue.popleft()
-            short_scope = ".".join(cur_scope.split(".")[-2:])
-            for src_path, site in resolver.calls_by_scope.get(cur_scope, ()):
-                callee_leaf, callee_dotted, lineno, _s, loop_depth, call_expr = site
-                next_in_loop = cur_in_loop or loop_depth > 0
-                loop_tag = f" [loop={loop_depth}]" if loop_depth > 0 else ""
-                hop_label = f"{short_scope} (L{lineno}){loop_tag}"
-                matched_cat = category_cls.matched_category(
-                    callee_leaf, callee_dotted, call_expr
-                )
-                if matched_cat:
-                    rel_file = index.relpath(src_path)
-                    hit_key = (next_in_loop, rel_file, lineno, callee_dotted)
-                    sink_chain = (*chain_prefix, hop_label, f"{callee_dotted} (L{lineno})")
-                    existing = best_hits.get(hit_key)
-                    if existing is None or len(sink_chain) < len(existing.chain):
-                        best_hits[hit_key] = _SinkHitRow(
-                            location=f"{rel_file}:{lineno}",
-                            category=matched_cat,
-                            in_loop=next_in_loop,
-                            callee=callee_dotted,
-                            scope=cur_scope,
-                            expr=call_expr,
-                            depth=depth,
-                            chain=sink_chain,
-                        )
-                if depth >= max_depth:
-                    continue
-                for callee_scope in resolver.resolve_callees(cur_scope, src_path, site):
-                    state = (callee_scope, next_in_loop)
-                    if state in visited:
-                        continue
-                    visited.add(state)
-                    visited_scopes.add(callee_scope)
-                    queue.append(
-                        (
-                            callee_scope,
-                            next_in_loop,
-                            depth + 1,
-                            (*chain_prefix, hop_label),
-                        )
-                    )
-
-        in_loop_hits = sorted(
-            (row for row in best_hits.values() if row.in_loop),
-            key=lambda row: (row.depth, row.location, row.callee),
-        )
-        outside_hits = sorted(
-            (row for row in best_hits.values() if not row.in_loop),
-            key=lambda row: (row.depth, row.location, row.callee),
-        )
-
-        entry_summary = ", ".join(
-            f"{scope} ({rel}:{line})" for scope, rel, line in resolved_entry
-        )
-        lines = [
-            f"SINKS {args.target} --to {category_cls.category_name} (max_depth={max_depth})",
-            f"  entry: {entry_summary}",
-            (
-                f"  summary: in_loop={len(in_loop_hits)} | outside_loop={len(outside_hits)} | "
-                f"visited_scopes={len(visited_scopes)}"
-            ),
-        ]
-
-        def _append_section(title: str, rows: Sequence[_SinkHitRow]) -> None:
-            lines.append("")
-            lines.append(f"{title} ({len(rows)}):")
-            shown = rows if limit <= 0 else rows[:limit]
-            for row in shown:
-                lines.append(
-                    f"  [{row.category}] {row.location}  {row.callee}  :: {row.expr}"
-                )
-                lines.append(f"    chain: {' -> '.join(row.chain)}")
-            if limit > 0 and len(rows) > limit:
-                lines.append(
-                    f"  ... +{len(rows) - limit} more (pass --limit 0 to expand)"
-                )
-
-        _append_section("[IN-LOOP sinks]", in_loop_hits)
-        _append_section("[OUTSIDE-LOOP sinks]", outside_hits)
-
-        return QueryResult.from_lines(
-            lines,
-            {
-                "target": str(args.target),
-                "category": category_cls.category_name,
-                "max_depth": max_depth,
-                "entrypoints": [
-                    {"scope": s, "file": rel, "line": line}
-                    for s, rel, line in resolved_entry
-                ],
-                "visited_scopes": len(visited_scopes),
-                "in_loop_sinks": [row.to_payload() for row in in_loop_hits],
-                "outside_loop_sinks": [row.to_payload() for row in outside_hits],
-            },
-        )
-
-
 # ---------------------------------------------------------------------------
 # Track A + Track B: Generic two-phase parallel-path & capability clusterer
 # ---------------------------------------------------------------------------
@@ -947,6 +269,16 @@ class _ScopeMotifProfile:
     loop_ops: frozenset[str]
     ordered_ops: tuple[str, ...]
 
+    def runs_kernel_in_parallel_loop(self, other: _ScopeMotifProfile, kernel: str) -> bool:
+        """`kernel` sits inside both loops, in different modules, with enough shared loop work around it."""
+
+        shared_loop_ops = self.loop_ops & other.loop_ops
+        return (
+            self.rel_file != other.rel_file
+            and kernel in shared_loop_ops
+            and len(shared_loop_ops) >= _MIN_SHARED_LOOP_OPS
+        )
+
 
 @dataclass(frozen=True)
 class _MotifClusterRow(QueryReportRow):
@@ -959,8 +291,86 @@ class _MotifClusterRow(QueryReportRow):
     member_count: int
     shared_ops: tuple[str, ...]
     shared_loop_ops: tuple[str, ...]
+    sole_loop_kernels: tuple[str, ...]
     members: tuple[tuple[str, str, tuple[str, ...]], ...]
     codemod_hint: str
+
+
+@dataclass(frozen=True)
+class _MotifEdge:
+    """One Phase-1 similarity edge between two callable-scope motif profiles."""
+
+    score: float
+    shared_count: int
+    idx_a: int
+    idx_b: int
+    crosses_modules: bool
+    sole_loop_kernel: str = ""
+
+    def seed_order(self) -> tuple[bool, float, int, int, int]:
+        """Sole-in-loop-kernel edges seed first: they are categorical evidence, not a score."""
+        return (
+            not self.sole_loop_kernel,
+            -self.score,
+            -self.shared_count,
+            self.idx_a,
+            self.idx_b,
+        )
+
+
+class _MotifEdgeScope(ABC, metaclass=AutoRegisterMeta):
+    """Which Phase-1 edges may seed and grow Track B clusters."""
+
+    __registry__: ClassVar[dict[str, type[_MotifEdgeScope]]]
+    __registry_key__: ClassVar[str] = "scope_name"
+    scope_name: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def admits(cls, edge: _MotifEdge) -> bool: ...
+
+
+class _AnyModuleEdgeScope(_MotifEdgeScope):
+    scope_name = "any_module"
+
+    @classmethod
+    def admits(cls, edge: _MotifEdge) -> bool:
+        return True
+
+
+class _CrossModuleEdgeScope(_MotifEdgeScope):
+    scope_name = "cross_module"
+
+    @classmethod
+    def admits(cls, edge: _MotifEdge) -> bool:
+        return edge.crosses_modules
+
+
+_MIN_SHARED_LOOP_OPS = 3
+
+
+def _sole_loop_kernel_pairs(
+    index: RepositoryQueryIndex,
+    profiles: Sequence[_ScopeMotifProfile],
+    callers_by_op: Mapping[str, Sequence[int]],
+) -> dict[tuple[int, int], str]:
+    """Pairs of scopes in different modules that are a kernel's only callers and both call it in a loop.
+
+    Two chunk loops wrapping the same private kernel are parallel copies even when the code
+    around each loop differs enough to sink their whole-body motif score.
+    """
+
+    pairs: dict[tuple[int, int], str] = {}
+    for op, scope_ids in sorted(callers_by_op.items()):
+        if len(scope_ids) != 2:
+            continue
+        idx_a, idx_b = sorted(scope_ids)
+        prof_a, prof_b = profiles[idx_a], profiles[idx_b]
+        if prof_a.runs_kernel_in_parallel_loop(
+            prof_b, op
+        ) and not _are_mro_related_overrides(index, prof_a, prof_b):
+            pairs.setdefault((idx_a, idx_b), op)
+    return pairs
 
 
 def _non_trivial_mro_ancestors(
@@ -1313,8 +723,14 @@ def _score_motif_pair(
     norm_a: float,
     norm_b: float,
     min_ops: int,
+    distinctive_norm_sq: float,
 ) -> tuple[float, int]:
-    """Compute blended IDF-cosine + ordered-bigram + gated-containment motif similarity."""
+    """Compute blended IDF-cosine + ordered-bigram + gated-containment motif similarity.
+
+    Containment credits only a contained side whose IDF mass reaches `distinctive_norm_sq`
+    (the corpus median): a helper built from generic tensor ops is "contained" in every large
+    orchestrator, which turned orchestrators into hubs that split genuine twins apart.
+    """
 
     shared = prof_a.op_set & prof_b.op_set
     shared_count = len(shared)
@@ -1331,15 +747,34 @@ def _score_motif_pair(
 
     contain_score = 0.0
     min_set_len = min(len(prof_a.op_set), len(prof_b.op_set))
+    smaller_norm_sq = min(norm_a * norm_a, norm_b * norm_b)
+    if smaller_norm_sq < distinctive_norm_sq:
+        return sym_score, shared_count
     if shared_count >= max(min_ops, 4) and shared_bg >= 2:
         if min_set_len > 0:
-            smaller_norm_sq = min(norm_a * norm_a, norm_b * norm_b)
             idf_contain = dot / smaller_norm_sq if smaller_norm_sq > 0.0 else 0.0
             min_bg_len = min(len(prof_a.bigrams), len(prof_b.bigrams))
             bg_contain = shared_bg / min_bg_len if min_bg_len > 0 else 0.0
             contain_score = 0.85 * (0.72 * idf_contain + 0.28 * bg_contain)
 
     return max(sym_score, contain_score), shared_count
+
+
+def _candidate_joins_seed_cluster(
+    *,
+    seed_neighbours: int,
+    strong_edge: float,
+    shares_sole_kernel: bool,
+    min_similarity: float,
+) -> bool:
+    """A candidate joins a seed pair when it neighbours both seeds, holds a clearly
+    strong edge to either, or is a sole in-loop co-caller of a kernel with either."""
+
+    return (
+        seed_neighbours >= 2
+        or strong_edge >= min_similarity + 0.08
+        or shares_sole_kernel
+    )
 
 
 def _find_parallel_motif_clusters(
@@ -1351,6 +786,7 @@ def _find_parallel_motif_clusters(
     min_similarity: float,
     min_cluster: int,
     convergent_only: bool,
+    edge_scope: type[_MotifEdgeScope],
 ) -> list[_MotifClusterRow]:
     """Track B: Phase-1 inverted-index IDF motif clustering + Phase-2 caller disambiguation."""
 
@@ -1372,6 +808,7 @@ def _find_parallel_motif_clusters(
         math.sqrt(sum(idf[op] * idf[op] for op in prof.op_set))
         for prof in profiles
     ]
+    distinctive_norm_sq = statistics.median(norm * norm for norm in norms)
 
     max_df = max(90, n_scopes // 8)
     postings: dict[str, list[int]] = defaultdict(list)
@@ -1379,6 +816,12 @@ def _find_parallel_motif_clusters(
         for op in prof.op_set:
             if df[op] <= max_df or target_filter:
                 postings[op].append(idx)
+
+    callers_by_op: dict[str, list[int]] = defaultdict(list)
+    for idx, prof in enumerate(profiles):
+        for op in prof.op_set:
+            callers_by_op[op].append(idx)
+    sole_kernel_pairs = _sole_loop_kernel_pairs(index, profiles, callers_by_op)
 
     target_lower = target_filter.lower()
     target_indices: set[int] = set()
@@ -1411,10 +854,15 @@ def _find_parallel_motif_clusters(
                 for pos_b in range(pos_a + 1, len(scope_ids)):
                     pair_shared_rare[(sid_a, scope_ids[pos_b])] += 1
 
-    scored_edges: list[tuple[float, int, int, int]] = []
+    for pair in sole_kernel_pairs:
+        if not target_indices or target_indices.intersection(pair):
+            pair_shared_rare.setdefault(pair, 0)
+
+    scored_edges: list[_MotifEdge] = []
     adj: dict[int, dict[int, float]] = defaultdict(dict)
     for (idx_a, idx_b), rare_count in pair_shared_rare.items():
-        if rare_count < 2:
+        sole_kernel = sole_kernel_pairs.get((idx_a, idx_b), "")
+        if rare_count < 2 and not sole_kernel:
             continue
         prof_a = profiles[idx_a]
         prof_b = profiles[idx_b]
@@ -1427,19 +875,29 @@ def _find_parallel_motif_clusters(
             norm_a=norms[idx_a],
             norm_b=norms[idx_b],
             min_ops=min_ops,
+            distinctive_norm_sq=distinctive_norm_sq,
         )
-        if score >= min_similarity:
-            scored_edges.append((score, shared_cnt, idx_a, idx_b))
-            adj[idx_a][idx_b] = score
-            adj[idx_b][idx_a] = score
+        edge = _MotifEdge(
+            score=max(score, min_similarity) if sole_kernel else score,
+            shared_count=shared_cnt,
+            idx_a=idx_a,
+            idx_b=idx_b,
+            crosses_modules=prof_a.rel_file != prof_b.rel_file,
+            sole_loop_kernel=sole_kernel,
+        )
+        if edge.score >= min_similarity and edge_scope.admits(edge):
+            scored_edges.append(edge)
+            adj[idx_a][idx_b] = edge.score
+            adj[idx_b][idx_a] = edge.score
 
     if not scored_edges:
         return []
 
-    scored_edges.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+    scored_edges.sort(key=_MotifEdge.seed_order)
     assigned: set[int] = set()
     raw_clusters: list[tuple[float, list[int]]] = []
-    for edge_score, _shared_cnt, seed_a, seed_b in scored_edges:
+    for seed_edge in scored_edges:
+        edge_score, seed_a, seed_b = seed_edge.score, seed_edge.idx_a, seed_edge.idx_b
         if seed_a in assigned or seed_b in assigned:
             continue
         members_idx = [seed_a, seed_b]
@@ -1461,9 +919,17 @@ def _find_parallel_motif_clusters(
                 break
             if cand in assigned:
                 continue
-            # Join if connected to both seeds or strongly connected to either seed.
             strong_edge = max(adj[cand].get(seed_a, 0.0), adj[cand].get(seed_b, 0.0))
-            if candidates[cand] >= 2 or strong_edge >= min_similarity + 0.08:
+            shares_sole_kernel = any(
+                (min(cand, seed), max(cand, seed)) in sole_kernel_pairs
+                for seed in (seed_a, seed_b)
+            )
+            if _candidate_joins_seed_cluster(
+                seed_neighbours=candidates[cand],
+                strong_edge=strong_edge,
+                shares_sole_kernel=shares_sole_kernel,
+                min_similarity=min_similarity,
+            ):
                 members_idx.append(cand)
                 assigned.add(cand)
         if len(members_idx) >= min_cluster:
@@ -1502,6 +968,16 @@ def _find_parallel_motif_clusters(
         shared_loop_ops = tuple(
             sorted(op for op, cnt in loop_op_counts.items() if cnt >= quorum)[:8]
         )
+        member_set = frozenset(member_indices)
+        sole_loop_kernels = tuple(
+            sorted(
+                {
+                    kernel
+                    for pair, kernel in sole_kernel_pairs.items()
+                    if member_set.issuperset(pair)
+                }
+            )
+        )
         member_rows: list[tuple[str, str, tuple[str, ...]]] = []
         for prof in sorted(member_profs, key=lambda item: (item.rel_file, item.line)):
             c_list = tuple(
@@ -1532,6 +1008,7 @@ def _find_parallel_motif_clusters(
                 member_count=len(member_profs),
                 shared_ops=shared_ops,
                 shared_loop_ops=shared_loop_ops,
+                sole_loop_kernels=sole_loop_kernels,
                 members=tuple(member_rows),
                 codemod_hint=codemod_hint,
             )
@@ -1609,6 +1086,14 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             help="Suppress DISJOINT clusters and show only convergent-caller / sibling-stage clusters",
         )
         parser.add_argument(
+            "--cross-module",
+            dest="edge_scope",
+            action="store_const",
+            const=_CrossModuleEdgeScope,
+            default=_AnyModuleEdgeScope,
+            help="Track B: drop same-module motif edges so clusters only join copies living in different modules",
+        )
+        parser.add_argument(
             "--limit",
             type=int,
             default=20,
@@ -1627,6 +1112,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         min_similarity = float(args.min_similarity)
         min_cluster = max(int(args.min_cluster), 2)
         convergent_only = bool(args.convergent_only)
+        edge_scope: type[_MotifEdgeScope] = args.edge_scope
         limit = int(args.limit)
 
         method_clusters = _find_parallel_method_contracts(
@@ -1643,6 +1129,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             min_similarity=min_similarity,
             min_cluster=min_cluster,
             convergent_only=convergent_only,
+            edge_scope=edge_scope,
         )
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
@@ -1653,7 +1140,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             (
                 f"  summary: unrooted_method_contracts={len(method_clusters)} | "
                 f"motif_clusters={len(motif_clusters)} (convergent={convergent_count}) | "
-                f"min_ops={min_ops} min_sim={min_similarity:.2f}"
+                f"min_ops={min_ops} min_sim={min_similarity:.2f} edges={edge_scope.scope_name}"
             ),
         ]
 
@@ -1699,6 +1186,10 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 f"members={mrow.member_count}  score={mrow.score:.2f}{loop_tag}"
             )
             lines.append(f"    shared ops: {', '.join(mrow.shared_ops)}")
+            if mrow.sole_loop_kernels:
+                lines.append(
+                    f"    sole in-loop callers of: {', '.join(mrow.sole_loop_kernels[:5])}"
+                )
             for scope_fqn, loc, callers in mrow.members:
                 caller_str = f"  <- {', '.join(callers)}" if callers else ""
                 lines.append(f"    - {scope_fqn} ({loc}){caller_str}")
@@ -1716,6 +1207,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 "target_filter": target_filter,
                 "min_ops": min_ops,
                 "min_similarity": min_similarity,
+                "edge_scope": edge_scope.scope_name,
                 "unrooted_method_contracts": [r.to_payload() for r in method_clusters],
                 "motif_clusters": [r.to_payload() for r in motif_clusters],
             },
@@ -1859,6 +1351,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
             min_similarity=0.40,
             min_cluster=2,
             convergent_only=True,
+            edge_scope=_AnyModuleEdgeScope,
         )
         bypasses = _find_impl13_mro_bypasses(index, subtrees)
         monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)

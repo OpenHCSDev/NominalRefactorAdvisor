@@ -958,6 +958,19 @@ class RepositoryQueryIndex:
         return {k: tuple(v) for k, v in grouped.items()}
 
     @cached_property
+    def field_accesses_by_receiver(
+        self,
+    ) -> dict[str, tuple[tuple[str, ResolvedFieldAccessTuple], ...]]:
+        """Resolved field accesses grouped by receiver class FQN, each paired with its attribute name."""
+
+        grouped: dict[str, list[tuple[str, ResolvedFieldAccessTuple]]] = defaultdict(list)
+        for attr_name, sites in self.field_accesses_by_name.items():
+            for site in sites:
+                if site[6]:
+                    grouped[site[6]].append((attr_name, site))
+        return {k: tuple(v) for k, v in grouped.items()}
+
+    @cached_property
     def call_sites_by_path(self) -> Mapping[str, tuple[CallSiteTuple, ...]]:
         if self._inline_calls is not None:
             return self._inline_calls
@@ -1032,10 +1045,18 @@ class RepositoryQueryIndex:
             for k, v in grouped.items()
         }
 
+    @cached_property
+    def repo_top_level_packages(self) -> frozenset[str]:
+        return frozenset(mod.import_name.split(".", 1)[0] for mod in self.modules)
+
     def _resolve_class_fqn(self, base_ref: str) -> str | None:
         if base_ref in self.classes_by_fqn:
             return base_ref
-        tail = base_ref.rsplit(".", 1)[-1]
+        module_prefix, _, tail = base_ref.rpartition(".")
+        if module_prefix and (
+            module_prefix.split(".", 1)[0] not in self.repo_top_level_packages
+        ):
+            return None
         candidates = self.classes_by_short_name.get(tail, ())
         if len(candidates) == 1:
             return candidates[0].fqn

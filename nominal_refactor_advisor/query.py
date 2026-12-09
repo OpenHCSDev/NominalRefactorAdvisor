@@ -1,7 +1,6 @@
 """CLI and programmatic entry point for `nra query`.
 
-Activates all registered `QueryVerb` families (`query_verbs_structure`,
-`query_verbs_graph`) and dispatches queries over `RepositoryQueryIndex`.
+Dispatches every `QueryVerb` the `query_verbs` package registers over `RepositoryQueryIndex`.
 """
 
 from __future__ import annotations
@@ -13,18 +12,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Never
 
-import nominal_refactor_advisor.query_verbs_analysis as _query_verbs_analysis
-import nominal_refactor_advisor.query_verbs_audit as _query_verbs_audit
-import nominal_refactor_advisor.query_verbs_graph as _query_verbs_graph
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs_structure import QueryVerb
-
-_REGISTERED_VERB_MODULES = (
-    _query_verbs_graph,
-    _query_verbs_audit,
-    _query_verbs_analysis,
-)
-
+from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:
     return dict(sorted(QueryVerb.__registry__.items()))

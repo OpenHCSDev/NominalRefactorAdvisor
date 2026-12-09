@@ -3813,9 +3813,31 @@ def _stranded_import_side_effect_declarations(
             source_module,
             stmt,
             moved_class_defs_by_symbol=moved_class_defs_by_symbol,
+        ) and not _family_walk_registers_destination(
+            context, source_table.file_path, stmt.name, destination_table.file_path
         ):
             stranded.append(f"{stmt.name} (import-time class registration)")
     return tuple(stranded)
+
+
+def _family_walk_registers_destination(
+    context: CodemodSelectorContext,
+    source_path: str,
+    class_name: str,
+    destination_path: str,
+) -> bool:
+    """A moved member whose family (its own class or an ancestor) walks a package that
+    reaches the destination registers there with no import the move would have to add."""
+
+    index = context.required_class_family_index
+    symbol = index.symbol_for(file_path=source_path, qualname=class_name)
+    if symbol is None:
+        return False
+    return any(
+        declared.registry_facts.walk_root.registers_file_without_import(destination_path)
+        for family in (symbol, *index.ancestor_symbols(symbol))
+        if (declared := index.class_for(family)) is not None
+    )
 
 
 def _accessed_dotted_prefixes_on(
