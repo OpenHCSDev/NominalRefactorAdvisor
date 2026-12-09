@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.source_identity import ModuleNameSite
 from nominal_refactor_advisor.composition_layering import (
     CompositionLayeringModuleFacts,
     CompositionLayeringModuleFamily,
@@ -23,14 +24,10 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
 @dataclass(frozen=True)
-class LayeringViolationCandidate:
+class LayeringViolationCandidate(ModuleNameSite):
     """One misplaced declaration, where it is declared, each read of it from
     below, and the lowest layer holding every reader."""
 
-    module: str
-    name: str
-    file_path: str
-    lineno: int
     reads: tuple[LayerRead, ...]
     home: str | None
 

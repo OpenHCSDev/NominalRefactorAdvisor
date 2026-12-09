@@ -1089,6 +1089,18 @@ class SiblingTestModules(ParsedModuleSetFact):
 SPELLED_WORD = re.compile(r"(?<![\w])[A-Z]\w*")
 
 
+
+def _builtin_exception_names(root: type[BaseException]) -> Iterator[str]:
+    if vars(builtins).get(root.__name__) is root:
+        yield root.__name__
+    for subclass in root.__subclasses__():
+        yield from _builtin_exception_names(subclass)
+
+
+BUILTIN_EXCEPTION_NAMES = frozenset(_builtin_exception_names(BaseException))
+"""Every exception class the interpreter defines, by the name code spells it with."""
+
+
 @dataclass(frozen=True)
 class EmptySubclass:
     """A top-level class with one base, spelled as a bare name, and no body.
@@ -1226,7 +1238,8 @@ def _build_empty_subclass_baseline(
 class EmptySubclassIndex:
     """The scan's empty subclasses that differ from their base only by name.
 
-    A class qualifies when its simple name is unique in the scan; every
+    A class qualifies when its simple name is unique in the scan; it is not an
+    exception, whose name is the key an `except` selects on; every
     spelling of that name anywhere constructs or raises it; no handler catching
     one of its scanned ancestors reads the caught object's class; it and every
     ancestor resolve to scanned classes or builtins, none with a metaclass,
@@ -1514,6 +1527,7 @@ class EmptySubclassIndex:
             self.class_index.symbols_by_simple_name.get(name) == (symbol,)
             and self.kinds_by_name.get(name, frozenset()) <= NameUseKind.only_builds()
             and all(map(self.closed_and_unregistered, lineage))
+            and not self.is_exception(lineage)
             and not any(
                 NameUseKind.READ_IDENTITY in self.kinds_by_name.get(ancestor, frozenset())
                 for ancestor in self.ancestor_names(lineage)
@@ -1546,14 +1560,35 @@ class EmptySubclassIndex:
             and not indexed.class_keyword_names
         )
 
+    @classmethod
+    def builtin(cls, reference: object) -> bool:
+        return cls.builtin_name(reference) is not None
+
     @staticmethod
-    def builtin(reference: object) -> bool:
+    def builtin_name(reference: object) -> str | None:
+        """The builtin a base reference binds to, or None when it binds elsewhere."""
+
         match reference:
             case BoundNominalReference(
-                root_binding=CompactNominalBinding(kind=CompactNominalBindingKind.BUILTIN)
+                root_binding=CompactNominalBinding(
+                    kind=CompactNominalBindingKind.BUILTIN, qualified_name=name
+                )
             ):
-                return True
-        return False
+                return name.rpartition(".")[2]
+        return None
+
+    def is_exception(self, lineage: tuple[str, ...]) -> bool:
+        """Whether the lineage reaches a builtin exception. An exception type's name is
+        the key an `except` selects on, in the scan or in any caller outside it, so
+        raising it is never merely constructing its base."""
+
+        return any(
+            name in BUILTIN_EXCEPTION_NAMES
+            for symbol in lineage
+            if (indexed := self.class_index.classes_by_symbol.get(symbol)) is not None
+            for reference in indexed.base_references
+            if (name := self.builtin_name(reference)) is not None
+        )
 
     def abstract(self, symbol: str) -> bool:
         indexed = self.class_index.classes_by_symbol[symbol]

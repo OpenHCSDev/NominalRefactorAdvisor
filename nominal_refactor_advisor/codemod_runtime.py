@@ -44,6 +44,7 @@ from typing import (
     cast,
 )
 
+from nominal_refactor_advisor.codemod_composed_imports import composed_import_report
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.type_checker_session import DeferredTypeChecker, SourceTexts, TypeErrors
 from nominal_refactor_advisor.implementation_identity import AnswerFreeDeclaration
@@ -1847,6 +1848,14 @@ class CodemodPlanDocumentPreflight:
                     reports.extend(operation.simulation_reports(candidate))
                 except CodemodOperationPreflightError as error:
                     reports.append(error.report)
+        composed = composed_import_report(
+            tuple(self.rewrite_snapshot.parsed_modules),
+            tuple(after_snapshot_projection.snapshot.parsed_modules),
+            frozenset((*simulation.rewritten_sources, *simulation.deleted_file_paths)),
+            tuple(recipe.recipe_id for recipe in self.document.recipes),
+        )
+        if composed is not None:
+            reports.append(composed)
         if not reports:
             return candidate
         return replace(
