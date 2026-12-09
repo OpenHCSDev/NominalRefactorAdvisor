@@ -237,7 +237,7 @@ class _ClosedCarrierCollapseSourceRewrite:
             raise ValueError(
                 f"Carrier authority {authority_symbol!r} has no class node"
             )
-        return ResolvedClassTarget(target, node)
+        return ResolvedClassTarget.from_digest(target, node)
 
     @cached_property
     def participant_rewrites(

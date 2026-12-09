@@ -150,7 +150,7 @@ class ClassAuthorityReferenceProof:
             raise ValueError("Native class authority is not a class declaration")
         native.require_source_matches(node)
         return cls.from_context(
-            context, ResolvedClassTarget(target, node), projection_path
+            context, ResolvedClassTarget.from_digest(target, node), projection_path
         )
 
     @classmethod
@@ -194,7 +194,7 @@ class ClassAuthorityReferenceProof:
             authority_binding_is_exact = (
                 len(declaration_bindings) == 1
                 and isinstance(declaration_bindings[0], ast.ClassDef)
-                and declaration_bindings[0].lineno == self.authority.target.line
+                and declaration_bindings[0].lineno == self.authority.line
                 and declaration_bindings[0].name == authority_name
             )
             if not authority_binding_is_exact or import_binding is not None:
@@ -323,7 +323,7 @@ class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
         )
         return (
             AstTargetAuthorityClaim.from_target(
-                replacement.target,
+                replacement,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
@@ -409,12 +409,12 @@ class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
             *header.source_edits(
                 header.with_replaced_base(
                     ast.unparse(replaced_bases[0]),
-                    replacement.target.name,
+                    replacement.name,
                 ),
                 file_path=child_target.file_path,
                 rationale=self.rationale_text(
                     f"Replace direct base {ast.unparse(replaced_bases[0])!r} with "
-                    f"{replacement.target.name!r}."
+                    f"{replacement.name!r}."
                 ),
             ),
         )
@@ -888,7 +888,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         hoisted = ResolvedClassTarget.from_rewrite_target(snapshot, self.hoisted_base)
         return (
             AstTargetAuthorityClaim.from_target(
-                hoisted.target,
+                hoisted,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
@@ -1745,7 +1745,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
         target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         return (
             AstTargetAuthorityClaim.from_target(
-                target_class.target,
+                target_class,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )

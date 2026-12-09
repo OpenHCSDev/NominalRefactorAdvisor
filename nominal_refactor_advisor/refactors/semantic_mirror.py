@@ -194,7 +194,7 @@ class SemanticMirrorOperationTargets:
         if not projection_module.node_kind.is_module:
             return None
         return SemanticMirrorOperationTargets(
-            authority=ResolvedClassTarget(authority_target, authority_node),
+            authority=ResolvedClassTarget.from_digest(authority_target, authority_node),
             projection_module=projection_module,
         )
 
@@ -565,4 +565,4 @@ class MappingSemanticMirrorRecipeStrategy(SemanticMirrorFindingRecipeStrategy):
         node = context.ast_target_nodes_by_id.get(target.target_id)
         if not isinstance(node, ast.ClassDef):
             return None
-        return ResolvedClassTarget(target=target, node=node)
+        return ResolvedClassTarget.from_digest(target=target, node=node)

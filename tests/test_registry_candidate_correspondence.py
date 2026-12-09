@@ -50,7 +50,7 @@ def _convert(tmp_path, *, change_body=False):
     simulation = CodemodPlanDocument(
         recipes=(RefactorRecipe("candidate-classes", operations=operations),)
     ).simulate(before)
-    assert simulation.simulation.parse_valid
+    assert simulation.simulation.parse_validation.parse_valid
     assert not simulation.is_clean
     return path, before, original_targets, simulation
 
@@ -161,7 +161,7 @@ def test_actual_later_rename_refuses_old_class_selector_even_with_retained_body(
     gamma = ResolvedClassTarget.from_rewrite_target(
         after, SourceRewriteTarget(file_path=path, qualname="Gamma")
     )
-    assert gamma.node is after.ast_target_nodes_by_id[gamma.target.target_id]
+    assert gamma.node is after.ast_target_nodes_by_id[gamma.target_id]
     previous_source = _projection(converted, path)
     current_source = _projection(after, path)
     correspondence = SourceReadCorrespondence(renamed, previous_source, current_source)

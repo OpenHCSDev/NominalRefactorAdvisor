@@ -728,7 +728,7 @@ def test_two_foreign_absence_branches_pushing_distinct_methods_onto_same_owner_c
     )
     colliding_findings, _ = colliding_picks.applied(tuple(findings))
     colliding_plan = codemod_plan_from_findings(colliding_findings, selector_context=snap)
-    assert colliding_plan.candidate_count == 0
+    assert colliding_plan.report.candidate_count == 0
 
     # Distinct method names on Sig compose commutatively in ONE batch.
     picks = OwnerPicks(
@@ -754,7 +754,7 @@ def test_two_foreign_absence_branches_pushing_distinct_methods_onto_same_owner_c
     picked_findings, report = picks.applied(tuple(findings))
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked_findings, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -816,7 +816,7 @@ def test_partial_return_if_without_else_and_nested_function_foreign_absence_push
     by_sym = {f.primary_evidence.symbol: f for f in findings}
     assert set(by_sym) == {"read_positive", "Collector.collect.record_box"}
     plan = codemod_plan_from_findings(findings, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -1010,7 +1010,7 @@ def test_terminal_elif_and_returning_elif_else_push_onto_owner(
     picked, report = picks.applied(tuple(findings))
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -1385,7 +1385,7 @@ def test_comprehension_and_outside_walrus_scopes_do_not_trigger_false_escape(
     picked, report = picks.applied(tuple(findings))
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -1547,7 +1547,7 @@ def test_assigning_absence_branch_sites_push_with_runtime_parity(
     picked, report = picks.applied(pushable)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 6
+    assert plan.report.candidate_count == 6
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -1651,7 +1651,7 @@ def test_pushing_call_and_subscript_subjects_with_single_eval_guard(tmp_path: Pa
     )
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -1770,7 +1770,7 @@ def test_foreign_absence_boolop_comprehension_generator_prefix_loop_and_non_relo
     picked, report = picks.applied(target_findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 4
+    assert plan.report.candidate_count == 4
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -1950,7 +1950,7 @@ def test_nonnone_early_return_multi_probe_void_return_loop_continue_and_ternary(
     picked, report = picks.applied(target_findings)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == len(expected_pushable), plan.report
+    assert plan.report.candidate_count == len(expected_pushable), plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()

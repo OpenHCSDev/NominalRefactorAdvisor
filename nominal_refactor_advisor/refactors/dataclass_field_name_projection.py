@@ -163,7 +163,7 @@ class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(
         | None
     ):
         operation = DeriveDataclassFieldNameCollectionProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target.target_id),
+            target=SourceRewriteTarget(target_id=authority.target_id),
             projection_target=SourceRewriteTarget(
                 target_id=projection.target.target_id
             ),

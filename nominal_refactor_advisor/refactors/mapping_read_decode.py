@@ -3685,7 +3685,7 @@ class MappingReadDecodeRecipeBuilder(
                 )
                 .with_proved_operation(operation, self)
                 .with_authority_claim(
-                    AstTargetAuthorityClaim.from_target(targets.authority.target)
+                    AstTargetAuthorityClaim.from_target(targets.authority)
                 )
             )
         except ValueError as error:

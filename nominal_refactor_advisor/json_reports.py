@@ -395,6 +395,25 @@ def declared_dataclass_field(
     )
 
 
+def json_report_field_metadata(
+    *,
+    field_name: str | None = None,
+    included: bool = True,
+    flattened: bool = False,
+    omit_none: bool = False,
+) -> Mapping[object, object]:
+    """Build dataclass field metadata declaring output-only JSON semantics."""
+
+    return {
+        _JSON_REPORT_FIELD_DECLARATION: JsonReportFieldDeclaration(
+            field_name=field_name,
+            included=included,
+            flattened=flattened,
+            omit_none=omit_none,
+        )
+    }
+
+
 def json_report_field(
     *,
     field_name: str | None = None,
@@ -409,14 +428,12 @@ def json_report_field(
     """Declare output-only JSON semantics on one dataclass field."""
 
     return declared_dataclass_field(
-        {
-            _JSON_REPORT_FIELD_DECLARATION: JsonReportFieldDeclaration(
-                field_name=field_name,
-                included=included,
-                flattened=flattened,
-                omit_none=omit_none,
-            )
-        },
+        json_report_field_metadata(
+            field_name=field_name,
+            included=included,
+            flattened=flattened,
+            omit_none=omit_none,
+        ),
         default=default,
         default_factory=default_factory,
         compare=compare,

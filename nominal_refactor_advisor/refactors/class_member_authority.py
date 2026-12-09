@@ -232,7 +232,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
         node = nodes_by_target_id[target.target_id]
         if not isinstance(node, ast.ClassDef):
             raise ValueError(f"Target {target.qualname!r} is not a class definition")
-        return ResolvedClassTarget(target=target, node=node)
+        return ResolvedClassTarget.from_digest(target=target, node=node)
 
     @staticmethod
     def optional_class_target(
@@ -253,7 +253,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
         node = nodes_by_target_id[target.target_id]
         if not isinstance(node, ast.ClassDef):
             return None
-        return ResolvedClassTarget(target=target, node=node)
+        return ResolvedClassTarget.from_digest(target=target, node=node)
 
     @staticmethod
     def optional_class_target_rejection_reason(
@@ -803,12 +803,12 @@ class _ExactLeafMethodAncestorPromotionSourceRewrite(
             source=source,
         )
         replacement_source = SourceTextGeometry(source).target_source_with_replacements(
-            authority.target,
+            authority,
             (insertion_point.member_insertion_replacement(member_sources),),
         )
         return SourceSpanReplacement(
             file_path=authority.file_path,
-            span=SourceLineSpan(authority.target.line, authority.target.end_line),
+            span=SourceLineSpan(authority.line, authority.end_line),
             replacement_lines=SourceTargetEditor.source_lines(replacement_source),
             rationale=self.rationale
             or f"Move exact shared methods to {authority.qualname!r}.",
@@ -1042,7 +1042,7 @@ class ExistingDataclassFieldAuthorityTargets:
         resolved_authorities = tuple(
             target
             for target in resolved.targets
-            if target.target.target_id == authority.target.target_id
+            if target.target_id == authority.target_id
         )
         if len(resolved_authorities) != 1:
             raise ValueError("Existing field authority source target is ambiguous")
@@ -1051,7 +1051,7 @@ class ExistingDataclassFieldAuthorityTargets:
             targets=tuple(
                 target
                 for target in resolved.targets
-                if target.target.target_id != authority.target.target_id
+                if target.target_id != authority.target_id
             ),
         )
         if not participants.targets:
@@ -1244,7 +1244,7 @@ class PromoteExactDataclassFieldsToExistingAuthorityOperation(
             targets=ExistingDataclassFieldAuthorityTargets.required(
                 snapshot,
                 component,
-                ResolvedClassTarget(target, node),
+                ResolvedClassTarget.from_digest(target, node),
             ),
             rationale=self.rationale,
         )
@@ -1678,7 +1678,7 @@ class ClassMemberMoveSelection:
             raise ValueError(
                 "Class-member promotion currently requires one source module"
             )
-        if source_class.target.target_id == destination_class.target.target_id:
+        if source_class.target_id == destination_class.target_id:
             raise ValueError("Class-member promotion requires distinct class owners")
         source_symbol = source_class.required_symbol(snapshot)
         destination_symbol = destination_class.required_symbol(snapshot)
@@ -1809,7 +1809,7 @@ class PromoteClassMembersToAncestorOperation(RepositorySourceReprovedOperation):
         selection = self.selection(context.execution_snapshot())
         return (
             AstTargetAuthorityClaim.from_target(
-                selection.context.destination_class.target,
+                selection.context.destination_class,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )

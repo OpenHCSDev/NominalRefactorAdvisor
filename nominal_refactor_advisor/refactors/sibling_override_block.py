@@ -838,7 +838,7 @@ class SiblingOverrideBlockFindingRecipeSynthesizer(
                 )
                 .with_authority_claim(
                     AstTargetAuthorityClaim.from_target(
-                        resolved_ancestor.target,
+                        resolved_ancestor,
                         authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
                     )
                 )

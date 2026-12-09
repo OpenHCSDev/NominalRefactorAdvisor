@@ -1413,7 +1413,7 @@ def test_two_own_type_test_sites_in_one_function_compose_without_nominal_conflic
     picked, _ = picks.applied(findings)
     snapshot = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(picked, selector_context=snapshot)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     simulation = plan.document.simulate(snapshot)
     assert simulation.is_clean
     simulation.apply()
@@ -1454,7 +1454,7 @@ def test_two_own_type_tests_pushing_distinct_methods_onto_same_pass_class_family
     assert len(findings) == 2
     snapshot = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(findings, selector_context=snapshot)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snapshot)
     assert sim.is_clean
     sim.apply()
@@ -1571,7 +1571,7 @@ def test_match_with_call_subject_subpatterns_and_guard_folds_and_evaluates_once(
     assert len(findings) == 3
     snap = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(findings, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -1800,7 +1800,7 @@ def test_preserves_parameter_owner_and_return_annotations_and_skips_cyclic_impor
     }
     snap = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(findings, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -1859,7 +1859,7 @@ def test_resolves_mi_mixin_after_base_via_tier2_super_precedence_when_members_ov
     assert set(by_sym) == {"supports_compact", "bucket_name"}
     snap = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(findings, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -2089,7 +2089,7 @@ def test_push_type_test_dispatch_prefix_guarded_ternary(tmp_path: Path) -> None:
     picked, _ = picks.applied(findings)
     snap = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -2201,7 +2201,7 @@ def test_push_type_test_dispatch_inline_boolean_and_nested_all(tmp_path: Path) -
     )
     picked, _ = picks.applied([f_any, f_flag, child_finding])
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 3
+    assert plan.report.candidate_count == 3
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -2448,7 +2448,7 @@ def test_push_type_test_dispatch_prefix_guarded_and_returning(tmp_path: Path) ->
     picked, _ = picks.applied(findings)
     snap = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -2602,7 +2602,7 @@ def test_push_type_test_dispatch_assigning_statement_and_prefix_guarded(
     ]
     picked, _ = picks.applied(pushable)
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 6
+    assert plan.report.candidate_count == 6
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -2682,7 +2682,7 @@ def test_push_type_test_dispatch_multi_test_boolop(tmp_path: Path) -> None:
     assert len(findings) == 3
     snap = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(findings, selector_context=snap)
-    assert plan.candidate_count == 3
+    assert plan.report.candidate_count == 3
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -2794,7 +2794,7 @@ def test_split_base_method_in_place_for_instance_ternary_classmethod_and_propert
     assert len(findings) == 4
     snap = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(findings, selector_context=snap)
-    assert plan.candidate_count == 4
+    assert plan.report.candidate_count == 4
     sim = plan.document.simulate(snap)
     assert sim.is_clean
     sim.apply()
@@ -3072,7 +3072,7 @@ def test_widened_in_membership_issubclass_type_impure_subject_elif_void_and_bool
     )
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 7, plan.report
+    assert plan.report.candidate_count == 7, plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -3331,7 +3331,7 @@ def unsafe_maybe_none_loop(items: list[Item]) -> str | None:
     picked, report = picks.applied(tuple(target_findings))
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 6, plan.report
+    assert plan.report.candidate_count == 6, plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -3562,7 +3562,7 @@ def test_closed_multi_root_scanned_union_pushes_whole_and_embedded_and_guards_un
     picked, report = picks.applied(targets)
     assert not report.unmatched
     plan = codemod_plan_from_findings(picked, selector_context=snap)
-    assert plan.candidate_count == 3, plan.report
+    assert plan.report.candidate_count == 3, plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()
@@ -3664,7 +3664,7 @@ StoreLockFile.members = (LockedBusFile,)
     assert len(findings) == 1
     snap = _snapshot(tmp_path)
     plan = codemod_plan_from_findings(findings, selector_context=snap)
-    assert plan.candidate_count == 1, plan.report
+    assert plan.report.candidate_count == 1, plan.report
     sim = plan.document.simulate(snap)
     assert sim.is_clean, sim.preflight_report
     sim.apply()

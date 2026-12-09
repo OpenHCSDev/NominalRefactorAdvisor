@@ -482,7 +482,7 @@ def _capture_name_records(tmp_path: Path, other_source: str = ""):
         if finding.detector_id == "foreign_absence_probe"
     )
     snapshot = CodemodSourceSnapshot.from_modules(modules, findings)
-    return codemod_plan_from_findings(findings, selector_context=snapshot).records
+    return codemod_plan_from_findings(findings, selector_context=snapshot).report.records
 
 
 def test_an_unrelated_declaration_with_an_owner_name_is_refused(
@@ -730,10 +730,10 @@ def test_same_function_different_decoders_compose_without_conflict(
         parse_python_modules(tmp_path), findings
     )
     plan = codemod_plan_from_findings(findings, selector_context=snapshot)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     assert all(
         record.status is FindingRecipeSynthesisStatus.EXECUTABLE_CANDIDATE
-        for record in plan.records
+        for record in plan.report.records
     )
     simulation = plan.document.simulate(snapshot)
     assert simulation.is_clean
@@ -766,8 +766,8 @@ def test_unroutable_probe_does_not_piggyback_on_routable_sibling_in_same_functio
         parse_python_modules(tmp_path), findings
     )
     plan = codemod_plan_from_findings(findings, selector_context=snapshot)
-    assert plan.candidate_count == 1
-    by_line = {record.finding.primary_evidence.line: record for record in plan.records}
+    assert plan.report.candidate_count == 1
+    by_line = {record.finding.primary_evidence.line: record for record in plan.report.records}
     assert by_line[5].status is FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
     assert "argument.annotation is None" in by_line[5].reason
     assert by_line[9].status is FindingRecipeSynthesisStatus.EXECUTABLE_CANDIDATE
@@ -797,7 +797,7 @@ def test_same_function_same_decoder_both_routable_compose_cleanly(
         parse_python_modules(tmp_path), findings
     )
     plan = codemod_plan_from_findings(findings, selector_context=snapshot)
-    assert plan.candidate_count == 2
+    assert plan.report.candidate_count == 2
     simulation = plan.document.simulate(snapshot)
     assert simulation.is_clean
     simulation.apply()
@@ -885,7 +885,7 @@ def test_routes_comprehension_filter_disjunction_prefix_early_exit_guarded_terna
     snapshot = CodemodSourceSnapshot.from_modules(modules, findings)
     plan = codemod_plan_from_findings(findings, selector_context=snapshot)
     assert len(plan.document.recipes) == 1, [
-        (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.records
+        (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.report.records
     ]
     simulation = plan.document.simulate(snapshot)
     assert simulation.is_clean
@@ -1007,7 +1007,7 @@ def test_proves_ast_types_through_assert_type_alias_match_subpattern_comprehensi
     snapshot = CodemodSourceSnapshot.from_modules(modules, findings)
     plan = codemod_plan_from_findings(findings, selector_context=snapshot)
     assert len(plan.document.recipes) == 1, [
-        (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.records
+        (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.report.records
     ]
     simulation = plan.document.simulate(snapshot)
     assert simulation.is_clean
@@ -1090,7 +1090,7 @@ def test_routes_match_guard_match_pattern_end_lineno_and_end_col_offset_decoders
     snapshot = CodemodSourceSnapshot.from_modules(modules, findings)
     plan = codemod_plan_from_findings(findings, selector_context=snapshot)
     assert len(plan.document.recipes) == 1, [
-        (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.records
+        (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.report.records
     ]
     simulation = plan.document.simulate(snapshot)
     assert simulation.is_clean
@@ -1159,7 +1159,7 @@ def test_composes_two_optional_ast_field_decoders_on_same_line(
     snapshot = CodemodSourceSnapshot.from_modules(modules, findings)
     plan = codemod_plan_from_findings(findings, selector_context=snapshot)
     assert len(plan.document.recipes) >= 1, [
-        (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.records
+        (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.report.records
     ]
     simulation = plan.document.simulate(snapshot)
     assert simulation.is_clean
@@ -1250,7 +1250,7 @@ def test_routes_single_variadic_arbitrary_or_and_narrowed_subscript_as_ast(
         snapshot = CodemodSourceSnapshot.from_modules(modules, findings)
         plan = codemod_plan_from_findings(findings, selector_context=snapshot)
         assert plan.document.recipes, [
-            (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.records
+            (r.finding.primary_evidence.line, r.status, r.reason) for r in plan.report.records
         ]
         simulation = plan.document.simulate(snapshot)
         assert simulation.is_clean

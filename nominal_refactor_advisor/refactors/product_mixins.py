@@ -405,7 +405,7 @@ class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
         )
         return (
             AstTargetAuthorityClaim.from_target(
-                creation.anchor.target.target,
+                creation.anchor,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )

@@ -8,7 +8,11 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordValueCodec,
     codemod_payload_field,
@@ -41,6 +45,51 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredUse,
     AttributeLookup,
 )
+
+class _TextAnnotationProbe(ShallowAstNodeProbe):
+    """Classify a `str`, `str | None`, `None | str`, or `Optional[str]` annotation AST."""
+
+    optional: bool | None = None
+
+    @staticmethod
+    def _is_str_name(node: ast.expr) -> bool:
+        return ExpressionReference.decoded(node).identifier == "str"
+
+    @staticmethod
+    def _is_none_const(node: ast.expr) -> bool:
+        match node:
+            case ast.Constant(value=None):
+                return True
+        return False
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == "str":
+            self.optional = False
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        match node.op:
+            case ast.BitOr():
+                if (
+                    self._is_str_name(node.left) and self._is_none_const(node.right)
+                ) or (
+                    self._is_none_const(node.left) and self._is_str_name(node.right)
+                ):
+                    self.optional = True
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        if (
+            ExpressionReference.decoded(node.value).qualified_name
+            in {"Optional", "typing.Optional"}
+            and self._is_str_name(node.slice)
+        ):
+            self.optional = True
+
+    @classmethod
+    def classify(cls, annotation: ast.expr) -> bool | None:
+        probe = cls()
+        probe.visit(annotation)
+        return probe.optional
+
 
 @dataclass(frozen=True)
 class CarriedMember:
@@ -76,11 +125,10 @@ class CarrierField:
     def optional(self) -> bool:
         """Whether the annotation admits None: `str | None` or `Optional[str]`."""
 
+        classified = _TextAnnotationProbe.classify(self.annotation)
+        if classified is not None:
+            return classified
         text = ast.unparse(self.annotation)
-        if text == "str":
-            return False
-        if text in {"str | None", "None | str", "Optional[str]", "typing.Optional[str]"}:
-            return True
         raise ValueError(f"{self.answered.symbol}.{self.answered.name} is typed {text!r}, not text")
 
     @property

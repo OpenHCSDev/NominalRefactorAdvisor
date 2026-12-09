@@ -207,7 +207,7 @@ class EnumSubsetDerivation:
         projection_module = context.source_index.target_by_id[projection_id]
         if not projection_module.node_kind.is_module:
             raise ValueError("Enum subset projection must target a module")
-        resolved_authority = ResolvedClassTarget(authority_digest, authority_node)
+        resolved_authority = ResolvedClassTarget.from_digest(authority_digest, authority_node)
         authority = EnumStringAuthority.from_target(resolved_authority)
         authority_reference_proof = ClassAuthorityReferenceProof.from_context(
             context,
@@ -370,7 +370,7 @@ class EnumSubsetSemanticMirrorRecipeBuilder(
             return None
         return DeriveEnumSubsetOperation(
             target=SourceRewriteTarget(
-                target_id=self.targets.authority.target.target_id
+                target_id=self.targets.authority.target_id
             ),
             projection_target=SourceRewriteTarget(
                 target_id=self.targets.projection_module.target_id
@@ -410,7 +410,7 @@ class EnumSubsetSemanticMirrorRecipeBuilder(
             )
             .with_authority_claim(
                 AstTargetAuthorityClaim.from_target(
-                    self.targets.authority.target,
+                    self.targets.authority,
                     authority_kind=SemanticAuthorityKind.ENUM,
                 )
             )

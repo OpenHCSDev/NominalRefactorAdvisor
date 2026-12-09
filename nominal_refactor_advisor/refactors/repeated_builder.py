@@ -393,7 +393,7 @@ class ExistingMethodOwner(SymbolOwnerCandidateABC):
         participant_nodes = frozenset(
             call_site.participant.node for call_site in call_sites
         )
-        authority_symbol = authority.symbol(context)
+        authority_symbol = authority.symbol_in(context)
         if authority_symbol is None or not call_sites:
             return ()
         field_names = call_sites[0].field_names
@@ -2014,7 +2014,7 @@ class RepeatedBuilderAuthorityDerivation(
             )
         if len(derivations) > 1:
             raise NeedsInput(
-                f"Authority {authority.target.qualname!r} has {len(derivations)} "
+                f"Authority {authority.qualname!r} has {len(derivations)} "
                 "current proven repeated-builder families",
                 NeededInput.OWNER_PICK,
             )
@@ -2038,7 +2038,7 @@ class RepeatedBuilderAuthorityDerivation(
 
     def authority_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
         del context
-        return self.authority.target
+        return self.authority
 
     @property
     def rewrite_call_sites(self) -> tuple[RepeatedBuilderCallSite, ...]:
@@ -2128,7 +2128,7 @@ class RepeatedBuilderAuthorityDerivation(
         authority: DataclassPayloadAuthorityTarget,
         file_paths: Sequence[str],
     ) -> tuple[RepeatedBuilderCallSite, ...]:
-        authority_symbol = authority.symbol(context)
+        authority_symbol = authority.symbol_in(context)
         if authority_symbol is None:
             raise ValueError(
                 "Repeated-builder authority extraction requires nominal class identity"
@@ -2139,7 +2139,7 @@ class RepeatedBuilderAuthorityDerivation(
             for target in context.source_index.targets_by_file[file_path]:
                 if not target.node_kind.is_function_like or (
                     file_path == authority.file_path
-                    and target.qualname.startswith(f"{authority.target.qualname}.")
+                    and target.qualname.startswith(f"{authority.qualname}.")
                 ):
                     continue
                 participant = ResolvedFunctionProjectionTarget.from_target(
@@ -2194,7 +2194,7 @@ class RepeatedBuilderAuthorityDerivation(
         source = context.sources_by_file_path[self.authority.file_path]
         constructor_source = self.constructor_replacement_source(
             source,
-            self.authority.target,
+            self.authority,
             self.authority.node,
             constructor_name=self.authority.name,
             method=self.method,
@@ -2202,7 +2202,7 @@ class RepeatedBuilderAuthorityDerivation(
         return (
             SourceSpanReplacement(
                 file_path=self.authority.file_path,
-                span=SourceLineSpan(self.authority.target.line, self.authority.target.end_line),
+                span=SourceLineSpan(self.authority.line, self.authority.end_line),
                 replacement_lines=SourceTargetEditor.source_lines(constructor_source),
                 rationale=(
                     "Insert the source-derived builder on its constructor authority."
@@ -2882,7 +2882,7 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
     ) -> SiblingReceiptTemplateDerivation | None:
         if not call_sites:
             return None
-        authority_symbol = authority.symbol(context)
+        authority_symbol = authority.symbol_in(context)
         if authority_symbol is None:
             return None
         snapshot = context.execution_snapshot()

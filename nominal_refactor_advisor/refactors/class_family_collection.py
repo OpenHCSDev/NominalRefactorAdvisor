@@ -590,7 +590,7 @@ class ClassFamilyCollectionSite:
             raise ValueError(
                 "Class-family collection projection must target a module or a top-level class"
             )
-        authority = ResolvedClassTarget(authority_digest, authority_node)
+        authority = ResolvedClassTarget.from_digest(authority_digest, authority_node)
         class_index = context.required_class_family_index
         reference_proof = ClassAuthorityReferenceProof.from_context(
             context,
@@ -801,7 +801,7 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
             return None
         return DeriveClassFamilyCollectionOperation(
             target=SourceRewriteTarget(
-                target_id=self.targets.authority.target.target_id
+                target_id=self.targets.authority.target_id
             ),
             projection_target=SourceRewriteTarget(target_id=self.projection_target_id),
         )
@@ -855,7 +855,7 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
             )
             .with_authority_claim(
                 AstTargetAuthorityClaim.from_target(
-                    self.targets.authority.target,
+                    self.targets.authority,
                     authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
                 )
             )

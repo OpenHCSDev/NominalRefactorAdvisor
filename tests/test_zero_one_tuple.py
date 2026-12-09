@@ -94,7 +94,7 @@ def test_zero_one_tuple_pushes_for_loop_consumer_onto_family_without_iter(
         picked, report = picks.applied(findings)
         assert not report.unmatched
         plan = codemod_plan_from_findings(picked, selector_context=snap)
-        assert plan.candidate_count == 1
+        assert plan.report.candidate_count == 1
 
         sim = plan.document.simulate(snap)
         assert sim.is_clean, sim.preflight_report
@@ -197,7 +197,7 @@ def test_zero_one_tuple_iterable_consumers_cross_module_and_starred(tmp_path: Pa
         picked, report = picks.applied(findings)
         assert not report.unmatched
         plan = codemod_plan_from_findings(picked, selector_context=snap)
-        assert plan.candidate_count == 1
+        assert plan.report.candidate_count == 1
         sim = plan.document.simulate(snap)
         assert sim.is_clean, sim.preflight_report
         sim.apply()
@@ -361,7 +361,7 @@ def test_zero_one_tuple_overriding_hierarchy_across_modules_and_abstract_base(
         picked, report = picks.applied(findings)
         assert not report.unmatched
         plan = codemod_plan_from_findings(picked, selector_context=snap)
-        assert plan.candidate_count == 1, plan.report
+        assert plan.report.candidate_count == 1, plan.report
         sim = plan.document.simulate(snap)
         assert sim.is_clean, sim.preflight_report
         sim.apply()
@@ -462,7 +462,7 @@ def test_zero_one_tuple_resolves_installed_family_member_returning_type_self(
         picked, report = picks.applied(findings)
         assert not report.unmatched
         plan = codemod_plan_from_findings(picked, selector_context=snap)
-        assert plan.candidate_count == 1, plan.report
+        assert plan.report.candidate_count == 1, plan.report
         sim = plan.document.simulate(snap)
         assert sim.is_clean, sim.preflight_report
         sim.apply()

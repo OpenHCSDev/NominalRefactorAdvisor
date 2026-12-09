@@ -6,9 +6,12 @@ from __future__ import annotations
 import ast
 import builtins
 import dataclasses
+from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
+
+from nominal_refactor_advisor.audit.family import Family
 
 from nominal_refactor_advisor.ast_projection import (
     EXIT_STATEMENT_NODES,
@@ -30,6 +33,59 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_identity import source_path_is_package_init
+
+class _StdlibBasesReaderRule(Family, ABC, root=True, affix="BasesReaderRule"):
+    """Known stdlib function reading `__bases__`/`__orig_bases__` safely under MRO shifts."""
+
+    @classmethod
+    def is_unaffected(cls, orders: dict[str, tuple[str, ...]]) -> bool:
+        del orders
+        return True
+
+    @classmethod
+    def check(
+        cls, module_name: str, function_name: str, orders: dict[str, tuple[str, ...]]
+    ) -> bool:
+        try:
+            rule = cls.decode(f"{module_name}.{function_name}")
+        except LookupError:
+            return False
+        return rule.is_unaffected(orders)
+
+
+class _AbcUpdateAbstractmethodsBasesReaderRule(
+    _StdlibBasesReaderRule, name="abc.update_abstractmethods"
+):
+    pass
+
+
+class _DataclassesAddSlotsBasesReaderRule(
+    _StdlibBasesReaderRule, name="dataclasses._add_slots"
+):
+    pass
+
+
+class _TypingGenericInitSubclassBasesReaderRule(
+    _StdlibBasesReaderRule, name="typing._generic_init_subclass"
+):
+    @classmethod
+    def is_unaffected(cls, orders: dict[str, tuple[str, ...]]) -> bool:
+        return (
+            "typing.Generic" not in orders
+            and "typing_extensions.Generic" not in orders
+        )
+
+
+class _TypingInitSubclassBasesReaderRule(
+    _StdlibBasesReaderRule, name="typing.__init_subclass__"
+):
+    @classmethod
+    def is_unaffected(cls, orders: dict[str, tuple[str, ...]]) -> bool:
+        return (
+            "typing.Protocol" not in orders
+            and "typing_extensions.Protocol" not in orders
+        )
+
 
 BASES_ATTRIBUTES = frozenset(("__bases__", "__orig_bases__"))
 _KEY_EXTRACTOR_ATTRIBUTE = "__key_extractor__"
@@ -2066,22 +2122,7 @@ class BasesReaders(ClassAttributeReaders):
         scope = self._enclosing_function(module, read)
         if scope is None:
             return False
-        mod = module.module_name
-        if mod == "abc" and scope.name == "update_abstractmethods":
-            return True
-        if mod == "dataclasses" and scope.name == "_add_slots":
-            return True
-        if mod == "typing" and scope.name == "_generic_init_subclass":
-            return (
-                "typing.Generic" not in orders
-                and "typing_extensions.Generic" not in orders
-            )
-        if mod == "typing" and scope.name == "__init_subclass__":
-            return (
-                "typing.Protocol" not in orders
-                and "typing_extensions.Protocol" not in orders
-            )
-        return False
+        return _StdlibBasesReaderRule.check(module.module_name, scope.name, orders)
 
     def unaffected(
         self,

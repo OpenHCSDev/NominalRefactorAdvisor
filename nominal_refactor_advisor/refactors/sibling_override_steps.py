@@ -3892,7 +3892,7 @@ class SiblingOverrideStepHoist:
             desc = OverlapClass.for_symbol(snapshot, desc_symbol)
             require_static_c3(snapshot, desc.facts)
             order = verdicts.linearized(desc_symbol)
-            if hook_name in desc.target.bound_names:
+            if hook_name in desc.bound_names:
                 raise NeedsInput(
                     f"`{desc.qualname}` already binds hook name `{hook_name}`",
                     NeededInput.SOURCE_CHANGE,

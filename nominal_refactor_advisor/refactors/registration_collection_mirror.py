@@ -1547,7 +1547,7 @@ class FamilyCollectionMirrorRecipeBuilder(
                 )
                 .with_authority_claim(
                     AstTargetAuthorityClaim.from_target(
-                        targets.authority.target,
+                        targets.authority,
                         authority_kind=authority_kind,
                     )
                 )
