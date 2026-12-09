@@ -269,6 +269,16 @@ class _ScopeMotifProfile:
     loop_ops: frozenset[str]
     ordered_ops: tuple[str, ...]
 
+    def runs_kernel_in_parallel_loop(self, other: _ScopeMotifProfile, kernel: str) -> bool:
+        """`kernel` sits inside both loops, in different modules, with enough shared loop work around it."""
+
+        shared_loop_ops = self.loop_ops & other.loop_ops
+        return (
+            self.rel_file != other.rel_file
+            and kernel in shared_loop_ops
+            and len(shared_loop_ops) >= _MIN_SHARED_LOOP_OPS
+        )
+
 
 @dataclass(frozen=True)
 class _MotifClusterRow(QueryReportRow):
@@ -356,13 +366,9 @@ def _sole_loop_kernel_pairs(
             continue
         idx_a, idx_b = sorted(scope_ids)
         prof_a, prof_b = profiles[idx_a], profiles[idx_b]
-        if (
-            prof_a.rel_file != prof_b.rel_file
-            and op in prof_a.loop_ops
-            and op in prof_b.loop_ops
-            and len(prof_a.loop_ops & prof_b.loop_ops) >= _MIN_SHARED_LOOP_OPS
-            and not _are_mro_related_overrides(index, prof_a, prof_b)
-        ):
+        if prof_a.runs_kernel_in_parallel_loop(
+            prof_b, op
+        ) and not _are_mro_related_overrides(index, prof_a, prof_b):
             pairs.setdefault((idx_a, idx_b), op)
     return pairs
 
@@ -742,11 +748,9 @@ def _score_motif_pair(
     contain_score = 0.0
     min_set_len = min(len(prof_a.op_set), len(prof_b.op_set))
     smaller_norm_sq = min(norm_a * norm_a, norm_b * norm_b)
-    if (
-        shared_count >= max(min_ops, 4)
-        and shared_bg >= 2
-        and smaller_norm_sq >= distinctive_norm_sq
-    ):
+    if smaller_norm_sq < distinctive_norm_sq:
+        return sym_score, shared_count
+    if shared_count >= max(min_ops, 4) and shared_bg >= 2:
         if min_set_len > 0:
             idf_contain = dot / smaller_norm_sq if smaller_norm_sq > 0.0 else 0.0
             min_bg_len = min(len(prof_a.bigrams), len(prof_b.bigrams))
@@ -754,6 +758,23 @@ def _score_motif_pair(
             contain_score = 0.85 * (0.72 * idf_contain + 0.28 * bg_contain)
 
     return max(sym_score, contain_score), shared_count
+
+
+def _candidate_joins_seed_cluster(
+    *,
+    seed_neighbours: int,
+    strong_edge: float,
+    shares_sole_kernel: bool,
+    min_similarity: float,
+) -> bool:
+    """A candidate joins a seed pair when it neighbours both seeds, holds a clearly
+    strong edge to either, or is a sole in-loop co-caller of a kernel with either."""
+
+    return (
+        seed_neighbours >= 2
+        or strong_edge >= min_similarity + 0.08
+        or shares_sole_kernel
+    )
 
 
 def _find_parallel_motif_clusters(
@@ -898,17 +919,16 @@ def _find_parallel_motif_clusters(
                 break
             if cand in assigned:
                 continue
-            # Join if connected to both seeds, strongly connected to either seed,
-            # or the sole in-loop co-caller of a kernel with either seed.
             strong_edge = max(adj[cand].get(seed_a, 0.0), adj[cand].get(seed_b, 0.0))
             shares_sole_kernel = any(
                 (min(cand, seed), max(cand, seed)) in sole_kernel_pairs
                 for seed in (seed_a, seed_b)
             )
-            if (
-                candidates[cand] >= 2
-                or strong_edge >= min_similarity + 0.08
-                or shares_sole_kernel
+            if _candidate_joins_seed_cluster(
+                seed_neighbours=candidates[cand],
+                strong_edge=strong_edge,
+                shares_sole_kernel=shares_sole_kernel,
+                min_similarity=min_similarity,
             ):
                 members_idx.append(cand)
                 assigned.add(cand)

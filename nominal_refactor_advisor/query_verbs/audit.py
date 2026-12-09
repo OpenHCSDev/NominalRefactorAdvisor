@@ -1413,11 +1413,13 @@ def _collect_file_mro_alerts(
                 item.attr_name,
             ),
         ):
-            site = (read.src_path, read.lineno, read.attr_name)
             known = read.form.known_attrs(closed)
-            if known is None or read.attr_name in known or site in seen_sites:
+            if known is None or read.attr_name in known:
                 continue
-            seen_sites.add(site)
+            read_site = (read.src_path, read.lineno, read.attr_name)
+            if read_site in seen_sites:
+                continue
+            seen_sites.add(read_site)
             defining_classes = tuple(
                 sorted(
                     (
