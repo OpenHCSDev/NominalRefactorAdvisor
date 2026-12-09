@@ -970,8 +970,8 @@ class RefactorSearch:
         same state and none reads another's, so one waiting for the one before it only
         left the other processors idle (Toad's 520 modules: one worker at a time on one of
         twelve, 2026-11-20). How many is the scan's own answer for forked workers
-        (`DetectorAnalysisWorkerPlan`: the processors, and the free memory over what this
-        process holds), asked for the plays there are. A play takes seconds to minutes,
+        (`DetectorAnalysisWorkerPlan`: the processors, and this scan's share of the host's
+        free memory), asked for the plays there are. A play takes seconds to minutes,
         so two are already worth two workers.
         """
 
