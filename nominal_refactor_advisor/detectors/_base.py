@@ -427,8 +427,10 @@ def finding_spec_factory_for_defaults(
     return None
 
 
-def detector_config_option(default: object, help_text: str) -> object:
-    return field(default=default, metadata={"cli_help": help_text})
+def detector_config_option(default: int, help_text: str) -> int:
+    """A threshold the CLI exposes as `--name`, with `help_text` as its help."""
+    option: int = field(default=default, metadata={"cli_help": help_text})
+    return option
 
 
 @dataclass(frozen=True)
