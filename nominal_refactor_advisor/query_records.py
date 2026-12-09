@@ -1,0 +1,389 @@
+"""Leaf records, schema constants, and pure helpers for `nra query`."""
+
+from __future__ import annotations
+
+import builtins
+import difflib
+import re
+import sys
+from abc import ABC
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import ClassVar, Self
+
+from metaclass_registry import AutoRegisterMeta
+
+_QUERY_CACHE_SCHEMA_VERSION = 12
+_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
+_STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
+    sys.builtin_module_names
+)
+_TOKEN_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+")
+_WORDS_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_WORDS_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_NON_CLASS_TYPE_NAMES: frozenset[str] = frozenset(
+    {
+        "Any",
+        "Callable",
+        "ClassVar",
+        "Final",
+        "Generic",
+        "Iterable",
+        "Iterator",
+        "Literal",
+        "Mapping",
+        "MutableMapping",
+        "MutableSequence",
+        "MutableSet",
+        "None",
+        "Optional",
+        "Protocol",
+        "Self",
+        "Sequence",
+        "Type",
+        "TypeVar",
+        "Union",
+        "bool",
+        "bytes",
+        "dict",
+        "float",
+        "frozenset",
+        "int",
+        "list",
+        "object",
+        "set",
+        "str",
+        "tuple",
+        "type",
+    }
+)
+_TYPE_WRAPPER_NAMES: frozenset[str] = frozenset(
+    {"Annotated", "ClassVar", "Final", "Optional", "Type", "type"}
+)
+_CONTAINER_ELEMENT_WRAPPERS: frozenset[str] = frozenset(
+    {
+        "AbstractSet",
+        "Collection",
+        "FrozenSet",
+        "Iterable",
+        "Iterator",
+        "List",
+        "MutableSequence",
+        "Sequence",
+        "Set",
+        "Tuple",
+        "deque",
+        "frozenset",
+        "list",
+        "set",
+        "tuple",
+    }
+)
+_ENUM_BASE_NAMES: frozenset[str] = frozenset(
+    {"Enum", "Flag", "IntEnum", "IntFlag", "StrEnum"}
+)
+_EXTERNAL_BASE_SKIP_NAMES: frozenset[str] = frozenset(
+    {
+        "ABC",
+        "BaseException",
+        "Enum",
+        "Exception",
+        "Flag",
+        "Generic",
+        "IntEnum",
+        "IntFlag",
+        "NamedTuple",
+        "Protocol",
+        "StrEnum",
+        "TypedDict",
+        "dict",
+        "frozenset",
+        "int",
+        "list",
+        "object",
+        "set",
+        "str",
+        "tuple",
+    }
+)
+_CLASS_FACTORY_METHOD_PREFIXES: tuple[str, ...] = (
+    "from_",
+    "for_",
+    "of",
+    "decode",
+    "parse",
+    "load",
+    "build",
+    "create",
+    "member_named",
+    "member_or_default",
+    "recorded_member",
+)
+_FAMILY_ITER_METHOD_NAMES: frozenset[str] = frozenset(
+    {"members", "members_with", "all_members", "concrete_members", "subclasses"}
+)
+_MEMBER_ROSTER_ATTR_NAMES: frozenset[str] = frozenset({"declared_name", "value"})
+_MAX_ROSTER_LITERAL_ITEMS = 64
+
+# Compact tuple aliases stored inside the incremental pickle cache so warm
+# loads deserialize in tens of milliseconds instead of constructing tens of
+# thousands of per-site dataclass objects.
+ImportEdgeTuple = tuple[str, tuple[str, ...], int, bool]
+ClassMemberTuple = tuple[str, str, int, str, bool, bool]
+MemberTypeTuple = tuple[str, str, str]
+DataclassFieldTuple = tuple[str, str, str]
+ReferenceSiteTuple = tuple[str, int, str, str, str]
+FieldAccessTuple = tuple[str, int, str, str, str, int, str, str]
+ResolvedFieldAccessTuple = tuple[str, int, str, str, str, int, str]
+CallSiteTuple = tuple[str, str, int, str, int, str]
+FamilyRosterTuple = tuple[int, str, str, tuple[str, ...]]
+FamilyKeySpecTuple = tuple[str, str, bool]
+
+
+def _is_receiver_param_name(name: str) -> bool:
+    return name == "self" or name == "cls"
+
+
+def is_public_concrete_callable(
+    member_name: str,
+    *,
+    is_abs: bool,
+    is_callable: bool,
+) -> bool:
+    """Whether a class member row is a public, concrete callable."""
+
+    if not is_callable:
+        return False
+    if is_abs:
+        return False
+    return not member_name.startswith("_")
+
+
+def _declared_words(stem: str) -> str:
+    """Derive `DeclaredFamily` snake_case wire name from a class stem."""
+
+    return _WORDS_BOUNDARY_RE.sub(
+        r"\1_\2", _WORDS_ACRONYM_RE.sub(r"\1_\2", stem)
+    ).lower()
+
+
+def _looks_like_class_identifier(name: str) -> bool:
+    stripped = name.lstrip("_")
+    return bool(stripped) and stripped[0].isupper() and not stripped.isupper()
+
+
+def _name_tokens(text: str) -> frozenset[str]:
+    return frozenset(tok.lower() for tok in _TOKEN_SPLIT_RE.findall(text))
+
+
+def _suggest_close_names(
+    query: str,
+    candidates: Iterable[str],
+    *,
+    limit: int = 8,
+) -> tuple[str, ...]:
+    """Rank close-match suggestions combining substring, token overlap, and edit similarity."""
+
+    cleaned_query = query.strip()
+    if not cleaned_query:
+        return ()
+    q_low = cleaned_query.lower()
+    q_tail = q_low.rsplit(".", 1)[-1]
+    q_tokens = _name_tokens(cleaned_query)
+    scored: list[tuple[int, float, int, str]] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        c_low = cand.lower()
+        c_tail = c_low.rsplit(".", 1)[-1]
+        ratio = max(
+            difflib.SequenceMatcher(None, q_low, c_low).ratio(),
+            difflib.SequenceMatcher(None, q_tail, c_tail).ratio(),
+        )
+        c_tokens = _name_tokens(cand)
+        overlap = len(q_tokens & c_tokens)
+        token_coverage = overlap / max(len(q_tokens), 1) if q_tokens else 0.0
+        token_jaccard = (
+            overlap / max(len(q_tokens | c_tokens), 1)
+            if (q_tokens and c_tokens)
+            else 0.0
+        )
+        if c_low == q_low or c_tail == q_tail:
+            scored.append((0, -1.0, len(cand), cand))
+        elif (
+            len(q_tail) >= 3
+            and (
+                q_tail in c_tail
+                or (len(c_tail) >= max(6, len(q_tail) // 2) and c_tail in q_tail)
+            )
+        ):
+            scored.append(
+                (1, -(ratio + token_jaccard), abs(len(cand) - len(cleaned_query)), cand)
+            )
+        elif (overlap >= 2 and token_coverage >= 0.5) or ratio >= 0.55:
+            scored.append(
+                (
+                    2,
+                    -(token_coverage + token_jaccard + ratio),
+                    abs(len(cand) - len(cleaned_query)),
+                    cand,
+                )
+            )
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    return tuple(item[3] for item in scored[:limit])
+
+
+def _normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for raw in subtrees:
+        cleaned = raw.strip().replace("\\", "/")
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        cleaned = cleaned.strip("/")
+        if cleaned:
+            normalized.append(cleaned)
+    return tuple(dict.fromkeys(normalized))
+
+
+def _matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
+    if not subtrees:
+        return True
+    norm_rel = rel_path.replace("\\", "/")
+    for sub in subtrees:
+        if norm_rel == sub or norm_rel.startswith(f"{sub}/"):
+            return True
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class QueryDeclaration:
+    """Shared static identity and lexical metadata for indexed declarations."""
+
+    fqn: str
+    owner_module: str
+    local_qualname: str
+    line_span: tuple[int, int]
+    doc_summary: str
+    decorator_names: tuple[str, ...]
+    free_names: tuple[str, ...]
+
+    @property
+    def start_line(self) -> int:
+        return self.line_span[0]
+
+    @property
+    def stop_line(self) -> int:
+        return self.line_span[1]
+
+
+@dataclass(frozen=True, slots=True)
+class QueryClassRecord(QueryDeclaration):
+    """Static class record indexed per module for fast C3 MRO and member lookup."""
+
+    short_name: str
+    raw_bases: tuple[str, ...]
+    resolved_bases: tuple[str, ...]
+    dataclass_flags: tuple[bool, bool, bool]
+    is_nominal_family: bool
+    is_abstract: bool
+    members: tuple[ClassMemberTuple, ...]
+    dataclass_fields: tuple[DataclassFieldTuple, ...]
+    family_key_spec: FamilyKeySpecTuple = ("", "", False)
+    enum_member_values: tuple[tuple[str, str], ...] = ()
+    member_types: tuple[MemberTypeTuple, ...] = ()
+
+    @property
+    def is_dataclass_class(self) -> bool:
+        return self.dataclass_flags[0]
+
+    @property
+    def is_frozen(self) -> bool:
+        return self.dataclass_flags[1]
+
+    @property
+    def kw_only_default(self) -> bool:
+        return self.dataclass_flags[2]
+
+
+@dataclass(frozen=True, slots=True)
+class QuerySymbolRecord(QueryDeclaration):
+    """Top-level declaration record indexed for `symbol` and `slice` queries."""
+
+    decl_kind: str
+    call_sig: str
+    registered_owner: str
+
+    @classmethod
+    def binding(
+        cls,
+        *,
+        owner_module: str,
+        name: str,
+        line_span: tuple[int, int],
+        free_names: tuple[str, ...],
+        decl_kind: str,
+        call_sig: str,
+    ) -> QuerySymbolRecord:
+        """Authoritative builder for top-level assignment and type-alias bindings."""
+
+        return cls(
+            fqn=f"{owner_module}.{name}",
+            owner_module=owner_module,
+            local_qualname=name,
+            line_span=line_span,
+            doc_summary="",
+            decorator_names=(),
+            free_names=free_names,
+            decl_kind=decl_kind,
+            call_sig=call_sig,
+            registered_owner="",
+        )
+
+
+@dataclass(frozen=True)
+class ForeignValueAdapter(ABC, metaclass=AutoRegisterMeta):
+    """Shared MRO-dispatched value adapter base; each family root declares `__registry_key__ = 'adapts'`."""
+
+    adapts: ClassVar[type]
+    value: object
+
+    @classmethod
+    def decode_with_fallback(
+        cls,
+        value: object,
+        registry: Mapping[type, type[Self]],
+        fallback: type[Self],
+    ) -> Self:
+        for foreign in type(value).__mro__:
+            adapter_cls = registry.get(foreign)
+            if adapter_cls is not None:
+                return adapter_cls(value)
+        return fallback(value)
+
+
+@dataclass(frozen=True, slots=True)
+class QueryModuleRecord:
+    """Stat-validated core static summary of one Python source module."""
+
+    import_name: str
+    source_path: str
+    mtime_ns: int
+    byte_size: int
+    import_edges: tuple[ImportEdgeTuple, ...]
+    internal_imports: tuple[str, ...]
+    all_internal_imports: tuple[str, ...]
+    external_roots: tuple[str, ...]
+    all_external_roots: tuple[str, ...]
+    classes: tuple[QueryClassRecord, ...]
+    symbols: tuple[QuerySymbolRecord, ...]
+    type_aliases: tuple[str, ...] = ()
+    marker_classes: tuple[str, ...] = ()
+    rosters: tuple[FamilyRosterTuple, ...] = ()
+    func_return_types: tuple[MemberTypeTuple, ...] = ()
+
+    def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
+        if self.mtime_ns != mtime_ns:
+            return False
+        return self.byte_size == byte_size
