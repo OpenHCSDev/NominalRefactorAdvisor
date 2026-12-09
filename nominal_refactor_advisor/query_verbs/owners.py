@@ -21,6 +21,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import CallableDecl
 from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
 
@@ -142,7 +143,7 @@ class OwnersQueryVerb(SubtreeScopedQueryVerb):
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("intent", help="What the code you are about to write does, in words")
         super().configure_parser(parser)
-        parser.add_argument("--limit", type=int, default=12, help="Candidates to print (default: 12)")
+        ResultLimit.add_argument(parser, default=12, what="Candidates")
 
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
@@ -163,11 +164,13 @@ class OwnersQueryVerb(SubtreeScopedQueryVerb):
         ]
         for candidate in candidates:
             candidate.score(words)
-        ranked = sorted(
-            (candidate for candidate in candidates if candidate.evidence),
-            key=lambda candidate: (candidate.rank, candidate.fqn),
-            reverse=True,
-        )[: args.limit]
+        ranked = args.limit.take(
+            sorted(
+                (candidate for candidate in candidates if candidate.evidence),
+                key=lambda candidate: (candidate.rank, candidate.fqn),
+                reverse=True,
+            )
+        )
         by_class: dict[str, list[OwnerCandidate]] = defaultdict(list)
         for candidate in ranked:
             if candidate.owner_class:

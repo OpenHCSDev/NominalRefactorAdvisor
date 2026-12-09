@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
@@ -178,9 +179,7 @@ class ConstructionProtocolsQueryVerb(SubtreeScopedQueryVerb):
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         super().configure_parser(parser)
-        parser.add_argument(
-            "--limit", type=int, default=20, help="Classes to print (default: 20; 0=all)"
-        )
+        ResultLimit.add_argument(parser, default=20, what="Classes")
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
@@ -189,7 +188,7 @@ class ConstructionProtocolsQueryVerb(SubtreeScopedQueryVerb):
             for protocol in construction_protocols(index)
             if cls.in_scope(args, protocol.location)
         ]
-        shown = protocols if args.limit <= 0 else protocols[: args.limit]
+        shown = args.limit.take(protocols)
         lines = [
             cls.heading(index, args),
             f"  summary: protocols={len(protocols)}",

@@ -15,6 +15,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
     UseAccess,
@@ -1117,12 +1118,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             default=_AnyModuleEdgeScope,
             help="Track B: drop same-module motif edges so clusters only join copies living in different modules",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=20,
-            help="Max clusters per section to print (default: 20; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=20, what="Max clusters per section")
         parser.add_argument(
             "--diff-base",
             dest="diff_base",
@@ -1175,7 +1171,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         min_ops = max(int(args.min_ops), 2)
         min_similarity = float(args.min_similarity)
         edge_scope: type[_MotifEdgeScope] = args.edge_scope
-        limit = int(args.limit)
+        limit = args.limit
 
         method_clusters, motif_clusters, state_clusters = cls._findings(
             index, args, target_filter, subtrees
@@ -1224,7 +1220,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         lines.append(
             f"[TRACK A] UNROOTED PARALLEL METHOD CONTRACTS ({len(method_clusters)}):"
         )
-        shown_a = method_clusters if limit <= 0 else method_clusters[:limit]
+        shown_a = limit.take(method_clusters)
         for row in shown_a:
             sig = f"{row.method}({', '.join(row.params)})"
             consumers_note = (
@@ -1242,16 +1238,13 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             if len(row.members) > 6:
                 lines.append(f"    ... +{len(row.members) - 6} more classes")
             lines.append(f"    Next: {row.codemod_hint}")
-        if limit > 0 and len(method_clusters) > limit:
-            lines.append(
-                f"  ... +{len(method_clusters) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(method_clusters), "  "))
 
         lines.append("")
         lines.append(
             f"[TRACK B] STRUCTURAL MOTIF CLUSTERS + CALL-GRAPH DISAMBIGUATION ({len(motif_clusters)}):"
         )
-        shown_b = motif_clusters if limit <= 0 else motif_clusters[:limit]
+        shown_b = limit.take(motif_clusters)
         reach = SinkReach(_InterproceduralCallResolver(index), _AllSinkCategory, _DOWNSTREAM_DEPTH)
         downstream = {position: mrow.downstream_note(reach) for position, mrow in enumerate(shown_b)}
         for position, mrow in enumerate(shown_b):
@@ -1275,22 +1268,16 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 lines.append(f"    {mark} {scope_fqn} ({loc}){caller_str}")
             lines.append(f"    {downstream[position]}")
             lines.append(f"    Next: {mrow.codemod_hint}")
-        if limit > 0 and len(motif_clusters) > limit:
-            lines.append(
-                f"  ... +{len(motif_clusters) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(motif_clusters), "  "))
 
         lines.append("")
         lines.append(
             f"[TRACK C] ONE STATE ROLE DECLARED BY SEVERAL OWNERS ({len(state_clusters)}):"
         )
-        shown_c = state_clusters if limit <= 0 else state_clusters[:limit]
+        shown_c = limit.take(state_clusters)
         for state_row, groups in shown_c:
             lines.extend(state_row.slot_lines(groups, new_keys))
-        if limit > 0 and len(state_clusters) > limit:
-            lines.append(
-                f"  ... +{len(state_clusters) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(state_clusters), "  "))
 
         value_restatements = find_value_type_restatements(
             index, subtrees, target_filter=target_filter
@@ -1299,7 +1286,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         lines.append(
             f"[TRACK C] LOOSE FIELDS RESTATING A DECLARED VALUE TYPE ({len(value_restatements)}):"
         )
-        shown_v = value_restatements if limit <= 0 else value_restatements[:limit]
+        shown_v = limit.take(value_restatements)
         for value_row in shown_v:
             lines.extend(value_row.lines())
 
@@ -1418,12 +1405,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
             default=400,
             help="Minimum line count for monolith candidates (default: 400)",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=8,
-            help="Max items per lever section (default: 8; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=8, what="Max items per lever section")
 
     @classmethod
     def execute(
@@ -1433,7 +1415,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
     ) -> QueryResult:
         subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         min_lines = max(int(args.min_lines), 100)
-        limit = int(args.limit)
+        limit = args.limit
 
         adopt_ns = argparse.Namespace(
             root=str(index.root),
@@ -1443,7 +1425,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
             consumer_entries=[],
             hops=2,
             html_path="",
-            limit=limit if limit > 0 else 40,
+            limit=limit.or_first(40),
         )
         adopt_snap = AdoptionMatrixQueryVerb.analyze(index, adopt_ns)
         zero_caller_list = adopt_snap.zero_caller_rows
@@ -1482,20 +1464,20 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
             ),
         ]
 
-        cap = limit if limit > 0 else 1000
+        shown = limit.or_first(1000)
         lines.append("")
         lines.append(
             f"1. CAPABILITY BY-HAND WIRING & SUITCASES "
             f"(by_hand={len(hand_wired_list)}, zero_callers={len(zero_caller_list)}):"
         )
-        for cell_row in hand_wired_list[:cap]:
+        for cell_row in shown.take(hand_wired_list):
             lines.append(
                 f"  [by-hand] {cell_row.capability} ({cell_row.location})  "
                 f"inherits=[{', '.join(cell_row.inheriting_units)}]  "
                 f"by_hand=[{', '.join(cell_row.hand_wired_units)}]"
             )
             lines.extend(f"      {site.text}" for site in cell_row.hand_sites)
-        for zero_row in zero_caller_list[:cap]:
+        for zero_row in shown.take(zero_caller_list):
             lines.append(
                 f"  [suitcase] {zero_row.capability}.{zero_row.method} "
                 f"({zero_row.location}, subclasses={zero_row.subclass_count})"
@@ -1510,13 +1492,13 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
             f"2. PARALLEL UNROOTED CONTRACTS & CONVERGENT MOTIFS "
             f"(contracts={len(method_clusters)}, motifs={len(motif_clusters)}):"
         )
-        for row in method_clusters[:cap]:
+        for row in shown.take(method_clusters):
             sig = f"{row.method}({', '.join(row.params)})"
             lines.append(
                 f"  [contract] {sig}  ({row.member_count} disjoint classes, {row.module_count} modules) "
                 f"-> {row.codemod_hint}"
             )
-        for mrow in motif_clusters[:cap]:
+        for mrow in shown.take(motif_clusters):
             members_preview = ", ".join(m[0].rsplit(".", 1)[-1] for m in mrow.members[:4])
             lines.append(
                 f"  [motif {mrow.score:.2f} {mrow.relation}] {members_preview}  "
@@ -1526,7 +1508,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
 
         lines.append("")
         lines.append(f"3. IMPL-13 MRO SPECIALIZATION BYPASSES ({len(bypasses)}):")
-        for base_fqn, leaf_fqn, loc, skipped in bypasses[:cap]:
+        for base_fqn, leaf_fqn, loc, skipped in shown.take(bypasses):
             lines.append(
                 f"  {leaf_fqn} ({loc}) inherits {base_fqn.rsplit('.', 1)[-1]} directly — "
                 f"bypasses {', '.join(skipped)}"
@@ -1540,7 +1522,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
 
         lines.append("")
         lines.append(f"4. TOP MONOLITHS >= {min_lines}L ({len(monoliths)}):")
-        for max_line, decl_cnt, mod_name, rel_file in monoliths[:cap]:
+        for max_line, decl_cnt, mod_name, rel_file in shown.take(monoliths):
             lines.append(f"  {max_line:5d}L  ({decl_cnt:3d} decls)  {rel_file}")
         if monoliths:
             lines.append(
@@ -1559,10 +1541,10 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
                 "root": str(index.root),
                 "in_subtrees": list(subtrees),
                 "min_lines": min_lines,
-                "hand_wired_capabilities": [r.to_payload() for r in hand_wired_list[:cap]],
-                "zero_caller_suitcases": [r.to_payload() for r in zero_caller_list[:cap]],
-                "unrooted_contracts": [r.to_payload() for r in method_clusters[:cap]],
-                "convergent_motifs": [r.to_payload() for r in motif_clusters[:cap]],
+                "hand_wired_capabilities": [r.to_payload() for r in shown.take(hand_wired_list)],
+                "zero_caller_suitcases": [r.to_payload() for r in shown.take(zero_caller_list)],
+                "unrooted_contracts": [r.to_payload() for r in shown.take(method_clusters)],
+                "convergent_motifs": [r.to_payload() for r in shown.take(motif_clusters)],
                 "impl13_bypasses": [
                     {
                         "base": base_fqn,
@@ -1570,7 +1552,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
                         "location": loc,
                         "bypasses": list(skipped),
                     }
-                    for base_fqn, leaf_fqn, loc, skipped in bypasses[:cap]
+                    for base_fqn, leaf_fqn, loc, skipped in shown.take(bypasses)
                 ],
                 "monoliths": [
                     {
@@ -1579,7 +1561,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
                         "module": mod_name,
                         "file": rel_file,
                     }
-                    for max_line, decl_cnt, mod_name, rel_file in monoliths[:cap]
+                    for max_line, decl_cnt, mod_name, rel_file in shown.take(monoliths)
                 ],
             },
         )

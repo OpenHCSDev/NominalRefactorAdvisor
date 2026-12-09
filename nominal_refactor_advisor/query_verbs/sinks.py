@@ -12,7 +12,12 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import CallSiteTuple, CallableDecl, UseAccess
+from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_records import (
+    CallableDecl,
+    CallSiteTuple,
+    UseAccess,
+)
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
@@ -618,12 +623,7 @@ class SinksQueryVerb(QueryVerb):
             default=6,
             help="Max inter-procedural call hops to follow (default: 6)",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=40,
-            help="Max sinks per section to print (default: 40; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=40, what="Max sinks per section")
 
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
@@ -639,7 +639,7 @@ class SinksQueryVerb(QueryVerb):
     ) -> QueryResult:
         category_cls = _SinkCategory.decode(str(args.sink_category or "disk"))
         max_depth = max(int(args.max_depth), 0)
-        limit = int(args.limit)
+        limit = args.limit
 
         resolved_entry, entry_err = _resolve_entrypoint_scopes(index, str(args.target))
         if entry_err is not None:
@@ -672,16 +672,13 @@ class SinksQueryVerb(QueryVerb):
         def _append_section(title: str, rows: Sequence[_SinkHitRow]) -> None:
             lines.append("")
             lines.append(f"{title} ({len(rows)}):")
-            shown = rows if limit <= 0 else rows[:limit]
+            shown = limit.take(rows)
             for row in shown:
                 lines.append(
                     f"  [{row.category}] {row.location}  {row.callee}  :: {row.expr}"
                 )
                 lines.append(f"    chain: {' -> '.join(row.chain)}")
-            if limit > 0 and len(rows) > limit:
-                lines.append(
-                    f"  ... +{len(rows) - limit} more (pass --limit 0 to expand)"
-                )
+            lines.extend(limit.more(len(rows), "  "))
 
         _append_section("[IN-LOOP sinks]", in_loop_hits)
         _append_section("[OUTSIDE-LOOP sinks]", outside_hits)

@@ -18,10 +18,11 @@ from nominal_refactor_advisor.query_index import (
     RepositoryQueryIndex,
     _tarjan_sccs,
 )
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import (
+    QuerySymbolRecord,
     ReadAccess,
     UseAccess,
-    QuerySymbolRecord,
     _matches_subtrees,
     _normalize_subtree_prefixes,
 )
@@ -439,12 +440,7 @@ class CallsQueryVerb(QueryVerb):
             action="store_true",
             help="Only show sites inside for/async for/while/comprehension loops",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=80,
-            help="Max matching sites to print (default: 80; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=80, what="Max matching sites")
 
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
@@ -599,16 +595,13 @@ class CallsQueryVerb(QueryVerb):
                     f"untyped `x.{typed.member}` reads not attributed to any class"
                 )
         limit = args.limit
-        shown = hits if limit <= 0 else hits[:limit]
+        shown = limit.take(hits)
         for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in shown:
             loop_tag = f"[loop={loop_depth}]"
             lines.append(
                 f"  {loop_tag:<8s} {rel_path}:{lineno}  in {scope}  :: {expr}  [{kind}]"
             )
-        if limit > 0 and len(hits) > limit:
-            lines.append(
-                f"  ... +{len(hits) - limit} more (pass --limit 0 to show all)"
-            )
+        lines.extend(limit.more(len(hits), "  "))
 
         return QueryResult.from_lines(
             lines,
