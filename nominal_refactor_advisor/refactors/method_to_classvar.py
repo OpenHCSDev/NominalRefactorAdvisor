@@ -16,7 +16,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
-from nominal_refactor_advisor.foreign_family import ClassDefinition, ForeignFamily, FunctionDefinition
+from nominal_refactor_advisor.foreign_family import ClassDefinition, Expression, ForeignFamily, FunctionDefinition, NameExpression
 from nominal_refactor_advisor.lexical_bindings import (
     ImportBoundNameProjection,
     ImportSeparatingScopeBindingCollector,
@@ -39,20 +39,6 @@ class _ComputedValue(ForeignFamily):
     """An expression whose value depends on running it."""
 
     members = (ast.Call, ast.Lambda, ast.NamedExpr, ast.Await, ast.Yield, ast.GeneratorExp)
-
-
-class _NameRead(ForeignFamily):
-    """A bare name an expression reads."""
-
-    members = (ast.Name,)
-
-    id: str
-
-
-class _Expression(ForeignFamily):
-    """An expression node: what a `return` with a value holds."""
-
-    members = (ast.expr,)
 
 
 class _ReturnStatement(ForeignFamily):
@@ -105,7 +91,7 @@ class _ConstantMethod:
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         returns = cast(
             list[ast.expr],
-            list(_Expression.within(statement.value for statement in _ReturnStatement.within(body))),
+            list(Expression.within(statement.value for statement in _ReturnStatement.within(body))),
         )
         if len(body) == 1 and len(returns) == 1:
             definition = cls(file_path, class_node, method, frozenset(kinds), returns[0])
@@ -134,7 +120,7 @@ class _ConstantMethod:
                 f"{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which is computed, not a constant",
                 NeededInput.SOURCE_CHANGE,
             )
-        read = sorted({node.id for node in _NameRead.within(nodes)} - classes)
+        read = sorted({node.id for node in NameExpression.within(nodes)} - classes)
         if read:
             raise NeedsInput(
                 f"{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which reads `{read[0]}`, "

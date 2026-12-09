@@ -98,6 +98,21 @@ class IfStatement(ForeignFamily, _BlockFields):
     orelse: list[ast.stmt]
 
 
+class Expression(ForeignFamily):
+    """An expression node: what an optional child slot (`return`'s value, an annotation)
+    holds when it holds anything."""
+
+    members = (ast.expr,)
+
+
+class NameExpression(ForeignFamily):
+    """A bare name, read or bound."""
+
+    members = (ast.Name,)
+
+    id: str
+
+
 class StarredArgument(ForeignFamily):
     """A `*args` splat among positional arguments."""
 

@@ -1817,6 +1817,22 @@ class MethodCall(AnsweredUse):
         return self.call
 
 
+class FamilySuperReads(AnsweredMethod):
+    """`super().member` from a family class reaches a family declaration (no class outside
+    the family declares the member above it), so the proof keeps it with the family's
+    other reads instead of refusing it."""
+
+    def bound_class(
+        self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...],
+    ) -> ClassBinding | None:
+        if ExpressionReference.decoded(receiver).callee.attribute_chain == ("super",):
+            return ClassBinding(self.symbol)
+        return super().bound_class(receiver, file_path, enclosing, scopes)
+
+    def super_read(self, receiver: TypedReceiver) -> TypedReceiver:
+        return receiver
+
+
 @dataclass(frozen=True)
 class AnsweredProperty(AnsweredMethod):
     """A property of a class family: it is answered by every read of its name on a

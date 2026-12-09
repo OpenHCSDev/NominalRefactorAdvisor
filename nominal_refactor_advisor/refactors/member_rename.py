@@ -61,6 +61,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredUse,
     ClassBinding,
+    FamilySuperReads,
     FieldWalk,
     MethodReference,
     ReceiverBinding,
@@ -76,7 +77,7 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 @dataclass(frozen=True)
-class RenamedMember(AnsweredMethod):
+class RenamedMember(FamilySuperReads):
     """A member of a class family, renamed together with every read the family answers."""
 
     member_name: str
@@ -394,19 +395,6 @@ class RenamedMember(AnsweredMethod):
                 if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
             }
         )
-
-    def bound_class(
-        self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...],
-    ) -> ClassBinding | None:
-        if isinstance(receiver, ast.Call) and _callee(receiver.func) == "super":
-            return ClassBinding(self.symbol)
-        return super().bound_class(receiver, file_path, enclosing, scopes)
-
-    def super_read(self, receiver: TypedReceiver) -> TypedReceiver:
-        """`super().member` from a family class reaches a family declaration (no class outside
-        the family declares the member), so it is renamed with the rest."""
-
-        return receiver
 
     def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
         return AnsweredUse(site.file_path, site.attribute)
