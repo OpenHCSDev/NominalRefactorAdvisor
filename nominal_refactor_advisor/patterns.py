@@ -1614,6 +1614,22 @@ class PatternId(IntEnum):
         ),
     )
 
+    ORPHANED_NOOP_HOOK = _pattern(
+        stable_id=123,
+        display_name="Call Into a No-Op Hook Nothing Overrides",
+        required_relation=(
+            "A method called through its own class must not be a no-op (a docstring, `del`, "
+            "`pass` or an empty `return`) that no class in the program defines again: every call "
+            "then gets the empty answer, and whatever the call site computed before is silently "
+            "gone. The call reaches the implementation, or the hook is abstract so every member "
+            "supplies it (FAIL-LOUD; Paper1 Cor 4.10)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.MRO_ORDERING,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,
