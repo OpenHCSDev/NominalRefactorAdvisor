@@ -1,116 +1,99 @@
 ---
 name: nra-refactoring
-description: "Use NominalRefactorAdvisor (`nra-mcp`, `nra query`, `nra codemod`, `nra --diff-base --class-complete`) BEFORE `read` or `grep` whenever exploring, debugging, tracing, editing, or refactoring any Python codebase: warm `<10 ms` MCP & sub-second cached static compiler queries, 9 proof-checked repo-wide codemod verbs, and class-complete pre-merge gates."
+description: "Use NRA (`nra query`, `nra codemod`, `nra verify`, `nra --diff-base`; warm via `nra-mcp`) BEFORE reading, grepping or editing any Python: it answers structure questions (MRO, callers, fields, imports, which tests a change reaches, whether an owner already exists) in under a second without importing anything, changes every site of a rename/move/hoist/fold in one proved step, and gates a diff to NEW: 0."
 ---
 
-# NRA: Inspect, Refactor, and Gate Python Codebases
+# NRA: understand, change and gate Python without reading it line by line
 
-## The 4-Step Everyday Loop (use NRA before `read_file` or `grep`)
+NRA is a cached static compiler for Python repositories. It never imports the code, so a torch- or Qt-heavy repository answers in under a second (milliseconds through `nra-mcp`). Use it **first**: open a file or grep only for what NRA cannot answer (string contents, comments, non-Python files, live runtime values).
 
-Do **not** slice 2,000-line files or run `git grep` chains to guess MROs, callers, field writers, or import leaks. NRA is a **cached static Python compiler** (`<10 ms` warm via `nra-mcp` stdio server, `0.2s` warm CLI, **zero** runtime `torch`/Qt import tax) and a **proof-checked repo-wide codemod engine**.
+`nra --help` prints the same table as below; `nra query --help` and `nra codemod --help` print their halves. Every command takes `--json`.
 
-### 1. Inspect structure first (`nra-mcp` or batch `nra query`)
-Prefer the warm MCP tools (`nra_query`, `nra_query_batch`, `nra_codemod` via `nra-mcp` on `PATH`) when attached; otherwise batch multiple targets in one CLI call:
-```bash
-# Before your first edit to a file: see every class's MRO, sibling-duplicated methods & MRO-1 peers
-nra query file-context path/to/file.py [ROOT]
+## Understand code before you read or grep it
 
-# C3 MRO, override owners, MRO dataclass fields, and all subclasses (batchable)
-nra query mro BaseA BaseB [ROOT]
+| You want to know | Run |
+|---|---|
+| Before editing a file: its classes, MROs, duplicated siblings | `nra query file-context path/to/file.py` |
+| What is this class? MRO, overrides, subclasses | `nra query mro ClassName` |
+| Where is X, who calls it, show its source | `nra query symbol Class.method --source` |
+| Who reads or writes this field? | `nra query field name --receiver ClassName` |
+| Does something already do this? | `nra query owners "group items by twin key"` |
+| Which tests can my change reach? | `nra query affected . --diff-base origin/main --include-tests --in tests` |
+| What does this module drag in? | `nra query closure pkg.mod`, `deps pkg.mod`, `external-deps --pkg torch` |
+| Reads of members that no longer exist | `nra query stale-members .` |
+| Where is the biggest payoff in this repo? | `nra query leverage .` |
+| Hot loops calling `.item()`/`.cpu()` | `nra query calls item,cpu . --in-loop` |
+| How do I carve this monolith? | `nra query slice pkg.monolith` |
 
-# Exact file:line, signature, lexical deps, receiver-typed callers, installed external bases & inline source
-nra query symbol Class.method DeclaredFamily.member_named [ROOT] --source --include-tests
+Batch targets in one call (`nra query mro A B C`), add `--include-tests` to index tests, and `--in SUBTREE` to filter. With `nra-mcp` attached, call `nra_query` / `nra_query_batch` instead of the CLI.
 
-# Cross-repo declarations, writes & reads filtered by static receiver type
-nra query field declared_name [ROOT] --receiver ChatRole
+## Change every site at once, proved first
 
-# Dict literals, frozensets & colliding sibling families restating a family's keys
-nra query family-keys ChatRole [ROOT]
+Every verb proves the whole change before writing anything: name binding, MRO and overrides, the type of every receiver, and reflective lookups (`getattr`, `vars(x)[k]`, names cut from strings). It is a dry run until you add `--apply`, and it never leaves compatibility shims or re-exports.
 
-# Graph, third-party leaks, loop hotspots, producers, adoption skew & monolith carving slices
-nra query deps pkg.mod [ROOT]
-nra query external-deps --pkg torch [ROOT]
-nra query calls item,tolist,cpu [ROOT] --in pkg/stages --in-loop
-nra query producers LayerProgram [ROOT]
-nra query adoption-matrix pkg/ --consumers pkg/stages/ --capabilities "*Capability,*Policy,*Mixin"
-nra query slice pkg/monolith.py
-```
-Pass `--include-tests` to include `tests/` / `test_*.py` and `--json` for structured output. Reserve `python -c` for live runtime values / dynamic `__subclasses__()` and `git grep` strictly for string literals, comments, and non-Python files.
+| You want to | Run |
+|---|---|
+| Rename a member across its family, typed callers and `getattr` | `nra codemod rename-member FILE Class old new` |
+| Rename a module-level class, function or name | `nra codemod rename FILE old new` |
+| Rename a parameter, its overrides and keyword calls | `nra codemod rename-param FILE func old new` |
+| Make an `= None` parameter required | `nra codemod require-param FILE func param` |
+| Move a module or package, rewriting importers | `nra codemod move SRC DST` / `move-package SRC_DIR DST_DIR` |
+| Carve symbols out of a monolith | `nra codemod extract SRC DST --roots A,B` |
+| Delete a facade, retargeting its importers | `nra codemod dissolve SRC --successor DST` |
+| Give a family a shared base or mixin | `nra codemod hoist-base FILE Cls BASE_FILE Base` / `adopt-mixin` |
+| Swap one base class for another | `nra codemod rebase-class FILE:Cls --from a:Old --to b:New` |
+| Bind an argument every method takes first into the receiver | `nra codemod bind-leading-arg FILE Class param` |
+| Turn overrides that only return a constant into a ClassVar | `nra codemod method-to-classvar FILE Base method` |
+| Merge a strict getter and its lenient twin into one fact | `nra codemod merge-fact-pair FILE Class strict lenient new` |
+| Inline a method that only forwards one call | `nra codemod inline-forwarder FILE Class method` |
+| Fold constructions copying `source.field=...` into one factory | `nra codemod fold-kwargs FILE Class --from source` |
+| Turn a free function's parameter pile into an object | `nra codemod introduce-param-object FILE func NewClass` |
+| Make `if TYPE_CHECKING:` imports real | `nra codemod promote-guarded-import FILE` |
+| Rewrite an expression shape everywhere | `nra codemod replace-pattern 'json.dumps($X)' 'dump($X)'` |
 
-### 2. Refactor repo-wide with proof-checked codemods (dry-run by default; add `--apply`, zero `TIME-3` shims)
-Never hand-rewrite 40 call sites or leave backwards-compatibility re-export aliases:
-```bash
-# Carve & Move (cross-repo safe, acyclic, zero shims)
-nra codemod extract SRC DST --roots Sym1,Sym2 [--stop BaseSym] [--apply]
-nra codemod move SRC DST [--apply]
-nra codemod move-package SRC_DIR DST_DIR [--apply]
-nra codemod dissolve SRC [--successor PATH] [--apply]
+Several steps over one parse, atomically:
 
-# Rename & Structural AST Rewrite
-nra codemod rename-member FILE ClassName old_name new_name [--apply]
-nra codemod rename-param FILE func_or_Cls.method old new [--annotation T] [--add-import "from m import T"] [--apply]
-nra codemod replace-pattern '$X = time.perf_counter()' '$X = PassClock.stopwatch()' --paths pkg/ [--bound-from 'time.perf_counter()'] [--apply]
-
-# Hoist & Collapse
-nra codemod hoist-base BASE_FILE BaseClass CAP_FILE CapabilityMixin [--apply]
-nra codemod introduce-param-object FILE func_name NewClass [--base Base] [--apply]
-```
-For multi-stage carves/moves across one shared parse snapshot (zero `/tmp/*.json` plan files), compose in native Python:
 ```python
-from nominal_refactor_advisor.codemod import (
-    extract_symbol_closure_operation,
-    relocate_module_operation,
-    relocate_package_operations,
-    run_codemod,
-)
+from nominal_refactor_advisor.codemod import run_codemod, extract_symbol_closure_operation, relocate_module_operation
 run_codemod([
-    extract_symbol_closure_operation("pkg/big.py", "pkg/wire.py", ("WireCodec",), stop_at=("Base",)),
+    extract_symbol_closure_operation("pkg/big.py", "pkg/wire.py", ("WireCodec",)),
     relocate_module_operation("pkg/wire.py", "pkg/sub/wire.py"),
 ], paths=".", apply=True)
 ```
-For automatic ownership/decoding/mixin folds:
-```bash
-nra PKG --codemod-synthesize-plan --codemod-apply
-```
 
-### 3. Gate every diff & zero whole defect classes (no salami-slicing)
-```bash
-# Pre-merge gate: requires NEW: 0 AND 0 package survivors for every pattern class you touched
-nra [PATH ...] --diff-base origin/main --fail-on-new --class-complete
+**When a codemod refuses, it names the input it needs, at `file:line`.** Supply it rather than editing by hand:
 
-# Standalone whole-class zero gate (escape hatch: --class-complete-allow PATTERN:file:line)
-nra PATH ... --class P37,P24 --expect-zero
+- *"a receiver typed by no declaration"*: annotate that parameter or variable (the fix belongs in the code; it makes the next refactor provable too).
+- *"lies outside the scanned roots … add `--root DIR`"*: rerun with that root.
+- *"shown not to look the member up by name"*: a reflective lookup whose name could spell the member; narrow it or annotate its receiver.
 
-# Full cached raw findings (<0.5s warm via compact cache — do NOT pass --no-cache routinely)
-nra PATH ... --raw-findings
-nra PATH ... --raw-findings --json
-```
-`--diff-base` automatically prints `FAMILY CONTEXT` and `TOUCHED-SYMBOL EXISTING` for every class/symbol you touch so you never silently paste copy #20 onto an existing family.
+If the refusal is wrong, or NRA lacks the verb you need, post a short repro in `#nra`; don't route around the tool.
 
-### 4. Design to two laws (Paper 1 Thm 4.6, Thm 4.14, Cor 6.2)
-1. **Collapse `m × n -> m + n`:** consumers never test `isinstance`, `match` class patterns, or kind strings outside the boundary decoder (`ForeignFamily.within`, `ForeignAdapter.decoded`, `DeclaredFamily`, `FieldCodec`, `MroDispatch`).
-2. **Hoist to `edit locations = 1`:** if adding the next stage/case requires remembering a leaf mixin (`partial_sibling_capability_inheritance`), repeating a sibling method (`sibling_method_duplication`), or adding to an import suitcase, hoist onto the owning base (`nra codemod hoist-base`) so adding the next case takes **one** class declaration.
+## Prove it before you merge
 
-## Execution Discipline & Action Frontier
+| You want to know | Run |
+|---|---|
+| Can I merge? (must say `NEW: 0`) | `nra PATHS --diff-base origin/main --fail-on-new` |
+| Did my refactor change behaviour? | `nra verify --diff-base origin/main --probe probe.py` |
+| Clear a whole pattern class at once | `nra PATHS --class P37 --expect-zero` |
+| Apply every finding NRA can prove | `nra PKG --codemod-synthesize-plan --codemod-apply` |
+| Every finding, cached | `nra PATHS --raw-findings [--json]` |
 
-Drain `nra PKG --codemod-synthesize-plan --json` (`synthesis_report.action_frontier`) in strict order:
-1. **`ready_to_apply_count > 0`:** run `--codemod-apply` immediately; never hand-edit sites NRA already proves.
-2. **`owner_picks_count > 0`:** emit `--emit-owner-picks-template picks.json`, fill class/method names once, apply with `--codemod-owner-picks picks.json --codemod-apply`.
-3. **`nra_backlog_count > 0` (`proof` / `operation` / `untyped`):** fix or widen NRA directly (or post a 5-line repro to `#nra` / `@nra-forge` immediately instead of routing around the tool).
-4. **`source_overhaul_count > 0`:** declare the owning ABC / `DeclaredFamily` / MI capability once, migrate every caller, and delete every copy/shim in **one** coherent overhaul PR.
+`--diff-base` also catches what a test run misses: names that would raise `NameError`/`UnboundLocalError` (F821/F823), strings standing in for declared types, reads of members no class declares, and construction protocols a new caller skips. Its `FAMILY CONTEXT` lines name the family you touched so a fix lands on the owner, not a leaf.
 
-### Operational Gotchas
-- **Carve monoliths before synthesizing folds:** run `extract`/`move`/`move-package` first so monolith-induced cycles break and synthesized `authority_id`s don't go stale.
-- **Keep package `__init__.py` thin:** avoid eager imports that drag heavy deps (`torch`, `PySide6`) into lightweight callers (`nra query external-deps` proves it).
-- **Scan with sibling consumers:** pass `--context-root` for sibling repos importing the package before `dissolve` or deleting a module.
-- **Verify without unit-test ceremony:** trace via `nra query` / Python MRO -> `py_compile` + cold import check + live object probes -> `nra [PATH ...] --diff-base origin/main --fail-on-new --class-complete`.
-- **Check active NRA install after `uv pip install`:** print `nominal_refactor_advisor.__file__` to ensure you didn't overwrite the current runtime with a stale wheel.
-- **Never hedge or keep shims:** no `TIME-3` re-exports, no "legacy" copies, no Wave 1–5 salami-slicing, no `--no-cache` unless debugging cache corruption.
+## The loop
 
-## Deep References
+1. **Ask** with `nra query` until you know the owner, the callers and the family.
+2. **Change** with `nra codemod` (dry run, read the plan, then `--apply`); hand-edit only what no verb covers.
+3. **Prove** with `nra --diff-base origin/main --fail-on-new` (`NEW: 0`), plus `nra verify` when behaviour must not move.
+
+Design to two rules: consumers never switch on kinds (`isinstance`, kind strings) outside one boundary decoder, and the next case is one new class, never an edit in several places. When a finding points at a missing base or family, declare it once and migrate every caller in the same change.
+
+## Deep references
+
 - [Theory → evidence → migration](references/theory-to-workflow.md)
 - [Anti-pattern → owned-structure cookbook](references/pattern-cookbook.md)
 - [Action-dispatch batching example](references/action-batch.md)
 - [String dispatch → whole plan](references/source-backed-dispatch-planning.md)
 - [Heuristic leads → trajectory](references/heuristic-to-trajectory.md)
-- API & operation catalog authority in NRA checkout: `docs/source/api/getting_started.rst`, `docs/source/api/codemod_catalog.rst`, `nominal_refactor_advisor/codemod.py`.
+- In an NRA checkout: `docs/source/api/getting_started.rst`, `docs/source/api/codemod_catalog.rst`.

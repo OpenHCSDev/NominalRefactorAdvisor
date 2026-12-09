@@ -1,0 +1,93 @@
+"""What an agent is trying to do, and the `nra` command that does it.
+
+One declaration of the task-first table: `nra --help` renders every section, `nra query
+--help` and `nra codemod --help` render their own, so the three screens never disagree
+about which command answers which question.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class AgentTask:
+    """One question an agent has, and the command that answers it."""
+
+    question: str
+    command: str
+
+    def line(self, width: int) -> str:
+        return f"  {self.question:<{width}}  {self.command}"
+
+
+@dataclass(frozen=True)
+class AgentTaskSection:
+    """A heading and the tasks under it."""
+
+    heading: str
+    tasks: tuple[AgentTask, ...]
+
+    def render(self, width: int) -> str:
+        return "\n".join((self.heading, *(task.line(width) for task in self.tasks)))
+
+
+UNDERSTAND = AgentTaskSection(
+    "Understand code before you read or grep it (static, cached, no imports run):",
+    (
+        AgentTask("Before editing a file", "nra query file-context path/to/file.py"),
+        AgentTask("What is this class? MRO, overrides, subclasses", "nra query mro ClassName"),
+        AgentTask("Where is X, who calls it, show its source", "nra query symbol Class.method --source"),
+        AgentTask("Who reads or writes this field?", "nra query field name --receiver ClassName"),
+        AgentTask("Does something already do this?", 'nra query owners "group items by twin key"'),
+        AgentTask("Which tests can my change reach?", "nra query affected . --diff-base origin/main --include-tests --in tests"),
+        AgentTask("What does this module drag in?", "nra query closure pkg.mod | deps pkg.mod | external-deps --pkg torch"),
+        AgentTask("Reads of members that no longer exist", "nra query stale-members ."),
+        AgentTask("Where is the biggest payoff in this repo?", "nra query leverage ."),
+        AgentTask("Hot loops calling .item()/.cpu()", "nra query calls item,cpu . --in-loop"),
+        AgentTask("How do I carve this monolith?", "nra query slice pkg.monolith"),
+    ),
+)
+
+CHANGE = AgentTaskSection(
+    "Change every site at once, proved first (dry run by default; add --apply):",
+    (
+        AgentTask("Rename a member: family, typed callers, getattr", "nra codemod rename-member FILE Class old new"),
+        AgentTask("Rename a module-level class/function/name", "nra codemod rename FILE old new"),
+        AgentTask("Rename a parameter, overrides and keyword calls", "nra codemod rename-param FILE func old new"),
+        AgentTask("Make an `= None` parameter required", "nra codemod require-param FILE func param"),
+        AgentTask("Move a module or package, rewrite importers", "nra codemod move SRC DST | move-package SRC_DIR DST_DIR"),
+        AgentTask("Carve symbols out of a monolith", "nra codemod extract SRC DST --roots A,B"),
+        AgentTask("Delete a facade, retarget its importers", "nra codemod dissolve SRC --successor DST"),
+        AgentTask("Give a family a shared base or mixin", "nra codemod hoist-base FILE Cls BASE_FILE Base | adopt-mixin"),
+        AgentTask("Swap one base class for another", "nra codemod rebase-class FILE:Cls --from a:Old --to b:New"),
+        AgentTask("An argument every method takes first", "nra codemod bind-leading-arg FILE Class param"),
+        AgentTask("Overrides that only return a constant", "nra codemod method-to-classvar FILE Base method"),
+        AgentTask("A strict getter beside its lenient twin", "nra codemod merge-fact-pair FILE Class strict lenient new"),
+        AgentTask("A method that only forwards one call", "nra codemod inline-forwarder FILE Class method"),
+        AgentTask("Constructions copying source.field=...", "nra codemod fold-kwargs FILE Class --from source"),
+        AgentTask("A free function with a parameter pile", "nra codemod introduce-param-object FILE func NewClass"),
+        AgentTask("`if TYPE_CHECKING:` imports", "nra codemod promote-guarded-import FILE"),
+        AgentTask("Rewrite an expression shape everywhere", "nra codemod replace-pattern 'json.dumps($X)' 'dump($X)'"),
+    ),
+)
+
+GATE = AgentTaskSection(
+    "Prove it before you merge:",
+    (
+        AgentTask("Can I merge? (must say NEW: 0)", "nra PATHS --diff-base origin/main --fail-on-new"),
+        AgentTask("Did my refactor change behaviour?", "nra verify --diff-base origin/main --probe probe.py"),
+        AgentTask("Clear a whole pattern class at once", "nra PATHS --class P37 --expect-zero"),
+        AgentTask("Apply every finding NRA can prove", "nra PKG --codemod-synthesize-plan --codemod-apply"),
+        AgentTask("Every finding, cached", "nra PATHS --raw-findings [--json]"),
+    ),
+)
+
+
+def render_sections(sections: Iterable[AgentTaskSection]) -> str:
+    """The sections, their task column aligned across all of them."""
+
+    chosen = tuple(sections)
+    width = max(len(task.question) for section in chosen for task in section.tasks)
+    return "\n\n".join(section.render(width) for section in chosen)
