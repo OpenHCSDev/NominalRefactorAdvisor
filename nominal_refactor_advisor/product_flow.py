@@ -44,6 +44,7 @@ from nominal_refactor_advisor.annotation_semantics import (
     NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
 )
 from nominal_refactor_advisor.ast_tools import (
+    BuiltinCall,
     CollectedFamily,
     CompactModuleIdentity,
     EagerFunctionAnnotationVisitor,
@@ -1255,13 +1256,8 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
                 return None
             uses_runtime_class_lookup = False
         elif (
-            isinstance(member_access.value, ast.Call)
-            and isinstance(member_access.value.func, ast.Name)
-            and member_access.value.func.id == "type"
-            and len(member_access.value.args) == 1
-            and isinstance(member_access.value.args[0], ast.Name)
-            and member_access.value.args[0].id == receiver_name
-            and not member_access.value.keywords
+            isinstance(subject := BuiltinCall.type_query_subject(member_access.value), ast.Name)
+            and subject.id == receiver_name
         ):
             uses_runtime_class_lookup = True
         else:
