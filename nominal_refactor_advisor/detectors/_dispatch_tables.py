@@ -47,7 +47,10 @@ from nominal_refactor_advisor.refactor_concepts import CatchRaisedFamilyErrorCon
 from nominal_refactor_advisor.refactors.dead_except_family_lookup import (
     CatchRaisedFamilyErrorOperation,
 )
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingRecipeSynthesizer,
+    PrimaryEvidenceActionKeysMixin,
+)
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
@@ -559,22 +562,11 @@ class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
 
 
 class DeadExceptFamilyLookupRecipeSynthesizer(
+    PrimaryEvidenceActionKeysMixin,
     FindingRecipeSynthesizer,
     CatchRaisedFamilyErrorConcept,
 ):
     """Catch the error `member_named` raises in place of the dead `KeyError`."""
-
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
-        evidence = finding.primary_evidence
-        if evidence is None:
-            return ()
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            ((evidence.file_path, f"{evidence.subject_symbol}:{evidence.line}"),),
-        )
 
     def evaluate_recipe_for_finding(
         self,

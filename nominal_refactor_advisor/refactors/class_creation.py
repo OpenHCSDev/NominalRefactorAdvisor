@@ -48,13 +48,10 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSetFact,
 )
 from nominal_refactor_advisor.class_index import (
-    ClassMemberAnswersABC,
-    CompactAnnotatedMethod,
-    CompactAnnotatedProperty,
     CompactCallableMemberDeclaration,
     CompactClassMemberDeclaration,
     CompactIndexedClass,
-    CompactUnannotatedCallable,
+    DefinedMemberAnswers,
 )
 from nominal_refactor_advisor.class_creation_store import (
     ABC_META,
@@ -4887,7 +4884,7 @@ class ConstructionReads(CreationReads):
 
 
 @dataclass(frozen=True)
-class NewClassCall(ClassMemberAnswersABC[CreationCode]):
+class NewClassCall(DefinedMemberAnswers[CreationCode]):
     """A method creation calls on the new class, resolved along its declared MRO.
 
     The move leaves that resolution unchanged: the new owner binds only names it
@@ -4901,21 +4898,6 @@ class NewClassCall(ClassMemberAnswersABC[CreationCode]):
         self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
     ) -> CreationCode:
         self.reads.refuse(self.call, f"calls a value `{owner.qualname}` assigns, not a method it defines")
-
-    def annotated_property(
-        self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty
-    ) -> CreationCode:
-        return self.defined(owner, declaration)
-
-    def annotated_method(
-        self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod
-    ) -> CreationCode:
-        return self.defined(owner, declaration)
-
-    def unannotated_callable(
-        self, owner: CompactIndexedClass, declaration: CompactUnannotatedCallable
-    ) -> CreationCode:
-        return self.defined(owner, declaration)
 
     def defined(
         self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration

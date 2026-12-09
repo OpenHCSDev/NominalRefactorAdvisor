@@ -11,11 +11,16 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_field_decoders import (
+    exception_types,
+    import_modules,
+    raised_exceptions,
+)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_index import (
     CompactCallableMemberDeclaration,
     CompactIndexedClass,
-    DefinedMemberAnswers,
+    DefinedOrAbsent,
 )
 from nominal_refactor_advisor.codemod_payload import (
     RequiredIntegerPayloadValueCodec,
@@ -36,7 +41,7 @@ LOOKUP_NAME = "member_named"
 DEAD_CATCH_NAME = "KeyError"
 
 
-class DefiningDef(DefinedMemberAnswers[tuple[tuple[CompactIndexedClass, int], ...]]):
+class DefiningDef(DefinedOrAbsent[tuple[CompactIndexedClass, int]]):
     """The class and line of the `def` a member lookup reaches; none otherwise."""
 
     def defined(
@@ -44,8 +49,131 @@ class DefiningDef(DefinedMemberAnswers[tuple[tuple[CompactIndexedClass, int], ..
     ) -> tuple[tuple[CompactIndexedClass, int], ...]:
         return ((owner, declaration.line),)
 
-    def undefined(self) -> tuple[tuple[CompactIndexedClass, int], ...]:
-        return ()
+
+class _LookupDefinition(ast.NodeVisitor):
+    """The `def member_named` at one line of a module."""
+
+    def __init__(self, line: int) -> None:
+        self.line = line
+        self.found: list[ast.FunctionDef] = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        if node.name == LOOKUP_NAME and node.lineno == self.line:
+            self.found.append(node)
+        self.generic_visit(node)
+
+
+class _RaisedClass(ShallowAstNodeProbe):
+    """The class name a raised expression names: the callee of a call, else itself."""
+
+    def __init__(self) -> None:
+        self.name: str | None = None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.name = ExpressionReference.decoded(node.func).terminal_name
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self.name = ExpressionReference.decoded(node).terminal_name
+
+
+class _RaisedClassNames(ast.NodeVisitor):
+    """Every class name a definition raises; `None` for one no name resolves."""
+
+    def __init__(self) -> None:
+        self.names: set[str | None] = set()
+
+    def visit_Raise(self, node: ast.Raise) -> None:
+        for exception in raised_exceptions(node):
+            probe = _RaisedClass()
+            probe.visit(exception)
+            self.names.add(probe.name)
+        self.generic_visit(node)
+
+    def sole_live_name(self) -> str | None:
+        """The one error class raised, when it is one resolved class other than KeyError."""
+
+        (name,) = self.names if len(self.names) == 1 else (None,)
+        return None if name == DEAD_CATCH_NAME else name
+
+
+class _TopLevelBinding(ShallowAstNodeProbe):
+    """Where a module's top level binds a name: declared here, or imported by name."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.declared = False
+        self.imported_from: list[str] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.declared = self.declared or node.name == self.name
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level:
+            return
+        self.imported_from.extend(
+            module
+            for module in import_modules(node)
+            for alias in node.names
+            if alias.name == self.name and alias.asname in (None, self.name)
+        )
+
+
+class _GuardedLookups(ast.NodeVisitor):
+    """The `member_named` receivers in a `try` body, and whether anything else there
+    calls or subscripts."""
+
+    def __init__(self) -> None:
+        self.receivers: list[ast.expr] = []
+        self.other_sources = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        probe = _LookupReceiver()
+        probe.visit(node.func)
+        self.receivers.extend(probe.receiver)
+        self.other_sources = self.other_sources or not probe.receiver
+        self.generic_visit(node)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self.other_sources = True
+        self.generic_visit(node)
+
+
+class _LookupReceiver(ShallowAstNodeProbe):
+    """The receiver of a `.member_named` attribute; none for any other callee."""
+
+    def __init__(self) -> None:
+        self.receiver: tuple[ast.expr, ...] = ()
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr == LOOKUP_NAME:
+            self.receiver = (node.value,)
+
+
+class _HandlerAtLine(ast.NodeVisitor):
+    """Every `except` clause at one line, with its `try`."""
+
+    def __init__(self, line: int) -> None:
+        self.line = line
+        self.found: list[tuple[ast.Try, ast.ExceptHandler]] = []
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self.found.extend(
+            (node, handler) for handler in node.handlers if handler.lineno == self.line
+        )
+        self.generic_visit(node)
+
+
+class _CaughtClasses(ShallowAstNodeProbe):
+    """The class expressions an `except` names, one per element of a tuple."""
+
+    def __init__(self) -> None:
+        self.classes: list[ast.expr] = []
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self.classes.extend(node.elts)
+
+    def generic_visit(self, node: ast.AST) -> None:
+        self.classes.append(node)
 
 
 @dataclass(frozen=True)
@@ -70,35 +198,22 @@ class RaisedLookupError:
             )
         ((owner, line),) = reached
         module = cls.module_source(snapshot, owner)
-        definition = next(
-            (
-                node
-                for node in ast.walk(module)
-                if isinstance(node, ast.FunctionDef)
-                and node.name == LOOKUP_NAME
-                and node.lineno == line
-            ),
-            None,
-        )
-        if definition is None:
+        definitions = _LookupDefinition(line)
+        definitions.visit(module)
+        if len(definitions.found) != 1:
             raise NeedsInput(
                 f"`{owner.qualname}.{LOOKUP_NAME}` is not at line {line} of {owner.module_name}",
                 NeededInput.PROOF,
             )
-        raised = {
-            ExpressionReference.decoded(
-                node.exc.func if isinstance(node.exc, ast.Call) else node.exc
-            ).terminal_name
-            for node in ast.walk(definition)
-            if isinstance(node, ast.Raise) and node.exc is not None
-        }
-        if len(raised) != 1 or None in raised or DEAD_CATCH_NAME in raised:
+        raised = _RaisedClassNames()
+        raised.visit(definitions.found[0])
+        name = raised.sole_live_name()
+        if name is None:
             raise NeedsInput(
                 f"`{owner.qualname}.{LOOKUP_NAME}` does not raise exactly one error class "
-                f"other than {DEAD_CATCH_NAME}: {sorted(map(str, raised))}",
+                f"other than {DEAD_CATCH_NAME}: {sorted(map(str, raised.names))}",
                 NeededInput.SOURCE_CHANGE,
             )
-        (name,) = raised
         return cls.declared_in(snapshot, module, owner, name)
 
     @staticmethod
@@ -122,19 +237,17 @@ class RaisedLookupError:
         owner: CompactIndexedClass,
         name: str,
     ) -> RaisedLookupError:
-        declaring_file_path = (
-            owner.file_path if owner.file_path in snapshot.module_nodes_by_file_path else None
-        )
+        binding = _TopLevelBinding(name)
         for statement in module.body:
-            if isinstance(statement, ast.ClassDef) and statement.name == name:
-                return cls(name, owner.module_name, declaring_file_path)
-            if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module:
-                for alias in statement.names:
-                    if (alias.asname or alias.name) == name and alias.name == name:
-                        return cls(name, statement.module, None)
+            binding.visit(statement)
+        if binding.declared:
+            scanned = owner.file_path in snapshot.module_nodes_by_file_path
+            return cls(name, owner.module_name, owner.file_path if scanned else None)
+        if len(binding.imported_from) == 1:
+            return cls(name, binding.imported_from[0], None)
         raise NeedsInput(
             f"`{name}`, raised by `{owner.qualname}.{LOOKUP_NAME}`, is neither declared "
-            f"nor imported by name at the top of {owner.module_name}",
+            f"nor imported by name once at the top of {owner.module_name}",
             NeededInput.SOURCE_CHANGE,
         )
 
@@ -161,25 +274,18 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         _identifier, digest, function = self.target_node_from_context(snapshot)
         source_path = digest.file_path
         try_node, handler = self.guarded_handler(function)
-        lookups = tuple(
-            node
-            for statement in try_node.body
-            for node in ast.walk(statement)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == LOOKUP_NAME
-        )
+        lookups = _GuardedLookups()
+        for statement in try_node.body:
+            lookups.visit(statement)
         resolver = snapshot.class_reference_resolver_for_source_path(source_path)
-        family_symbols = {resolver.symbol_for_reference(call.func.value) for call in lookups}
-        if not lookups or None in family_symbols:
+        family_symbols = {resolver.symbol_for_reference(receiver) for receiver in lookups.receivers}
+        if not family_symbols or None in family_symbols:
             raise NeedsInput(
                 f"a `{LOOKUP_NAME}` receiver in the `try` at line {try_node.lineno} "
                 "does not resolve to a scanned family class",
                 NeededInput.PROOF,
             )
-        raised = {
-            RaisedLookupError.of_family(snapshot, symbol) for symbol in family_symbols
-        }
+        raised = {RaisedLookupError.of_family(snapshot, symbol) for symbol in family_symbols}
         if len(raised) != 1:
             raise NeedsInput(
                 f"the lookups in the `try` at line {try_node.lineno} raise different errors: "
@@ -187,19 +293,16 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
                 NeededInput.SOURCE_CHANGE,
             )
         (error,) = raised
-        only_lookups = all(
-            node in lookups or not isinstance(node, ast.Call | ast.Subscript)
-            for statement in try_node.body
-            for node in ast.walk(statement)
+        dead, sole = self.dead_catch(handler)
+        replacement = (
+            f"({DEAD_CATCH_NAME}, {error.name})"
+            if lookups.other_sources and sole
+            else f"{DEAD_CATCH_NAME}, {error.name}"
+            if lookups.other_sources
+            else error.name
         )
-        caught = handler.type
-        dead = self.dead_catch(caught)
-        replacement = error.name if only_lookups else f"{DEAD_CATCH_NAME}, {error.name}"
-        source_text = snapshot.sources_by_file_path[source_path]
-        geometry = SourceTextGeometry(source_text)
+        geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
         start, end = geometry.required_node_offsets(dead)
-        if caught is dead and not only_lookups:
-            replacement = f"({replacement})"
         header_edit = geometry.nominal_edit(
             file_path=source_path,
             replacements=(
@@ -222,30 +325,29 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         return (*import_edits, header_edit)
 
     def guarded_handler(self, function: ast.AST) -> tuple[ast.Try, ast.ExceptHandler]:
-        matches = tuple(
-            (node, handler)
-            for node in ast.walk(function)
-            if isinstance(node, ast.Try)
-            for handler in node.handlers
-            if handler.lineno == self.handler_line
-        )
-        if len(matches) != 1:
+        handlers = _HandlerAtLine(self.handler_line)
+        handlers.visit(function)
+        if len(handlers.found) != 1:
             raise NeedsInput(
                 f"no single `except` clause at line {self.handler_line}",
                 NeededInput.PROOF,
             )
-        return matches[0]
+        return handlers.found[0]
 
-    def dead_catch(self, caught: ast.expr | None) -> ast.expr:
+    def dead_catch(self, handler: ast.ExceptHandler) -> tuple[ast.expr, bool]:
+        """The `KeyError` the handler names, and whether it is the handler's only class."""
+
+        caught = _CaughtClasses()
+        for exception_type in exception_types(handler):
+            caught.visit(exception_type)
         named = tuple(
             node
-            for node in (caught.elts if isinstance(caught, ast.Tuple) else (caught,))
-            if node is not None
-            and ExpressionReference.decoded(node).terminal_name == DEAD_CATCH_NAME
+            for node in caught.classes
+            if ExpressionReference.decoded(node).terminal_name == DEAD_CATCH_NAME
         )
         if len(named) != 1:
             raise NeedsInput(
                 f"the `except` at line {self.handler_line} does not name `{DEAD_CATCH_NAME}` once",
                 NeededInput.PROOF,
             )
-        return named[0]
+        return named[0], len(caught.classes) == 1

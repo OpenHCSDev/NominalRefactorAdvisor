@@ -22,6 +22,7 @@ from nominal_refactor_advisor.refactors.target_deletion import (
 )
 from nominal_refactor_advisor.codemod import RefactorRecipeOperation
 from nominal_refactor_advisor.class_index import (
+    ProvedUnbound,
     CompactClassFamilyIndex,
     CompactModuleClassProjectionFamily,
     ModuleClassTypingProjection,
@@ -643,7 +644,7 @@ class AttributeReach:
         """Whether an instance of `symbol` can have attribute `name`."""
 
         if not all(
-            self.index.member_in_mro(symbol, member).proves_unbound
+            self.index.member_in_mro(symbol, member).answer(ProvedUnbound())
             for member in (name, *self.LOOKUP_HOOKS)
         ):
             return True

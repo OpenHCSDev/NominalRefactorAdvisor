@@ -16,20 +16,17 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactModuleClassProjection,
-    DefinedMemberAnswers,
+    DefinedOrAbsent,
 )
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary, HandedParameter
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
-class DeclaringClass(DefinedMemberAnswers[tuple[str, ...]]):
+class DeclaringClass(DefinedOrAbsent[str]):
     """The class whose `def` a member lookup reaches; none for anything else."""
 
     def defined(self, owner: CompactIndexedClass, declaration: object) -> tuple[str, ...]:
         return (owner.symbol,)
-
-    def undefined(self) -> tuple[str, ...]:
-        return ()
 
 
 @dataclass(frozen=True)

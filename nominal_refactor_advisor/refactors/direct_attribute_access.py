@@ -25,6 +25,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.class_index import (
+    ProvedUnbound,
     CompactClassFamilyIndex,
     CompactIndexedClass,
 )
@@ -160,7 +161,7 @@ def _class_guarantees_attribute(
     if mro is None:
         return False
     for hook in _LOOKUP_HOOKS:
-        if not class_index.member_in_mro(symbol, hook).proves_unbound:
+        if not class_index.member_in_mro(symbol, hook).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
         indexed = class_index.class_for(declaration.symbol)
@@ -186,7 +187,7 @@ def _class_provably_lacks_attribute(
     if mro is None:
         return False
     for member in (attr_name, *_LOOKUP_HOOKS):
-        if not class_index.member_in_mro(symbol, member).proves_unbound:
+        if not class_index.member_in_mro(symbol, member).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
         indexed = class_index.class_for(declaration.symbol)
@@ -286,7 +287,7 @@ def _class_guarantees_instance_dict_attribute(
     if mro is None:
         return False
     for hook in _LOOKUP_HOOKS:
-        if not class_index.member_in_mro(symbol, hook).proves_unbound:
+        if not class_index.member_in_mro(symbol, hook).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
         indexed = class_index.class_for(declaration.symbol)

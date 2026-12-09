@@ -479,6 +479,23 @@ class FindingEvidenceActionKeysMixin:
         )
 
 
+class PrimaryEvidenceActionKeysMixin:
+    """Conflict key for a finding whose one primary evidence names the site: its
+    subject at its line."""
+
+    def action_keys_for_finding(
+        self,
+        finding: RefactorFinding,
+    ) -> tuple[FindingRecipeActionKey, ...]:
+        evidence = finding.primary_evidence
+        if evidence is None:
+            return ()
+        return FindingRecipeActionKey.from_finding_file_subjects(
+            finding,
+            ((evidence.file_path, f"{evidence.subject_symbol}:{evidence.line}"),),
+        )
+
+
 class SingleSourcePathFindingMixin:
     @staticmethod
     def source_path(finding: RefactorFinding) -> str | None:

@@ -996,24 +996,15 @@ class ClassMemberAnswersABC(ABC, Generic[MemberAnswerT]):
 
 
 
-class DefinedMemberAnswers(ClassMemberAnswersABC[MemberAnswerT], ABC):
-    """A consumer that cares only whether the lookup reaches a `def`: the class
-    defining it and that `def`, or nothing for every other outcome."""
+class DefinedMemberAnswers(ClassMemberAnswersABC[MemberAnswerT]):
+    """A consumer answering every `def` the lookup reaches, property, method or
+    unannotated callable, one way: by the class defining it and that `def`."""
 
     @abstractmethod
     def defined(
         self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
     ) -> MemberAnswerT:
         raise NotImplementedError
-
-    @abstractmethod
-    def undefined(self) -> MemberAnswerT:
-        raise NotImplementedError
-
-    def assigned(
-        self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
-    ) -> MemberAnswerT:
-        return self.undefined()
 
     def annotated_property(
         self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty
@@ -1030,19 +1021,53 @@ class DefinedMemberAnswers(ClassMemberAnswersABC[MemberAnswerT], ABC):
     ) -> MemberAnswerT:
         return self.defined(owner, declaration)
 
-    def missing(self) -> MemberAnswerT:
-        return self.undefined()
 
-    def ambiguous(self) -> MemberAnswerT:
-        return self.undefined()
+DefinedT = TypeVar("DefinedT")
 
-    def open(self) -> MemberAnswerT:
-        return self.undefined()
+
+class DefinedOrAbsent(DefinedMemberAnswers[tuple[DefinedT, ...]]):
+    """What a reached `def` gives, and nothing for any other outcome."""
+
+    def assigned(
+        self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
+    ) -> tuple[DefinedT, ...]:
+        return ()
+
+    def missing(self) -> tuple[DefinedT, ...]:
+        return ()
+
+    def ambiguous(self) -> tuple[DefinedT, ...]:
+        return ()
+
+    def open(self) -> tuple[DefinedT, ...]:
+        return ()
+
+
+class ProvedUnbound(DefinedMemberAnswers[bool]):
+    """Whether a lookup proves no class of a closed MRO binds the member."""
+
+    def defined(
+        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
+    ) -> bool:
+        return False
+
+    def assigned(
+        self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
+    ) -> bool:
+        return False
+
+    def missing(self) -> bool:
+        return True
+
+    def ambiguous(self) -> bool:
+        return False
+
+    def open(self) -> bool:
+        return False
+
+
 class ClassMemberLookup(ABC):
     """A member name looked up through a class's MRO: its one binding, or why there is none."""
-
-    proves_unbound: ClassVar[bool] = False
-    """Whether the lookup proves no class of a closed MRO binds the member."""
 
     @abstractmethod
     def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
@@ -1073,8 +1098,6 @@ class CallableClassMember(ClassMemberLookup):
 
 class MissingClassMember(ClassMemberLookup):
     """No class of the MRO binds the name in its body."""
-
-    proves_unbound = True
 
     def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
         return answers.missing()

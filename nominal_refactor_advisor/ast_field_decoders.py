@@ -139,6 +139,15 @@ def import_modules(node: ast.ImportFrom) -> tuple[str, ...]:
     return ()
 
 
+def raised_exceptions(node: ast.Raise) -> tuple[ast.expr, ...]:
+    """The exception a `raise` raises: none for a bare re-raise."""
+
+    match node:
+        case ast.Raise(exc=ast.expr() as exception):
+            return (exception,)
+    return ()
+
+
 def exception_types(node: ast.ExceptHandler) -> tuple[ast.expr, ...]:
     """The exception expression an `except` handler matches: none for a bare `except:`."""
 
