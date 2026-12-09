@@ -47,6 +47,7 @@ UNDERSTAND = AgentTaskSection(
         FIND_SYMBOL,
         FIELD_ACCESSES,
         EXISTING_OWNER,
+        AgentTask("Which entry points reach X, by which chain?", "nra query reachers Class.method --entry-points"),
         AgentTask("Which tests can my change reach?", "nra query affected . --diff-base origin/main --include-tests --in tests"),
         AgentTask("What does this module drag in?", "nra query closure pkg.mod | deps pkg.mod | external-deps --pkg torch"),
         AgentTask("Reads of members that no longer exist", "nra query stale-members ."),

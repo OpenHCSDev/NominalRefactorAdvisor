@@ -2069,9 +2069,7 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
                 module_name=parsed_module.module_name,
                 file_path=parsed_module.file_path,
                 runs_as_script=any(
-                    cls.is_main_guard(node)
-                    for node in parsed_module.module.body
-                    if isinstance(node, ast.If)
+                    cls.is_main_guard(node) for node in parsed_module.module.body
                 ),
                 enumerates_modules=any(
                     cls.is_enumerator(call)
@@ -2187,12 +2185,17 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
         return PackageWalkRoot(package=package, recursive=recursive)
 
     @staticmethod
-    def is_main_guard(node: ast.If) -> bool:
-        match node.test:
-            case ast.Compare(
-                left=ast.Name(id="__name__"),
-                ops=[ast.Eq()],
-                comparators=[ast.Constant(value="__main__")],
+    def is_main_guard(node: ast.stmt) -> bool:
+        """Whether a statement is `if __name__ == "__main__":`, what running the module
+        as a script does."""
+
+        match node:
+            case ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id="__name__"),
+                    ops=[ast.Eq()],
+                    comparators=[ast.Constant(value="__main__")],
+                )
             ):
                 return True
         return False
@@ -2205,18 +2208,10 @@ def _nearest_pyproject_for_dir(directory: Path) -> Path | None:
 
 @ScanCache.cached
 def _pyproject_entry_point_modules(pyproject: Path) -> frozenset[str]:
-    project = tomllib.loads(pyproject.read_text()).get("project", {})
-    targets = [
-        target
-        for table in ProjectEntryPoints.SCRIPT_TABLES
-        for target in project.get(table, {}).values()
-    ]
-    targets += [
-        target
-        for group in project.get("entry-points", {}).values()
-        for target in group.values()
-    ]
-    return frozenset(target.partition(":")[0].strip() for target in targets)
+    return frozenset(
+        target.partition(":")[0].strip()
+        for _name, target in ProjectEntryPoints.declared_targets(pyproject)
+    )
 
 
 @ScanCache.cached
@@ -2273,19 +2268,30 @@ class ProjectEntryPoints:
         }
         names = set()
         for pyproject in sorted(pyprojects):
-            project = tomllib.loads(pyproject.read_text()).get("project", {})
-            targets = [
-                target
-                for table in cls.SCRIPT_TABLES
-                for target in project.get(table, {}).values()
-            ]
-            targets += [
-                target
-                for group in project.get("entry-points", {}).values()
-                for target in group.values()
-            ]
-            names.update(target.partition(":")[0].strip() for target in targets)
+            names.update(
+                target.partition(":")[0].strip()
+                for _name, target in cls.declared_targets(pyproject)
+            )
         return cls(frozenset(names))
+
+    @classmethod
+    def declared_targets(cls, pyproject: Path) -> tuple[tuple[str, str], ...]:
+        """`(name, "module:attr")` for every `[project.scripts]`, `[project.gui-scripts]`
+        and `[project.entry-points.<group>]` entry `pyproject` declares."""
+
+        project = tomllib.loads(pyproject.read_text()).get("project", {})
+        return (
+            *(
+                (name, target)
+                for table in cls.SCRIPT_TABLES
+                for name, target in project.get(table, {}).items()
+            ),
+            *(
+                (name, target)
+                for group in project.get("entry-points", {}).values()
+                for name, target in group.items()
+            ),
+        )
 
 
 @dataclass(frozen=True)
