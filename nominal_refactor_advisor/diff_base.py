@@ -2363,7 +2363,7 @@ def _newly_orphaned_attribute_read_findings(
             *(field[0] for field in record.dataclass_fields),
         )
         if name in deleted_names
-    }
+    } | {name for module in index.modules for name in module.namespace_dests if name in deleted_names}
 
     unscanned = CompactRepositoryPublicExposureIndex(())
     external_cache: dict[str, InstalledAncestry | None] = {}

@@ -1140,6 +1140,7 @@ def _summarize_module(
         rosters=tuple(collector.rosters),
         func_return_types=collector.module_func_type_rows(),
         argv_builders=tuple(collector.argv_builders),
+        namespace_dests=tuple(filter(None, collector.namespace_dests)),
         param_signatures=tuple(collector.param_signatures),
         call_args=tuple(collector.call_args),
         signatures=tuple(collector.signatures),
