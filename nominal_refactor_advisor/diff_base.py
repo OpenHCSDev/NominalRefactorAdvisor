@@ -8,14 +8,16 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from functools import cache
 from dataclasses import dataclass, field
+import hashlib
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -43,6 +45,8 @@ from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.heavy_run_server import HeavyAnswer, code_identity
+from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.new_type_errors import type_errors_written
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
@@ -222,6 +226,136 @@ def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
     )
     return tuple(sorted({line.strip() for line in output.splitlines() if line.strip()}))
 
+
+def _repo_root_containing(requested_paths: Sequence[Path]) -> Path:
+    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
+    anchor_dir = anchor if anchor.is_dir() else anchor.parent
+    return Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
+
+
+def _fork_point(repo_root: Path, base_ref: str) -> str:
+    """The fork point, as `git diff BASE...HEAD` uses: a branch merely behind BASE would
+    otherwise read BASE's newer work as its own deletions and additions."""
+
+    base_tip = _run_git(repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")).strip()
+    return _run_git(repo_root, ("merge-base", base_tip, "HEAD")).strip()
+
+
+@dataclass(frozen=True)
+class WorktreeState:
+    """The source one checkout holds: its root, HEAD, and a digest of every uncommitted change
+    (tracked edits, and untracked Python files with their content)."""
+
+    repo_root: str
+    head: str
+    uncommitted: str
+
+    @classmethod
+    def of(cls, repo_root: Path) -> Self:
+        digest = hashlib.sha256(_run_git(repo_root, ("diff", "HEAD", "--binary")).encode())
+        for rel_path in _git_untracked_python_paths(repo_root):
+            digest.update(f"\0{rel_path}\0".encode())
+            digest.update((repo_root / rel_path).read_bytes())
+        return cls(
+            str(repo_root),
+            _run_git(repo_root, ("rev-parse", "HEAD")).strip(),
+            digest.hexdigest(),
+        )
+
+
+@dataclass(frozen=True)
+class DiffGateAnswerKey(ReuseKey[HeavyAnswer]):
+    """What decides a `--diff-base` answer: the checkout's source, the fork point the ref
+    resolves to now (and the ref as written, which the report prints), the requested paths, every
+    other argument that can change the report, and the NRA code answering."""
+
+    worktree: WorktreeState
+    base_ref: str
+    fork_point: str
+    requested_paths: tuple[str, ...]
+    arguments: tuple[tuple[str, str], ...]
+    code: str
+
+    @classmethod
+    def of(
+        cls,
+        requested_paths: Sequence[Path],
+        *,
+        base_ref: str,
+        arguments: tuple[tuple[str, str], ...],
+    ) -> Self:
+        repo_root = _repo_root_containing(requested_paths)
+        return cls(
+            WorktreeState.of(repo_root),
+            base_ref,
+            _fork_point(repo_root, base_ref),
+            tuple(str(path.resolve()) for path in requested_paths),
+            arguments,
+            code_identity(),
+        )
+
+    def reused(self, value: HeavyAnswer) -> HeavyAnswer:
+        print(
+            f"nra: answered from an identical --diff-base run in this server "
+            f"(HEAD {self.worktree.head[:8]}, fork point {self.fork_point[:8]})",
+            file=sys.stderr,
+            flush=True,
+        )
+        return value
+
+
+@dataclass(frozen=True)
+class BaseAnalysisKey(ReuseKey[tuple[RefactorFinding, ...]]):
+    """What decides the base side's findings: the checkout, the fork point, the base files the
+    side reports with their blob ids there, which modules it reads (every other module's source
+    is the fork point's), the scope and policy it scans with, and the NRA code scanning. Heads
+    forked at one point with the same changed files share it, whatever else they changed."""
+
+    repo_root: str
+    fork_point: str
+    reported_blobs: tuple[str, ...]
+    module_paths: str
+    analysis_roots: tuple[str, ...]
+    report_roots: tuple[str, ...]
+    source_policy: PythonSourcePathPolicy
+    config: DetectorConfig
+    code: str
+
+    @classmethod
+    def of(
+        cls,
+        repo_root: Path,
+        fork_point: str,
+        base_files: tuple[str, ...],
+        base_modules: ParsedModuleSet,
+        scope: AnalysisPathScope,
+        *,
+        source_policy: PythonSourcePathPolicy,
+        config: DetectorConfig,
+    ) -> Self:
+        module_paths = hashlib.sha256(
+            "\0".join(sorted(module.resolved_file_path for module in base_modules)).encode()
+        )
+        return cls(
+            str(repo_root),
+            fork_point,
+            tuple(_run_git(repo_root, ("ls-tree", fork_point, "--", *base_files)).splitlines()),
+            module_paths.hexdigest(),
+            tuple(str(root.resolve()) for root in scope.analysis_roots),
+            tuple(str(root) for root in scope.resolved_report_roots),
+            source_policy,
+            config,
+            code_identity(),
+        )
+
+    def reused(self, value: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]:
+        print(
+            f"nra: base side at fork point {self.fork_point[:8]} reused from an earlier "
+            "--diff-base run in this server",
+            file=sys.stderr,
+            flush=True,
+        )
+        return value
 
 
 class DiffBaseArgumentError(ValueError):
@@ -2470,15 +2604,8 @@ def run_diff_base_analysis(
     allow_specs = tuple(
         ClassCompleteAllowSpec.parse(raw) for raw in class_complete_allow
     )
-    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
-    anchor_dir = anchor if anchor.is_dir() else anchor.parent
-    repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
-    # The fork point, as `git diff BASE...HEAD` uses: a branch merely behind BASE would
-    # otherwise read BASE's newer work as its own deletions and additions.
-    base_commit = _run_git(
-        repo_root,
-        ("merge-base", _run_git(repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")).strip(), "HEAD"),
-    ).strip()
+    repo_root = _repo_root_containing(requested_paths)
+    base_commit = _fork_point(repo_root, base_ref)
 
     git_changes = _GitPythonDiffChanges.from_repo(repo_root, base_commit)
     untracked_paths = _git_untracked_python_paths(repo_root)
@@ -2616,24 +2743,39 @@ def run_diff_base_analysis(
                     git_changes=git_changes,
                     untracked_paths=untracked_paths,
                 )
-                base_result = analyze_modules_with_cache(
-                    base_scope.analysis_roots,
-                    base_modules,
-                    config,
-                    analysis_cache_dir=ParseCacheDirectory(
-                        parse_cache_dir=cache_dir,
-                        use_parse_cache=use_parse_cache,
-                    ).analysis_cache_dir,
-                    analysis_workers=analysis_workers,
-                    source_policy=source_policy,
-                    report_scope=base_scope,
-                    cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
-                )
-                base_findings = tuple(
-                    _normalize_finding_paths(finding, repo_root).with_normalized_paths(
-                        git_changes.head_path
+                def analyze_base_side() -> tuple[RefactorFinding, ...]:
+                    base_result = analyze_modules_with_cache(
+                        base_scope.analysis_roots,
+                        base_modules,
+                        config,
+                        analysis_cache_dir=ParseCacheDirectory(
+                            parse_cache_dir=cache_dir,
+                            use_parse_cache=use_parse_cache,
+                        ).analysis_cache_dir,
+                        analysis_workers=analysis_workers,
+                        source_policy=source_policy,
+                        report_scope=base_scope,
+                        cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
                     )
-                    for finding in base_result.findings
+                    return tuple(
+                        _normalize_finding_paths(finding, repo_root)
+                        for finding in base_result.findings
+                    )
+
+                base_findings = tuple(
+                    finding.with_normalized_paths(git_changes.head_path)
+                    for finding in ResultReuse.base_analyses.recall(
+                        BaseAnalysisKey.of(
+                            repo_root,
+                            base_commit,
+                            diff_scope.base_files,
+                            base_modules,
+                            base_scope,
+                            source_policy=source_policy,
+                            config=config,
+                        ),
+                        analyze_base_side,
+                    )
                 )
             base_seconds = round(time.perf_counter() - t_base, 3)
 

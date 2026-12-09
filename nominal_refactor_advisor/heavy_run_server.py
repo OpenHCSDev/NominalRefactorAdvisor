@@ -40,6 +40,7 @@ from zmqruntime.messages import EndpointLaunch, EndpointLaunchMismatchError, Exe
 from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.result_reuse import ResultReuse
 
 
 class HeavyRun:
@@ -144,6 +145,16 @@ class HeavyAnswer:
     stderr: str
     answered: bool = True
 
+    @classmethod
+    def printed_by(cls, run: Callable[[], int]) -> HeavyAnswer:
+        """What `run` printed to stdout and returned, kept to be served again. What it writes
+        to stderr (progress) goes out as it runs."""
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            exit_code = run()
+        return cls(exit_code, out.getvalue(), "")
+
     def replay(self) -> int:
         """Print the answer as the run would have, and return its exit code."""
         sys.stdout.write(self.stdout)
@@ -190,13 +201,18 @@ class HeavyRunConfig(ZMQConfig):
 
 class HeavyRunServer(ExecutionServer):
     """Runs queued heavy requests one at a time, and lingers `idle_seconds` after the last so a
-    burst of gates shares one warm process."""
+    burst of gates shares one warm process. It keeps the newest `kept_answers` gate answers and
+    `kept_base_analyses` base-side analyses (`result_reuse`): an identical gate is answered again,
+    and gates sharing a fork point analyze its base side once."""
 
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 30.0
+    kept_answers: ClassVar[int] = 8
+    kept_base_analyses: ClassVar[int] = 4
 
     def __init__(self) -> None:
         super().__init__(config=HeavyRunConfig())
+        ResultReuse.keep(answers=self.kept_answers, base_analyses=self.kept_base_analyses)
         self._last_finished = time.monotonic()
 
     def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:

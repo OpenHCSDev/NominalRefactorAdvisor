@@ -89,7 +89,8 @@ from nominal_refactor_advisor.cache_paths import (
     default_parse_cache_dir,
     maintain_default_cache,
 )
-from nominal_refactor_advisor.heavy_run_server import heavy_run
+from nominal_refactor_advisor.heavy_run_server import HeavyAnswer, heavy_run
+from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
     format_calibration_markdown,
@@ -99,6 +100,7 @@ from nominal_refactor_advisor.diff_base import (
     ClassCompleteAuditReport,
     DiffBaseArgumentError,
     DiffBaseReport,
+    DiffGateAnswerKey,
     codemod_detector_ids,
     run_class_zero_audit,
     run_diff_base_analysis,
@@ -2624,11 +2626,7 @@ class CliCommand(CliArguments, ABC, metaclass=AutoRegisterMeta):
             cls.reject_unexpected_plan_input(parser)
 
     @classmethod
-    def run_before_scan(
-        cls,
-        parser: argparse.ArgumentParser,
-        args: argparse.Namespace,
-    ) -> int | None:
+    def run_before_scan(cls, invocation: CliArguments) -> int | None:
         return None
 
     @classmethod
@@ -2701,12 +2699,8 @@ class CliEarlyExitCommand(CliCommand):
         return None
 
     @classmethod
-    def run_before_scan(
-        cls,
-        parser: argparse.ArgumentParser,
-        args: argparse.Namespace,
-    ) -> int | None:
-        return cls(parser, args).run()
+    def run_before_scan(cls, invocation: CliArguments) -> int | None:
+        return cls(invocation.parser, invocation.args, invocation.argv).run()
 
 
 class CliReportCommand(CliEarlyExitCommand):
@@ -2772,10 +2766,32 @@ class DiffBaseCliCommand(CliReportCommand):
     """Compare findings on changed Python files against a git base ref."""
 
     command_id = "diff_base"
+    # Arguments that change how the answer is computed, not what it says, and the ones the
+    # answer key carries resolved instead of as written.
+    unkeyed_arguments: ClassVar[frozenset[str]] = frozenset(
+        {"analysis_workers", "parse_workers", "cache_dir", "use_parse_cache", "paths", "context_roots"}
+    )
 
     @classmethod
     def requested(cls, args: argparse.Namespace) -> bool:
         return args.diff_base is not None
+
+    @property
+    def answer_key(self) -> DiffGateAnswerKey:
+        """This gate as what decides its answer, so an identical gate in the heavy-run server is
+        answered again instead of run again."""
+
+        arguments = tuple(
+            (name, repr(value))
+            for name, value in sorted(vars(self.args).items())
+            if name not in self.unkeyed_arguments
+        )
+        context_roots = tuple(str(Path(root).resolve()) for root in self.args.context_roots)
+        return DiffGateAnswerKey.of(
+            self.requested_paths,
+            base_ref=self.args.diff_base,
+            arguments=(*arguments, ("context_roots", repr(context_roots))),
+        )
 
     @cached_property
     def report(self) -> DiffBaseReport:
@@ -2810,6 +2826,11 @@ class DiffBaseCliCommand(CliReportCommand):
         return 0
 
     def run(self) -> int:
+        return ResultReuse.answers.recall(
+            self.answer_key, lambda: HeavyAnswer.printed_by(self._gate)
+        ).replay()
+
+    def _gate(self) -> int:
         code = super().run()
         if code == 0 and self.args.fail_on_new:
             write_clean_diff_base_receipt(self.report, self.requested_paths)
@@ -5003,7 +5024,7 @@ def _main_without_deadline(invocation: CliArguments) -> int:
             codemod_execution_mode,
         )
         selected_command_type.require_plan_input(parser, args)
-        early_exit_code = selected_command_type.run_before_scan(parser, args)
+        early_exit_code = selected_command_type.run_before_scan(invocation)
         if early_exit_code is not None:
             return early_exit_code
     with invocation.installed_module_cache():
@@ -5325,6 +5346,7 @@ def _scan_main(
         return cast(type[CodemodScanCliCommand], selected_command_type)(
             parser,
             args,
+            invocation.argv,
             source_snapshot,
             findings,
             modules,
