@@ -653,9 +653,9 @@ def _collect_lexical_scope_issues_for_parsed(
     context = _ModuleScopeContext.of(parsed)
     runs = tuple(_StatementRun.all_in(parsed))
     known = {
-        run.text: issues
+        run.text: _RUN_ISSUES[(context, run.text)]
         for run in runs
-        if (issues := _RUN_ISSUES.get((context, run.text))) is not None
+        if (context, run.text) in _RUN_ISSUES
     }
     missed = tuple(run for run in runs if run.text not in known)
     if missed:
