@@ -1679,6 +1679,41 @@ class PatternId(IntEnum):
         ),
         witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
     )
+    DECLARED_NAME_FLATTENED_TO_TEXT = _pattern(
+        stable_id=127,
+        display_name="Diff Writes a Declared Member's Identity Into Composite Text",
+        required_relation=(
+            "A class's own identity name (`cls.declared_name`) joined with other text in an "
+            "f-string (`f\"cognitive_hf:{cls.declared_name}\"`) is a key every reader must split "
+            "to recover the class it came from: the member is flattened to text inside the "
+            "program that declared it. Carry the member, or a record holding it (BOUND-8; "
+            "Paper1 Thm 3.2)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
+    LITERAL_KEYED_FAMILY = _pattern(
+        stable_id=128,
+        display_name="Family Spelled as Literal Dict Keys Across Modules",
+        required_relation=(
+            "Values of one constructor stored under literal string keys "
+            "(`companions[\"val_kl_text\"] = HeldOutSample.of(...)`) in two or more modules form "
+            "a family no class declares: each module spells its members, nothing lists them, and "
+            "a misspelt key is a new member. Declare the family and let each member build its "
+            "value (MEMB-4; Paper1 Thm 3.2)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
+    COMPARES_RETURNED_KEY = _pattern(
+        stable_id=129,
+        display_name="Comparison Against a Key Another Function Returns",
+        required_relation=(
+            "A string literal a function hands out as a key (`return ((\"primary\", self), ...)`, "
+            "`return {\"primary\": ...}`) and tested with `==` or `!=` elsewhere "
+            "(`if name != \"primary\"`) is the member's identity restated as text; renaming the "
+            "key silently stops the test matching. Give the member a type and ask it (IDEN-3)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
 
     def __new__(
         cls,

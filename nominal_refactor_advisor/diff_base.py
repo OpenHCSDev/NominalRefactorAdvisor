@@ -40,6 +40,7 @@ from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.string_identity import string_identity_written
 from nominal_refactor_advisor.unresolved_names import unresolved_names_written
 from nominal_refactor_advisor.import_cycle_cuts import (
     TopLevelImportEdge,
@@ -2640,16 +2641,23 @@ def run_diff_base_analysis(
                 changed_files=changed_files,
             )
             existed_at_base = frozenset(git_changes.restore_from_base)
-            unresolved_name_findings = tuple(
+            base_sources_by_path = {
+                path: _run_git(repo_root, ("show", f"{base_commit}:{path}"))
+                for path in changed_files
+                if path in existed_at_base
+            }
+            written_text_findings = tuple(
                 written.finding()
-                for written in unresolved_names_written(
-                    repo_root,
-                    changed_files,
-                    {
-                        path: _run_git(repo_root, ("show", f"{base_commit}:{path}"))
-                        for path in changed_files
-                        if path in existed_at_base
-                    },
+                for written in (
+                    *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
+                    *string_identity_written(
+                        (
+                            (_relative_posix(str(module.path), repo_root), module)
+                            for module in head_modules
+                        ),
+                        frozenset(changed_files),
+                        base_sources_by_path,
+                    ),
                 )
             )
             adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
@@ -2666,7 +2674,7 @@ def run_diff_base_analysis(
         *adoption_gate_findings,
         *orphaned_reader_findings,
         *stale_read_findings,
-        *unresolved_name_findings,
+        *written_text_findings,
     )
     if extra_diff_findings:
         new_findings = (*new_findings, *extra_diff_findings)
