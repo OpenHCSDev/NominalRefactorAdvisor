@@ -272,12 +272,6 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
             calls = reach.calls()
         except ValueError as error:
             raise NeedsInput(f"{change} needs {error}", NeededInput.SOURCE_CHANGE) from error
-        if reach.unseen and self.default_source is None:
-            raise NeedsInput(
-                f"{change} needs --default for the uses no proof resolves to it: {'; '.join(reach.unseen)}",
-                NeededInput.PROOF,
-            )
-
         geometries: dict[str, SourceTextGeometry] = {}
         replacements: dict[str, list[SourceTextSpanReplacement]] = {}
         for decl_path, decl_fn in declarations:
@@ -309,6 +303,8 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
             replacements.setdefault(file_path, []).append(
                 insert_keyword_argument(geometry_for(snapshot, geometries, file_path), call, name, source)
             )
+        if reach.unseen and self.default_source is None:
+            refusals.append(f"--default for the uses no proof resolves to it: {'; '.join(reach.unseen)}")
         if refusals:
             raise NeedsInput(f"{change} needs {'; '.join(refusals)}", NeededInput.SOURCE_CHANGE)
 
