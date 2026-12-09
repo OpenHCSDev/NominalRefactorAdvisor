@@ -61,7 +61,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredUse,
     ClassBinding,
-    DeclaredFieldNames,
+    FieldWalk,
     MethodReference,
     ReceiverBinding,
     TypedReceiver,
@@ -338,7 +338,7 @@ class RenamedMember(AnsweredMethod):
             for call in index.calls:
                 where = f"{parsed.file_path}:{call.lineno}"
                 callee = _callee(call.func)
-                if callee == "fields" and DeclaredFieldNames.walks_own_values(call, index.parents):
+                if FieldWalk.of(call, index.parents) is not None:
                     continue
                 if callee in self.FIELD_NAME_READERS | {"replace"} and call.args:
                     receivers.append(TypedReceiver(parsed, call.args[0], call, where, None))
