@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from functools import cached_property, lru_cache
+from functools import cache, cached_property, lru_cache
 from typing import Callable, ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
@@ -21,6 +21,7 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjection,
+    CompactRepositoryPublicExposureIndex,
     InstalledClassDeclarations,
     ModuleImportBindings,
     ModuleNominalBindingAuthority,
@@ -30,6 +31,7 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
+from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, installed_external_ancestry
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
@@ -1813,28 +1815,42 @@ def _subject_reading(
     )
     if names is not None and len(names) >= 2:
         return ForeignUnionSubject(names)
-    if names is not None and names[0] in _enclosing_class_base_names(outside, resolver):
-        return ForeignBaseHookSubject(names[0])
+    hook_bases = () if names is None else _foreign_hook_bases(function.name, names[0], outside, resolver)
+    if hook_bases:
+        return ForeignBaseHookSubject(names[0], hook_bases)
     alias_name = None if names is None else _imported_alias_name(names)
     return _own_class_boundary_coercer_reading(
         function, subject, outside, ancestors[-1], resolver
     ).or_imported_alias(alias_name)
 
 
-def _enclosing_class_base_names(
-    outside: Sequence[ast.AST], resolver: TypeArgumentResolver
-) -> frozenset[str]:
-    """The resolved names of the direct bases of the class whose body holds the
-    method; empty for a function no class body holds."""
+def _foreign_hook_bases(
+    method_name: str, annotation: str, outside: Sequence[ast.AST], resolver: TypeArgumentResolver
+) -> tuple[str, ...]:
+    """The direct bases of the class whose body holds the method that may declare it
+    as a hook taking `annotation`: the base's installed ancestry holds `annotation`
+    and declares `method_name`, or no lookup reads the base's source. Empty for a
+    function no class body holds."""
 
     owner = next(ClassDefinition.within(outside[-1:]), None)
     if owner is None:
-        return frozenset()
-    return frozenset(
+        return ()
+    bases = (
         name
         for base in owner.bases
         for name in (_annotation_member_names(base, resolver, outside) or ())
     )
+    return tuple(
+        base
+        for base in bases
+        if (ancestry := _installed_ancestry(base)) is None
+        or (annotation in ancestry.qualified_names and method_name in ancestry.member_names)
+    )
+
+
+@cache
+def _installed_ancestry(qualified_name: str) -> InstalledAncestry | None:
+    return installed_external_ancestry(qualified_name, CompactRepositoryPublicExposureIndex(()), {})
 
 
 def _element_reading(

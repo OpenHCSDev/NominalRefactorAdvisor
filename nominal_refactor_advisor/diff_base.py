@@ -45,6 +45,10 @@ from nominal_refactor_advisor.import_cycle_cuts import (
     collect_top_level_import_edges,
     rank_cycle_ring_cut_edges,
 )
+from nominal_refactor_advisor.installed_ancestry import (
+    InstalledAncestry,
+    installed_external_ancestry,
+)
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
@@ -65,9 +69,7 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.detectors._sibling_family_duplication import (
-    InstalledAncestry,
     find_parallel_unrooted_peers,
-    installed_external_ancestry,
     repeated_sibling_methods_for_base,
 )
 

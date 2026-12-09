@@ -614,18 +614,25 @@ class ImportedTypeAliasSubject(ForeignSubject):
 
 @dataclass(frozen=True)
 class ForeignBaseHookSubject(ForeignSubject):
-    """A parameter of a method on a class that derives from `base`, annotated as
-    `base` itself: a framework hook such as Textual's
-    `Message.can_replace(self, message: Message)`, which hands the override any
-    instance of the framework's class. When the scan does not declare `base`, no
-    family it owns holds those other instances, so the test is the decoder, as for
-    an `object` parameter; a base the scan declares is its own family, and the
-    test restates it."""
+    """A parameter of a method that overrides a foreign framework's hook, annotated
+    as one of that framework's classes: Textual's `Message.can_replace(self,
+    message: Message)` hands the override any queued Message. `hook_bases` are the
+    method's class's bases that declare the hook with `annotation` in their
+    ancestry, or whose source no lookup reads (which may declare anything).
 
-    base: str
+    When the scan declares neither the annotation nor any of those bases, no family
+    it owns holds the other instances, so the test is the decoder, as for an
+    `object` parameter; otherwise the test restates the scan's own family."""
+
+    annotation: str
+    hook_bases: tuple[str, ...]
 
     def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        return names if scope.declares_class(self.base) else ()
+        if scope.declares_class(self.annotation) or all(
+            scope.declares_class(base) for base in self.hook_bases
+        ):
+            return names
+        return ()
 
 
 @dataclass(frozen=True)
