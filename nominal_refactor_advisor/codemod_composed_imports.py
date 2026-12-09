@@ -14,13 +14,13 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.foreign_family import ImportFromStatement
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.lexical_bindings import ImportFromModuleName
+from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_identity import ModuleNameSite
 
@@ -42,6 +42,38 @@ class ComposedImports(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
+class ModuleImportableNames(ParsedModuleFact):
+    """Which names `from <this module> import name` finds, decided once per parse:
+    its top-level bindings."""
+
+    names: frozenset[str]
+
+    def binds(self, name: str) -> bool:
+        return name in self.names
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> ModuleImportableNames:
+        names = frozenset(
+            parsed_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name
+        )
+        if "__getattr__" in names or any(
+            alias.name == "*"
+            for statement in ImportFromStatement.within(parsed_module.module.body)
+            for alias in statement.names
+        ):
+            return EveryNameImportable(names)
+        return cls(names)
+
+
+@dataclass(frozen=True)
+class EveryNameImportable(ModuleImportableNames):
+    """A module with `__getattr__` or a star import: no name is provably missing."""
+
+    def binds(self, name: str) -> bool:
+        return True
+
+
+@dataclass(frozen=True)
 class ModuleTree:
     """One state's modules, by import name."""
 
@@ -58,39 +90,23 @@ class ModuleTree:
         module = self.by_name.get(module_name)
         if module is None or f"{module_name}.{name}" in self.by_name:
             return True
-        bindings = SourceTopLevelDeclarationIndex(module.file_path, module.module).binding_statements_by_name
-        return name in bindings or "__getattr__" in bindings or any(
-            alias.name == "*"
-            for statement in ImportFromStatement.within(module.module.body)
-            for alias in statement.names
-        )
-
-    def imports(self, module: ParsedModule) -> Iterator[tuple[ImportFromStatement, str]]:
-        """Every `from ... import` in `module`, with the module it names."""
-
-        package = module.module_name if module.is_package_init else module.module_name.rpartition(".")[0]
-        for node in ImportFromStatement.within(ast.walk(module.module)):
-            spelled = ImportFromModuleName("." * node.level + (node.module or ""))
-            try:
-                yield node, spelled.resolve_from_package(lambda: package)
-            except ValueError:
-                continue
+        return module.fact(ModuleImportableNames).binds(name)
 
     def unresolved(self, module: ParsedModule) -> Iterator[UnresolvedImport]:
         """Every import of `module` this tree leaves unbound."""
 
-        for node, target in self.imports(module):
+        for node, target in module.fact(ModuleImportFromTargets).entries:
             yield from self._unbound(module, node, target)
 
     def unresolved_reaching(self, module: ParsedModule, targets: frozenset[str]) -> Iterator[UnresolvedImport]:
         """The imports of `module` naming one of `targets` that this tree leaves unbound."""
 
-        for node, target in self.imports(module):
+        for node, target in module.fact(ModuleImportFromTargets).entries:
             if target in targets:
                 yield from self._unbound(module, node, target)
 
     def _unbound(
-        self, module: ParsedModule, node: ImportFromStatement, target: str
+        self, module: ParsedModule, node: ast.ImportFrom, target: str
     ) -> Iterator[UnresolvedImport]:
         for alias in node.names:
             if alias.name != "*" and not self.binds(target, alias.name):

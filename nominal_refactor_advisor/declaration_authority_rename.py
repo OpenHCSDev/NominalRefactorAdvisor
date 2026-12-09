@@ -205,10 +205,7 @@ class TopLevelBindingRenameTarget:
         source_module = modules_by_path.get(source_path)
         if source_module is None:
             raise ValueError(f"Source module {source_path!r} is unavailable")
-        return source_module, SourceTopLevelDeclarationIndex(
-            source_path=source_path,
-            module=source_module.module,
-        )
+        return source_module, source_module.fact(SourceTopLevelDeclarationIndex)
 
     @classmethod
     def _exported(
@@ -553,10 +550,7 @@ class DeclarationAuthorityModuleRenameProof:
             ()
             if renames_local_binding
             or target_name
-            not in SourceTopLevelDeclarationIndex(
-                source_path=module.file_path,
-                module=module.module,
-            ).binding_statements_by_name
+            not in module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name
             else named_public_exports
         )
         binding_authority = ModuleNominalBindingAuthority(
@@ -721,10 +715,7 @@ class DeclarationAuthorityModuleRenameProof:
         if not changing_imports:
             return
         target_name = target.declaration.name
-        declaration_index = SourceTopLevelDeclarationIndex(
-            source_path=module.file_path,
-            module=module.module,
-        )
+        declaration_index = module.fact(SourceTopLevelDeclarationIndex)
         old_name_bindings = declaration_index.binding_statements_by_name.get(
             target_name,
             (),
@@ -924,9 +915,7 @@ class DeclarationAuthorityModuleRedirectProof(DeclarationAuthorityModuleRenamePr
             redirected_imports_are_removed=module.file_path
             != binding_closure.target.source_module.file_path
             and new_name
-            in SourceTopLevelDeclarationIndex(
-                source_path=module.file_path, module=module.module
-            ).binding_statements_by_name,
+            in module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name,
         )
 
     @staticmethod
@@ -936,9 +925,7 @@ class DeclarationAuthorityModuleRedirectProof(DeclarationAuthorityModuleRenamePr
         new_name: str,
         imports: tuple[DeclarationAuthorityImportReference, ...],
     ) -> None:
-        bound = SourceTopLevelDeclarationIndex(
-            source_path=module.file_path, module=module.module
-        ).binding_statements_by_name
+        bound = module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name
         if new_name not in bound:
             DeclarationAuthorityModuleRenameProof._require_import_binding_collisions_absent(
                 module, target, new_name, imports
@@ -1190,10 +1177,7 @@ class DeclarationRedirectProof(DeclarationAuthorityRenameProof):
         proof_type = (
             cls
             if bound_name
-            in SourceTopLevelDeclarationIndex(
-                source_path=redirected.source_module.file_path,
-                module=redirected.source_module.module,
-            ).binding_statements_by_name
+            in redirected.source_module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name
             else DeclarationBuiltinRedirectProof
         )
         return proof_type._from_target(parsed_modules, redirected, new_name=bound_name)

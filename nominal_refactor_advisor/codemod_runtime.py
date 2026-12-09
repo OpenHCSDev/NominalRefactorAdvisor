@@ -48,10 +48,12 @@ from nominal_refactor_advisor.codemod_composed_imports import composed_import_re
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.type_checker_session import DeferredTypeChecker, SourceTexts, TypeErrors
 from nominal_refactor_advisor.implementation_identity import AnswerFreeDeclaration
-from nominal_refactor_advisor.module_node_index import ModuleImportStatements
+from nominal_refactor_advisor.module_node_index import (
+    ModuleImportFromTargets,
+    ModuleImportStatements,
+)
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
-    ParsedModuleFact,
     ParsedModuleSourceProjection,
     PythonModulePathAuthority,
     PythonSourcePathPolicy,
@@ -209,28 +211,6 @@ def _parsed_modules_from_source_mapping(
         module_path_authority.source_module(Path(file_path), source).parse()
         for file_path, source in sorted(source_by_path.items())
     )
-
-
-@dataclass(frozen=True)
-class _ModuleImportFromTargets(ParsedModuleFact):
-    """Resolved `from <module> import ...` target names per parsed module, cached on the parse."""
-
-    entries: tuple[tuple[str, tuple[str, ...]], ...]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> _ModuleImportFromTargets:
-        identity = parsed_module.module_path_identity
-        entries: list[tuple[str, tuple[str, ...]]] = []
-        for statement in parsed_module.fact(ModuleImportStatements).import_froms:
-            resolved = identity.resolve_import_from_module(
-                imported_module=statement.module,
-                level=statement.level,
-            )
-            if resolved is not None:
-                entries.append(
-                    (resolved, tuple(alias.name for alias in statement.names))
-                )
-        return cls(tuple(entries))
 
 
 @dataclass(frozen=True)
@@ -426,8 +406,10 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
         grouped: dict[str, list[tuple[str, tuple[str, ...]]]] = defaultdict(list)
         for other in self.parsed_modules:
-            for resolved, names in other.fact(_ModuleImportFromTargets).entries:
-                grouped[resolved].append((other.file_path, names))
+            for statement, resolved in other.fact(ModuleImportFromTargets).entries:
+                grouped[resolved].append(
+                    (other.file_path, tuple(alias.name for alias in statement.names))
+                )
         return {module_name: tuple(entries) for module_name, entries in grouped.items()}
 
     def names_imported_from_module(

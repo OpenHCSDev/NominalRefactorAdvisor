@@ -29,6 +29,7 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
+    ParsedModuleFact,
     REGISTERED_TYPE_LINEAGE,
     SharedRegistryRootBase,
     is_docstring_statement,
@@ -1518,11 +1519,17 @@ def _carried_statement(statement: ast.stmt) -> bool:
 
 
 @dataclass(frozen=True)
-class SourceTopLevelDeclarationIndex:
-    """Movable declarations derived from one module's lexical bindings."""
+class SourceTopLevelDeclarationIndex(ParsedModuleFact):
+    """Movable declarations derived from one module's lexical bindings. Held by the
+    parse (`parsed.fact(SourceTopLevelDeclarationIndex)`), so an unchanged module is
+    indexed once per plan, not once per question."""
 
     source_path: str
     module: ast.Module
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> SourceTopLevelDeclarationIndex:
+        return cls(parsed_module.file_path, parsed_module.module)
 
     @cached_property
     def _singledispatch_handlers_by_owner(self) -> dict[str, tuple[ast.stmt, ...]]:
