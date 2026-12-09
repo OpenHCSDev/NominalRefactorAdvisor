@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 
 
@@ -13,6 +14,14 @@ class QueryReportRow:
 
     def to_payload(self) -> dict[str, object]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class TextReportRow(QueryReportRow, ABC):
+    """A row a verb prints as its own block of lines."""
+
+    @abstractmethod
+    def lines(self) -> list[str]: ...
 
 
 @dataclass(frozen=True)

@@ -73,6 +73,34 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
     ) -> QueryResult: ...
 
 
+class SubtreeScopedQueryVerb(QueryVerb):
+    """A whole-repository verb whose report `--in PATH` narrows to repository subtrees."""
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("root", nargs="?", default=".", help="Repository root (default: .)")
+        parser.add_argument(
+            "--in",
+            dest="subtrees",
+            action="append",
+            default=[],
+            help="Only report findings under this repository-relative path (repeatable)",
+        )
+
+    @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
+        return [cls.verb_name, root, *(arg for target in targets for arg in ("--in", target))]
+
+    @staticmethod
+    def in_scope(args: argparse.Namespace, location: str) -> bool:
+        return not args.subtrees or location.startswith(tuple(args.subtrees))
+
+    @classmethod
+    def heading(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> str:
+        scope = f" in {', '.join(args.subtrees)}" if args.subtrees else ""
+        return f"{cls.verb_name.upper()} {index.root}{scope}"
+
+
 class _BatchTargetQueryVerb(QueryVerb):
     """Shared batch-target CLI parsing (`target [target ...] [ROOT]`) for multi-target verbs."""
 

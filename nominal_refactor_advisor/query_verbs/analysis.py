@@ -1279,7 +1279,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         )
         shown_c = state_clusters if limit <= 0 else state_clusters[:limit]
         for state_row, groups in shown_c:
-            lines.extend(state_row.lines(groups, new_keys))
+            lines.extend(state_row.slot_lines(groups, new_keys))
         if limit > 0 and len(state_clusters) > limit:
             lines.append(
                 f"  ... +{len(state_clusters) - limit} more (pass --limit 0 to expand)"

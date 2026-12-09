@@ -25,7 +25,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import _matches_subtrees
-from nominal_refactor_advisor.query_report_rows import QueryReportRow
+from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 
 _CAMEL_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 _MIN_SHARED_WORDS = 2
@@ -239,7 +239,7 @@ class StateShapeCluster(QueryReportRow):
     members: tuple[str, ...]
     codemod_hint: str
 
-    def lines(
+    def slot_lines(
         self, groups: Sequence[StateSlotGroup], new_keys: frozenset[str] = frozenset()
     ) -> list[str]:
         owner_note = (
@@ -448,7 +448,7 @@ def find_state_shape_clusters(
 
 
 @dataclass(frozen=True)
-class ValueTypeRestatement(QueryReportRow):
+class ValueTypeRestatement(TextReportRow):
     """Loose prefixed fields that together restate a value type the repository declares."""
 
     value_type: str

@@ -1126,8 +1126,8 @@ def _summarize_module(
         argv_builders=tuple(collector.argv_builders),
         param_signatures=tuple(collector.param_signatures),
         call_args=tuple(collector.call_args),
-        keyword_signatures=tuple(collector.keyword_signatures),
-        call_keywords=tuple(collector.call_keywords),
+        signatures=tuple(collector.signatures),
+        call_shapes=tuple(collector.call_shapes),
     )
     return (
         record,
