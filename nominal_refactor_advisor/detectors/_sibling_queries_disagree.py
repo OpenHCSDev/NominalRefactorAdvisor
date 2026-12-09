@@ -26,6 +26,7 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
 from nominal_refactor_advisor.restated_fact_observations import (
     COMPREHENSION_NODES,
     RestatingSiteFamily,
@@ -33,7 +34,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-_OWN_RECEIVERS = frozenset({"cls", "self"})
+_OWN_RECEIVERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
 
 
 @dataclass(frozen=True)

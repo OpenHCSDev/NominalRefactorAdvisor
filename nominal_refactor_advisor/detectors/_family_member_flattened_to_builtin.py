@@ -215,14 +215,15 @@ class _ModuleProjection:
                     ))
                 case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=value):
                     location = (file_path, statement.lineno, f"{class_symbol}.{name}", class_symbol, (name,))
-                    scalar = _scalar(value)
-                    kinds = _classvar_kinds(annotation)
-                    if scalar is not None:
-                        self.literals.append(FamilyLiteralSite(*location, class_symbol, scalar.value))
-                    if kinds:
-                        self.kinds.append(FamilyKindsSite(*location, class_symbol, kinds))
-                    if scalar is None and not kinds and (leaf := _class_leaf(annotation)):
-                        self.fields.append(TypedFieldSite(*location, leaf))
+                    match (_scalar(value), _classvar_kinds(annotation)):
+                        case (None, ()):
+                            if leaf := _class_leaf(annotation):
+                                self.fields.append(TypedFieldSite(*location, leaf))
+                        case (scalar, kinds):
+                            if scalar is not None:
+                                self.literals.append(FamilyLiteralSite(*location, class_symbol, scalar.value))
+                            if kinds:
+                                self.kinds.append(FamilyKindsSite(*location, class_symbol, kinds))
 
     def function(self, function: ast.FunctionDef | ast.AsyncFunctionDef, qualname: tuple[str, ...]) -> None:
         scope = _FunctionScope(function)
