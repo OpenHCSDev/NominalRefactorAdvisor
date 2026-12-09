@@ -70,7 +70,7 @@ from nominal_refactor_advisor.role_suffixes import (
     EXTERNAL_NON_FAMILY_BASES,
     GENERIC_CONSTRUCTOR_METHOD_NAMES,
     VISITOR_BASE_NAMES,
-    NameDispatchConvention,
+    DispatchConvention,
     is_non_dunder_method,
     trailing_role_suffix,
 )
@@ -140,13 +140,14 @@ class InstalledAncestry:
     qualified_names: frozenset[str]
     member_names: frozenset[str]
 
-    def dispatches(self, method_name: str) -> bool:
-        """Whether a framework root in this ancestry calls `method_name` by name."""
+    def dispatches(self, member: CompactCallableMemberDeclaration) -> bool:
+        """Whether a framework root in this ancestry reaches `member`: by its name
+        (`visit_Call`, `on_mount`) or by the type its decorator registers (`@handles`)."""
 
         return any(
-            convention.dispatches(method_name)
+            convention.selects(member.name, member.decorators)
             and not convention.roots.isdisjoint(self.qualified_names)
-            for convention in NameDispatchConvention.conventions()
+            for convention in DispatchConvention.conventions()
         )
 
 
@@ -208,7 +209,11 @@ def _method_owned_by_external_ancestor(
             ancestry = installed_external_ancestry(ext_name, unscanned, ext_members_cache)
             if ancestry is None:
                 return True
-            if method_name in ancestry.member_names or ancestry.dispatches(method_name):
+            if method_name in ancestry.member_names or any(
+                ancestry.dispatches(member)
+                for member in sub_cls.callable_member_declarations
+                if member.name == method_name
+            ):
                 return True
     return False
 

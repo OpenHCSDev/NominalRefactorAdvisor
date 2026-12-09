@@ -710,6 +710,12 @@ class CompactNominalReference(ABC):
     def has_bound_name(self, qualified_name: str) -> bool:
         raise NotImplementedError
 
+    @property
+    @abstractmethod
+    def bound_qualified_name(self) -> str | None:
+        """The object a binding proves this reference names; None when nothing binds it."""
+        raise NotImplementedError
+
     @abstractmethod
     def names_builtin(self, expected_parts: tuple[str, ...]) -> bool:
         """Whether a binding proves this reference names exactly that builtin."""
@@ -774,6 +780,10 @@ class BoundNominalReference(CompactNominalReference):
     def has_bound_name(self, qualified_name: str) -> bool:
         return self.qualified_name == qualified_name
 
+    @property
+    def bound_qualified_name(self) -> str | None:
+        return self.qualified_name
+
     def names_builtin(self, expected_parts: tuple[str, ...]) -> bool:
         return self.resolved_parts[0] == "builtins" and self.resolved_parts == expected_parts
 
@@ -830,6 +840,10 @@ class UnboundNominalReference(CompactNominalReference):
 
     def has_bound_name(self, qualified_name: str) -> bool:
         return False
+
+    @property
+    def bound_qualified_name(self) -> str | None:
+        return None
 
     def names_builtin(self, expected_parts: tuple[str, ...]) -> bool:
         return False
@@ -900,6 +914,8 @@ class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
     is_coroutine: bool = field(default=False, kw_only=True)
     min_call_args: int = field(default=0, kw_only=True)
     max_call_args: int | None = field(default=None, kw_only=True)
+    decorators: frozenset[str] = field(default=frozenset(), kw_only=True)
+    """The objects the def's decorators are bound to, by qualified name."""
 
     def signature_compatible_with(
         self, other: CompactCallableMemberDeclaration
@@ -8816,6 +8832,11 @@ def _compact_callable_member_declarations(
         else:
             binding_kind = "instance"
         is_async = isinstance(statement, ast.AsyncFunctionDef)
+        decorators = frozenset(
+            name
+            for reference in module_binding_snapshot.decorator_references(statement)
+            if (name := reference.bound_qualified_name) is not None
+        )
         pos_args = (*statement.args.posonlyargs, *statement.args.args)
         all_params = (
             *pos_args,
@@ -8849,6 +8870,7 @@ def _compact_callable_member_declarations(
                     is_coroutine=is_async,
                     min_call_args=min_call_args,
                     max_call_args=max_call_args,
+                    decorators=decorators,
                 )
                 if reads_as_property
                 else CompactAnnotatedMethod(
@@ -8861,6 +8883,7 @@ def _compact_callable_member_declarations(
                     is_coroutine=is_async,
                     min_call_args=min_call_args,
                     max_call_args=max_call_args,
+                    decorators=decorators,
                 )
             )
             for returns in declared_annotations(statement)
@@ -8876,6 +8899,7 @@ def _compact_callable_member_declarations(
                     is_coroutine=is_async,
                     min_call_args=min_call_args,
                     max_call_args=max_call_args,
+                    decorators=decorators,
                 ),
             )
         )
