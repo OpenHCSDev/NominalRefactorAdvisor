@@ -1802,8 +1802,9 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
                 f"{', '.join(non_neutral_external)} and is not an empty marker base",
                 NeededInput.PROOF,
             )
+        abc_base_names = ("ABC", "abc.ABC")
         inherits_abc = any(
-            base in ("ABC", "abc.ABC") for base in target_indexed.declared_base_names
+            base in abc_base_names for base in target_indexed.declared_base_names
         )
 
         subclass_edits: list[NominalSourceEdit] = []
@@ -1842,7 +1843,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
                 )
             if inherits_abc and candidate_cls.abstract_method_names:
                 other_declared_abc = any(
-                    base in ("ABC", "abc.ABC")
+                    base in abc_base_names
                     for base in candidate_cls.declared_base_names
                 )
                 other_bases = tuple(
@@ -1852,7 +1853,7 @@ class DeleteUnusedBaseOperation(RepositorySourceReprovedOperation):
                 )
                 other_supplies_abc = other_declared_abc or any(
                     any(
-                        anc_base in ("ABC", "abc.ABC")
+                        anc_base in abc_base_names
                         for anc_base in overlap_index.classes_by_symbol[anc].declared_base_names
                     )
                     for base in other_bases

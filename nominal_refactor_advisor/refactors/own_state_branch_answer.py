@@ -272,17 +272,11 @@ def _is_kw_only_annotation(annotation: ast.expr) -> bool:
     return ref == "KW_ONLY"
 
 
+_NON_FIELD_ANNOTATION_NAMES = ("ClassVar", "InitVar")
+
+
 def _is_classvar_or_initvar(annotation: ast.expr) -> bool:
-    match annotation:
-        case ast.Subscript(value=base):
-            return ExpressionReference.decoded(base).terminal_name in (
-                "ClassVar",
-                "InitVar",
-            )
-    return ExpressionReference.decoded(annotation).terminal_name in (
-        "ClassVar",
-        "InitVar",
-    )
+    return ExpressionReference.decoded(annotation).terminal_name in _NON_FIELD_ANNOTATION_NAMES
 
 
 def _find_frozen_dataclass_decorator(

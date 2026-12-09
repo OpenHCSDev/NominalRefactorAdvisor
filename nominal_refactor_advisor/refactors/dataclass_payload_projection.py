@@ -137,7 +137,7 @@ class DataclassPayloadProjectionDerivation(
             or not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)
         ):
             return None
-        source_replacement = cls.projection_replacement(
+        source_replacement = cls._payload_replacement(
             context,
             authority,
             projection,
@@ -154,7 +154,7 @@ class DataclassPayloadProjectionDerivation(
         )
 
     @staticmethod
-    def projection_replacement(
+    def _payload_replacement(
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
         projection: DictProjectionTarget,

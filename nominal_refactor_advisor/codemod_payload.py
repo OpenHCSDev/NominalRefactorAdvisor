@@ -28,6 +28,8 @@ from nominal_refactor_advisor.json_reports import (
 
 PayloadOwnerT = TypeVar("PayloadOwnerT")
 PayloadValueT = TypeVar("PayloadValueT")
+ResolveInputT = TypeVar("ResolveInputT", contravariant=True)
+ResolveOutputT = TypeVar("ResolveOutputT", covariant=True)
 StrEnumT = TypeVar("StrEnumT", bound=StrEnum)
 StringPayloadValueT = TypeVar("StringPayloadValueT", bound=str | None)
 IntegerPayloadValueT = TypeVar("IntegerPayloadValueT", bound=int | None)
@@ -112,6 +114,16 @@ class CodemodPayloadRecord(DataclassPayloadProjection):
         payload = cls.payload_fields(value)
         cls.require_supported_payload_fields(payload)
         return cls.from_payload_fields(payload)
+
+
+class ResolvableCodemodPayloadRecord(
+    CodemodPayloadRecord, Generic[ResolveInputT, ResolveOutputT], ABC
+):
+    """Nominal payload record that resolves against a typed source context."""
+
+    @abstractmethod
+    def resolve(self, target: ResolveInputT) -> ResolveOutputT:
+        raise NotImplementedError
 
 
 class PayloadValueCodec(Generic[PayloadValueT], ABC):

@@ -2227,11 +2227,7 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
         docstring: str | None = None,
         family: ConstantAnswerFamily | None = None,
     ) -> ConstantAnswerPushProof:
-        if (
-            not method_name.isidentifier()
-            or keyword_module.iskeyword(method_name)
-            or (method_name.startswith("__") and method_name.endswith("__"))
-        ):
+        if not cls.is_non_dunder_identifier(method_name):
             raise NeedsInput(
                 f"`{method_name}` is not a valid non-dunder method name",
                 NeededInput.OWNER_PICK,

@@ -35,6 +35,7 @@ from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordArrayValueCodec,
     PayloadValueCodec,
     RequiredStringPayloadValueCodec,
+    ResolvableCodemodPayloadRecord,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -378,7 +379,9 @@ class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
 
 
 @dataclass(frozen=True)
-class ArchitectureGuardTargetScope(CodemodPayloadRecord):
+class ArchitectureGuardTargetScope(
+    ResolvableCodemodPayloadRecord[SourceIndex, "ResolvedArchitectureGuardTargetScope"]
+):
     """One source path and optional nominal target guarded as a unit."""
 
     file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
@@ -428,7 +431,9 @@ class ResolvedArchitectureGuardTargetScope:
 
 
 @dataclass(frozen=True)
-class ArchitectureGuardRule(CodemodPayloadRecord):
+class ArchitectureGuardRule(
+    ResolvableCodemodPayloadRecord[SourceIndex, "ArchitectureGuardRuleResolution"]
+):
     """Caller-supplied invariant for a completed authority-boundary refactor."""
 
     rule_id: str = codemod_payload_field(RequiredStringPayloadValueCodec())

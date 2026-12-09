@@ -181,6 +181,9 @@ def extract_dotted_class_rosters(
     return tuple(rosters)
 
 
+_CLASS_NAME_ATTRS = frozenset({"__name__", "__qualname__"})
+
+
 def dotted_name_format_subject(expr: ast.AST) -> ast.expr | None:
     """Match `f"{x.__module__}.{x.__name__}"`, `f"{x.__module__}.{x.__qualname__}"`,
     or `x.__module__ + "." + x.__name__` and return the class expression `x`."""
@@ -195,7 +198,7 @@ def dotted_name_format_subject(expr: ast.AST) -> ast.expr | None:
             and isinstance(first.value, ast.Attribute)
             and first.value.attr == "__module__"
             and isinstance(last.value, ast.Attribute)
-            and last.value.attr in {"__name__", "__qualname__"}
+            and last.value.attr in _CLASS_NAME_ATTRS
             and ast.dump(first.value.value) == ast.dump(last.value.value)
         ):
             return first.value.value
@@ -209,7 +212,7 @@ def dotted_name_format_subject(expr: ast.AST) -> ast.expr | None:
         and isinstance(expr.left.left, ast.Attribute)
         and expr.left.left.attr == "__module__"
         and isinstance(expr.right, ast.Attribute)
-        and expr.right.attr in {"__name__", "__qualname__"}
+        and expr.right.attr in _CLASS_NAME_ATTRS
         and ast.dump(expr.left.left.value) == ast.dump(expr.right.value)
     ):
         return expr.left.left.value

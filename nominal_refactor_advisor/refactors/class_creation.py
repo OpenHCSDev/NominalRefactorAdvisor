@@ -75,6 +75,9 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
 _ITERATING_LOOP_NODES: Final = (ast.For, ast.comprehension)
+_METACLASS_CREATION_HOOKS: Final = ("__new__", "__prepare__")
+_PYDANTIC_COMPLETION_HOOKS: Final = ("__pydantic_init_subclass__", "__pydantic_on_complete__")
+_UNSLOTTED_INSTANCE_KEYS: Final = ("__dict__", "__weakref__")
 
 
 @dataclass(frozen=True)
@@ -916,7 +919,7 @@ class ClassCreationProof:
         """Prove `pydantic.ModelMetaclass.__new__` / `__prepare__` produces the same
         model class when moving plain non-field methods onto a plain intermediate base."""
 
-        if code.node.name not in ("__new__", "__prepare__"):
+        if code.node.name not in _METACLASS_CREATION_HOOKS:
             self.reads(code, self.metaclass_roles(code.node)).require()
             return
         if code.node.name == "__prepare__":
@@ -930,7 +933,7 @@ class ClassCreationProof:
         for indexed in self.ancestry:
             if indexed.symbol == PYDANTIC_BASE_MODEL:
                 continue
-            for hook_name in ("__pydantic_init_subclass__", "__pydantic_on_complete__"):
+            for hook_name in _PYDANTIC_COMPLETION_HOOKS:
                 hook = self.method(indexed, hook_name)
                 if hook is not None:
                     self.reads(hook, {self.first_parameter(hook.node): NEW_CLASS}).require()
@@ -1477,7 +1480,7 @@ class ClassCreationProof:
             for statement in self.runtime_body(indexed, class_def.body)
         )
         if "__slots__" not in keys:
-            keys.update(("__dict__", "__weakref__"))
+            keys.update(_UNSLOTTED_INSTANCE_KEYS)
         if has_annotation:
             keys.update(("__annotations__", "__annotate_func__"))
         if any(isinstance(base, ast.Subscript) for base in class_def.bases):
@@ -1540,7 +1543,7 @@ class ClassCreationProof:
         unchanged = tuple(symbol for symbol in self.walk.before if symbol != self.walk.composer)
         unresolved: list[str] = []
         for key in sorted(diff):
-            if key in ("__dict__", "__weakref__"):
+            if key in _UNSLOTTED_INSTANCE_KEYS:
                 if any(
                     native_root_type(symbol) is None
                     and "__slots__" not in {name for name, _ in self.own_bindings(symbol, composed=False)}
@@ -2018,7 +2021,7 @@ class ClassCreationProof:
         """By position for type's creation protocol; by name for a modelled hook."""
 
         names = [argument.arg for argument in (*node.args.posonlyargs, *node.args.args)]
-        if node.name in ("__new__", "__prepare__"):
+        if node.name in _METACLASS_CREATION_HOOKS:
             return dict(zip(names[2:4], (BASES, NAMESPACE)))
         if node.name == "__init__":
             return dict(zip((names[0], *names[2:4]), (NEW_CLASS, BASES, NAMESPACE)))
@@ -3701,7 +3704,7 @@ class BaseDropCreationProof(ClassCreationProof):
         `model_config` / `Config` leaves `ModelMetaclass.__new__` unchanged when the
         class header is unsubscripted and its MRO stays identical."""
 
-        if code.node.name not in ("__new__", "__prepare__"):
+        if code.node.name not in _METACLASS_CREATION_HOOKS:
             self.reads(code, self.metaclass_roles(code.node)).require()
             return
         if code.node.name == "__prepare__":
@@ -3716,7 +3719,7 @@ class BaseDropCreationProof(ClassCreationProof):
         for indexed in self.ancestry:
             if indexed.symbol == PYDANTIC_BASE_MODEL:
                 continue
-            for hook_name in ("__pydantic_init_subclass__", "__pydantic_on_complete__"):
+            for hook_name in _PYDANTIC_COMPLETION_HOOKS:
                 hook = self.method(indexed, hook_name)
                 if hook is not None:
                     self.reads(hook, {self.first_parameter(hook.node): NEW_CLASS}).require()

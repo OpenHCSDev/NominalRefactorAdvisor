@@ -2438,6 +2438,10 @@ class KeywordNameDecoder(CollectionDecoder):
         return f"CallKeyword.decoded({subject_source}).names"
 
 
+_TRY_NODE_NAMES = frozenset(("Try", "TryStar"))
+_IMPORT_NODE_NAMES = frozenset(("Import", "ImportFrom"))
+
+
 class ExceptHandlerDecoder(OptionalAstFieldDecoder):
     """Shared collection proof for optional fields of ``ast.ExceptHandler``."""
 
@@ -2450,7 +2454,7 @@ class ExceptHandlerDecoder(OptionalAstFieldDecoder):
         if collection.attr != "handlers":
             return False
         owner_classes = authority.classes_of(collection.value, collection)
-        return bool(owner_classes) and owner_classes <= frozenset(("Try", "TryStar"))
+        return bool(owner_classes) and owner_classes <= _TRY_NODE_NAMES
 
 
 class CaptureNameDecoder(ExceptHandlerDecoder):
@@ -2582,9 +2586,7 @@ class ImportAliasDecoder(OptionalAstFieldDecoder):
         if collection.attr != "names":
             return False
         owner_classes = authority.classes_of(collection.value, collection)
-        return bool(owner_classes) and owner_classes <= frozenset(
-            ("Import", "ImportFrom")
-        )
+        return bool(owner_classes) and owner_classes <= _IMPORT_NODE_NAMES
 
     @classmethod
     def single(cls, subject_source: str) -> str:
@@ -3501,8 +3503,8 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
         if not collected:
             return False
         attr_owners: dict[str, tuple[frozenset[str], str]] = {
-            "names": (frozenset(("Import", "ImportFrom")), "alias"),
-            "handlers": (frozenset(("Try", "TryStar")), "ExceptHandler"),
+            "names": (_IMPORT_NODE_NAMES, "alias"),
+            "handlers": (_TRY_NODE_NAMES, "ExceptHandler"),
             "keywords": (frozenset(("Call",)), "keyword"),
             "cases": (frozenset(("Match",)), "match_case"),
         }

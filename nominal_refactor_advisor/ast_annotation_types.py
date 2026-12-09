@@ -136,13 +136,12 @@ def _is_staticmethod(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     )
 
 
+_PROPERTY_DECORATOR_NAMES = frozenset({"property", "cached_property"})
+
+
 def _is_property(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any(
-        (isinstance(dec, ast.Name) and dec.id in {"property", "cached_property"})
-        or (
-            isinstance(dec, ast.Attribute)
-            and dec.attr in {"property", "cached_property"}
-        )
+        ExpressionReference.decoded(dec).terminal_name in _PROPERTY_DECORATOR_NAMES
         for dec in fn.decorator_list
     )
 
