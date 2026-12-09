@@ -46,7 +46,7 @@ from nominal_refactor_advisor.class_families.parsed_index import (
     ModuleClassReferenceResolver,
 )
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
-from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope
+from nominal_refactor_advisor.foreign_family import ElementDisplay, FunctionDefinition, NestedScope
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.assignment_projection import (
     SingleAssignmentAndValueNameProjection,
@@ -8470,7 +8470,7 @@ class DictPresentationTokenProjector(PresentationTokenNodeProjector):
 class SequencePresentationTokenProjector(PresentationTokenNodeProjector):
     """Project list, tuple, and set members."""
 
-    node_type = (ast.List, ast.Tuple, ast.Set)
+    node_type = ElementDisplay.members
 
     @classmethod
     def tokens_for_node(

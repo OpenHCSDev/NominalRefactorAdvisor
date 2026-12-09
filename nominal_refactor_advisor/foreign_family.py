@@ -179,6 +179,18 @@ class ClassDefinition(ForeignFamily, _NamedBlockFields):
 
     members = (ast.ClassDef,)
 
+    bases: list[ast.expr]
+    keywords: list[ast.keyword]
+    decorator_list: list[ast.expr]
+
+
+class ElementDisplay(ForeignFamily):
+    """A list, tuple or set display: its elements, in order."""
+
+    members: ClassVar[tuple[type[ast.expr], ...]] = (ast.List, ast.Tuple, ast.Set)
+
+    elts: list[ast.expr]
+
 
 class IfStatement(ForeignFamily, _BlockFields):
     """An `if` statement: its test, its body and its else branch."""

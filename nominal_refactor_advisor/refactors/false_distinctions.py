@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from abc import abstractmethod
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
-from nominal_refactor_advisor.codemod import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_foreign_family_source import RewrittenLineFit
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
@@ -51,6 +52,7 @@ from nominal_refactor_advisor.declaration_authority_rename import (
     DeclarationRedirectProof,
 )
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
 from nominal_refactor_advisor.enum_semantics import PythonEnumBaseKind
 from nominal_refactor_advisor.false_distinction_observations import (
     EmptySubclass,
@@ -235,7 +237,104 @@ class UndistinguishedTypeTestFindingRecipeSynthesizer(
 
 
 @dataclass(frozen=True, kw_only=True)
-class RedirectEmptySubclassOperation(RepositorySourceReprovedOperation):
+class ClassRedirectOperationABC(RepositorySourceReprovedOperation):
+    """Delete one top-level class and point every consumer in the repository at
+    another name its module binds, through `DeclarationRedirectProof`."""
+
+    @staticmethod
+    def test_refusals(tests: SiblingTestModules, name: str) -> Iterator[str]:
+        """A test spelling the class: the redirect rewrites scanned modules only."""
+
+        for test in tests.modules:
+            for spelled, kind, line in NameUse.spellings(test):
+                if spelled == name:
+                    yield (
+                        f"{test.file_path}:{line} spells `{spelled}` in a test ({kind}); "
+                        "the redirect rewrites scanned modules only"
+                    )
+
+    @classmethod
+    def module_edits(
+        cls,
+        module: DeclarationAuthorityModuleRenameProof,
+        redirect_name: str,
+        rationale: str,
+    ) -> Iterator[NominalSourceEdit]:
+        """The module's reads, imports and export strings of the deleted class,
+        read as `redirect_name`; an export list already naming `redirect_name`
+        loses the deleted entry instead."""
+
+        geometry = SourceTextGeometry(module.module.source)
+        file_path = module.module.file_path
+        exports = ModulePublicExportSourceAuthority.from_module(module.module.module)
+        already_exported = bool(exports and exports.name_references(redirect_name))
+        replacements = [
+            *(
+                module._name_replacement(geometry.required_node_offsets(reference), redirect_name)
+                for reference in module.direct_references
+            ),
+            *(
+                module._name_replacement(
+                    module.qualified_reference_offsets(geometry, reference), redirect_name
+                )
+                for reference in module.qualified_references
+            ),
+            *(
+                cls.export_deletion(geometry, export.literal)
+                if already_exported
+                else module._public_export_replacement(geometry, export, redirect_name)
+                for export in (*module.public_exports, *module.stable_public_exports)
+            ),
+        ]
+        match module:
+            case DeclarationAuthorityModuleRedirectProof(redirected_imports_are_removed=True):
+                for reference in module.imports:
+                    yield ModuleImportMutation.remove_names(
+                        file_path=file_path,
+                        module_name="." * reference.statement.level
+                        + (reference.statement.module or ""),
+                        names=(reference.alias.name,),
+                        rationale=rationale,
+                    )
+            case _:
+                replacements.extend(
+                    module._import_replacement(geometry, reference, redirect_name)
+                    for reference in module.imports
+                )
+        if replacements:
+            yield from geometry.physical_edits(
+                file_path=file_path, replacements=replacements, rationale=rationale
+            )
+
+    @staticmethod
+    def export_deletion(
+        geometry: SourceTextGeometry, literal: ast.Constant
+    ) -> SourceTextSpanReplacement:
+        """Delete one export string with its separator: its whole line when it
+        stands alone on one, else the comma after it, or before it when last."""
+
+        source = geometry.source
+        start, end = geometry.required_node_offsets(literal)
+        trailing = _EXPORT_SEPARATOR.match(source, end)
+        if trailing is not None:
+            end = trailing.end()
+            line_start = source.rfind("\n", 0, start) + 1
+            if not source[line_start:start].strip() and source[end : end + 1] in ("\n", ""):
+                start, end = line_start, min(end + 1, len(source))
+        else:
+            leading = source[:start].rstrip()
+            if leading.endswith(","):
+                start = len(leading) - 1
+        return SourceTextSpanReplacement.from_offsets(
+            start_offset=start, end_offset=end, replacement_source=""
+        )
+
+
+_EXPORT_SEPARATOR = re.compile(r"[ \t]*,[ \t]*")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
     """Delete an empty subclass and point every consumer in the repository at its base.
 
     The repository proof is the declaration-rename proof with the base's name
@@ -287,7 +386,7 @@ class RedirectEmptySubclassOperation(RepositorySourceReprovedOperation):
             snapshot.module_set,
             test_filter=MentioningSiblingTests.for_names(frozenset((subclass.name,))),
         )
-        refusals = (*self.refusals(proof, subclass), *self.test_refusals(tests, subclass))
+        refusals = (*self.refusals(proof, subclass), *self.test_refusals(tests, subclass.name))
         if refusals:
             raise ValueError("; ".join(dict.fromkeys(refusals)))
         rationale = self.rationale or (
@@ -298,7 +397,7 @@ class RedirectEmptySubclassOperation(RepositorySourceReprovedOperation):
             *(
                 edit
                 for module in proof.modules
-                for edit in self.module_edits(module, subclass, rationale)
+                for edit in self.module_edits(module, subclass.base.id, rationale)
             ),
         )
 
@@ -325,59 +424,6 @@ class RedirectEmptySubclassOperation(RepositorySourceReprovedOperation):
                     f"{module.module.file_path}:{export.literal.lineno} spells "
                     f"`{subclass.name}` in a public export string"
                 )
-
-    @staticmethod
-    def test_refusals(tests: SiblingTestModules, subclass: EmptySubclass) -> Iterator[str]:
-        """A test spelling the class: the redirect rewrites scanned modules only."""
-
-        for test in tests.modules:
-            for name, kind, line in NameUse.spellings(test):
-                if name == subclass.name:
-                    yield (
-                        f"{test.file_path}:{line} spells `{name}` in a test ({kind}); "
-                        "the redirect rewrites scanned modules only"
-                    )
-
-    @staticmethod
-    def module_edits(
-        module: DeclarationAuthorityModuleRenameProof,
-        subclass: EmptySubclass,
-        rationale: str,
-    ) -> Iterator[NominalSourceEdit]:
-        geometry = SourceTextGeometry(module.module.source)
-        file_path = module.module.file_path
-        base = subclass.base.id
-        replacements = [
-            *(
-                module._name_replacement(geometry.required_node_offsets(reference), base)
-                for reference in module.direct_references
-            ),
-            *(
-                module._name_replacement(
-                    module.qualified_reference_offsets(geometry, reference), base
-                )
-                for reference in module.qualified_references
-            ),
-        ]
-        match module:
-            case DeclarationAuthorityModuleRedirectProof(redirected_imports_are_removed=True):
-                for reference in module.imports:
-                    yield ModuleImportMutation.remove_names(
-                        file_path=file_path,
-                        module_name="." * reference.statement.level
-                        + (reference.statement.module or ""),
-                        names=(reference.alias.name,),
-                        rationale=rationale,
-                    )
-            case _:
-                replacements.extend(
-                    module._import_replacement(geometry, reference, base)
-                    for reference in module.imports
-                )
-        if replacements:
-            yield from geometry.physical_edits(
-                file_path=file_path, replacements=replacements, rationale=rationale
-            )
 
 
 class ClassTargetFindingRecipeSynthesizer(

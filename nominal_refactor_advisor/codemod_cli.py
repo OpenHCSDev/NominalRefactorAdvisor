@@ -56,6 +56,7 @@ from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
+from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
 from nominal_refactor_advisor.refactors.closure_owner import ClosureToOwnerOperation
 from nominal_refactor_advisor.refactors.method_to_classvar import MethodToClassVarOperation
 from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
@@ -1979,6 +1980,45 @@ class MergeFactPairCodemodVerb(SingleOperationCodemodVerb):
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return merge_fact_pair_operation(
             args.target_file, args.target_class, args.strict, args.lenient, args.new_name
+        )
+
+
+class MergeTwinsCodemodVerb(CodemodCliVerb):
+    verb_name = "merge-twins"
+    help_text = (
+        "Merge two classes of one module with the same bases, decorators, keywords and "
+        "members into one: delete one, rebase its subclasses and point every read, import "
+        "and export at the other; refuses, naming the site, when a use tells them apart "
+        "beyond isinstance"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring both classes")
+        parser.add_argument("first", help="One twin")
+        parser.add_argument("second", help="The other twin")
+        parser.add_argument(
+            "--keep",
+            default="",
+            help="The twin to keep; by default the one more reads name, the earlier on a tie",
+        )
+        parser.add_argument("--rename", default="", help="Then rename the kept class to this name")
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        resolved = _resolved_posix(args.target_file)
+        merge = MergeTwinClassesOperation.between(
+            snapshot, resolved, args.first, args.second, keep=args.keep
+        )
+        if not args.rename:
+            return (merge,)
+        return (
+            merge,
+            rename_top_level_operation(resolved, merge.kept, args.rename, snapshot=snapshot),
         )
 
 

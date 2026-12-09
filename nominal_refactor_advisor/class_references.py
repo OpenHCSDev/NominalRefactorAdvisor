@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import NamedTuple
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.foreign_family import CallExpression, ElementDisplay
 
 
 class ClassReferenceRole(StrEnum):
@@ -28,6 +29,18 @@ class ClassReferenceRole(StrEnum):
             ClassReferenceRole.TYPE_TEST,
             ClassReferenceRole.CLASS_PATTERN,
             ClassReferenceRole.TYPE_KEY,
+        )
+
+    def tells_twins_apart(self, parent: ast.AST | None) -> bool:
+        """The read answers differently once two twin classes are one class: a
+        class used as a key, or an exact `type(x) is C` test. An `isinstance` or
+        `issubclass` test (its argument, or a member of its tuple) and a class
+        pattern answer for both twins, as merging them intends."""
+
+        return self is ClassReferenceRole.TYPE_KEY or (
+            self is ClassReferenceRole.TYPE_TEST
+            and not any(CallExpression.within((parent,)))
+            and not any(ElementDisplay.within((parent,)))
         )
 
     @property

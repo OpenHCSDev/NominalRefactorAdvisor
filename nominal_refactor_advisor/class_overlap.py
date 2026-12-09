@@ -44,7 +44,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from itertools import combinations
-from typing import NamedTuple, Self
+from typing import ClassVar, NamedTuple, Self
 from enum import StrEnum
 from functools import cached_property
 
@@ -186,6 +186,8 @@ class ClassOverlapMove(Case):
     """
 
     reorders_fields: bool
+    merges_twins: ClassVar[bool] = False
+    """Whether the move deletes one class of an identical pair and keeps the other."""
 
     @classmethod
     def obligation_classes(
@@ -330,6 +332,7 @@ class DeleteAndRedirect(ExistingClassOverlapMoveABC):
     """Delete the restating class and point its uses at the owner: its identity is gone."""
 
     value = "delete_and_redirect"
+    merges_twins = True
 
     @classmethod
     def guarded_classes(
