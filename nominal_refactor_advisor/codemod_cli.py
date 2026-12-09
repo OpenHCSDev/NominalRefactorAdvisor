@@ -56,6 +56,7 @@ from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
+from nominal_refactor_advisor.refactors.closure_owner import ClosureToOwnerOperation
 from nominal_refactor_advisor.refactors.method_to_classvar import MethodToClassVarOperation
 from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
 from nominal_refactor_advisor.refactors.require_param import RequireParameterOperation
@@ -1917,6 +1918,29 @@ class BindLeadingArgCodemodVerb(SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return bind_leading_arg_operation(args.target_file, args.target_class, args.parameter)
+
+
+class ClosureToOwnerCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "closure-to-owner"
+    help_text = (
+        "Declare the class a function's nested closures share (IMPL-8): the locals they read and "
+        "rebind become its attributes, the closures its methods, built once and called through"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the enclosing function")
+        parser.add_argument("target_qualname", help="Class.method or function holding the closures")
+        parser.add_argument("--closures", required=True, help="Comma-separated closure names to carve")
+        parser.add_argument("--owner", required=True, help="Name of the class to declare")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return ClosureToOwnerOperation(
+            target=_qualified_rewrite_target(args.target_file, args.target_qualname),
+            closures=tuple(name.strip() for name in args.closures.split(",") if name.strip()),
+            owner=args.owner,
+        )
 
 
 class MergeFactPairCodemodVerb(SingleOperationCodemodVerb):
