@@ -14,10 +14,6 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import CallSiteTuple
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs.analysis import (
-    _enclosing_class_fqn_for_scope,
-    _resolve_method_owner_in_mro,
-)
 from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
 _DISK_WRITE_MODE_MARKERS: tuple[str, ...] = (
@@ -401,12 +397,7 @@ class _InterproceduralCallResolver:
         *,
         skip_self: bool = False,
     ) -> list[str]:
-        found = _resolve_method_owner_in_mro(
-            self.index,
-            cls_fqn,
-            member_name,
-            skip_self=skip_self,
-        )
+        found = self.index.method_owner(cls_fqn, member_name, skip_self=skip_self)
         if found is None:
             return []
         owner_cls, member = found
@@ -446,7 +437,7 @@ class _InterproceduralCallResolver:
             seen.add(target_scope)
             resolved.append(target_scope)
 
-        cur_cls = _enclosing_class_fqn_for_scope(self.index, cur_scope)
+        cur_cls = self.index.enclosing_class(cur_scope)
         if cur_cls and (
             callee_dotted.startswith("self.") or callee_dotted.startswith("cls.")
         ):
@@ -486,6 +477,67 @@ class _InterproceduralCallResolver:
         return tuple(resolved)
 
 
+@dataclass(frozen=True)
+class SinkReach:
+    """The side-effect sinks of one category a set of entry scopes reaches through the static
+    call graph, each with its shortest chain and whether a loop encloses it."""
+
+    resolver: _InterproceduralCallResolver
+    category: type[_SinkCategory]
+    max_depth: int
+
+    def walk(
+        self, entry_scopes: Sequence[str]
+    ) -> tuple[dict[tuple[bool, str, int, str], _SinkHitRow], set[str]]:
+        index = self.resolver.index
+        visited: set[tuple[str, bool]] = {(scope, False) for scope in entry_scopes}
+        queue: deque[tuple[str, bool, int, tuple[str, ...]]] = deque(
+            (scope, False, 0, ()) for scope in entry_scopes
+        )
+        best_hits: dict[tuple[bool, str, int, str], _SinkHitRow] = {}
+        visited_scopes: set[str] = set(entry_scopes)
+        while queue:
+            cur_scope, cur_in_loop, depth, chain_prefix = queue.popleft()
+            short_scope = ".".join(cur_scope.split(".")[-2:])
+            for src_path, site in self.resolver.calls_by_scope.get(cur_scope, ()):
+                callee_leaf, callee_dotted, lineno, _s, loop_depth, call_expr = site
+                next_in_loop = cur_in_loop or loop_depth > 0
+                loop_tag = f" [loop={loop_depth}]" if loop_depth > 0 else ""
+                hop_label = f"{short_scope} (L{lineno}){loop_tag}"
+                matched_cat = self.category.matched_category(callee_leaf, callee_dotted, call_expr)
+                if matched_cat:
+                    rel_file = index.relpath(src_path)
+                    hit_key = (next_in_loop, rel_file, lineno, callee_dotted)
+                    sink_chain = (*chain_prefix, hop_label, f"{callee_dotted} (L{lineno})")
+                    existing = best_hits.get(hit_key)
+                    if existing is None or len(sink_chain) < len(existing.chain):
+                        best_hits[hit_key] = _SinkHitRow(
+                            location=f"{rel_file}:{lineno}",
+                            category=matched_cat,
+                            in_loop=next_in_loop,
+                            callee=callee_dotted,
+                            scope=cur_scope,
+                            expr=call_expr,
+                            depth=depth,
+                            chain=sink_chain,
+                        )
+                if depth >= self.max_depth:
+                    continue
+                for callee_scope in self.resolver.resolve_callees(cur_scope, src_path, site):
+                    state = (callee_scope, next_in_loop)
+                    if state in visited:
+                        continue
+                    visited.add(state)
+                    visited_scopes.add(callee_scope)
+                    queue.append((callee_scope, next_in_loop, depth + 1, (*chain_prefix, hop_label)))
+        return best_hits, visited_scopes
+
+    def categories(self, entry_scope: str) -> frozenset[str]:
+        """The sink categories `entry_scope` reaches."""
+        hits, _visited = self.walk((entry_scope,))
+        return frozenset(row.category for row in hits.values())
+
+
 def _resolve_entrypoint_scopes(
     index: RepositoryQueryIndex,
     target: str,
@@ -499,7 +551,7 @@ def _resolve_entrypoint_scopes(
             if len(cls_hits) > 1:
                 return (), QueryResult.ambiguous_classes(index, cls_part, cls_hits)
             cls_rec = cls_hits[0]
-            found = _resolve_method_owner_in_mro(index, cls_rec.fqn, member_name)
+            found = index.method_owner(cls_rec.fqn, member_name)
             if found is not None:
                 owner_cls, member = found
                 rel = index.relpath(index.module_source_path(owner_cls.owner_module))
@@ -595,59 +647,8 @@ class SinksQueryVerb(QueryVerb):
         if entry_err is not None:
             return entry_err
 
-        resolver = _InterproceduralCallResolver(index)
-        visited: set[tuple[str, bool]] = set()
-        queue: deque[tuple[str, bool, int, tuple[str, ...]]] = deque()
-        for scope_fqn, _rel, _line in resolved_entry:
-            visited.add((scope_fqn, False))
-            queue.append((scope_fqn, False, 0, ()))
-
-        best_hits: dict[tuple[bool, str, int, str], _SinkHitRow] = {}
-        visited_scopes: set[str] = {entry[0] for entry in resolved_entry}
-
-        while queue:
-            cur_scope, cur_in_loop, depth, chain_prefix = queue.popleft()
-            short_scope = ".".join(cur_scope.split(".")[-2:])
-            for src_path, site in resolver.calls_by_scope.get(cur_scope, ()):
-                callee_leaf, callee_dotted, lineno, _s, loop_depth, call_expr = site
-                next_in_loop = cur_in_loop or loop_depth > 0
-                loop_tag = f" [loop={loop_depth}]" if loop_depth > 0 else ""
-                hop_label = f"{short_scope} (L{lineno}){loop_tag}"
-                matched_cat = category_cls.matched_category(
-                    callee_leaf, callee_dotted, call_expr
-                )
-                if matched_cat:
-                    rel_file = index.relpath(src_path)
-                    hit_key = (next_in_loop, rel_file, lineno, callee_dotted)
-                    sink_chain = (*chain_prefix, hop_label, f"{callee_dotted} (L{lineno})")
-                    existing = best_hits.get(hit_key)
-                    if existing is None or len(sink_chain) < len(existing.chain):
-                        best_hits[hit_key] = _SinkHitRow(
-                            location=f"{rel_file}:{lineno}",
-                            category=matched_cat,
-                            in_loop=next_in_loop,
-                            callee=callee_dotted,
-                            scope=cur_scope,
-                            expr=call_expr,
-                            depth=depth,
-                            chain=sink_chain,
-                        )
-                if depth >= max_depth:
-                    continue
-                for callee_scope in resolver.resolve_callees(cur_scope, src_path, site):
-                    state = (callee_scope, next_in_loop)
-                    if state in visited:
-                        continue
-                    visited.add(state)
-                    visited_scopes.add(callee_scope)
-                    queue.append(
-                        (
-                            callee_scope,
-                            next_in_loop,
-                            depth + 1,
-                            (*chain_prefix, hop_label),
-                        )
-                    )
+        reach = SinkReach(_InterproceduralCallResolver(index), category_cls, max_depth)
+        best_hits, visited_scopes = reach.walk(tuple(entry[0] for entry in resolved_entry))
 
         in_loop_hits = sorted(
             (row for row in best_hits.values() if row.in_loop),

@@ -26,6 +26,11 @@ from nominal_refactor_advisor.query_records import (
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
+from nominal_refactor_advisor.query_verbs.sinks import (
+    SinkReach,
+    _AllSinkCategory,
+    _InterproceduralCallResolver,
+)
 from nominal_refactor_advisor.query_verbs.state_shapes import (
     StateShapeCluster,
     StateSlotGroup,
@@ -163,41 +168,6 @@ def _parse_signature_param_names(sig: str) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _enclosing_class_fqn_for_scope(
-    index: RepositoryQueryIndex,
-    scope: str,
-) -> str:
-    """Return the innermost indexed class FQN enclosing `scope`, or '' for module functions."""
-
-    if scope in index.classes_by_fqn:
-        return scope
-    parts = scope.split(".")
-    for end in range(len(parts) - 1, 0, -1):
-        cand = ".".join(parts[:end])
-        if cand in index.classes_by_fqn:
-            return cand
-    return ""
-
-
-def _resolve_method_owner_in_mro(
-    index: RepositoryQueryIndex,
-    cls_fqn: str,
-    member_name: str,
-    *,
-    skip_self: bool = False,
-) -> tuple[QueryClassRecord, ClassMemberTuple] | None:
-    mro = index.c3_mro(cls_fqn)
-    chain = mro[1:] if skip_self else mro
-    for anc_fqn in chain:
-        anc = index.classes_by_fqn.get(anc_fqn)
-        if anc is None:
-            continue
-        for member in anc.members:
-            if member[0] == member_name:
-                return anc, member
-    return None
-
-
 # ---------------------------------------------------------------------------
 # Track A + Track B: Generic two-phase parallel-path & capability clusterer
 # ---------------------------------------------------------------------------
@@ -314,6 +284,30 @@ class _MotifClusterRow(_ClusterRow):
     def member_keys(self) -> frozenset[str]:
         return frozenset(scope_fqn for scope_fqn, _loc, _callers in self.members)
 
+    def downstream_note(self, reach: SinkReach) -> str:
+        """Phase 2 by effect: what the members' results end up doing, not who calls them.
+
+        Copies of one role reach the same side effects (Thm 4.7); members whose motif matches
+        but whose effects differ are separate identities sharing a shape (Thm 4.8)."""
+
+        effects = {
+            scope_fqn: reach.categories(scope_fqn) for scope_fqn, _loc, _callers in self.members
+        }
+        distinct = set(effects.values())
+        if len(distinct) == 1:
+            reached = next(iter(distinct))
+            if not reached:
+                return "downstream: no member reaches a side effect (pure computations of one shape)"
+            return (
+                f"downstream: every member reaches {', '.join(sorted(reached))}: "
+                "one role on parallel paths, unify (Thm 4.7)"
+            )
+        detail = "; ".join(
+            f"{'.'.join(scope_fqn.split('.')[-2:])} -> {', '.join(sorted(reached)) or 'none'}"
+            for scope_fqn, reached in effects.items()
+        )
+        return f"downstream differs ({detail}): check whether these are distinct identities (Thm 4.8)"
+
 
 @dataclass(frozen=True)
 class _MotifEdge:
@@ -366,6 +360,8 @@ class _CrossModuleEdgeScope(_MotifEdgeScope):
 
 
 _MIN_SHARED_LOOP_OPS = 3
+_DOWNSTREAM_DEPTH = 3
+"""Call-graph hops Track B follows from each member to the side effects its result reaches."""
 
 
 def _sole_loop_kernel_pairs(
@@ -448,7 +444,7 @@ def _extract_scope_motifs(
             (ordered_ops[idx], ordered_ops[idx + 1])
             for idx in range(len(ordered_ops) - 1)
         )
-        enclosing_cls = _enclosing_class_fqn_for_scope(index, scope_fqn)
+        enclosing_cls = index.enclosing_class(scope_fqn)
         method_name = scope_fqn.rsplit(".", 1)[-1]
         decl_line = scope_decl_line.get(scope_fqn, items[0][1][2])
         profiles.append(
@@ -544,7 +540,7 @@ def _find_parallel_method_contracts(
                 continue
             if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
                 continue
-            caller_cls = _enclosing_class_fqn_for_scope(index, caller_scope)
+            caller_cls = index.enclosing_class(caller_scope)
             if caller_cls in root_fqns and owner_hint in {"self", "cls"}:
                 continue
             consumer_counts[caller_scope] += 1
@@ -643,7 +639,7 @@ def _build_direct_callers_map(
             resolved_cls = index._resolve_class_fqn(recv_type)
             if not resolved_cls:
                 continue
-            owner = _resolve_method_owner_in_mro(index, resolved_cls, m_name)
+            owner = index.method_owner(resolved_cls, m_name)
             if owner is not None:
                 target_scope = f"{owner[0].fqn}.{m_name}"
                 if target_scope in target_scopes and caller_scope != target_scope:
@@ -666,7 +662,7 @@ def _disambiguate_cluster_convergence(
         caller_scopes_per_member.append(set(m_callers))
         bases: set[str] = set()
         for c_scope in m_callers:
-            c_cls = _enclosing_class_fqn_for_scope(index, c_scope)
+            c_cls = index.enclosing_class(c_scope)
             if c_cls:
                 bases.add(c_cls)
                 bases.update(_non_trivial_mro_ancestors(index, c_cls))
@@ -1248,7 +1244,9 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             f"[TRACK B] STRUCTURAL MOTIF CLUSTERS + CALL-GRAPH DISAMBIGUATION ({len(motif_clusters)}):"
         )
         shown_b = motif_clusters if limit <= 0 else motif_clusters[:limit]
-        for mrow in shown_b:
+        reach = SinkReach(_InterproceduralCallResolver(index), _AllSinkCategory, _DOWNSTREAM_DEPTH)
+        downstream = {position: mrow.downstream_note(reach) for position, mrow in enumerate(shown_b)}
+        for position, mrow in enumerate(shown_b):
             loop_tag = (
                 f" [in-loop: {', '.join(mrow.shared_loop_ops[:5])}]"
                 if mrow.shared_loop_ops
@@ -1267,6 +1265,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 caller_str = f"  <- {', '.join(callers)}" if callers else ""
                 mark = "+" if scope_fqn in new_keys else "-"
                 lines.append(f"    {mark} {scope_fqn} ({loc}){caller_str}")
+            lines.append(f"    {downstream[position]}")
             lines.append(f"    Next: {mrow.codemod_hint}")
         if limit > 0 and len(motif_clusters) > limit:
             lines.append(
@@ -1297,7 +1296,10 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 "min_similarity": min_similarity,
                 "edge_scope": edge_scope.scope_name,
                 "unrooted_method_contracts": [r.to_payload() for r in method_clusters],
-                "motif_clusters": [r.to_payload() for r in motif_clusters],
+                "motif_clusters": [
+                    {**row.to_payload(), "downstream": downstream.get(position, "")}
+                    for position, row in enumerate(motif_clusters)
+                ],
                 "state_shape_clusters": [row.to_payload() for row, _groups in state_clusters],
             },
             exit_code=int(bool(new_keys) and bool(args.diff_base)),
