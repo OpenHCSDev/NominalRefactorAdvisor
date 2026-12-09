@@ -22,7 +22,6 @@ from nominal_refactor_advisor.refactors.target_deletion import (
 )
 from nominal_refactor_advisor.codemod import RefactorRecipeOperation
 from nominal_refactor_advisor.class_index import (
-    ClassMemberAnswersABC,
     CompactClassFamilyIndex,
     CompactModuleClassProjectionFamily,
     ModuleClassTypingProjection,
@@ -581,31 +580,6 @@ class StringKindDispatchDetector(
         }
 
 
-class _UnboundMember(ClassMemberAnswersABC[bool]):
-    """Whether a lookup proves that no class of a closed MRO binds the member."""
-
-    def assigned(self, owner, declaration) -> bool:
-        return False
-
-    def annotated_property(self, owner, declaration) -> bool:
-        return False
-
-    def annotated_method(self, owner, declaration) -> bool:
-        return False
-
-    def unannotated_callable(self, owner, declaration) -> bool:
-        return False
-
-    def missing(self) -> bool:
-        return True
-
-    def ambiguous(self) -> bool:
-        return False
-
-    def open(self) -> bool:
-        return False
-
-
 @dataclass(frozen=True)
 class AttributeReach:
     """The classes a probed receiver can be, and whether any of them can hold a name.
@@ -625,7 +599,6 @@ class AttributeReach:
     stored_elsewhere: frozenset[str]
 
     LOOKUP_HOOKS: ClassVar[tuple[str, ...]] = ("__getattr__", "__getattribute__")
-    UNBOUND: ClassVar[_UnboundMember] = _UnboundMember()
 
     @classmethod
     def of(cls, projections_by_family: CompactProjectionGroups) -> AttributeReach:
@@ -670,7 +643,7 @@ class AttributeReach:
         """Whether an instance of `symbol` can have attribute `name`."""
 
         if not all(
-            self.index.member_in_mro(symbol, member).answer(self.UNBOUND)
+            self.index.member_in_mro(symbol, member).proves_unbound
             for member in (name, *self.LOOKUP_HOOKS)
         ):
             return True

@@ -1041,6 +1041,9 @@ class AmbiguousClassMember(ClassMemberLookup):
 
 class OpenClassMember(ClassMemberLookup):
     """The class does not bind the name and its MRO is open, so no ancestor is known to."""
+    proves_unbound: ClassVar[bool] = False
+    """Whether the lookup proves no class of a closed MRO binds the member."""
+
 
     def answer(self, answers: ClassMemberAnswersABC[MemberAnswerT]) -> MemberAnswerT:
         return answers.open()
@@ -1071,6 +1074,8 @@ class CompactDataclassFieldRole(StrEnum):
         "init_only",
         False,
         True,
+    proves_unbound = True
+
         CompactProductAuthorityViolation.INIT_ONLY_FIELD,
         ("dataclasses.InitVar",),
         True,
