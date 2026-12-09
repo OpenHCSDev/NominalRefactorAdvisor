@@ -33,7 +33,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from nominal_refactor_advisor.class_overlap import ClassOverlapMetrics, ExtractMixin
@@ -164,6 +164,56 @@ class OwnerPicks:
             digest="" if explicit is None else explicit.digest,
             picks=tuple(synthesized),
             restrict_to_picked=explicit is not None and explicit.restrict_to_picked,
+        )
+
+    @staticmethod
+    def named_pick_fields() -> tuple[str, ...]:
+        """The pick fields one `--pick NAME=VALUE` can set: every text field but
+        the finding it picks for."""
+
+        return tuple(
+            pick_field.name
+            for pick_field in fields(OwnerPick)
+            if pick_field.name != "finding" and pick_field.type in ("str", "str | None")
+        )
+
+    @classmethod
+    def from_named_values(
+        cls,
+        findings: Iterable[RefactorFinding],
+        named: Mapping[str, str],
+    ) -> OwnerPicks:
+        """One pick per finding from `nra fix --pick NAME=VALUE`; `owner` and
+        `because` default to what the finding's own template offers."""
+
+        settable = cls.named_pick_fields()
+        unknown = sorted(set(named) - set(settable))
+        if unknown:
+            raise ValueError(
+                f"unknown --pick name(s) {', '.join(unknown)}; "
+                f"pick one of: {', '.join(settable)}"
+            )
+        picks: list[OwnerPick] = []
+        for finding in findings:
+            owner, because, _candidates = finding.metrics.owner_pick_template_defaults(
+                finding.authority_evidence
+            )
+            values = {
+                "owner": owner,
+                "because": because or "picked with nra fix --pick",
+                **named,
+            }
+            if not values["owner"]:
+                raise ValueError(
+                    f"{finding.detector_id} offers no default owner; "
+                    "pass --pick owner=CANDIDATE"
+                )
+            picks.append(OwnerPick(finding=finding.stable_id, **values))
+        content = json.dumps(dict(named), sort_keys=True).encode()
+        return cls(
+            path="<nra fix --pick>",
+            digest=hashlib.sha256(content).hexdigest(),
+            picks=tuple(picks),
         )
 
     @classmethod

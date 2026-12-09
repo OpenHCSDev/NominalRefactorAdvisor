@@ -12,6 +12,7 @@ import ast
 import json
 import multiprocessing
 import os
+import shlex
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -97,6 +98,7 @@ from nominal_refactor_advisor.diff_base import (
     ClassCompleteAuditReport,
     DiffBaseArgumentError,
     DiffBaseReport,
+    codemod_detector_ids,
     run_class_zero_audit,
     run_diff_base_analysis,
     write_clean_diff_base_receipt,
@@ -139,6 +141,8 @@ from nominal_refactor_advisor.codemod_source_cache import (
 from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.owner_picks import OwnerPicks
+from nominal_refactor_advisor.finding_fix import FixAnchor, display_path
+from nominal_refactor_advisor.plan_summary import FindingRecipePlanSummary
 from nominal_refactor_advisor.codemod_workflow import (
     CodemodProjectedFindingReport,
     CodemodRefactorGoalReport,
@@ -814,6 +818,25 @@ _CLI_ARGUMENT_SPECS = (
             help=(
                 "Write a ready-to-fill --codemod-owner-picks JSON template for "
                 "every remaining owner_pick finding on the synthesis frontier."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--codemod-fix-at",),
+            value_type=str,
+            help=(
+                "What `nra fix FILE:LINE` passes: synthesize the plan for the one "
+                "finding anchored at FILE:LINE (its primary location, else any "
+                "evidence location), or list the findings there."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--codemod-fix-pick",),
+            action="append",
+            dest="codemod_fix_picks",
+            default=[],
+            help=(
+                "With --codemod-fix-at: one owner pick NAME=VALUE for that finding "
+                "(owner, because, name, judgement, ...); what `nra fix --pick` passes."
             ),
         ),
         CliArgumentSpec(
@@ -2424,6 +2447,7 @@ class CliArguments:
         parser = argparse.ArgumentParser(
             usage=(
                 "nra query <verb> [TARGET] [ROOT] | "
+                "nra fix FILE:LINE [--apply] | "
                 "nra codemod <verb> ... | "
                 "nra [OPTIONS] PATH [PATH ...]"
             ),
@@ -3853,28 +3877,45 @@ class CodemodSynthesisExecutionCliCommand(
             included_detector_ids=tuple(sorted(set(args.codemod_goal_detectors))),
         )
 
-    def picked_findings(self) -> tuple[RefactorFinding, ...]:
-        explicit = (
-            None
-            if self.args.codemod_owner_picks is None
-            else OwnerPicks.read(self.args.codemod_owner_picks)
-        )
+    apply_flag: ClassVar[str] = "--codemod-apply"
+    """The flag that turns this command's dry run into an apply."""
+
+    def explicit_owner_picks(
+        self, findings: tuple[RefactorFinding, ...]
+    ) -> OwnerPicks | None:
+        del findings
+        if self.args.codemod_owner_picks is None:
+            return None
+        return OwnerPicks.read(self.args.codemod_owner_picks)
+
+    def picked_findings(
+        self, findings: tuple[RefactorFinding, ...]
+    ) -> tuple[RefactorFinding, ...]:
+        explicit = self.explicit_owner_picks(findings)
         if self.args.require_owner_picks:
             if explicit is None:
-                return tuple(self.findings)
-            picked, _report = explicit.applied(self.findings)
+                return findings
+            picked, _report = explicit.applied(findings)
             return tuple(picked)
         picks = OwnerPicks.with_defaults(
-            self.findings,
+            findings,
             explicit=explicit,
             used_names=self._existing_declared_names(),
         )
-        picked, _report = picks.applied(self.findings)
+        picked, _report = picks.applied(findings)
         return tuple(picked)
+
+    @property
+    def apply_command(self) -> str:
+        """This invocation as typed, with the flag that applies it."""
+
+        return shlex.join(("nra", *sys.argv[1:], self.apply_flag))
 
     def run(self) -> int:
         snapshot = self.required_source_snapshot()
-        return self.synthesis_execution(snapshot, self.picked_findings()).run()
+        return self.synthesis_execution(
+            snapshot, self.picked_findings(tuple(self.findings))
+        ).run()
 
     def synthesis_execution(
         self,
@@ -3893,6 +3934,7 @@ class CodemodSynthesisExecutionCliCommand(
             execution_request=self.execution_request.for_sequence(
                 CodemodPlanSequence.from_document(execution.finding_plan.document)
             ),
+            summary_apply_command=None if self.args.json else self.apply_command,
         )
 
     @abstractmethod
@@ -3935,6 +3977,93 @@ class CodemodSynthesizePlanCliCommand(CodemodSynthesisExecutionCliCommand):
             ),
             owner_picks_template_out=self.args.emit_owner_picks_template,
         )
+
+
+class CodemodFixCliCommand(CodemodSynthesizePlanCliCommand):
+    """`nra fix FILE:LINE`: the finding anchored there, synthesized and applied
+    through the same plan `--codemod-synthesize-plan` builds."""
+
+    command_id = "codemod_fix"
+    apply_flag = "--apply"
+
+    @classmethod
+    def requested(cls, args: argparse.Namespace) -> bool:
+        return args.codemod_fix_at is not None
+
+    @cached_property
+    def anchor(self) -> FixAnchor:
+        try:
+            return FixAnchor.parse(self.args.codemod_fix_at)
+        except ValueError as error:
+            self.parser.error(str(error))
+
+    def explicit_owner_picks(
+        self, findings: tuple[RefactorFinding, ...]
+    ) -> OwnerPicks | None:
+        if not self.args.codemod_fix_picks:
+            return super().explicit_owner_picks(findings)
+        named = {
+            name: value
+            for name, _equals, value in (
+                pair.partition("=") for pair in self.args.codemod_fix_picks
+            )
+        }
+        try:
+            return OwnerPicks.from_named_values(findings, named)
+        except ValueError as error:
+            self.parser.error(str(error))
+
+    @staticmethod
+    def finding_line(finding: RefactorFinding) -> str:
+        return (
+            f"  [{finding.detector_id}] P{finding.pattern_id.value} "
+            f"{finding.title}: {finding.summary}"
+        )
+
+    def run(self) -> int:
+        at_anchor = self.anchor.findings_at(self.findings)
+        if not at_anchor:
+            print(
+                f"No finding at {self.anchor}. Findings in this file: "
+                f"`nra {display_path(self.anchor.file_path)} --raw-findings`."
+            )
+            return 1
+        fixable = codemod_detector_ids()
+        detector_ids = tuple(
+            dict.fromkeys(
+                finding.detector_id
+                for finding in at_anchor
+                if finding.detector_id in fixable
+            )
+        )
+        if not detector_ids:
+            print(f"No codemod fixes the finding(s) at {self.anchor}; fix at the owner:")
+            for finding in at_anchor:
+                print(self.finding_line(finding))
+            return 1
+        if len(detector_ids) > 1:
+            print(f"{len(at_anchor)} findings at {self.anchor}; pick one:")
+            for finding in at_anchor:
+                print(self.finding_line(finding))
+                print(
+                    "      fix: "
+                    + (
+                        self.anchor.command(detector_id=finding.detector_id)
+                        if finding.detector_id in fixable
+                        else "no codemod; fix at the owner"
+                    )
+                )
+            return 2
+        targets = tuple(
+            finding for finding in at_anchor if finding.detector_id == detector_ids[0]
+        )
+        execution = self.synthesis_execution(
+            self.required_source_snapshot(), self.picked_findings(targets)
+        )
+        exit_code = execution.run()
+        if exit_code == 0 and not execution.finding_plan.document.has_recipes:
+            return 1
+        return exit_code
 
 
 class CodemodSynthesizeClassPlanCliCommand(CodemodSynthesisExecutionCliCommand):
@@ -3980,6 +4109,9 @@ class CodemodSynthesisExecution(
     plan_out: Path | None
     workflow_scan: CodemodWorkflowScan
     owner_picks_template_out: Path | None = None
+    summary_apply_command: str | None = None
+    """With text output, the command that applies this plan: the human summary
+    prints before any JSON. None under --json, which prints the JSON alone."""
 
     @property
     @abstractmethod
@@ -4055,6 +4187,14 @@ class CodemodSynthesisExecution(
 
     def run(self) -> int:
         synthesis_report = self.finding_plan.report
+        if self.summary_apply_command is not None:
+            print(
+                FindingRecipePlanSummary(
+                    plan=self.finding_plan,
+                    apply_command=self.summary_apply_command,
+                    applying=self.execution_request.mode.applies_changes,
+                ).render()
+            )
         if self.owner_picks_template_out is not None:
             owner_pick_reasons = {
                 record.finding_id: record.reason
@@ -4117,6 +4257,12 @@ class CodemodSynthesisExecution(
         if projected_findings is not None:
             payload = self.with_projected_findings(payload, projected_findings)
         print(json.dumps(payload, indent=2))
+        if self.summary_apply_command is not None and applied:
+            written = sorted(
+                display_path(path)
+                for path in simulation.simulation.rewritten_sources
+            )
+            print(f"Applied: wrote {', '.join(written) or 'no files'}.")
 
     def present_operation_preflight_failure(
         self,
@@ -5355,6 +5501,53 @@ class CliScanDeadlineRequest:
         os._exit(124)
 
 
+def run_fix_argv(argv: tuple[str, ...]) -> int:
+    """`nra fix FILE:LINE`: scan FILE and fix the finding anchored at LINE through
+    `--codemod-fix-at`, the synthesize-plan command narrowed to that finding."""
+
+    parser = argparse.ArgumentParser(
+        prog="nra fix",
+        description=(
+            "Fix the finding at FILE:LINE with the codemod that owns it. Dry run by "
+            "default: prints what would change, what it needs from you, and the "
+            "command that applies it."
+        ),
+    )
+    parser.add_argument("anchor", metavar="FILE:LINE")
+    parser.add_argument("--apply", action="store_true", help="Write the fix to disk.")
+    parser.add_argument(
+        "--detector",
+        metavar="ID",
+        help="Fix this detector's finding when several sit at FILE:LINE.",
+    )
+    parser.add_argument(
+        "--pick",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="An owner pick the fix asks for (owner, because, name, judgement, ...).",
+    )
+    parser.add_argument("--json", action="store_true", help="Print the plan JSON alone.")
+    args = parser.parse_args(argv)
+    try:
+        anchor = FixAnchor.parse(args.anchor)
+    except ValueError as error:
+        parser.error(str(error))
+    malformed = [pick for pick in args.pick if "=" not in pick]
+    if malformed:
+        parser.error(f"--pick takes NAME=VALUE, got {', '.join(malformed)}")
+    scan_argv = [str(anchor.file_path), "--codemod-fix-at", args.anchor]
+    if args.detector is not None:
+        scan_argv.extend(("--codemod-goal-detector", args.detector))
+    for pick in args.pick:
+        scan_argv.extend(("--codemod-fix-pick", pick))
+    if args.apply:
+        scan_argv.append("--codemod-apply")
+    if args.json:
+        scan_argv.append("--json")
+    return _main_without_deadline(CliArguments.from_argv(tuple(scan_argv)))
+
+
 @ScanCache.scope()
 def main(*, hard_exit_on_deadline: bool = False) -> int:
     """Parse once, then apply the selected declaration's scan budget policy."""
@@ -5362,6 +5555,8 @@ def main(*, hard_exit_on_deadline: bool = False) -> int:
         return run_query_argv(tuple(sys.argv[2:]))
     if len(sys.argv) >= 2 and sys.argv[1] == "codemod":
         return run_codemod_argv(tuple(sys.argv[2:]))
+    if len(sys.argv) >= 2 and sys.argv[1] == "fix":
+        return run_fix_argv(tuple(sys.argv[2:]))
     invocation = CliArguments.from_argv(tuple(sys.argv[1:]))
     request = invocation.scan_deadline_request
     if request is None:

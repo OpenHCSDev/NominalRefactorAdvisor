@@ -157,6 +157,7 @@ from nominal_refactor_advisor.exact_method_authority import (
     ExactMethodRoleComponentBuilder,
     ParallelMirroredLeafFamilyComponentBuilder,
 )
+from nominal_refactor_advisor.finding_fix import FindingNeedPrompt
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
@@ -2854,6 +2855,23 @@ class FindingRecipeSynthesisRecord(DataclassJsonReport):
     @json_report_property()
     def reason(self) -> str:
         return self.evaluation.rejection_reason or self.status.default_reason
+
+    @property
+    def need_prompt(self) -> FindingNeedPrompt | None:
+        """What this finding's fix still needs, as the reader's next move; None
+        once a candidate carries or covers it."""
+
+        if self.status.candidate or self.status.covered:
+            return None
+        return FindingNeedPrompt.of(self.finding, self.needs, self.reason)
+
+    @json_report_property()
+    def next_step(self) -> str:
+        """The command or source location that moves this finding next: never a
+        bare status word."""
+
+        prompt = self.need_prompt
+        return "" if prompt is None else prompt.next_step
 
     @property
     def evidence_selector(self) -> FindingEvidenceTargetSelector:

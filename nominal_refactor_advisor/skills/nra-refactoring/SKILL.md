@@ -74,6 +74,7 @@ If the refusal is wrong, or NRA lacks the verb you need, post a short repro in `
 | You want to know | Run |
 |---|---|
 | Can I merge? (must say `NEW: 0`) | `nra PATHS --diff-base origin/main --fail-on-new` |
+| Fix one finding (every gate `fix:` line points here) | `nra fix FILE:LINE` (dry run; `--apply` writes; `--pick NAME=VALUE` supplies an owner pick it asks for) |
 | Did my refactor change behaviour? | `nra verify --diff-base origin/main --probe probe.py` |
 | Clear a whole pattern class at once | `nra PATHS --class P37 --expect-zero` |
 | Apply every finding NRA can prove | `nra PKG --codemod-synthesize-plan --codemod-apply` |
