@@ -26,6 +26,15 @@ from nominal_refactor_advisor.refactors.maintenance_requirements import (
     RequireDeclaredCallOperation as RequireDeclaredCallOperation,
     RequireInheritanceOperation as RequireInheritanceOperation,
 )
+from nominal_refactor_advisor.refactors.module_move_registration_wiring import (
+    DestinationRegistrationWiring as DestinationRegistrationWiring,
+    ExistingDestinationOwnerWiring as ExistingDestinationOwnerWiring,
+    ExtractedBaseRegistrationWiring as ExtractedBaseRegistrationWiring,
+    NoDestinationRegistrationWiring as NoDestinationRegistrationWiring,
+    PackageInitAndSourceImportWiring as PackageInitAndSourceImportWiring,
+    PackageInitRegistrationWiring as PackageInitRegistrationWiring,
+    SourceImportRegistrationWiring as SourceImportRegistrationWiring,
+)
 from nominal_refactor_advisor.refactors.target_deletion import (
     DeleteTargetOperation as DeleteTargetOperation,
 )
@@ -210,6 +219,13 @@ from nominal_refactor_advisor.codemod_runtime import (
     format_codemod_unified_diff as format_codemod_unified_diff,
     simulate_planned_rewrites as simulate_planned_rewrites,
 )
+from nominal_refactor_advisor.refactors.adopt_mixin import (
+    AdoptMixinOperation as AdoptMixinOperation,
+)
+from nominal_refactor_advisor.refactors.module_move import (
+    CutoverModuleToExistingModuleOperation as CutoverModuleToExistingModuleOperation,
+    WholeModuleRelocationOperationABC as WholeModuleRelocationOperationABC,
+)
 from nominal_refactor_advisor.refactors.class_base import (
     DeleteUnusedBaseOperation as DeleteUnusedBaseOperation,
     HoistSharedBaseOperation as HoistSharedBaseOperation,
@@ -227,16 +243,12 @@ from nominal_refactor_advisor.refactors.parameter_object import (
 from nominal_refactor_advisor.refactors.parameter_rename import (
     RenameFunctionParameterOperation as RenameFunctionParameterOperation,
 )
-from nominal_refactor_advisor.refactors.module_move import (
-    DestinationRegistrationWiring as DestinationRegistrationWiring,
-    ExistingDestinationOwnerWiring as ExistingDestinationOwnerWiring,
-    NoDestinationRegistrationWiring as NoDestinationRegistrationWiring,
-    PackageInitAndSourceImportWiring as PackageInitAndSourceImportWiring,
-    PackageInitRegistrationWiring as PackageInitRegistrationWiring,
-    SourceImportRegistrationWiring as SourceImportRegistrationWiring,
-)
 from nominal_refactor_advisor.codemod_cli import (
     CodemodExecutionResult as CodemodExecutionResult,
+    adopt_mixin as adopt_mixin,
+    adopt_mixin_operation as adopt_mixin_operation,
+    cutover_module as cutover_module,
+    cutover_module_operation as cutover_module_operation,
     delete_unused_base as delete_unused_base,
     delete_unused_base_operation as delete_unused_base_operation,
     dissolve_module as dissolve_module,

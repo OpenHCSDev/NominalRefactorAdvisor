@@ -22,6 +22,9 @@ from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _li
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.target_deletion import (
+    DeadPrivateFunctionFindingRecipeSynthesizer,
+)
 from nominal_refactor_advisor.relocation_escape_observations import (
     ScanModule,
     ScanSiteFamily,
@@ -92,7 +95,8 @@ class DeadPrivateFunctionSiteFamily(
 
 
 class DeadPrivateFunctionDetector(
-    FileScopedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]]
+    FileScopedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]],
+    DeadPrivateFunctionFindingRecipeSynthesizer,
 ):
     """Undecorated top-level private function with zero references across the scan."""
 

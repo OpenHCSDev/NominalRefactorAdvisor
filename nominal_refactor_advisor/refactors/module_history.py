@@ -23,12 +23,14 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, TextFileChange
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.refactors.module_move import (
-    FilesReachingModule,
-    WholeModuleNameRedirect,
     _ModuleIdentityStrings,
-    _ProjectManifests,
     _TomlStrings,
 )
+from nominal_refactor_advisor.refactors.module_move_redirects import (
+    FilesReachingModule,
+    WholeModuleNameRedirect,
+)
+from nominal_refactor_advisor.refactors.module_move_sibling_data import _ProjectManifests
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 
 

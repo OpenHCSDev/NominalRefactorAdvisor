@@ -27,7 +27,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceEditOrigin,
     SourceFileCreation,
     SourceFileDeletion,
-    TextFileEdit,
+    TextFileChange,
 )
 from nominal_refactor_advisor.registry_identity import (
     suffix_trimmed_class_name_registry_key,
@@ -132,7 +132,7 @@ class RefactorRecipeOperation(
     def text_file_changes(
         self,
         context: CodemodSelectorContext,
-    ) -> tuple[TextFileEdit, ...]:
+    ) -> tuple[TextFileChange, ...]:
         """Edits of files outside the Python source index this operation keeps true."""
 
         del context
