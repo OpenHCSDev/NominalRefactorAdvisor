@@ -226,6 +226,20 @@ class Statement(ForeignFamily, _LocatedFields):
     members = (ast.stmt,)
 
 
+class NonlocalStatement(ForeignFamily, _LocatedFields):
+    """`nonlocal names`: locals of an enclosing function this one rebinds."""
+
+    members = (ast.Nonlocal,)
+
+    names: list[str]
+
+
+class NameRead(ForeignFamily):
+    """The context of a name that is read, rather than bound or deleted."""
+
+    members = (ast.Load,)
+
+
 class AnnotatedAssignment(ForeignFamily, _LocatedFields):
     """`target: annotation` with or without a value."""
 
