@@ -6,6 +6,7 @@ import ast
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -31,29 +32,13 @@ _DESCRIPTOR_DECORATORS = frozenset({"property", "abstractmethod", "setter", "get
 _CLASS_LEVEL_ANNOTATIONS = frozenset({"ClassVar", "InitVar"})
 
 
-def _decorator_leaf(node: ast.expr) -> str:
-    match node:
-        case ast.Call(func=func):
-            return _decorator_leaf(func)
-        case ast.Attribute(attr=attr):
-            return attr
-        case ast.Name(id=name):
-            return name
-    return ""
-
-
 def _dataclass_owns_fields(decorators: list[ast.expr]) -> bool:
     """Whether `@dataclass(slots=True)` makes each field a slot descriptor the class owns: the
     class attribute is the slot, not a deleted default, so an ancestor's property never shows."""
 
     return any(
-        _decorator_leaf(decorator) == "dataclass"
-        and isinstance(decorator, ast.Call)
-        and any(
-            keyword.arg == "slots" and isinstance(keyword.value, ast.Constant) and keyword.value.value is True
-            for keyword in decorator.keywords
-        )
-        for decorator in decorators
+        reference.called_name == "dataclass" and reference.keywords.sets_true("slots")
+        for reference in map(ExpressionReference.decoded, decorators)
     )
 
 
@@ -63,7 +48,7 @@ def _annotation_leaf(node: ast.expr) -> str:
             return _annotation_leaf(value)
         case ast.Constant(value=str(text)):
             return text.partition("[")[0].rpartition(".")[2]
-    return _decorator_leaf(node)
+    return ExpressionReference.decoded(node).called_name
 
 
 @dataclass(frozen=True)
@@ -99,7 +84,7 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
     ) -> Iterator[ClassBindingSite]:
         class_symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
         deletes_field_attributes = any(
-            _decorator_leaf(decorator) == "dataclass" for decorator in node.decorator_list
+            ExpressionReference.decoded(decorator).called_name == "dataclass" for decorator in node.decorator_list
         ) and not _dataclass_owns_fields(node.decorator_list)
 
         def site(name: str, line: int, *, unbound_field: bool, descriptor: bool) -> ClassBindingSite:
@@ -137,7 +122,7 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
                         statement.lineno,
                         unbound_field=False,
                         descriptor=any(
-                            _decorator_leaf(decorator) in _DESCRIPTOR_DECORATORS
+                            ExpressionReference.decoded(decorator).called_name in _DESCRIPTOR_DECORATORS
                             for decorator in statement.decorator_list
                         ),
                     )

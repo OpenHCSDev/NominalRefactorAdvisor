@@ -260,6 +260,24 @@ class ExpressionReference(ForeignAdapter):
 
         return None
 
+    @property
+    def callee(self) -> ExpressionReference:
+        """The reference a call invokes, through any nesting; a non-call is its own callee."""
+
+        return self
+
+    @property
+    def called_name(self) -> str:
+        """The name the callee ends in: `@a.b.dataclass(slots=True)` reads `dataclass`."""
+
+        return self.callee.terminal_name or ""
+
+    @property
+    def keywords(self) -> CallKeywords:
+        """The keywords a call passes; a non-call passes none."""
+
+        return CallKeywords.of(())
+
 
 class SpelledReference(ExpressionReference):
     """A reference whose whole spelling is its source text."""
@@ -328,6 +346,20 @@ class SubscriptReference(ExpressionReference):
         return self.subscripted.attribute_chain
 
 
+class CallReference(ExpressionReference):
+    """A call, read through its callee: it answers no name question itself."""
+
+    adapts = ast.Call
+
+    @property
+    def callee(self) -> ExpressionReference:
+        return ExpressionReference.decoded(self.node.func).callee
+
+    @property
+    def keywords(self) -> CallKeywords:
+        return CallKeywords.of(self.node.keywords)
+
+
 class OpaqueReference(ExpressionReference):
     """Anything else, including no expression: it answers no question."""
 
@@ -378,9 +410,7 @@ class AstNameFamily:
     def matching_name(self, node: ast.AST) -> str | None:
         """Return the matched terminal name after unwrapping calls/subscripts."""
 
-        if isinstance(node, ast.Call):
-            return self.matching_name(node.func)
-        terminal_name = ExpressionReference.decoded(node).terminal_name
+        terminal_name = ExpressionReference.decoded(node).callee.terminal_name
         return terminal_name if terminal_name in self.names else None
 
     def matches(self, node: ast.AST) -> bool:
@@ -493,6 +523,11 @@ class CallKeywords:
     @property
     def by_name(self) -> Mapping[str, ast.expr]:
         return {keyword.name: keyword.value for keyword in self.named}
+
+    def sets_true(self, name: str) -> bool:
+        """Whether `name=True` is spelled literally; `True` cannot be rebound."""
+
+        return name in self.by_name and ast.unparse(self.by_name[name]) == "True"
 
 
 ValuedStatement = ast.Assign | ast.AnnAssign | ast.Return
