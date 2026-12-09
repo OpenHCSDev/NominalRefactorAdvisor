@@ -14,6 +14,7 @@ nothing and exits non-zero.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import subprocess
 import sys
@@ -97,6 +98,11 @@ class LocalCheck(ABC):
     """One CI job's work, run here; `context` is the status its CI job looks for."""
 
     context: ClassVar[str]
+    modules: ClassVar[tuple[str, ...]] = ()
+    """What this interpreter must import for the check to mean anything."""
+
+    def missing(self) -> tuple[str, ...]:
+        return tuple(module for module in self.modules if importlib.util.find_spec(module) is None)
 
     @abstractmethod
     def passed(self, commit: CheckedCommit) -> str | None:
@@ -105,6 +111,9 @@ class LocalCheck(ABC):
 
     def run(self, commit: CheckedCommit) -> bool:
         print(f"== {self.context}", flush=True)
+        if missing := self.missing():
+            print(f"   {sys.executable} lacks {', '.join(missing)}; nothing recorded")
+            return False
         description = self.passed(commit)
         if description is None:
             return False
@@ -115,6 +124,7 @@ class LocalCheck(ABC):
 
 class MypyGrowth(LocalCheck):
     context = "local/mypy-growth-gate"
+    modules = ("mypy",)
 
     def passed(self, commit: CheckedCommit) -> str | None:
         completed = _run(sys.executable, ".github/scripts/mypy_growth_gate.py", "--base-ref", commit.base)
@@ -143,6 +153,7 @@ class DiffGate(LocalCheck):
 
 class DocsAndWheel(LocalCheck):
     context = "local/docs-and-wheel-smoke"
+    modules = ("sphinx", "build")
 
     def passed(self, commit: CheckedCommit) -> str | None:
         with tempfile.TemporaryDirectory() as scratch:
