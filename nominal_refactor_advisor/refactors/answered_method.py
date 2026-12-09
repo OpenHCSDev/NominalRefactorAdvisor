@@ -9,6 +9,7 @@ from functools import cached_property
 from collections.abc import Callable, Mapping, Sequence
 from typing import ClassVar, Protocol, cast
 
+from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from abc import ABC, abstractmethod
 
@@ -1005,7 +1006,9 @@ class AnsweredMethod:
         cannot type, may."""
 
         receivers: list[TypedReceiver] = []
+        unbounded: list[TypedReceiver] = []
         namespaces: list[TypedReceiver] = []
+        unbounded_namespaces: list[TypedReceiver] = []
         reachable_paths = self._family_reachable_file_paths
         for parsed in self.snapshot.parsed_modules:
             if reachable_paths is not None and parsed.file_path not in reachable_paths:
@@ -1019,25 +1022,59 @@ class AnsweredMethod:
             for site in sites.namespaces:
                 if not site.reaches_name(self):
                     continue
+                if not site.names.spells(self):
+                    unbounded_namespaces.append(site.receiver)
+                    continue
                 if next(CallExpression.within((site.receiver.expression,)), None) is not None:
                     return site.receiver.where
                 namespaces.append(site.receiver)
-            if sites.receivers:
-                receivers.extend(
-                    site.receiver
-                    for site in sites.receivers
-                    if site.reaches_name(self)
-                )
+            for site in sites.receivers:
+                if site.names.spells(self):
+                    receivers.append(site.receiver)
+                elif site.reaches_name(self):
+                    unbounded.append(site.receiver)
         try:
             reached = self.reaching(receivers)
             classes = [
-                receiver for receiver, binding in self.reaching(namespaces)
-                if isinstance(binding, ClassBinding)
+                owner
+                for receiver, binding in self.reaching(namespaces)
+                for owner in binding.namespace_owners(receiver)
             ]
         except ValueError as error:
             return str(error)
         found = [receiver for receiver, _binding in reached] + classes
-        return found[0].where if found else None
+        if found:
+            return found[0].where
+        return self._unbounded_lookup_on_family(unbounded, unbounded_namespaces)
+
+    def _unbounded_lookup_on_family(
+        self, lookups: Sequence[TypedReceiver], namespaces: Sequence[TypedReceiver],
+    ) -> str | None:
+        """Where a lookup whose name is not bounded runs on a receiver proved to be the
+        family (an instance for an attribute lookup, the class for a namespace read):
+        that one blocks. One whose receiver cannot be typed does not: nothing shows its
+        name can be this member, so it is listed instead, and if it ever does spell the
+        old name it fails loudly at runtime."""
+
+        unresolved: list[str] = []
+        for lookup in lookups:
+            try:
+                if self.reaching((lookup,)):
+                    return lookup.where
+            except ValueError:
+                unresolved.append(lookup.where)
+        for namespace in namespaces:
+            try:
+                if any(binding.namespace_owners(receiver) for receiver, binding in self.reaching((namespace,))):
+                    return namespace.where
+            except ValueError:
+                unresolved.append(namespace.where)
+        if unresolved:
+            shown = ", ".join(unresolved[:12]) + (f" and {len(unresolved) - 12} more" if len(unresolved) > 12 else "")
+            CodemodProgress.phase(
+                f"dynamic lookups not bounded, not blocking ({len(unresolved)}): {shown}"
+            )
+        return None
 
 
 @dataclass(frozen=True)
@@ -1072,7 +1109,15 @@ class _LookupNames(ABC):
 
     @abstractmethod
     def reaches(self, method: AnsweredMethod) -> bool:
-        """Whether a name this lookup can take spells `method`'s member."""
+        """Whether a name this lookup can take spells `method`'s member, or cannot be
+        ruled out."""
+
+    def spells(self, method: AnsweredMethod) -> bool:
+        """Whether a name this lookup is known to take spells the member: a literal, a
+        name the family declares, a string the program writes. A lookup whose names are
+        not bounded never spells it by this test; it only fails to rule it out."""
+
+        return self.reaches(method)
 
     def judged_without_receiver(self, site: _DynamicLookupSite) -> _DynamicLookupSite | None:
         """The site, when its names alone decide it although its receiver is untyped;
@@ -1098,7 +1143,15 @@ class _LookupNames(ABC):
         return self
 
 
-class _OpenNames(_LookupNames):
+class _UnboundedNames(_LookupNames):
+    """A lookup whose names nothing bounds: it may reach a member, and is never known
+    to spell one."""
+
+    def spells(self, method: AnsweredMethod) -> bool:
+        return False
+
+
+class _OpenNames(_UnboundedNames):
     """A lookup by any name: it may reach every member."""
 
     def or_attribute(self, names: Sequence[ast.expr]) -> _LookupNames:
@@ -1133,6 +1186,10 @@ class _FieldNames(_LookupNames):
         if given is None:
             return method.attribute_may_spell(self.source.field)
         return method.name in given
+
+    def spells(self, method: AnsweredMethod) -> bool:
+        given = method._field_literal_names(self.source)
+        return given is not None and method.name in given
 
 
 @dataclass(frozen=True)
@@ -1433,13 +1490,20 @@ class _PassedName(_LookupNames):
     expression: ast.expr
 
     def reaches(self, method: AnsweredMethod) -> bool:
-        parsed = method.snapshot.parsed_module_for_source_path(self.file_path)
-        given = _PassedParameter.literals(method.snapshot, parsed, self.expression)
+        given = self._given(method)
         return given is None or method.name in given
+
+    def spells(self, method: AnsweredMethod) -> bool:
+        given = self._given(method)
+        return given is not None and method.name in given
+
+    def _given(self, method: AnsweredMethod) -> tuple[str, ...] | None:
+        parsed = method.snapshot.parsed_module_for_source_path(self.file_path)
+        return _PassedParameter.literals(method.snapshot, parsed, self.expression)
 
 
 @dataclass(frozen=True)
-class _AttributeName(_LookupNames):
+class _AttributeName(_UnboundedNames):
     """A lookup by `<receiver>.<attr>` (`self.export_attribute`,
     `cls.__enum_member_attr__`): it reaches a member only if some declaration of `attr` in
     the scanned program can hold that member's name."""
@@ -1465,6 +1529,12 @@ class _ConstantName(_LookupNames):
             if value is None or value == method.name:
                 return True
         return False
+
+    def spells(self, method: AnsweredMethod) -> bool:
+        return any(
+            method.constant_string(self.file_path, expression) == method.name
+            for expression in self.expressions
+        )
 
 
 class _DeclaredFieldName(_LookupNames):
@@ -1881,6 +1951,12 @@ class ReceiverBinding:
     symbol: str
     describes: ClassVar[str] = "on an instance"
 
+    def namespace_owners(self, receiver: TypedReceiver) -> tuple[TypedReceiver, ...]:
+        """The receivers whose namespace a read through this binding reads the family's
+        members from: none for an instance, whose `__dict__` holds only its own state."""
+
+        return ()
+
     def names(self, symbol: str) -> bool:
         """Whether the receiver fixes the runtime class to exactly this one."""
 
@@ -1890,6 +1966,9 @@ class ReceiverBinding:
 @dataclass(frozen=True)
 class ClassBinding(ReceiverBinding):
     """A receiver that is a class rather than an instance of one."""
+
+    def namespace_owners(self, receiver: TypedReceiver) -> tuple[TypedReceiver, ...]:
+        return (receiver,)
 
     def reaches_family(self) -> bool:
         return True
