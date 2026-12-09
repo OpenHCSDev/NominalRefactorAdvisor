@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-import fcntl
 import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import wraps
 from pathlib import Path
 from time import time
-from typing import ClassVar
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -112,69 +107,6 @@ class AdvisorCacheLayout:
 
 advisor_cache_layout = AdvisorCacheLayout()
 
-
-class HeavyRun:
-    """At most one heavy NRA run per host: a scan, a diff gate or a codemod plan holds a lock
-    under the cache home for its whole run, and a second one waits for it.
-
-    Each heavy run holds 1-3 GB; several agents starting them at once filled a 16 GB host and got
-    other sessions' work killed (Tristan, #nra 30879). Asking every agent to serialize did not
-    hold, since each one's own lock covered only itself. Queries and the MCP server's reads stay
-    outside the lock; they are cheap. A run that already holds the lock re-enters it (a plan
-    that scans), and children forked by a run share its lock. A child that execs a new NRA
-    process does not: the lock file is opened close-on-exec, so a heavy run that starts another
-    heavy `nra` and waits for it would wait forever. No heavy run does today (nra-forge, #nra
-    30923, checked every spawn); a heavy child must run in-process or after the lock is released."""
-
-    lock_name: ClassVar[str] = "heavy-run.lock"
-    _depth: ClassVar[int] = 0
-
-    @classmethod
-    @contextmanager
-    def held(cls) -> Iterator[None]:
-        if cls._depth:
-            cls._depth += 1
-            try:
-                yield
-            finally:
-                cls._depth -= 1
-            return
-        home = advisor_cache_layout.persistent_cache_home()
-        home.mkdir(parents=True, exist_ok=True)
-        with (home / cls.lock_name).open("a+", encoding="utf-8") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                lock.seek(0)
-                print(
-                    f"nra: waiting for the heavy NRA run held by PID {lock.read().strip() or '?'} "
-                    "(one heavy run per host)",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                fcntl.flock(lock, fcntl.LOCK_EX)
-            lock.seek(0)
-            lock.truncate()
-            lock.write(str(os.getpid()))
-            lock.flush()
-            cls._depth = 1
-            try:
-                yield
-            finally:
-                cls._depth = 0
-
-    @classmethod
-    def serialized[**Params, Result](
-        cls, run: Callable[Params, Result]
-    ) -> Callable[Params, Result]:
-        """`run`, holding the lock while it runs."""
-
-        @wraps(run)
-        def holding(*args: Params.args, **kwargs: Params.kwargs) -> Result:
-            with cls.held():
-                return run(*args, **kwargs)
-
-        return holding
 
 
 @dataclass(frozen=True, kw_only=True)

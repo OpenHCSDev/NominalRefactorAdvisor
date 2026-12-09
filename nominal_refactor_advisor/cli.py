@@ -84,12 +84,12 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.cache_paths import (
-    HeavyRun,
     ParseCacheDirectory,
     ParseCachePolicy,
     default_parse_cache_dir,
     maintain_default_cache,
 )
+from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
     format_calibration_markdown,
@@ -2442,6 +2442,7 @@ class CliArguments:
 
     parser: argparse.ArgumentParser
     args: argparse.Namespace
+    argv: tuple[str, ...]
 
     @classmethod
     def from_argv(cls, argv: tuple[str, ...]) -> Self:
@@ -2468,7 +2469,7 @@ class CliArguments:
             spec.add_to_parser(parser)
         args = parser.parse_args(argv)
         SearchBudgetArguments.require_search(parser, args)
-        return cls(parser, args)
+        return cls(parser, args, argv)
 
     @cached_property
     def selected_command_type(self) -> type[CliCommand] | None:
@@ -4980,7 +4981,7 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
 
 
 @TypeCheckerTimingLedger.scope()
-@HeavyRun.serialized
+@heavy_run(lambda invocation: invocation.argv)
 def _main_without_deadline(invocation: CliArguments) -> int:
     """Run the command-line interface and return a process status code."""
     parser, args = invocation.parser, invocation.args
