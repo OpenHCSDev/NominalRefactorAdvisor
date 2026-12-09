@@ -1436,7 +1436,7 @@ class DiffBaseReport(DataclassJsonReport):
             else ""
         )
         lines = [
-            f"# Diff against `{self.base_ref}` (`{self.base_commit[:8]}`)",
+            f"# Diff against `{self.base_ref}` (fork point `{self.base_commit[:8]}`)",
             "",
             (
                 f"Changed Python files: {len(self.changed_files)} | "
@@ -2471,8 +2471,11 @@ def run_diff_base_analysis(
     anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
     anchor_dir = anchor if anchor.is_dir() else anchor.parent
     repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
+    # The fork point, as `git diff BASE...HEAD` uses: a branch merely behind BASE would
+    # otherwise read BASE's newer work as its own deletions and additions.
     base_commit = _run_git(
-        repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")
+        repo_root,
+        ("merge-base", _run_git(repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")).strip(), "HEAD"),
     ).strip()
 
     git_changes = _GitPythonDiffChanges.from_repo(repo_root, base_commit)
