@@ -22,7 +22,7 @@ from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.mapping_read_decode import dataclass_field_properties
 from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
+    NestedClassSiteFamily,
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -76,28 +76,14 @@ class ClassBindingModule(RestatingSiteModule):
     sites: tuple[ClassBindingSite, ...]
 
 
-class ClassBindingProjectionFamily(RestatingSiteFamily[ClassBindingModule]):
+class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
     """Per-module projection of class-body bindings and the runtime binding each leaves."""
 
     item_type = ClassBindingModule
 
     @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassBindingSite]:
-        yield from cls._class_sites(parsed_module, parsed_module.module.body, ())
-
-    @classmethod
-    def _class_sites(
-        cls, parsed_module: ParsedModule, body: Sequence[ast.stmt], outer: tuple[str, ...]
-    ) -> Iterator[ClassBindingSite]:
-        for statement in body:
-            if isinstance(statement, ast.ClassDef):
-                qualname = (*outer, statement.name)
-                yield from cls._binding_sites(parsed_module, statement, qualname)
-                yield from cls._class_sites(parsed_module, statement.body, qualname)
-
-    @staticmethod
-    def _binding_sites(
-        parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]
+    def class_sites(
+        cls, parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]
     ) -> Iterator[ClassBindingSite]:
         class_symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
         is_dataclass = any(_decorator_leaf(decorator) == "dataclass" for decorator in node.decorator_list)

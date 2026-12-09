@@ -1554,6 +1554,35 @@ class PatternId(IntEnum):
         ),
     )
 
+    DUPLICATE_CLASS_DECLARATION = _pattern(
+        stable_id=118,
+        display_name="Class Name Declared Twice in One Body",
+        required_relation=(
+            "A module or class body binds each class name with one `class` statement; a "
+            "second straight-line statement rebinds the name and leaves the first class "
+            "unreachable, a copy whose edits are dead (Paper1 Thm 4.7; IDEN-2 / TIME-6)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
+    )
+
+    PARALLEL_FOREIGN_CONTRACT = _pattern(
+        stable_id=120,
+        display_name="Repo Class Re-Declares an Imported Package's Contract",
+        required_relation=(
+            "A class whose module imports from a package must not take the name of a class in "
+            "that package and state its whole abstract contract without inheriting it: one "
+            "contract then has two declarations, two codecs or registries grow beside them, and "
+            "values cross between them by hand (Paper1 Thm 3.2, 4.7; IDEN-3 / TIME-8)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.MRO_ORDERING,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,
