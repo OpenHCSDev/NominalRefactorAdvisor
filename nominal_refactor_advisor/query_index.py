@@ -1046,6 +1046,28 @@ class RepositoryQueryIndex:
         }
 
     @cached_property
+    def external_base_subclasses_by_short_name(
+        self,
+    ) -> dict[str, dict[str, tuple[QueryClassRecord, ...]]]:
+        """Repo classes grouped under each external base they name, keyed by its short name.
+
+        A repo class and an imported class can share a short name; this keeps the
+        imported one's subclasses apart so a bare-name query can say both exist.
+        """
+
+        grouped: dict[str, dict[str, list[QueryClassRecord]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        for cls_rec in self.classes_by_fqn.values():
+            for base_ref in cls_rec.resolved_bases:
+                if "." in base_ref and self._resolve_class_fqn(base_ref) is None:
+                    grouped[base_ref.rsplit(".", 1)[-1]][base_ref].append(cls_rec)
+        return {
+            short: {base: tuple(subs) for base, subs in by_base.items()}
+            for short, by_base in grouped.items()
+        }
+
+    @cached_property
     def repo_top_level_packages(self) -> frozenset[str]:
         return frozenset(mod.import_name.split(".", 1)[0] for mod in self.modules)
 
