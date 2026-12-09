@@ -776,6 +776,70 @@ class AnsweredMethod:
         binding, the declarations, then the snapshot's type checker for the rest. A
         receiver typed as some family classes and some others needs input."""
 
+        declared = self.declared_reach(receivers)
+        reached = list(declared.reached)
+        undeclared = declared.undeclared
+        multi_undeclared = declared.multi_undeclared
+        blocking_needs = list(declared.blocking_needs)
+        snapshot = self.snapshot
+        if undeclared or multi_undeclared:
+            all_spans: list[ReceiverSpan] = list(undeclared)
+            for _receiver, extra_spans in multi_undeclared:
+                all_spans.extend(extra_spans)
+            answers = snapshot.type_checker.receiver_types(tuple(dict.fromkeys(all_spans)))
+            for span, receiver in undeclared.items():
+                answer = answers[span]
+                if not isinstance(answer, InferredReceiverType):
+                    raise NeedsInput(f"{receiver.where}: {answer.untyped_detail()}", NeededInput.PROOF)
+                try:
+                    if self.answers(
+                        answer.classes,
+                        receiver.where,
+                        non_nominal=not answer.instances and not answer.families,
+                        member_name=receiver.member_name(self.name),
+                    ):
+                        reached.append((receiver, ReceiverBinding(self.symbol)))
+                except NeedsInput as missing:
+                    blocking_needs.append(str(missing))
+            for receiver, extra_spans in multi_undeclared:
+                verdicts: list[bool] = []
+                for span in extra_spans:
+                    answer = answers[span]
+                    if not isinstance(answer, InferredReceiverType):
+                        raise NeedsInput(
+                            f"{receiver.where}: for a binding of `{ast.unparse(receiver.expression)}`, "
+                            f"{answer.untyped_detail()}",
+                            NeededInput.PROOF,
+                        )
+                    try:
+                        verdicts.append(
+                            self.answers(
+                                answer.classes,
+                                receiver.where,
+                                non_nominal=not answer.instances and not answer.families,
+                                member_name=receiver.member_name(self.name),
+                            )
+                        )
+                    except NeedsInput as missing:
+                        blocking_needs.append(str(missing))
+                        break
+                else:
+                    if verdicts and all(verdicts):
+                        reached.append((receiver, ReceiverBinding(self.symbol)))
+                    elif any(verdicts):
+                        blocking_needs.append(
+                            f"{receiver.where} reads `{ast.unparse(receiver.expression)}`, whose "
+                            f"bindings include both `{self.symbol}` and another type"
+                        )
+        if blocking_needs:
+            raise NeedsInput("; ".join(blocking_needs), NeededInput.SOURCE_CHANGE)
+        return reached
+
+    def declared_reach(self, receivers: Sequence[TypedReceiver]) -> _DeclaredReach:
+        """What the class bindings and declarations alone say about `receivers`, before
+        any type checker: the ones they prove are the family, and the ones only a type
+        checker could settle."""
+
         snapshot = self.snapshot
         typing = snapshot.declared_receiver_typing
         reached: list[tuple[TypedReceiver, ReceiverBinding]] = []
@@ -862,58 +926,7 @@ class AnsweredMethod:
                         multi_undeclared.append((receiver, multi_spans))
                         continue
                     undeclared[ReceiverSpan.of(receiver.parsed.file_path, receiver.expression)] = receiver
-        if undeclared or multi_undeclared:
-            all_spans: list[ReceiverSpan] = list(undeclared)
-            for _receiver, extra_spans in multi_undeclared:
-                all_spans.extend(extra_spans)
-            answers = snapshot.type_checker.receiver_types(tuple(dict.fromkeys(all_spans)))
-            for span, receiver in undeclared.items():
-                answer = answers[span]
-                if not isinstance(answer, InferredReceiverType):
-                    raise NeedsInput(f"{receiver.where}: {answer.untyped_detail()}", NeededInput.PROOF)
-                try:
-                    if self.answers(
-                        answer.classes,
-                        receiver.where,
-                        non_nominal=not answer.instances and not answer.families,
-                        member_name=receiver.member_name(self.name),
-                    ):
-                        reached.append((receiver, ReceiverBinding(self.symbol)))
-                except NeedsInput as missing:
-                    blocking_needs.append(str(missing))
-            for receiver, extra_spans in multi_undeclared:
-                verdicts: list[bool] = []
-                for span in extra_spans:
-                    answer = answers[span]
-                    if not isinstance(answer, InferredReceiverType):
-                        raise NeedsInput(
-                            f"{receiver.where}: for a binding of `{ast.unparse(receiver.expression)}`, "
-                            f"{answer.untyped_detail()}",
-                            NeededInput.PROOF,
-                        )
-                    try:
-                        verdicts.append(
-                            self.answers(
-                                answer.classes,
-                                receiver.where,
-                                non_nominal=not answer.instances and not answer.families,
-                                member_name=receiver.member_name(self.name),
-                            )
-                        )
-                    except NeedsInput as missing:
-                        blocking_needs.append(str(missing))
-                        break
-                else:
-                    if verdicts and all(verdicts):
-                        reached.append((receiver, ReceiverBinding(self.symbol)))
-                    elif any(verdicts):
-                        blocking_needs.append(
-                            f"{receiver.where} reads `{ast.unparse(receiver.expression)}`, whose "
-                            f"bindings include both `{self.symbol}` and another type"
-                        )
-        if blocking_needs:
-            raise NeedsInput("; ".join(blocking_needs), NeededInput.SOURCE_CHANGE)
-        return reached
+        return _DeclaredReach(tuple(reached), undeclared, tuple(multi_undeclared), tuple(blocking_needs))
 
     def _field_literal_names(self, source: _FieldNameSource) -> frozenset[str] | None:
         """Every string a dataclass field is ever given: its default and the argument
@@ -1050,31 +1063,48 @@ class AnsweredMethod:
     def _unbounded_lookup_on_family(
         self, lookups: Sequence[TypedReceiver], namespaces: Sequence[TypedReceiver],
     ) -> str | None:
-        """Where a lookup whose name is not bounded runs on a receiver proved to be the
+        """Where a lookup whose name is not bounded runs on a receiver declared to be the
         family (an instance for an attribute lookup, the class for a namespace read):
-        that one blocks. One whose receiver cannot be typed does not: nothing shows its
-        name can be this member, so it is listed instead, and if it ever does spell the
-        old name it fails loudly at runtime."""
+        that one blocks. Any other is listed instead: nothing shows its name can be this
+        member, so typing its receiver (a whole-repository mypy build) would buy no
+        proof of harm, and if it ever does spell the old name it fails loudly at
+        runtime."""
 
         unresolved: list[str] = []
         for lookup in lookups:
             try:
-                if self.reaching((lookup,)):
+                if self.declared_reach((lookup,)).reached:
                     return lookup.where
             except ValueError:
-                unresolved.append(lookup.where)
+                pass
+            unresolved.append(lookup.where)
         for namespace in namespaces:
             try:
-                if any(binding.namespace_owners(receiver) for receiver, binding in self.reaching((namespace,))):
+                if any(
+                    binding.namespace_owners(receiver)
+                    for receiver, binding in self.declared_reach((namespace,)).reached
+                ):
                     return namespace.where
             except ValueError:
-                unresolved.append(namespace.where)
+                pass
+            unresolved.append(namespace.where)
         if unresolved:
             shown = ", ".join(unresolved[:12]) + (f" and {len(unresolved) - 12} more" if len(unresolved) > 12 else "")
             CodemodProgress.phase(
                 f"dynamic lookups not bounded, not blocking ({len(unresolved)}): {shown}"
             )
         return None
+
+
+@dataclass(frozen=True)
+class _DeclaredReach:
+    """What class bindings and declarations say about some receivers: the ones they
+    prove are the family, and the ones left for a type checker."""
+
+    reached: tuple[tuple[TypedReceiver, ReceiverBinding], ...]
+    undeclared: dict[ReceiverSpan, TypedReceiver]
+    multi_undeclared: tuple[tuple[TypedReceiver, tuple[ReceiverSpan, ...]], ...]
+    blocking_needs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
