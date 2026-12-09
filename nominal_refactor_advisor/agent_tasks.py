@@ -64,6 +64,7 @@ CHANGE = AgentTaskSection(
         AgentTask("Delete a member nothing reads, kwargs too", "nra codemod delete-member FILE Class member"),
         AgentTask("Rename a module-level class/function/name", "nra codemod rename FILE old new"),
         AgentTask("Rename a parameter, overrides and keyword calls", "nra codemod rename-param FILE func old new"),
+        AgentTask("Add a parameter to a family and pass it at calls", "nra codemod add-param FILE Class.method name --at-callers EXPR"),
         AgentTask("Make an `= None` parameter required", "nra codemod require-param FILE func param"),
         AgentTask("Move a module or package, rewrite importers", "nra codemod move SRC DST | move-package SRC_DIR DST_DIR"),
         AgentTask("Carve symbols out of a monolith", "nra codemod extract SRC DST --roots A,B"),
@@ -78,6 +79,7 @@ CHANGE = AgentTaskSection(
         AgentTask("A free function with a parameter pile", "nra codemod introduce-param-object FILE func NewClass"),
         AgentTask("`if TYPE_CHECKING:` imports", "nra codemod promote-guarded-import FILE"),
         AgentTask("Rewrite an expression shape everywhere", "nra codemod replace-pattern 'json.dumps($X)' 'dump($X)'"),
+        AgentTask("...where a `del x` stops the rewrite reading x", "nra codemod replace-pattern 'f($X)' 'x.f($X)' --drop-dead-del"),
     ),
 )
 

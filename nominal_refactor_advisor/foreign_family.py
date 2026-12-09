@@ -174,6 +174,21 @@ class ElementComprehension(ForeignFamily):
     generators: list[ast.comprehension]
 
 
+class EagerComprehension(ForeignFamily):
+    """A list, set or dict comprehension: a scope of its own that runs where it is
+    written, so the names it reads hold the values they have there."""
+
+    members = (ast.ListComp, ast.SetComp, ast.DictComp)
+
+
+class DeleteStatement(ForeignFamily, _LocatedFields):
+    """`del target, ...`."""
+
+    members = (ast.Delete,)
+
+    targets: list[ast.expr]
+
+
 class ClassDefinition(ForeignFamily, _NamedBlockFields):
     """A class statement."""
 

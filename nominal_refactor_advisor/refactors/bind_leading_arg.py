@@ -21,6 +21,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.foreign_family import (
     AssignStatement,
+    DeleteStatement,
     Expression,
     ForeignFamily,
     FunctionDefinition,
@@ -35,14 +36,6 @@ from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, F
 
 BINDER = "at"
 """The method the base gains: `h.at(root)` is a copy of `h` carrying the root."""
-
-
-class _DeleteStatement(ForeignFamily):
-    """`del a, b`."""
-
-    members = (ast.Delete,)
-
-    targets: list[ast.expr]
 
 
 class _Parameters(ForeignFamily):
@@ -169,7 +162,7 @@ class _BoundMethod:
         normalizing = first if first is not None and first.single_name == name else None
         discards = tuple(
             cast(ast.Delete, statement)
-            for statement in _DeleteStatement.within(body)
+            for statement in DeleteStatement.within(body)
             if any(ExpressionReference.decoded(target).attribute_chain == (name,) for target in statement.targets)
         )
         discarded = {target for statement in discards for target in statement.targets}

@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import cast
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
+    LoadContextProbe,
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -43,7 +45,10 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.declared_family import ForeignAdapter
+from nominal_refactor_advisor.foreign_family import DeleteStatement, EagerComprehension, NameExpression
+from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactors.require_param import StatementBlocks
 
 _METAVAR_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 _METAVAR_PREFIX = "__nra_pat_"
@@ -488,6 +493,101 @@ def _prune_unused_imports_for_matches(
     ]
 
 
+type _Match = tuple[ast.expr, dict[str, ast.expr]]
+
+
+def _position(node: ast.expr | ast.stmt) -> tuple[int, int]:
+    return node.lineno, node.col_offset
+
+
+def _end_position(node: ast.stmt) -> tuple[int, int]:
+    return node.end_lineno or node.lineno, node.end_col_offset or 0
+
+
+@dataclass(frozen=True)
+class _DeadDeletes:
+    """The `del name` statements a rewrite makes dead: a `del` of one name the replacement
+    reads later in the same scope, which no original code reads after the `del` and nothing
+    rebinds before the replacement reads it. Each one is removed with the rewrite (`pass`
+    where it is its block's only statement); any other `del` stays."""
+
+    parsed: ParsedModule
+    geometry: SourceTextGeometry
+    matches: list[_Match]
+    read_names: frozenset[str]
+
+    @property
+    def index(self) -> ModuleNodeIndex:
+        return self.parsed.fact(ModuleNodeIndex)
+
+    def reading_scope(self, expression: ast.expr) -> ast.AST | None:
+        """The scope whose variables the replacement at `expression` reads: its own, past
+        any comprehension that runs where it is written."""
+
+        scope = self.index.scope_of(expression)
+        while scope is not None and next(EagerComprehension.within((scope,)), None) is not None:
+            scope = self.index.scope_of(scope)
+        return scope
+
+    def deletes_of_read_names(self) -> Iterator[tuple[ast.Delete, str]]:
+        """Each `del name` of one name alone, the name one the replacement reads."""
+
+        for deleted in DeleteStatement.within(ast.walk(self.parsed.module)):
+            statement = cast(ast.Delete, deleted)
+            names = [target.id for target in NameExpression.within(statement.targets)]
+            if len(statement.targets) == len(names) == 1 and names[0] in self.read_names:
+                yield statement, names[0]
+
+    def removals(self) -> list[SourceTextSpanReplacement]:
+        replaced: set[int] = set()
+        kept: set[int] = set()
+        for matched, bindings in self.matches:
+            replaced.update(id(sub) for sub in ast.walk(matched))
+            for bound in bindings.values():
+                kept.update(id(sub) for sub in ast.walk(bound))
+        blocks = StatementBlocks.of(self.parsed.module)
+        found: list[SourceTextSpanReplacement] = []
+        for statement, name in self.deletes_of_read_names():
+            scope = self.index.scope_of(statement)
+            after = _end_position(statement)
+            reads = sorted(
+                _position(matched)
+                for matched, _bindings in self.matches
+                if self.reading_scope(matched) is scope and _position(matched) >= after
+            )
+            if not reads:
+                continue
+            original = [
+                node
+                for node in self.index.names(name)
+                if _position(node) > after
+                and (id(node) not in replaced or id(node) in kept)
+                and self.index.binder_of(node, name) is scope
+            ]
+            if any(
+                _position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx)
+                for node in original
+            ):
+                continue
+            removal = self.removal(statement, blocks)
+            if removal is not None:
+                found.append(removal)
+        return found
+
+    def removal(self, statement: ast.stmt, blocks: StatementBlocks) -> SourceTextSpanReplacement | None:
+        """The statement's line removed, when the statement is all its line holds."""
+
+        line = self.geometry.source.splitlines()[statement.lineno - 1]
+        if statement.lineno != statement.end_lineno or line.strip() != ast.get_source_segment(
+            self.geometry.source, statement
+        ):
+            return None
+        start, end = self.geometry.line_span_offsets(statement.lineno, statement.lineno)
+        return SourceTextSpanReplacement.from_offsets(
+            start_offset=start, end_offset=end, replacement_source="".join(blocks.emptied(statement)),
+        )
+
+
 @dataclass(frozen=True, kw_only=True)
 class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
     """Structurally match a Python expression template (`$X` metavariables) across selected
@@ -508,6 +608,10 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
     file_paths: tuple[str, ...] = codemod_payload_field(
         OptionalStringArrayPayloadValueCodec(), default=()
     )
+    drop_dead_del: bool = codemod_payload_field(
+        BooleanPayloadValueCodec(), default=False
+    )
+    """Remove each `del name` the rewrite makes dead (`_DeadDeletes`) in the same edit."""
 
     def _selected_modules(
         self,
@@ -576,6 +680,10 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
                 for expr, bindings in matches
                 for start, end in (geometry.required_node_offsets(expr),)
             ]
+            if self.drop_dead_del:
+                replacements.extend(
+                    _DeadDeletes(parsed, geometry, matches, compiled.introduced_names).removals()
+                )
             ordered = sorted(replacements, key=lambda item: (item.start_offset, item.end_offset))
             edits.extend(
                 geometry.physical_edits(

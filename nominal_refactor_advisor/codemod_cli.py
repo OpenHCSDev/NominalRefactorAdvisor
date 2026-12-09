@@ -95,6 +95,7 @@ from nominal_refactor_advisor.foreign_family import AssignmentStatement, ImportF
 from nominal_refactor_advisor.refactors.parameter_object import (
     IntroduceParameterObjectOperation,
 )
+from nominal_refactor_advisor.refactors.parameter_addition import AddParameterOperation
 from nominal_refactor_advisor.refactors.parameter_rename import (
     RenameFunctionParameterOperation,
 )
@@ -1291,6 +1292,31 @@ def rename_function_parameter(
     )
 
 
+def add_parameter_operation(
+    target_path: str | Path,
+    target_qualname: str,
+    parameter_name: str,
+    caller_source: str,
+    *,
+    annotation: str | None = None,
+    default_source: str | None = None,
+    add_import: str | None = None,
+    rationale: str = "",
+) -> AddParameterOperation:
+    """Build an atomic operation adding a keyword-only parameter to a function or a method's
+    family and passing `parameter_name=caller_source` at every proved call."""
+
+    return AddParameterOperation(
+        target=_qualified_rewrite_target(target_path, target_qualname),
+        parameter_name=parameter_name,
+        caller_source=caller_source,
+        default_source=default_source,
+        new_annotation=annotation,
+        add_import=add_import,
+        rationale=rationale,
+    )
+
+
 def replace_expression_pattern_operation(
     pattern_source: str,
     replacement_source: str,
@@ -1299,6 +1325,7 @@ def replace_expression_pattern_operation(
     add_import: str | None = None,
     prune_unused_imports: bool = True,
     file_paths: Iterable[str | Path] = (),
+    drop_dead_del: bool = False,
     rationale: str = "",
 ) -> ReplaceExpressionPatternOperation:
     """Build an AST-template expression rewrite operation with optional producer scoping and import management."""
@@ -1311,6 +1338,7 @@ def replace_expression_pattern_operation(
         add_import=add_import,
         prune_unused_imports=prune_unused_imports,
         file_paths=tuple(_resolved_posix(item) for item in file_paths),
+        drop_dead_del=drop_dead_del,
         rationale=rationale,
     )
 
@@ -1323,6 +1351,7 @@ def replace_expression_pattern(
     add_import: str | None = None,
     prune_unused_imports: bool = True,
     file_paths: Iterable[str | Path] = (),
+    drop_dead_del: bool = False,
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
     include_tests: bool = True,
@@ -1341,6 +1370,7 @@ def replace_expression_pattern(
             add_import=add_import,
             prune_unused_imports=prune_unused_imports,
             file_paths=file_paths,
+            drop_dead_del=drop_dead_del,
         ),
         paths=paths,
         apply=apply,
@@ -2131,6 +2161,14 @@ class ReplacePatternCodemodVerb(SingleOperationCodemodVerb):
             default=[],
             help="Restrict rewrites to specific Python file(s) (default: all modules under --root)",
         )
+        parser.add_argument(
+            "--drop-dead-del",
+            action="store_true",
+            help=(
+                "Remove a `del x` the replacement reads x after, in the same scope, when no "
+                "original code reads x after it; any other `del` stays (and still refuses)"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -2141,6 +2179,51 @@ class ReplacePatternCodemodVerb(SingleOperationCodemodVerb):
             add_import=args.add_import,
             prune_unused_imports=not bool(args.no_prune_unused_imports),
             file_paths=tuple(args.file),
+            drop_dead_del=bool(args.drop_dead_del),
+        )
+
+
+class AddParamCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "add-param"
+    help_text = (
+        "Add a keyword-only parameter to a function, or a method and every override in its "
+        "family, and pass NAME=EXPR (read in each caller's scope) at every proved call"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the function or method")
+        parser.add_argument("target_qualname", help="Function name or Class.method qualname")
+        parser.add_argument("parameter_name", help="The new parameter")
+        parser.add_argument(
+            "--at-callers",
+            dest="caller_source",
+            required=True,
+            help="Expression each proved call passes, evaluated in the caller's scope (e.g. self.cache_dir)",
+        )
+        parser.add_argument(
+            "--default",
+            dest="default_source",
+            default=None,
+            help="Default for the parameter; it covers calls no proof resolves (getattr, dynamic dispatch), left as they are",
+        )
+        parser.add_argument("--annotation", default=None, help="Optional type annotation of the parameter")
+        parser.add_argument(
+            "--add-import",
+            default=None,
+            help="Optional import statement added to the files declaring the function",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return add_parameter_operation(
+            args.target_file,
+            args.target_qualname,
+            args.parameter_name,
+            args.caller_source,
+            annotation=args.annotation,
+            default_source=args.default_source,
+            add_import=args.add_import,
         )
 
 

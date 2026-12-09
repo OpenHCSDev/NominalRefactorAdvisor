@@ -550,11 +550,8 @@ class AnsweredMethod:
             index = parsed.fact(ModuleNodeIndex)
             parents = index.parents
             for call in index.calls:
-                if _dynamic_access(call, self.name):
-                    raise ValueError(
-                        f"{parsed.file_path}:{call.lineno} "
-                        f"reaches {self.name!r} by a string"
-                    )
+                if dynamic_access(call, self.name):
+                    self.reached_by_string(f"{parsed.file_path}:{call.lineno}")
             for node in index.attributes_by_attr.get(self.name, ()):
                 if node is self.method:
                     continue
@@ -572,6 +569,12 @@ class AnsweredMethod:
                     continue
                 receivers.append(TypedReceiver(parsed, node.value, node, where, site))
         return receivers
+
+    def reached_by_string(self, where: str) -> None:
+        """A call at `where` that reaches the member by a string (`getattr(x, "name")`):
+        by default the proof needs it gone, since no receiver typing sees it."""
+
+        raise ValueError(f"{where} reaches {self.name!r} by a string")
 
     def super_read(self, receiver: TypedReceiver) -> TypedReceiver:
         """A `super()` read of the member from inside the family: by default the proof
@@ -3038,7 +3041,7 @@ def closed_parameter_call_argument_spans(
     return tuple(dict.fromkeys(global_spans)) if global_spans else None
 
 
-def _dynamic_access(node: ast.AST, name: str) -> bool:
+def dynamic_access(node: ast.AST, name: str) -> bool:
     """Whether a node reaches an attribute of this name by a string, past any receiver typing."""
 
     return isinstance(node, ast.Call) and any(
