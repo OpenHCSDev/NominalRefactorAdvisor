@@ -16,7 +16,10 @@ from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.lexical_bindings import (
     ImportAlias,
     ImportBoundNameProjection,
+    ImportSeparatingScopeBindingCollector,
 )
+from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.annotation_semantics import StringizedAnnotationSurface
@@ -450,6 +453,51 @@ class DeclarationAuthorityModuleReferenceProof:
 
 
 @dataclass(frozen=True)
+class FunctionImportedRead:
+    """`m.Name` whose root `m` the innermost function binding it binds by an import in
+    its own body (`from pkg import mod` inside `def f():`): the qualified name it reads.
+    Module-level roots are the module reference proof's."""
+
+    module: ParsedModule
+    reference: ast.Attribute
+
+    def qualified_names(self) -> tuple[tuple[str, ...], bool]:
+        """Every qualified name the read can be, and whether the function binds the
+        root only by that one import, so the name is certain."""
+
+        root = nominal_reference_root(self.reference)
+        chain = ExpressionReference.decoded(self.reference).attribute_chain
+        if root is None or chain is None:
+            return (), False
+        parents = self.module.fact(ModuleNodeIndex).parents
+        ancestors: list[ast.AST] = [self.reference]
+        while (parent := parents.get(ancestors[-1])) is not None:
+            ancestors.append(parent)
+        for function in FunctionDefinition.within(ancestors):
+            collector = ImportSeparatingScopeBindingCollector()
+            collector.visit(function.args)
+            for statement in function.body:
+                collector.visit(statement)
+            imports = [
+                statement
+                for statement in collector.imports
+                if root.id in ImportBoundNameProjection(statement).names()
+            ]
+            if not imports and root.id not in collector.bound_names:
+                continue
+            names = tuple(
+                ".".join((qualified, *chain[1:]))
+                for statement in imports
+                for bound, qualified in ImportBoundNameProjection(statement).qualified_origins(
+                    self.module.module_path_identity
+                )
+                if bound == root.id
+            )
+            return names, len(imports) == 1 and root.id not in collector.bound_names
+        return (), False
+
+
+@dataclass(frozen=True)
 class DeclarationAuthorityModuleRenameProof:
     """Exact rename surfaces proved inside one repository module."""
 
@@ -554,6 +602,9 @@ class DeclarationAuthorityModuleRenameProof:
             for surface in lexical_dependencies.stringized_annotations
             if reference_proof.proves_stringized_annotation(surface)
         )
+        function_imported_references = cls._function_imported_references(
+            module, target_name, binding_closure, frozenset(id(node) for node, _ in qualified_candidates)
+        )
         cls._require_no_affected_star_imports(
             module,
             target,
@@ -574,9 +625,35 @@ class DeclarationAuthorityModuleRenameProof:
                 node
                 for node, root_surface in qualified_candidates
                 if reference_proof.proves_qualified_reference(node, root_surface)
-            ),
+            )
+            + function_imported_references,
             annotation_references=annotation_references,
         )
+
+    @staticmethod
+    def _function_imported_references(
+        module: ParsedModule,
+        target_name: str,
+        binding_closure: DeclarationAuthorityRenameBindingClosure,
+        module_level_ids: frozenset[int],
+    ) -> tuple[ast.Attribute, ...]:
+        """The `m.Name` reads whose root a function binds by importing a renamed module;
+        one whose function also rebinds the root needs input."""
+
+        found: list[ast.Attribute] = []
+        for node in module.fact(ModuleNodeIndex).attributes_by_attr.get(target_name, ()):
+            if id(node) in module_level_ids:
+                continue
+            names, certain = FunctionImportedRead(module, node).qualified_names()
+            if not any(name in binding_closure.renamed_symbols for name in names):
+                continue
+            if not certain:
+                raise ValueError(
+                    f"{module.file_path}:{node.lineno} reads {target_name!r} through a name its "
+                    "function binds by an import and rebinds; renaming it needs that name bound once"
+                )
+            found.append(node)
+        return tuple(found)
 
     @staticmethod
     def _require_supported_import_surfaces(
