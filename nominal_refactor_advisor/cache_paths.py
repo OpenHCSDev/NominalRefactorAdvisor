@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
@@ -115,6 +117,8 @@ class AdvisorCacheRetentionPolicy:
     max_root_bytes: int = 2 * 1024**3
     max_root_file_count: int = 120_000
     maintenance_interval_seconds: float = 3600.0
+    # An over-full root is pruned to this share of its cap, so it is not over again an hour later.
+    prune_target_share: float = 0.6
     active_lock_seconds: float = 600.0
 
 
@@ -138,24 +142,40 @@ class AdvisorCacheRetention:
     _maintenance_stamp_name = ".retention-maintained"
     _maintenance_lock_name = ".retention.lock"
 
-    def maintain(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
+    def maintain(self, active_cache_base: Path) -> None:
+        """Mark `active_cache_base` used and, once an interval, start a sweep in a detached
+        process: a sweep can unlink a hundred thousand files, and no command waits on it."""
+
         try:
             self.cache_home.mkdir(parents=True, exist_ok=True)
             active_cache_base.mkdir(parents=True, exist_ok=True)
         except OSError:
-            return AdvisorCacheMaintenanceReport(skipped=True)
+            return
         try:
             os.utime(active_cache_base)
         except OSError:
             pass
         if not self._maintenance_due():
-            return AdvisorCacheMaintenanceReport(skipped=True)
+            return
+        try:
+            self._maintenance_stamp_path.touch(exist_ok=True)
+        except OSError:
+            return
+        subprocess.Popen(
+            [sys.executable, "-c", _SWEEP_IN_CHILD, str(_PACKAGE_PARENT), str(self.cache_home), str(active_cache_base)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def sweep(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
+        """Enforce the retention bounds, unless another process is already sweeping."""
+
         lock_descriptor = self._acquire_lock()
         if lock_descriptor is None:
             return AdvisorCacheMaintenanceReport(skipped=True)
         try:
-            if not self._maintenance_due():
-                return AdvisorCacheMaintenanceReport(skipped=True)
             try:
                 report = self._prune(active_cache_base)
             except OSError:
@@ -246,9 +266,9 @@ class AdvisorCacheRetention:
             ):
                 file_count, byte_count = self._prune_root_files(
                     root_path,
-                    target_bytes=self.policy.max_root_bytes,
+                    target_bytes=int(self.policy.max_root_bytes * self.policy.prune_target_share),
                     current_bytes=root_size,
-                    target_files=self.policy.max_root_file_count,
+                    target_files=int(self.policy.max_root_file_count * self.policy.prune_target_share),
                     current_files=root_file_count,
                 )
                 removed_file_count += file_count
@@ -342,11 +362,23 @@ class AdvisorCacheRetention:
         return True
 
 
-def maintain_default_cache() -> AdvisorCacheMaintenanceReport:
-    """Touch the shared default cache and periodically enforce retention bounds."""
+# The detached sweep imports the same package copy as its parent, so it is right under
+# `nra --from CHECKOUT` too.
+_PACKAGE_PARENT = Path(__file__).resolve().parents[1]
+_SWEEP_IN_CHILD = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from nominal_refactor_advisor.cache_paths import AdvisorCacheRetention
+AdvisorCacheRetention(Path(sys.argv[2])).sweep(Path(sys.argv[3]))
+"""
+
+
+def maintain_default_cache() -> None:
+    """Touch the shared default cache; once an interval, sweep it in the background."""
 
     cache_home = advisor_cache_layout.persistent_cache_home()
-    return AdvisorCacheRetention(cache_home).maintain(
+    AdvisorCacheRetention(cache_home).maintain(
         advisor_cache_layout.persistent_cache_base()
     )
 
