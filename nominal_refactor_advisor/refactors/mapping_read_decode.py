@@ -2679,7 +2679,7 @@ def _dataclass_decorator_disables_init(class_node: ast.ClassDef) -> bool:
     return False
 
 
-def _ann_assign_field_properties(stmt: ast.AnnAssign) -> tuple[bool, bool]:
+def dataclass_field_properties(stmt: ast.AnnAssign) -> tuple[bool, bool]:
     """Return `(has_default, init_enabled)` for a dataclass `AnnAssign` field."""
 
     match stmt:
@@ -2851,7 +2851,7 @@ def _resolve_dataclass_authority_schema(
                     f"authority `{authority.qualname}` declares InitVar `{stmt.target.id}`",
                     NeededInput.SOURCE_CHANGE,
                 )
-            has_default, init_enabled = _ann_assign_field_properties(stmt)
+            has_default, init_enabled = dataclass_field_properties(stmt)
             name = stmt.target.id
             if not init_enabled:
                 fields_required.pop(name, None)
@@ -3706,6 +3706,7 @@ __all__ = (
     "ExtractUnmodeledRecordOperation",
     "MappingReadDecodeRecipeBuilder",
     "MappingReadSiteSpec",
+    "dataclass_field_properties",
     "OutcomeBackedSemanticMirrorRecipeBuilder",
     "SemanticMirrorBuilderOutcome",
     "UnmodeledRecordShapeFindingRecipeSynthesizer",

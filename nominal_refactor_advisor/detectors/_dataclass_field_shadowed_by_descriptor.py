@@ -15,12 +15,12 @@ from nominal_refactor_advisor.detectors._base import (
     CompactClassIndexMultiProjectionDetector,
     CompactProjectionGroups,
     DetectorConfig,
-    IssueDetector,
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.mapping_read_decode import dataclass_field_properties
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
@@ -51,17 +51,6 @@ def _annotation_leaf(node: ast.expr) -> str:
     return _decorator_leaf(node)
 
 
-def _leaves_class_unbound(value: ast.expr | None) -> bool:
-    """Whether `@dataclass` leaves no class attribute for a field with this value."""
-
-    match value:
-        case None:
-            return True
-        case ast.Call(keywords=keywords) if _decorator_leaf(value) == "field":
-            return not any(keyword.arg in {"default", "default_factory"} for keyword in keywords)
-    return False
-
-
 @dataclass(frozen=True)
 class ClassBindingSite(RestatingSite):
     """One name a class body binds, and what binding it leaves on the class at runtime.
@@ -72,9 +61,12 @@ class ClassBindingSite(RestatingSite):
     or keeps the class abstract."""
 
     class_symbol: str
-    name: str
     unbound_field: bool
     descriptor: bool
+
+    @property
+    def name(self) -> str:
+        return self.detail[0]
 
 
 @dataclass(frozen=True)
@@ -118,21 +110,20 @@ class ClassBindingProjectionFamily(RestatingSiteFamily[ClassBindingModule]):
                 group=class_symbol,
                 detail=(name,),
                 class_symbol=class_symbol,
-                name=name,
                 unbound_field=unbound_field,
                 descriptor=descriptor,
             )
 
         for statement in node.body:
             match statement:
-                case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=value):
+                case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation):
                     if _annotation_leaf(annotation) in _CLASS_LEVEL_ANNOTATIONS:
                         yield site(name, statement.lineno, unbound_field=False, descriptor=False)
                     else:
                         yield site(
                             name,
                             statement.lineno,
-                            unbound_field=is_dataclass and _leaves_class_unbound(value),
+                            unbound_field=is_dataclass and not dataclass_field_properties(statement)[0],
                             descriptor=False,
                         )
                 case ast.Assign(targets=targets):
@@ -180,10 +171,7 @@ def _shadowed_fields(
                 break
 
 
-class DataclassFieldShadowedByDescriptorDetector(
-    CompactClassIndexMultiProjectionDetector,
-    IssueDetector,
-):
+class DataclassFieldShadowedByDescriptorDetector(CompactClassIndexMultiProjectionDetector):
     """Detect a no-default dataclass field that an inherited property or abstract member hides."""
 
     detector_id = "dataclass_field_shadowed_by_descriptor"
