@@ -1298,6 +1298,7 @@ class DestinationRegistrationWiring(Case):
         rationale: str,
         destination_runtime_import_sources: tuple[str, ...] = (),
         source_runtime_import_sources: tuple[str, ...] = (),
+        source_retained_import_sources: tuple[str, ...],
         needs_registration_wiring: bool = True,
         self_owned_complete_registration_move: bool = False,
         wire_source_for_left_behind_subclasses: bool = False,
@@ -1396,6 +1397,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
         rationale: str,
         destination_runtime_import_sources: tuple[str, ...] = (),
         source_runtime_import_sources: tuple[str, ...] = (),
+        source_retained_import_sources: tuple[str, ...],
         needs_registration_wiring: bool = True,
         self_owned_complete_registration_move: bool = False,
         wire_source_for_left_behind_subclasses: bool = False,
@@ -1418,6 +1420,11 @@ class _WiresPackageInit(DestinationRegistrationWiring):
             else ()
         )
         added_edges = (*added_dest_edges, *added_source_edges)
+        retained_edges = (
+            ((source_module_name, source_retained_import_sources),)
+            if source_module_name is not None
+            else ()
+        )
         pkg_edits_list: list[ModuleImportMutation] = []
         skip_eager_pkg_init = (
             not needs_registration_wiring
@@ -1444,6 +1451,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
                     pkg_module_name,
                     dest_module_name,
                     added_runtime_import_sources=added_edges,
+                    retained_runtime_import_sources=retained_edges,
                 )
                 if cycle is not None:
                     raise NeedsInput(
@@ -1476,6 +1484,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
                     pkg_module_name=pkg_module_name,
                     source_module_name=source_module_name,
                     added_edges=added_edges,
+                    retained_edges=retained_edges,
                     rationale=rationale,
                 )
         pkg_edits = tuple(pkg_edits_list)
@@ -1491,6 +1500,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
             rationale=rationale,
             destination_runtime_import_sources=destination_runtime_import_sources,
             source_runtime_import_sources=source_runtime_import_sources,
+            source_retained_import_sources=source_retained_import_sources,
             needs_registration_wiring=needs_registration_wiring,
             self_owned_complete_registration_move=self_owned_complete_registration_move,
             wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
@@ -1519,6 +1529,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
                     source_module_name,
                     dest_module_name,
                     added_runtime_import_sources=added_edges,
+                    retained_runtime_import_sources=retained_edges,
                 )
                 if src_cycle is not None:
                     raise NeedsInput(
@@ -1555,6 +1566,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
         pkg_module_name: str,
         source_module_name: str,
         added_edges: tuple[tuple[str, tuple[str, ...]], ...],
+        retained_edges: tuple[tuple[str, tuple[str, ...]], ...],
         rationale: str,
     ) -> None:
         if source_module_name.rpartition(".")[0] != pkg_module_name:
@@ -1569,6 +1581,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
             pkg_module_name,
             source_module_name,
             added_runtime_import_sources=added_edges,
+                    retained_runtime_import_sources=retained_edges,
         )
         if src_pkg_cycle is not None:
             raise NeedsInput(
@@ -1626,6 +1639,7 @@ class _WiresSourceImport(DestinationRegistrationWiring):
         rationale: str,
         destination_runtime_import_sources: tuple[str, ...] = (),
         source_runtime_import_sources: tuple[str, ...] = (),
+        source_retained_import_sources: tuple[str, ...],
         needs_registration_wiring: bool = True,
         self_owned_complete_registration_move: bool = False,
         wire_source_for_left_behind_subclasses: bool = False,
@@ -1659,6 +1673,9 @@ class _WiresSourceImport(DestinationRegistrationWiring):
                     source_module_name,
                     dest_module_name,
                     added_runtime_import_sources=added_dest_edges,
+                    retained_runtime_import_sources=(
+                        (source_module_name, source_retained_import_sources),
+                    ),
                 )
                 if src_cycle is not None:
                     raise NeedsInput(
@@ -1696,6 +1713,7 @@ class _WiresSourceImport(DestinationRegistrationWiring):
                 rationale=rationale,
                 destination_runtime_import_sources=destination_runtime_import_sources,
                 source_runtime_import_sources=source_runtime_import_sources,
+            source_retained_import_sources=source_retained_import_sources,
                 needs_registration_wiring=needs_registration_wiring,
                 self_owned_complete_registration_move=self_owned_complete_registration_move,
                 wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
@@ -1756,6 +1774,7 @@ class ExistingDestinationOwnerWiring(DestinationRegistrationWiring):
         rationale: str,
         destination_runtime_import_sources: tuple[str, ...] = (),
         source_runtime_import_sources: tuple[str, ...] = (),
+        source_retained_import_sources: tuple[str, ...],
         needs_registration_wiring: bool = True,
         self_owned_complete_registration_move: bool = False,
         wire_source_for_left_behind_subclasses: bool = False,

@@ -660,6 +660,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             rationale=request.rationale,
             destination_runtime_import_sources=dest_runtime_import_sources,
             source_runtime_import_sources=source_binding_import_sources,
+            source_retained_import_sources=cls._retained_source_import_sources(source_table, report),
             needs_registration_wiring=needs_registration_wiring,
             self_owned_complete_registration_move=self_owned_complete,
             wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
@@ -781,6 +782,22 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 for addition in edit.additions:
                     names.update(addition.bound_names)
         return frozenset(names)
+
+    @staticmethod
+    def _retained_source_import_sources(
+        source_table: ModuleSymbolTable, report: ModuleMoveDependencyReport
+    ) -> tuple[str, ...]:
+        """The runtime imports the source keeps: every one but those only the moved
+        declarations read, which the move deletes."""
+
+        removed = frozenset(dependency.name for dependency in report.source_removal_dependencies)
+        return tuple(
+            binding.request.one_name_source
+            for name, bindings in source_table.import_bindings_by_name.items()
+            if name not in removed
+            for binding in bindings
+            if binding.request.scope is ModuleImportScope.RUNTIME
+        )
 
     @staticmethod
     def _unused_source_import_removals(
