@@ -43,10 +43,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ScopeBindingCollector,
 )
-from nominal_refactor_advisor.lexical_scopes import (
-    LexicalNameResolution,
-    ScopeBindingProjection,
-)
+from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.local_dataflow import (
     pattern_bound_names,
     target_binding_names,
@@ -562,12 +559,8 @@ class _ModuleScopeContext:
 
         if self.names_checked:
             projection = ModuleLexicalDependencyProjection.from_module(tree)
-            for surface in projection.name_bindings:
-                if (
-                    not surface.use.is_direct_source
-                    or surface.resolution is not LexicalNameResolution.EXTERNAL
-                    or id(surface.reference) in skipped_node_ids
-                ):
+            for surface in projection.direct_external_bindings:
+                if id(surface.reference) in skipped_node_ids:
                     continue
                 if _is_deferred_annotation_surface(
                     surface, node_index.parents, future_annotations=self.future_annotations
