@@ -856,12 +856,9 @@ class AnsweredMethod:
                 all_spans.extend(extra_spans)
             answers = snapshot.type_checker.receiver_types(tuple(dict.fromkeys(all_spans)))
             for span, receiver in undeclared.items():
-                answer = answers.get(span)
+                answer = answers[span]
                 if not isinstance(answer, InferredReceiverType):
-                    raise NeedsInput(
-                        f"{receiver.where}: the type checker gives no type for the receiver",
-                        NeededInput.PROOF,
-                    )
+                    raise NeedsInput(f"{receiver.where}: {answer.untyped_detail()}", NeededInput.PROOF)
                 try:
                     if self.answers(
                         answer.classes,
@@ -875,10 +872,11 @@ class AnsweredMethod:
             for receiver, extra_spans in multi_undeclared:
                 verdicts: list[bool] = []
                 for span in extra_spans:
-                    answer = answers.get(span)
+                    answer = answers[span]
                     if not isinstance(answer, InferredReceiverType):
                         raise NeedsInput(
-                            f"{receiver.where}: the type checker gives no type for a binding of `{ast.unparse(receiver.expression)}`",
+                            f"{receiver.where}: for a binding of `{ast.unparse(receiver.expression)}`, "
+                            f"{answer.untyped_detail()}",
                             NeededInput.PROOF,
                         )
                     try:
