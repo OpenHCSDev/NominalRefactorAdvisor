@@ -13,38 +13,20 @@ from functools import cached_property
 from typing import ClassVar
 
 from nominal_refactor_advisor.class_index import (
-    ClassMemberAnswersABC,
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactModuleClassProjection,
+    DefinedOrAbsent,
 )
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary, HandedParameter
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
-class DeclaringClass(ClassMemberAnswersABC[tuple[str, ...]]):
+class DeclaringClass(DefinedOrAbsent[str]):
     """The class whose `def` a member lookup reaches; none for anything else."""
 
-    def assigned(self, owner: CompactIndexedClass, declaration: object) -> tuple[str, ...]:
-        return ()
-
-    def annotated_property(self, owner: CompactIndexedClass, declaration: object) -> tuple[str, ...]:
+    def defined(self, owner: CompactIndexedClass, declaration: object) -> tuple[str, ...]:
         return (owner.symbol,)
-
-    def annotated_method(self, owner: CompactIndexedClass, declaration: object) -> tuple[str, ...]:
-        return (owner.symbol,)
-
-    def unannotated_callable(self, owner: CompactIndexedClass, declaration: object) -> tuple[str, ...]:
-        return (owner.symbol,)
-
-    def missing(self) -> tuple[str, ...]:
-        return ()
-
-    def ambiguous(self) -> tuple[str, ...]:
-        return ()
-
-    def open(self) -> tuple[str, ...]:
-        return ()
 
 
 @dataclass(frozen=True)

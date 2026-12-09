@@ -2004,7 +2004,6 @@ class RepeatedBuilderAuthorityDerivation(
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
     ) -> RepeatedBuilderAuthorityDerivation:
-        authority.require_complete_owned_schema(context)
         derivations = cls.proven_derivations(context, authority)
         if not derivations:
             raise NeedsInput(

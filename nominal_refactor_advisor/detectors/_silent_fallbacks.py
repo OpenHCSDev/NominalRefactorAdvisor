@@ -622,16 +622,14 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
     2. Process/CLI failure exit: reporting `err` (or logging `.exception`) and
        returning a non-zero integer exit code (e.g. `return 1`).
     3. Error sink: forwarding `err` to a non-logging call (an error holder, failure
-       callback, UI presenter, `errors.append`) before any return; the error reached
-       its owner, whatever value the handler then returns.
+       callback, UI presenter, `errors.append`) before the handler returns, continues
+       or passes; the error reached its owner, whatever the handler does next.
     """
 
     caught_name = handler.name
     if not caught_name or not handler.body:
         return False
     is_return, returned = _RETURN_EXPR_VISITOR.visit(handler.body[-1])
-    if not is_return:
-        return False
     prefix = handler.body[:-1]
     collector = _ExceptionBoundaryVisitor(caught_name)
     for stmt in prefix:
@@ -642,7 +640,7 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
         for call in collector.calls
     ):
         return True
-    if returned is None:
+    if not is_return or returned is None:
         return False
     if _is_nonzero_int_exit_code(returned):
         return bool(prefix) and any(

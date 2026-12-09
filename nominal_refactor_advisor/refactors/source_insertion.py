@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from abc import abstractmethod
 from dataclasses import dataclass
 
@@ -7,6 +8,7 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     NamedDeclarationSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_imports import (
+    ImportBoundNameProjection,
     ModuleImportInsertionPoint,
     ModuleImportMutation,
 )
@@ -32,10 +34,13 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceLineSpan,
     SourceTargetEditor,
 )
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_spacing import (
     DestinationInsertionSpacing,
     SourceInsertionBoundary,
 )
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -177,6 +182,76 @@ class EnsureImportOperation(RefactorRecipeOperation):
             rationale=self.rationale
             or f"Ensure import source exists in {source_path!r}.",
         )
+
+
+class DeclaredNameImport:
+    """Import one declared name into a module, unless the module already imports it
+    from the same source; any other binding of the name refuses."""
+
+    @staticmethod
+    def scanned_import_source(
+        snapshot: CodemodSourceSnapshot,
+        source_path: str,
+        declaring_file_path: str,
+        name: str,
+    ) -> str:
+        """The clean import of a name declared in a scanned module, refused when there
+        is none or when it would close an import cycle."""
+
+        graph = snapshot.module_import_graph
+        import_source = graph.import_source(
+            importing_file_path=source_path,
+            imported_file_path=declaring_file_path,
+            imported_name=name,
+        )
+        if import_source is None:
+            raise NeedsInput(
+                f"cannot derive a clean import for `{name}` from {declaring_file_path}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        if graph.import_would_create_cycle(
+            importing_file_path=source_path,
+            imported_file_path=declaring_file_path,
+        ):
+            raise NeedsInput(
+                f"importing `{name}` into {source_path} would create an import cycle",
+                NeededInput.SOURCE_CHANGE,
+            )
+        return import_source
+
+    @staticmethod
+    def declared_name_import_edits(
+        snapshot: CodemodSourceSnapshot,
+        source_path: str,
+        name: str,
+        import_source: str,
+        rationale: str,
+    ) -> tuple[ModuleImportMutation, ...]:
+        for statement in snapshot.module_nodes_by_file_path[source_path].body:
+            if isinstance(statement, (ast.Import, ast.ImportFrom)):
+                if any(alias.name == "*" for alias in statement.names):
+                    raise NeedsInput(
+                        f"star import in {source_path} prevents proving `{name}` binding",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                for bound, source in ImportBoundNameProjection(statement).name_sources():
+                    if bound == name:
+                        if source == import_source:
+                            return ()
+                        raise NeedsInput(
+                            f"`{name}` already has an incompatible binding in {source_path}",
+                            NeededInput.SOURCE_CHANGE,
+                        )
+            elif name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)):
+                raise NeedsInput(
+                    f"`{name}` already has a local binding in {source_path}",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        return EnsureImportOperation(
+            target=SourceRewriteTarget(file_path=source_path),
+            import_source=import_source,
+            rationale=rationale,
+        ).source_edits(snapshot)
 
 
 @dataclass(frozen=True, kw_only=True)

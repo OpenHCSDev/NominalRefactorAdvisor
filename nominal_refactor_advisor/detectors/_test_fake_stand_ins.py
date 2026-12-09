@@ -54,7 +54,10 @@ from nominal_refactor_advisor.refactor_concepts import TestContractInheritanceCo
 from nominal_refactor_advisor.refactors.fake_stand_in import (
     InheritDeclaredContractOperation,
 )
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import (
+    FindingRecipeSynthesizer,
+    PrimaryEvidenceLineActionKeysMixin,
+)
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
 _ABC_QUALIFIED_BASES = frozenset({"abc.ABC"})
@@ -1562,22 +1565,11 @@ class CallableAnnotation:
 
 
 class FakeStandInFindingRecipeSynthesizer(
+    PrimaryEvidenceLineActionKeysMixin,
     FindingRecipeSynthesizer,
     TestContractInheritanceConcept,
 ):
     """Add stateless production ABC bases onto conforming test classes; route remaining stand-ins to source changes."""
-
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
-        evidence = finding.primary_evidence
-        if evidence is None:
-            return ()
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            ((evidence.file_path, f"{evidence.subject_symbol}:{evidence.line}"),),
-        )
 
     def evaluate_recipe_for_finding(
         self,

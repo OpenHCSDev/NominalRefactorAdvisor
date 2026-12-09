@@ -436,18 +436,28 @@ class PrimaryEvidenceActionKeysMixin:
         evidence = finding.primary_evidence
         if evidence is None:
             return ()
-        subject = (
-            evidence.subject_symbol
-            if self.action_key_child_subject is None
-            else FindingRecipeActionKey.child_subject(
-                evidence.subject_symbol,
-                self.action_key_child_subject,
-            )
-        )
         return FindingRecipeActionKey.from_finding_file_subjects(
             finding,
-            ((evidence.file_path, subject),),
+            ((evidence.file_path, self.primary_action_subject(evidence)),),
         )
+
+    def primary_action_subject(self, evidence: SourceLocation) -> str:
+        """The subject the key names: the witness's symbol, or its declared child."""
+
+        if self.action_key_child_subject is None:
+            return evidence.subject_symbol
+        return FindingRecipeActionKey.child_subject(
+            evidence.subject_symbol,
+            self.action_key_child_subject,
+        )
+
+
+class PrimaryEvidenceLineActionKeysMixin(PrimaryEvidenceActionKeysMixin):
+    """One conflict key per witnessed line, for findings that name several sites in one
+    symbol."""
+
+    def primary_action_subject(self, evidence: SourceLocation) -> str:
+        return f"{super().primary_action_subject(evidence)}:{evidence.line}"
 
 
 class FindingEvidenceActionKeysMixin:

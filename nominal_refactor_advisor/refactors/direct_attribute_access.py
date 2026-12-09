@@ -25,7 +25,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.class_index import (
-    ClassMemberAnswersABC,
+    ProvedUnbound,
     CompactClassFamilyIndex,
     CompactIndexedClass,
 )
@@ -77,34 +77,6 @@ _VARS_BUILTIN = "vars"
 _GETATTR_BUILTIN = "getattr"
 _NONE_WORD_RE = re.compile(r"\bNone\b")
 _SUMMARY_GROUP_RE = re.compile(r"^`([^`]+)` is reached by attribute name")
-
-
-class _UnboundMemberAnswer(ClassMemberAnswersABC[bool]):
-    """Whether a lookup proves that no class in a closed MRO binds the member."""
-
-    def assigned(self, owner: object, declaration: object) -> bool:
-        return False
-
-    def annotated_property(self, owner: object, declaration: object) -> bool:
-        return False
-
-    def annotated_method(self, owner: object, declaration: object) -> bool:
-        return False
-
-    def unannotated_callable(self, owner: object, declaration: object) -> bool:
-        return False
-
-    def missing(self) -> bool:
-        return True
-
-    def ambiguous(self) -> bool:
-        return False
-
-    def open(self) -> bool:
-        return False
-
-
-_UNBOUND_MEMBER = _UnboundMemberAnswer()
 
 
 def _class_def_for_symbol(
@@ -189,7 +161,7 @@ def _class_guarantees_attribute(
     if mro is None:
         return False
     for hook in _LOOKUP_HOOKS:
-        if not class_index.member_in_mro(symbol, hook).answer(_UNBOUND_MEMBER):
+        if not class_index.member_in_mro(symbol, hook).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
         indexed = class_index.class_for(declaration.symbol)
@@ -215,7 +187,7 @@ def _class_provably_lacks_attribute(
     if mro is None:
         return False
     for member in (attr_name, *_LOOKUP_HOOKS):
-        if not class_index.member_in_mro(symbol, member).answer(_UNBOUND_MEMBER):
+        if not class_index.member_in_mro(symbol, member).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
         indexed = class_index.class_for(declaration.symbol)
@@ -315,7 +287,7 @@ def _class_guarantees_instance_dict_attribute(
     if mro is None:
         return False
     for hook in _LOOKUP_HOOKS:
-        if not class_index.member_in_mro(symbol, hook).answer(_UNBOUND_MEMBER):
+        if not class_index.member_in_mro(symbol, hook).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
         indexed = class_index.class_for(declaration.symbol)

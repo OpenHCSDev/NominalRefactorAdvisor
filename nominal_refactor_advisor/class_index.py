@@ -211,8 +211,10 @@ from nominal_refactor_advisor.class_creation_store import (
     NO_BINDINGS,
     CreatedClassStore,
     CreationBindings,
+    CreationCallee,
     FunctionNode,
     _functions,
+    module_callees,
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.source_execution import SourceModuleExecution
@@ -231,6 +233,18 @@ class ModuleTopLevelFunctions(ParsedModuleFact):
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> Self:
         return cls(_functions(parsed_module.module.body))
+
+
+@dataclass(frozen=True)
+class ModuleTopLevelCallees(ParsedModuleFact):
+    """What each top-level name of a module runs when called, read once per parse
+    for class creation checks."""
+
+    callees: Mapping[str, CreationCallee]
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> Self:
+        return cls(module_callees(parsed_module.module.body))
 
 
 class ClassRegistryFacts(NamedTuple):
@@ -268,8 +282,8 @@ class ClassRegistryFacts(NamedTuple):
         module_binding_snapshot: ModuleNominalBindingSnapshot,
         parsed_module: ParsedModule,
     ) -> ClassRegistryFacts:
-        creation = CreatedClassStore.of_module_functions(
-            node, parsed_module.fact(ModuleTopLevelFunctions).functions
+        creation = CreatedClassStore.of_module_callees(
+            node, parsed_module.fact(ModuleTopLevelCallees).callees
         )
         return cls(
             metaclass_references=tuple(
@@ -993,6 +1007,77 @@ class ClassMemberAnswersABC(ABC, Generic[MemberAnswerT]):
     @abstractmethod
     def open(self) -> MemberAnswerT:
         raise NotImplementedError
+
+
+
+class DefinedMemberAnswers(ClassMemberAnswersABC[MemberAnswerT]):
+    """A consumer answering every `def` the lookup reaches, property, method or
+    unannotated callable, one way: by the class defining it and that `def`."""
+
+    @abstractmethod
+    def defined(
+        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
+    ) -> MemberAnswerT:
+        raise NotImplementedError
+
+    def annotated_property(
+        self, owner: CompactIndexedClass, declaration: CompactAnnotatedProperty
+    ) -> MemberAnswerT:
+        return self.defined(owner, declaration)
+
+    def annotated_method(
+        self, owner: CompactIndexedClass, declaration: CompactAnnotatedMethod
+    ) -> MemberAnswerT:
+        return self.defined(owner, declaration)
+
+    def unannotated_callable(
+        self, owner: CompactIndexedClass, declaration: CompactUnannotatedCallable
+    ) -> MemberAnswerT:
+        return self.defined(owner, declaration)
+
+
+DefinedT = TypeVar("DefinedT")
+
+
+class DefinedOrAbsent(DefinedMemberAnswers[tuple[DefinedT, ...]]):
+    """What a reached `def` gives, and nothing for any other outcome."""
+
+    def assigned(
+        self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
+    ) -> tuple[DefinedT, ...]:
+        return ()
+
+    def missing(self) -> tuple[DefinedT, ...]:
+        return ()
+
+    def ambiguous(self) -> tuple[DefinedT, ...]:
+        return ()
+
+    def open(self) -> tuple[DefinedT, ...]:
+        return ()
+
+
+class ProvedUnbound(DefinedMemberAnswers[bool]):
+    """Whether a lookup proves no class of a closed MRO binds the member."""
+
+    def defined(
+        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
+    ) -> bool:
+        return False
+
+    def assigned(
+        self, owner: CompactIndexedClass, declaration: CompactClassMemberDeclaration
+    ) -> bool:
+        return False
+
+    def missing(self) -> bool:
+        return True
+
+    def ambiguous(self) -> bool:
+        return False
+
+    def open(self) -> bool:
+        return False
 
 
 class ClassMemberLookup(ABC):
@@ -2931,9 +3016,17 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
                 for symbol in (class_symbol, *descendants, *ancestors)
                 if symbol in classes
                 for spelled in classes[symbol].unresolved_base_names
-                if ForeignBase(spelled).may_declare(member)
+                if self.unscanned_base_may_bind(symbol, spelled, member)
             )
         )
+
+    def unscanned_base_may_bind(self, class_symbol: str, spelled: str, member: str) -> bool:
+        """Whether the base `class_symbol` spells `spelled`, outside the scan, may bind
+        `member`. This index holds no MRO, so it reads only standard-library bases; any
+        other may."""
+
+        del class_symbol
+        return ForeignBase(spelled).may_declare(member)
 
     def descendant_symbols(self, base_symbol: str) -> tuple[str, ...]:
         if base_symbol not in self.classes_by_symbol:
@@ -2943,16 +3036,27 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
     def standard_dataclass_field_names(self, class_symbol: str) -> tuple[str, ...] | None:
         """Semantic dataclass field names in MRO order for a standard dataclass, or None."""
 
+        fields = self.standard_dataclass_fields(class_symbol)
+        return None if fields is None else tuple(name for name, _owner, _field in fields)
+
+    def standard_dataclass_fields(
+        self, class_symbol: str
+    ) -> tuple[tuple[str, str, CompactDataclassFieldDeclaration], ...] | None:
+        """Each semantic field of a standard dataclass, in `dataclasses` order, with the
+        class whose declaration it takes: a name keeps its first position and its latest
+        declaration. None when the class is not a standard dataclass, or when a base
+        outside the scan may itself be a dataclass, so its fields cannot be read."""
+
         owner = self.class_for(class_symbol)
         if owner is None:
             return None
         try:
-            declaration = owner.dataclass_declaration.require_standard(
+            owner.dataclass_declaration.require_standard(
                 "a mapping schema is a standard dataclass"
             )
         except NotStandardDataclass:
             return None
-        fields: dict[str, None] = {}
+        order: list[str] = []
         visited: set[str] = set()
 
         def collect(symbol: str) -> None:
@@ -2964,22 +3068,31 @@ class ClassDeclarationIndex(Generic[ClassDeclarationT]):
                 return
             for base_symbol in reversed(record.resolved_base_symbols):
                 collect(base_symbol)
+            order.append(symbol)
+
+        collect(class_symbol)
+        records = tuple(self.class_for(symbol) for symbol in order)
+        if any(
+            ForeignBase(spelled).may_declare("__dataclass_fields__")
+            for record in records
+            if record is not None
+            for spelled in record.unresolved_base_names
+        ):
+            return None
+        fields: dict[str, tuple[str, CompactDataclassFieldDeclaration]] = {}
+        for symbol, record in zip(order, records):
+            if record is None:
+                continue
             try:
-                base_decl = record.dataclass_declaration.require_standard(
+                declaration = record.dataclass_declaration.require_standard(
                     "a mapping schema is a standard dataclass"
                 )
             except NotStandardDataclass:
-                return
-            for record_field in base_decl.fields:
+                continue
+            for record_field in declaration.fields:
                 if record_field.role.contributes_semantic_field:
-                    fields[record_field.name] = None
-
-        for base_symbol in reversed(owner.resolved_base_symbols):
-            collect(base_symbol)
-        for record_field in declaration.fields:
-            if record_field.role.contributes_semantic_field:
-                fields[record_field.name] = None
-        return tuple(fields)
+                    fields[record_field.name] = (symbol, record_field)
+        return tuple((name, symbol, record_field) for name, (symbol, record_field) in fields.items())
 
 
 @dataclass
@@ -3210,6 +3323,28 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
 
         mro = authority.resolve(owner_symbol).mro_type
         return mro is not None and self.creation.bindings(mro.declarations).may_bind(member_name)
+
+    def unscanned_base_may_bind(self, class_symbol: str, spelled: str, member: str) -> bool:
+        """Read through the declared MRO of `class_symbol`: an ancestor outside the scan
+        counts when its installed source binds `member`, when its source cannot be read,
+        or when creating the class may bind it. The MRO does not say which spelled base
+        brought an ancestor in, so every unscanned base of a class that may answers."""
+
+        del spelled
+
+        authority = self.declared_mro_authority
+        mro = authority.resolve(class_symbol).mro_type
+        if mro is None:
+            return True
+        return (
+            self._reaches_opaque_base(class_symbol, authority, member)
+            or self._creation_may_bind(class_symbol, authority, member)
+            or any(
+                declaration.symbol not in self.classes_by_symbol
+                and self._binds_member(declaration, member)
+                for declaration in mro.declarations
+            )
+        )
 
     @staticmethod
     def _reaches_opaque_base(owner_symbol: str, authority: ClassMroAuthority, member_name: str) -> bool:
