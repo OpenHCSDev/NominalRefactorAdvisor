@@ -133,7 +133,7 @@ def _body_referenced_classes_by_owner(
 
 
 def _is_capability_mixin_candidate(indexed: CompactIndexedClass) -> bool:
-    if indexed.own_dataclass_field_names or indexed.direct_enum_member_names:
+    if indexed.dataclass_declaration.fields or indexed.direct_enum_member_names:
         return False
     if indexed.simple_name.startswith("_"):
         return False

@@ -59,6 +59,7 @@ class _TopLevelImportAndExportScanner(ShallowAstNodeProbe):
     def __init__(self) -> None:
         self.bindings: dict[str, tuple[ast.stmt, str, bool]] = {}
         self.duplicate_bounds: set[str] = set()
+        self.from_imported_modules: set[str] = set()
         self._all_collector = _ExplicitAllCollector()
 
     @property
@@ -86,6 +87,7 @@ class _TopLevelImportAndExportScanner(ShallowAstNodeProbe):
         top = node.module.split(".", 1)[0]
         if top in sys.stdlib_module_names:
             return
+        self.from_imported_modules.add(node.module)
         for alias in node.names:
             if alias.name == "*":
                 continue
@@ -152,6 +154,18 @@ class _ModuleNameUsageProbe(ast.NodeVisitor):
         self.uses[node.id].append(tuple(attrs))
 
 
+def _is_name_only_binding(
+    bound: str,
+    candidates: dict[str, tuple[ast.stmt, str, bool]],
+    read_chains: Sequence[tuple[str, ...]],
+) -> bool:
+    return (
+        bound in candidates
+        and bool(read_chains)
+        and all(chain and chain[-1] == "__name__" for chain in read_chains)
+    )
+
+
 class ImportOnlyForModuleNameSiteFamily(
     ScanSiteFamily[ModuleNameCandidateSite, str]
 ):
@@ -182,11 +196,23 @@ class ImportOnlyForModuleNameSiteFamily(
                 parent_map[child] = parent
         probe = _ModuleNameUsageProbe(frozenset(candidates), parent_map)
         probe.visit(parsed_module.module)
+        eagerly_loaded_modules = set(scanner.from_imported_modules)
+        for bound, (_stmt, target_module, is_direct) in scanner.bindings.items():
+            if not is_direct:
+                continue
+            read_chains = probe.uses.get(bound, ())
+            if not _is_name_only_binding(bound, candidates, read_chains):
+                eagerly_loaded_modules.add(target_module)
         for bound, (stmt, target_module, is_direct_import) in candidates.items():
             if bound in probe.rebound:
                 continue
             read_chains = probe.uses[bound]
             if not read_chains:
+                continue
+            if any(
+                loaded == target_module or loaded.startswith(f"{target_module}.")
+                for loaded in eagerly_loaded_modules
+            ):
                 continue
             if all(chain and chain[-1] == "__name__" for chain in read_chains):
                 yield ModuleNameCandidateSite(

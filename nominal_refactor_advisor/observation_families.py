@@ -965,6 +965,30 @@ _RUNTIME_PROCESS_STATE_MODULE_ATTRS: frozenset[tuple[str, str]] = frozenset(
         ("os", "environb"),
     }
 )
+_RUNTIME_PLATFORM_MODULE_ATTRS = frozenset(
+    {
+        ("sys", "platform"),
+        ("sys", "version_info"),
+        ("os", "name"),
+    }
+)
+
+
+def _is_runtime_platform_compare(
+    node: ast.Compare,
+    module_targets: Mapping[str, str],
+) -> bool:
+    """Whether `node` is a stdlib OS/platform predicate like `sys.platform != 'win32'` or `os.name == 'nt'`."""
+
+    reads = [
+        (module_targets.get(projection[0]), projection[1])
+        for item in ast.walk(node)
+        if (projection := ExpressionReference.decoded(item).attribute_projection)
+        is not None
+    ]
+    return bool(reads) and all(
+        read in _RUNTIME_PLATFORM_MODULE_ATTRS for read in reads
+    )
 
 
 def _is_runtime_process_state_subscript(
@@ -990,7 +1014,8 @@ def _module_expression_shapes(
     A bare dotted module path (`torch.nn.Module`, `urllib.error.HTTPError`,
     `pytest.mark.asyncio`, `sys.float_info.min`) already references its one
     canonical declaration; live process inputs (`sys.argv[...]`,
-    `os.environ[...]`) vary at runtime rather than restating a constant.
+    `os.environ[...]`) and stdlib OS/platform guards (`sys.platform != 'win32'`,
+    `os.name == 'nt'`) vary per host rather than restating a domain constant.
     Only composite tuples, constant-indexed subscripts over module constants,
     and comparisons over module attributes are collected. A callee and a
     subscript's index or type argument (`tuple[ast.expr, ...]`) are not values.
@@ -1008,15 +1033,22 @@ def _module_expression_shapes(
     }
     index = parsed_module.syntax_index
     shapes: list[ModuleExpressionShape] = []
-    for node_index, node in sorted(
+    candidate_nodes = sorted(
         (
             *index.indexed_nodes_of_type(ast.Tuple),
-            *index.indexed_nodes_of_type(ast.Subscript),
-            *index.indexed_nodes_of_type(ast.Compare),
+            *(
+                (sub_index, sub_node)
+                for sub_index, sub_node in index.indexed_nodes_of_type(ast.Subscript)
+                if not _is_runtime_process_state_subscript(sub_node, module_targets)
+            ),
+            *(
+                (cmp_index, cmp_node)
+                for cmp_index, cmp_node in index.indexed_nodes_of_type(ast.Compare)
+                if not _is_runtime_platform_compare(cmp_node, module_targets)
+            ),
         )
-    ):
-        if _is_runtime_process_state_subscript(node, module_targets):
-            continue
+    )
+    for node_index, node in candidate_nodes:
         attribute_reads = sum(
             isinstance(item, ast.Attribute) for item in ast.walk(node)
         )

@@ -501,7 +501,7 @@ class SpelledModules:
     DOTTED = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
     RETURNS_MODULE = "import_module"
     TAKES_MODULE = "files"
-    SELECTS_ONLY = frozenset(("__import__", "find_spec"))
+    SELECTS_ONLY = frozenset(("__import__",))
     MODULE_TABLE = "sys.modules"
     MODULE_TABLE_METHODS = frozenset(("get", "pop", "setdefault"))
     RUN_MODULE = "-m"

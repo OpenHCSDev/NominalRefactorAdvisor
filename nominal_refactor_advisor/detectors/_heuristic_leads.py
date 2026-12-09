@@ -169,7 +169,7 @@ class LongConditionFactoringLeadDetector(
         "Long boolean decision splits an owned predicate across inline terms",
         "A long decision usually restates an owned state check, probes another object's state, or fuses independent rules into one anonymous boolean. Trace the terms to their owner and replace with a named method or rule family while preserving Python's short-circuit order and effects.",
         "collapse into an owned method or rule family once short-circuit order and effects are traced",
-        "four or more direct boolean terms in one original if/while decision test",
+        "three or more direct boolean terms in one original if/while decision test",
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
@@ -249,6 +249,11 @@ class RepeatedLiteralRosterLeadDetector(
         self, module: ParsedModule, config: DetectorConfig
     ) -> list[RefactorFinding]:
         index = module.syntax_index
+        literal_slices = {
+            sub.slice
+            for _sub_index, sub in index.indexed_nodes_of_type(ast.Subscript)
+            if ExpressionReference.decoded(sub.value).terminal_name == "Literal"
+        }
         groups: dict[tuple[str, tuple[str, ...]], list[SourceLocation]] = defaultdict(
             list
         )
@@ -259,6 +264,8 @@ class RepeatedLiteralRosterLeadDetector(
                 *index.indexed_nodes_of_type(ast.List),
             )
         ):
+            if node in literal_slices:
+                continue
             values = node.elts
             if len(values) < 2 or not all(
                 isinstance(value, ast.Constant) and isinstance(value.value, str)

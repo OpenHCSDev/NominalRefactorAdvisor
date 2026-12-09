@@ -327,7 +327,7 @@ class PatternId(IntEnum):
         stable_id=23,
         display_name="Source-Backed Condition Factoring Lead",
         required_relation=(
-            "One original decision test combines four or more direct boolean terms. "
+            "One original decision test combines three or more direct boolean terms. "
             "Trace the terms to their owner and collapse into a named method or "
             "rule family while preserving short-circuit order and effects."
         ),
