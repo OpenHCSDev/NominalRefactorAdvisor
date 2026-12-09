@@ -1054,7 +1054,12 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         return next(iter(types)) if len(types) == 1 else ""
 
     def _lookup_local_class_member_val(self, cls_fqn: str, attr: str) -> str:
-        return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
+        """The type a read of `attr` yields: a descriptor's `__get__` return for a member whose
+        class defines one in this module, as `RepositoryQueryIndex.descriptor_value_type`
+        answers across modules."""
+        value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
+        bound = self._class_member_types.get(value, {}).get("__get__", ("", ""))[0]
+        return bound or value
 
     def _lookup_local_class_member_elem(self, cls_fqn: str, attr: str) -> str:
         return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]

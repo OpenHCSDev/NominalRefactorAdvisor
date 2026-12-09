@@ -15,6 +15,7 @@ mypy is NRA's `types` extra; without it the gate raises, rather than passing.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
@@ -26,6 +27,15 @@ from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeErrors
+
+
+UNANALYZED_BASE_ARTIFACTS = ('for "__init_subclass__" of "object"',)
+"""Messages that say nothing about the code: the shared build skips imports it does not scan
+(`TypeCheckerSession.options`, `follow_imports = "skip"`), so a base from an installed package
+types as `Any`, and mypy then checks the class keywords against `object.__init_subclass__`
+(personal-model `class WarmStatePolicy(DeclaredFamily, affix=...)`: "Unexpected keyword argument
+"affix" for "__init_subclass__" of "object""). A new file subclassing such a base would report
+it on every class."""
 
 
 @dataclass(frozen=True)
@@ -62,16 +72,32 @@ class TypeErrorsWritten(DiffGateFinding):
 
 
 def type_errors_written(
-    head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path
+    head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
+    repo_root: Path,
+    renamed: Mapping[str, str],
 ) -> tuple[TypeErrorsWritten, ...]:
     """The errors the head tree's build reports that the base tree's lacks, one finding per line.
-    Each build covers the whole scanned tree, so an unchanged file a diff breaks reports too."""
+    Each build covers the whole scanned tree, so an unchanged file a diff breaks reports too; a
+    file git pairs as moved (`renamed`, old to new relative path) is compared at its new path."""
 
     TypeErrors.require_available()
     head = TypeErrors.of(SourceTexts(tuple(head_modules)))
-    base = TypeErrors.of(SourceTexts(tuple(base_modules)))
+    built = TypeErrors.of(SourceTexts(tuple(base_modules)))
+    head_key = {str(Path(path).resolve()): path for path in head.by_file}
+    moved = {
+        str((repo_root / old).resolve()): head_key.get(
+            str((repo_root / new).resolve()), str((repo_root / new).resolve())
+        )
+        for old, new in renamed.items()
+    }
+    base = TypeErrors(
+        {moved.get(str(Path(path).resolve()), path): errors for path, errors in built.by_file.items()}
+    )
     by_line: defaultdict[tuple[str, int], list[CheckerSite]] = defaultdict(list)
     for error in head.introduced_since(base):
+        if any(artifact in error.message for artifact in UNANALYZED_BASE_ARTIFACTS):
+            continue
         by_line[(Path(error.path).resolve().relative_to(repo_root).as_posix(), error.line)].append(
             error
         )

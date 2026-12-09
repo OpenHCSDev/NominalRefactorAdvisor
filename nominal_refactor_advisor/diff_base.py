@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC
 import ast
 from collections import Counter, defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
@@ -289,6 +289,31 @@ class _GitPythonDiffChanges:
     present_in_head: tuple[str, ...]
     restore_from_base: tuple[str, ...]
     added_since_base: tuple[str, ...]
+    renamed: Mapping[str, str] = field(default_factory=dict)
+    """Each base path git pairs with a head path as a rename (`git diff -M`), old to new: a moved
+    file is the same code, so its base findings and base source are compared at its new path."""
+
+    def head_path(self, base_path: str) -> str:
+        """Where `base_path`'s code lives at head: its rename target, or itself."""
+        return self.renamed.get(base_path, base_path)
+
+    @property
+    def base_path_of(self) -> dict[str, str]:
+        """Each renamed file's head path, to the base path it was moved from."""
+        return {new: old for old, new in self.renamed.items()}
+
+    @staticmethod
+    def renames(repo_root: Path, base_commit: str) -> dict[str, str]:
+        """Git's rename pairs since `base_commit`, old path to new."""
+        output = _run_git(
+            repo_root,
+            ("diff", "-M", "--diff-filter=R", "--name-status", base_commit, "--", "*.py"),
+        )
+        pairs: dict[str, str] = {}
+        for raw_line in output.splitlines():
+            _status, old, new = raw_line.strip().split("\t")
+            pairs[old] = new
+        return pairs
 
     @classmethod
     def from_repo(cls, repo_root: Path, base_commit: str) -> _GitPythonDiffChanges:
@@ -311,6 +336,7 @@ class _GitPythonDiffChanges:
             present_in_head=tuple(sorted(set(present))),
             restore_from_base=tuple(sorted(set(restore))),
             added_since_base=tuple(sorted(set(added))),
+            renamed=cls.renames(repo_root, base_commit),
         )
 
 
@@ -748,7 +774,8 @@ def _git_changed_lines_by_file(
     changed_files: Sequence[str],
     untracked_paths: Sequence[str],
 ) -> tuple[dict[str, frozenset[int]], frozenset[str]]:
-    """Collect modified line numbers in head per changed file plus whole-file additions."""
+    """Collect modified line numbers in head per changed file plus whole-file additions. Git
+    pairs a moved file with its old path (`-M`), so a move writes only the lines it changed."""
 
     whole_files = frozenset(untracked_paths)
     tracked = tuple(path for path in changed_files if path not in whole_files)
@@ -756,7 +783,7 @@ def _git_changed_lines_by_file(
         return {}, whole_files
     output = _run_git(
         repo_root,
-        ("diff", "--no-renames", "-U0", base_commit, "--", *tracked),
+        ("diff", "-M", "-U0", base_commit, "--", *tracked),
     )
     lines_by_file: dict[str, set[int]] = defaultdict(set)
     current_file = ""
@@ -2184,6 +2211,7 @@ def _newly_written_index_findings(
     *,
     repo_root: Path,
     changed_files: Sequence[str],
+    renamed: Mapping[str, str],
 ) -> tuple[RefactorFinding, ...]:
     """Gate what this diff writes against the whole repository's query index.
 
@@ -2193,7 +2221,8 @@ def _newly_written_index_findings(
       (`RuntimeSliceProjection.map_slices`, which the class never had, openhcs Pass 21).
     - A construction site that skips the setup call the class's other construction sites make
       (personal-model's `PlateauTracker(...)` never followed by `.observe(start, step=0)`).
-    Text the changed file already held at the base is not this diff's to answer."""
+    Text the changed file already held at the base, at its old path when git pairs a move, is not
+    this diff's to answer."""
 
     resolved_root = repo_root.resolve()
     changed = frozenset(str((resolved_root / rel_path).resolve()) for rel_path in changed_files)
@@ -2204,6 +2233,10 @@ def _newly_written_index_findings(
         for module in base_modules
         if module.resolved_file_path in changed
     }
+    for old_path, new_path in renamed.items():
+        moved = base_sources.get(str((resolved_root / old_path).resolve()))
+        if moved is not None:
+            base_sources[str((resolved_root / new_path).resolve())] = moved
     index = RepositoryQueryIndex.load(resolved_root, include_tests=True)
     within = {
         path for path in index.field_accesses_by_path if str(Path(path).resolve()) in changed
@@ -2564,7 +2597,9 @@ def run_diff_base_analysis(
                     cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
                 )
                 base_findings = tuple(
-                    _normalize_finding_paths(finding, repo_root)
+                    _normalize_finding_paths(finding, repo_root).with_normalized_paths(
+                        git_changes.head_path
+                    )
                     for finding in base_result.findings
                 )
             base_seconds = round(time.perf_counter() - t_base, 3)
@@ -2650,12 +2685,14 @@ def run_diff_base_analysis(
                 base_modules,
                 repo_root=repo_root,
                 changed_files=changed_files,
+                renamed=git_changes.renamed,
             )
             existed_at_base = frozenset(git_changes.restore_from_base)
+            moved_from = git_changes.base_path_of
             base_sources_by_path = {
-                path: _run_git(repo_root, ("show", f"{base_commit}:{path}"))
+                path: _run_git(repo_root, ("show", f"{base_commit}:{moved_from.get(path, path)}"))
                 for path in changed_files
-                if path in existed_at_base
+                if moved_from.get(path, path) in existed_at_base
             }
             head_by_path = tuple(
                 (_relative_posix(str(module.path), repo_root), module) for module in head_modules
@@ -2670,7 +2707,9 @@ def run_diff_base_analysis(
                     *repeated_measurements_written(
                         head_by_path, frozenset(changed_files), base_sources_by_path
                     ),
-                    *type_errors_written(head_modules, base_modules, repo_root),
+                    *type_errors_written(
+                        head_modules, base_modules, repo_root, git_changes.renamed
+                    ),
                 )
             )
             adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
