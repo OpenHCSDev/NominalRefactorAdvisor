@@ -409,6 +409,15 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                     f"    ... +{len(subclass_rows) - limit} more (pass --limit 0 to expand)"
                 )
 
+        for external_base, external_subs in sorted(
+            index.external_base_subclasses_by_short_name.get(target.short_name, {}).items()
+        ):
+            sample = ", ".join(sub.local_qualname for sub in external_subs[:4])
+            lines.append(
+                f"  also named {target.short_name}: {external_base} (imported, not this class) "
+                f"has {len(external_subs)} direct repo subclass(es): {sample}"
+            )
+
         bypasses_found = [
             (sub, bypasses)
             for sub, _depth, _parent_fqn, _desc_count, bypasses in subclass_rows
