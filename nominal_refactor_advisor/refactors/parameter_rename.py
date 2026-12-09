@@ -228,7 +228,7 @@ def declaring_class(
     class_qualname, method_name = method_qualname.rsplit(".", 1)
     return (
         ResolvedClassTarget.from_rewrite_target(
-            snapshot, SourceRewriteTarget(file_path=file_path, qualname=class_qualname),
+            snapshot, SourceRewriteTarget.for_symbol(file_path, class_qualname),
         ),
         method_name,
     )
