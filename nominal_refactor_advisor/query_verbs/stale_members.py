@@ -252,7 +252,7 @@ class StaleReferences:
             for cls in related & index.classes_by_fqn.keys()
             for base in index.classes_by_fqn[cls].resolved_bases
             if base not in index.classes_by_fqn
-        } | (related - index.classes_by_fqn.keys())
+        }
         names: set[str] = {
             name for cls in related & index.classes_by_fqn.keys() for name in self._own_names(cls)
         }

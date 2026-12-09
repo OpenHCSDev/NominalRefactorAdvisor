@@ -41,7 +41,6 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
-from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.new_type_errors import type_errors_written
 from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
@@ -1376,7 +1375,7 @@ def run_class_zero_audit(
         with InstalledModule.cached_for_parse_cache(
             parse_cache_dir=cache_dir,
             use_parse_cache=use_parse_cache,
-            repo_root=DeclaredRoot.enclosing_repo_root(scope.analysis_roots[0]),
+            scanned=scope.analysis_roots[0],
         ):
             modules = parse_python_module_roots(
                 scope.analysis_roots,
@@ -2554,7 +2553,7 @@ def run_diff_base_analysis(
         with InstalledModule.cached_for_parse_cache(
             parse_cache_dir=cache_dir,
             use_parse_cache=use_parse_cache,
-            repo_root=DeclaredRoot.enclosing_repo_root(anchor_analysis_root),
+            scanned=anchor_analysis_root,
         ):
             t_head = time.perf_counter()
             if head_scope is None:

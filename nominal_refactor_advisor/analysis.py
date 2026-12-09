@@ -53,7 +53,6 @@ from nominal_refactor_advisor.analysis_cache import (
 )
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.collection_algebra import DeferredBatchSequence
-from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -3338,7 +3337,7 @@ def analyze_compact_roots_with_cache(
         with InstalledModule.cached_for_parse_cache(
             parse_cache_dir=cache_dir,
             use_parse_cache=use_parse_cache,
-            repo_root=DeclaredRoot.enclosing_repo_root(roots[0]) if roots else None,
+            scanned=roots[0] if roots else None,
         ):
             projection_manifest.findings_by_detector(
                 config,
@@ -5498,7 +5497,7 @@ def analyze_path(
     with InstalledModule.cached_for_parse_cache(
         parse_cache_dir=cache_dir,
         use_parse_cache=use_parse_cache,
-        repo_root=DeclaredRoot.enclosing_repo_root(root),
+        scanned=root,
     ):
         return (
             FastCachedPathAnalysisAuthority(request)
@@ -5537,7 +5536,7 @@ def analyze_paths(
     with InstalledModule.cached_for_parse_cache(
         parse_cache_dir=cache_dir,
         use_parse_cache=use_parse_cache,
-        repo_root=DeclaredRoot.enclosing_repo_root(roots[0]) if roots else None,
+        scanned=roots[0] if roots else None,
     ):
         return (
             FastCachedPathAnalysisAuthority(request)
