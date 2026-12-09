@@ -118,11 +118,17 @@ class NoWarmBuild(ForkPointBuild):
             _say(f"mypy could not build fork point {key.fork_point[:8]}; both builds cold")
             return (self, *_cold(head, base))
         engine, base_errors = seeded
-        # The graph lives as long as the build: out of every later collection's walk.
+        built = perf_counter() - started
+        # The graph lives as long as the build: out of every later collection's walk. Cyclic
+        # garbage (the seed's, and whatever this request left so far) is collected first, once
+        # per seed, or freezing would keep it until the build is dropped.
+        started = perf_counter()
+        reclaimed = gc.collect()
         gc.freeze()
         _say(
             f"built the warm build of fork point {key.fork_point[:8]} "
-            f"({engine.module_count} modules, {perf_counter() - started:.1f} s, frozen out of GC)"
+            f"({engine.module_count} modules, {built:.1f} s); collected {reclaimed} unreachable "
+            f"cyclic objects in {perf_counter() - started:.2f} s, then froze it out of GC"
         )
         return WarmBuild(key, engine, base_errors).compared(key, head, base)
 
