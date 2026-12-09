@@ -76,6 +76,21 @@ class FindingSummary(SemanticRecord):
             )
         )
 
+    def top_pattern_histogram(self, *, limit: int = 12) -> str:
+        """Compact top-pattern count histogram (`P23: 233 | P111: 126 | ...`)."""
+
+        ranked = sorted(
+            self.pattern_counts,
+            key=lambda item: (-item.count, item.pattern_id),
+        )
+        if not ranked:
+            return ""
+        head = " | ".join(f"P{item.pattern_id}: {item.count}" for item in ranked[:limit])
+        remaining = len(ranked) - limit
+        if remaining > 0:
+            return f"{head} (+{remaining} more patterns)"
+        return head
+
 
 @dataclass(frozen=True)
 class FindingDetectorCountsAuthority:

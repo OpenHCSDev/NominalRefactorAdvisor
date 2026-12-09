@@ -123,9 +123,8 @@ class ShapeFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
 
 
 class _TypedLiteralKindContract:
-    """Shared registry-skip and literal-kind discriminator for literal observation families and specs."""
+    """Shared literal-kind discriminator for literal observation families and specs."""
 
-    _registry_skip = True
     literal_kind: ClassVar[LiteralKind]
 
 
@@ -135,6 +134,7 @@ class TypedLiteralObservationFamily(
 ):
     """Observation family root specialized by a literal-kind discriminator."""
 
+    _registry_skip = True
     item_type = LiteralDispatchObservation
     spec_root: ClassVar[type[AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]]]
 
@@ -358,6 +358,7 @@ class TypedLiteralObservationSpec(
     _TypedLiteralKindContract,
     AutoRegisteredModuleShapeSpec[LiteralDispatchObservation],
 ):
+    _registry_skip = True
     _kind_collector: ClassVar[
         Callable[[ParsedModule, LiteralKind], Sequence[LiteralDispatchObservation]]
     ]

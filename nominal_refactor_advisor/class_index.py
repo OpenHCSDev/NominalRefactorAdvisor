@@ -896,6 +896,25 @@ class CompactCallableMemberDeclaration(CompactCallableDeclaration, ABC):
     parameter_annotations: tuple[tuple[int, str, str], ...] = field(
         default=(), kw_only=True
     )
+    binding_kind: str = field(default="instance", kw_only=True)
+    is_coroutine: bool = field(default=False, kw_only=True)
+    min_call_args: int = field(default=0, kw_only=True)
+    max_call_args: int | None = field(default=None, kw_only=True)
+
+    def signature_compatible_with(
+        self, other: CompactCallableMemberDeclaration
+    ) -> bool:
+        """Whether two methods share binding kind, sync/async kind, and overlapping call arity."""
+
+        if self.binding_kind != other.binding_kind:
+            return False
+        if self.is_coroutine != other.is_coroutine:
+            return False
+        if self.max_call_args is not None and other.min_call_args > self.max_call_args:
+            return False
+        if other.max_call_args is not None and self.min_call_args > other.max_call_args:
+            return False
+        return True
 
     @abstractmethod
     def answer(
@@ -8760,13 +8779,38 @@ def _compact_callable_member_declarations(
         reads_as_property = module_binding_snapshot.decorated_by(
             statement, PROPERTY_DECORATORS
         )
+        is_staticmethod = False
         if reads_as_property:
             property_names.add(statement.name)
+            binding_kind = "property"
+        elif module_binding_snapshot.decorated_by(
+            statement, (CLASS_METHOD_DECORATOR,)
+        ):
+            binding_kind = "classmethod"
+        elif module_binding_snapshot.decorated_by(
+            statement, (STATIC_METHOD_DECORATOR,)
+        ):
+            is_staticmethod = True
+            binding_kind = "staticmethod"
+        else:
+            binding_kind = "instance"
         is_async = isinstance(statement, ast.AsyncFunctionDef)
+        pos_args = (*statement.args.posonlyargs, *statement.args.args)
         all_params = (
-            *statement.args.posonlyargs,
-            *statement.args.args,
+            *pos_args,
             *statement.args.kwonlyargs,
+        )
+        call_pos_count = (
+            len(pos_args) if is_staticmethod else max(0, len(pos_args) - 1)
+        )
+        min_pos_args = max(0, call_pos_count - len(statement.args.defaults))
+        min_kw_args = sum(
+            1 for default in statement.args.kw_defaults if default is None
+        )
+        min_call_args = min_pos_args + min_kw_args
+        has_variadic = bool(variadic_parameters(statement.args))
+        max_call_args = (
+            None if has_variadic else call_pos_count + len(statement.args.kwonlyargs)
         )
         parameter_annotations = tuple(
             (idx, param.arg, ast.unparse(ann))
@@ -8780,6 +8824,10 @@ def _compact_callable_member_declarations(
                     statement.lineno,
                     ast.unparse(returns),
                     parameter_annotations=parameter_annotations,
+                    binding_kind=binding_kind,
+                    is_coroutine=is_async,
+                    min_call_args=min_call_args,
+                    max_call_args=max_call_args,
                 )
                 if reads_as_property
                 else CompactAnnotatedMethod(
@@ -8788,6 +8836,10 @@ def _compact_callable_member_declarations(
                     ast.unparse(returns),
                     is_async=is_async,
                     parameter_annotations=parameter_annotations,
+                    binding_kind=binding_kind,
+                    is_coroutine=is_async,
+                    min_call_args=min_call_args,
+                    max_call_args=max_call_args,
                 )
             )
             for returns in declared_annotations(statement)
@@ -8799,6 +8851,10 @@ def _compact_callable_member_declarations(
                     statement.name,
                     statement.lineno,
                     parameter_annotations=parameter_annotations,
+                    binding_kind=binding_kind,
+                    is_coroutine=is_async,
+                    min_call_args=min_call_args,
+                    max_call_args=max_call_args,
                 ),
             )
         )
