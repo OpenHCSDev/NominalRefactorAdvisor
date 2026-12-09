@@ -35,6 +35,7 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
     StateShapeCluster,
     StateSlotGroup,
     find_state_shape_clusters,
+    find_value_type_restatements,
 )
 from nominal_refactor_advisor.query_verbs.structure import (
     MroQueryVerb,
@@ -1284,6 +1285,17 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 f"  ... +{len(state_clusters) - limit} more (pass --limit 0 to expand)"
             )
 
+        value_restatements = find_value_type_restatements(
+            index, subtrees, target_filter=target_filter
+        )
+        lines.append("")
+        lines.append(
+            f"[TRACK C] LOOSE FIELDS RESTATING A DECLARED VALUE TYPE ({len(value_restatements)}):"
+        )
+        shown_v = value_restatements if limit <= 0 else value_restatements[:limit]
+        for value_row in shown_v:
+            lines.extend(value_row.lines())
+
         return QueryResult.from_lines(
             lines,
             {
@@ -1301,6 +1313,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                     for position, row in enumerate(motif_clusters)
                 ],
                 "state_shape_clusters": [row.to_payload() for row, _groups in state_clusters],
+                "value_type_restatements": [row.to_payload() for row in value_restatements],
             },
             exit_code=int(bool(new_keys) and bool(args.diff_base)),
         )
