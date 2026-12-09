@@ -221,13 +221,40 @@ class DeclaredRoot:
         return None
 
     @staticmethod
+    @cache
+    def source_bases(repo_root: Path) -> tuple[Path, ...]:
+        """The directories a repository's own modules live under: the root, and every source
+        tree it vendors as a git submodule or a ``[tool.uv.sources]`` path, each flat or with
+        a ``src/`` layout. A vendored tree is the repository's source as much as its own
+        package, whether or not the analysing interpreter has it installed."""
+
+        trees = [repo_root]
+        gitmodules = repo_root / ".gitmodules"
+        if gitmodules.is_file():
+            trees.extend(
+                repo_root / value.strip()
+                for key, _, value in (line.partition("=") for line in gitmodules.read_text().splitlines())
+                if key.strip() == "path"
+            )
+        pyproject = repo_root / "pyproject.toml"
+        if pyproject.is_file():
+            match tomllib.loads(pyproject.read_text()):
+                case {"tool": {"uv": {"sources": dict(sources)}}}:
+                    trees.extend(
+                        repo_root / source["path"]
+                        for source in sources.values()
+                        if isinstance(source, dict) and isinstance(source.get("path"), str)
+                    )
+        return tuple(base for tree in trees for base in (tree, tree / "src") if base.is_dir())
+
+    @staticmethod
     def module_file(repo_root: Path, module_name: str) -> Path | None:
-        """Locate ``module_name`` inside ``repo_root`` (flat or ``src/`` layout), if present."""
+        """Locate ``module_name`` under one of ``repo_root``'s source bases, if present."""
 
         parts = tuple(part for part in module_name.split(".") if part)
         if not parts:
             return None
-        for base in (repo_root, repo_root / "src"):
+        for base in DeclaredRoot.source_bases(repo_root):
             pkg_init = base.joinpath(*parts, "__init__.py")
             if pkg_init.is_file():
                 return pkg_init
