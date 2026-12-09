@@ -27,10 +27,10 @@ import sys
 import traceback
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 from time import perf_counter
@@ -47,7 +47,10 @@ from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.module_node_index import ModuleImportStatements
+from nominal_refactor_advisor.module_node_index import (
+    ModuleImportFromTargets,
+    ModuleImportStatements,
+)
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.probe_owner import (
@@ -116,6 +119,57 @@ TypeCheckerTimingLedger._active = ContextVar(
 )
 
 
+class ScannedBuildRequest(ABC):
+    """Which scanned modules an in-memory receiver build starts from."""
+
+    @abstractmethod
+    def settled(
+        self,
+        sources: SourceTexts,
+        path_by_module: Mapping[str, str],
+        text_by_module: Mapping[str, str],
+    ) -> ScannedBuild:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class WholeScanRequest(ScannedBuildRequest):
+    """Every scanned module: the build of a caller that names no file it will ask about."""
+
+    def settled(
+        self,
+        sources: SourceTexts,
+        path_by_module: Mapping[str, str],
+        text_by_module: Mapping[str, str],
+    ) -> ScannedBuild:
+        del sources, path_by_module, text_by_module
+        return WholeScanBuild()
+
+
+@dataclass(frozen=True)
+class AskedFilesRequest(ScannedBuildRequest):
+    """The import closure of the files whose receivers are asked about first."""
+
+    paths: frozenset[str]
+
+    def settled(
+        self,
+        sources: SourceTexts,
+        path_by_module: Mapping[str, str],
+        text_by_module: Mapping[str, str],
+    ) -> ScannedBuild:
+        closure = ImportClosureBuild(
+            {module.module_name: module for module in sources.modules}
+        )
+        module_by_path = {path: module for module, path in path_by_module.items()}
+        closure.grow(
+            (module_by_path[path] for path in self.paths if path in module_by_path),
+            path_by_module,
+            text_by_module,
+        )
+        return closure.settled(len(path_by_module))
+
+
 class TypeCheckerSources(ABC):
     """What one build reads: files on disk, or parsed modules' own text."""
 
@@ -151,10 +205,12 @@ class TypeCheckerSources(ABC):
         finally:
             session.stop()
 
-    def started(self, roots: frozenset[str] | None = None) -> TypeCheckerSession:
+    def started(
+        self, request: ScannedBuildRequest = WholeScanRequest()
+    ) -> TypeCheckerSession:
         """Build these sources once with exported types, or name why that failed:
     a session for receivers asked about later, so it keeps every file's types."""
-        del roots
+        del request
         return TypeCheckerSession._built(self, AllBuiltExpressions())
 
 
@@ -237,7 +293,9 @@ class SourceTexts(SourceState):
                 _incremental_type_checker_slot()[0] = None
         return super().resolve_answers(asked)
 
-    def started(self, roots: frozenset[str] | None = None) -> TypeCheckerSession:
+    def started(
+        self, request: ScannedBuildRequest = WholeScanRequest()
+    ) -> TypeCheckerSession:
         existing = TypeCheckerSession._active_incremental()
         if existing is not None:
             synced = existing.sync_corpus(self)
@@ -246,7 +304,7 @@ class SourceTexts(SourceState):
             if existing._failed:
                 _incremental_type_checker_slot()[0] = None
         if ScanCache.active() is not None and len(self.modules) >= 16:
-            seeded = FineGrainedTypeChecker.seeded(self, roots)
+            seeded = FineGrainedTypeChecker.seeded(self, request)
             if isinstance(seeded, FineGrainedTypeChecker):
                 _incremental_type_checker_slot()[0] = seeded
                 return seeded
@@ -713,13 +771,13 @@ class TypeCheckerSession(ABC):
 
     @staticmethod
     def started(
-        sources: TypeCheckerSources, roots: frozenset[str] | None = None
+        sources: TypeCheckerSources, request: ScannedBuildRequest = WholeScanRequest()
     ) -> TypeCheckerSession:
         """Build these sources once with exported types, or name why that failed:
         a session for receivers asked about later, so it keeps every file's types
-        (an in-memory build given `roots` types each file as it is first asked about)."""
+        (an in-memory build may hold only what `request` asks about, grown on demand)."""
 
-        return sources.started(roots)
+        return sources.started(request)
 
     @staticmethod
     def answers(
@@ -902,18 +960,17 @@ class DeferredTypeChecker(TypeCheckerSession):
     sources: TypeCheckerSources
     _started: TypeCheckerSession | None = None
 
-    def prewarm(self, roots: frozenset[str] | None = None) -> None:
+    def prewarm(self, request: ScannedBuildRequest = WholeScanRequest()) -> None:
         """Start and bind this session once so forked workers share it copy-on-write;
-        given the files `roots` asked about first, an in-memory build may hold only
-        their import closure, grown as more is asked."""
+        an in-memory build may hold only what `request` asks about, grown as more is."""
         if self._started is None:
-            self._started = TypeCheckerSession.started(self.sources, roots)
+            self._started = TypeCheckerSession.started(self.sources, request)
 
     def receiver_types(
         self, spans: Iterable[ReceiverSpan]
     ) -> Mapping[ReceiverSpan, ReceiverType]:
         spans = tuple(spans)
-        self.prewarm(frozenset(span.file_path for span in spans) or None)
+        self.prewarm(AskedFilesRequest(frozenset(span.file_path for span in spans)))
         return self._started.receiver_types(spans)
 
     def stop(self) -> None:
@@ -1127,7 +1184,6 @@ class BuiltTypeChecker(TypeCheckerSession):
         )
 
 
-@ScanCache.cached
 def _ancestor_modules(module_name: str) -> tuple[str, ...]:
     parts = module_name.split(".")
     return tuple(".".join(parts[:end]) for end in range(1, len(parts)))
@@ -1155,36 +1211,102 @@ class MypyImportReach(ParsedModuleFact):
     def derive(cls, parsed_module: ParsedModule) -> MypyImportReach:
         modules = set(_ancestor_modules(parsed_module.module_name))
         packages: set[str] = set()
-        identity = parsed_module.module_path_identity
-        for statement in parsed_module.fact(ModuleImportStatements).imports:
-            match statement:
-                case ast.Import(names=aliases):
-                    for alias in aliases:
-                        modules.add(alias.name)
-                        modules.update(_ancestor_modules(alias.name))
-                        packages.add(
-                            alias.name if alias.asname else alias.name.partition(".")[0]
-                        )
-                case ast.ImportFrom(module=imported, level=level, names=aliases):
-                    base = identity.resolve_import_from_module(
-                        imported_module=imported, level=level
-                    )
-                    if base is None:
-                        continue
-                    modules.add(base)
-                    modules.update(_ancestor_modules(base))
-                    for alias in aliases:
-                        modules.add(f"{base}.{alias.name}")
-                        packages.add(f"{base}.{alias.name}")
+        statements = parsed_module.fact(ModuleImportStatements)
+        from_statements = frozenset(statements.import_froms)
+        for statement in statements.imports:
+            if statement in from_statements:
+                continue
+            for alias in statement.names:
+                modules.add(alias.name)
+                modules.update(_ancestor_modules(alias.name))
+                packages.add(alias.name if alias.asname else alias.name.partition(".")[0])
+        for statement, base in parsed_module.fact(ModuleImportFromTargets).entries:
+            modules.add(base)
+            modules.update(_ancestor_modules(base))
+            for alias in statement.names:
+                modules.add(f"{base}.{alias.name}")
+                packages.add(f"{base}.{alias.name}")
         return cls(frozenset(modules), frozenset(packages))
 
 
+class ScannedBuild(ABC):
+    """Which scanned modules a live receiver build holds, and what a delta grows it by."""
+
+    @abstractmethod
+    def holds(self, module_name: str) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def delta(
+        self,
+        changed: list[tuple[str, str]],
+        removed: list[tuple[str, str]],
+        asked: Sequence[str],
+        entered: Sequence[str],
+        path_by_module: Mapping[str, str],
+        text_by_module: Mapping[str, str],
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
+        """For one source delta whose `entered` modules are new to the scan: the changed
+        and removed modules mypy updates, and the modules the build grows by to hold
+        what they and the `asked` modules read."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def unbuilt(self, module_names: Iterable[str]) -> list[str]:
+        """Those of `module_names` the build does not hold yet."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def type_errors(
+        self, view: Callable[[], FineGrainedTypeErrors]
+    ) -> FineGrainedTypeErrors | None:
+        """The whole-tree errors view this build can back: one needs every module built."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def describe(self, scanned: int) -> str:
+        raise NotImplementedError
+
+
+class WholeScanBuild(ScannedBuild):
+    """Every scanned module is built, and every one a delta brings."""
+
+    def holds(self, module_name: str) -> bool:
+        del module_name
+        return True
+
+    def delta(
+        self,
+        changed: list[tuple[str, str]],
+        removed: list[tuple[str, str]],
+        asked: Sequence[str],
+        entered: Sequence[str],
+        path_by_module: Mapping[str, str],
+        text_by_module: Mapping[str, str],
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
+        del asked, entered, path_by_module, text_by_module
+        return changed, removed, []
+
+    def unbuilt(self, module_names: Iterable[str]) -> list[str]:
+        del module_names
+        return []
+
+    def type_errors(
+        self, view: Callable[[], FineGrainedTypeErrors]
+    ) -> FineGrainedTypeErrors | None:
+        return view()
+
+    def describe(self, scanned: int) -> str:
+        return f"{scanned} module(s)"
+
+
 @dataclass
-class ScannedImportClosure:
-    """The scanned modules a mypy build must hold to type some of them as a build of
-    the whole scan would: their ``MypyImportReach`` within the scan, transitively."""
+class ImportClosureBuild(ScannedBuild):
+    """The scanned modules some asked-about files read, transitively (their
+    ``MypyImportReach`` within the scan), grown as questions and edits reach more."""
 
     parsed_by_module: dict[str, ParsedModule]
+    built: set[str] = field(default_factory=set)
 
     def _reach(self, module_name: str, path: str, text: str) -> MypyImportReach:
         parsed = self.parsed_by_module.get(module_name)
@@ -1200,20 +1322,20 @@ class ScannedImportClosure:
             self.parsed_by_module[module_name] = parsed
         return parsed.fact(MypyImportReach)
 
-    def unbuilt(
+    def grow(
         self,
         roots: Iterable[str],
-        built: Container[str],
         path_by_module: Mapping[str, str],
         text_by_module: Mapping[str, str],
     ) -> list[str]:
-        """The scanned modules `roots` read, `roots` among them, that `built` lacks.
-        `built` is closed already, so the walk stops at each built module but a root."""
+        """Add the scanned modules `roots` read, `roots` among them, that the build
+        lacks, and return them. The build is closed already, so the walk stops at each
+        built module but a root."""
 
         names = sorted(path_by_module)
         pending = [root for root in roots if root in path_by_module]
         seen = set(pending)
-        unbuilt = [root for root in pending if root not in built]
+        grown = [root for root in pending if root not in self.built]
         while pending:
             module_name = pending.pop()
             reach = self._reach(
@@ -1227,26 +1349,24 @@ class ScannedImportClosure:
                         break
                     reads.add(name)
             for name in reads:
-                if name not in seen and name not in built:
+                if name not in seen and name not in self.built:
                     seen.add(name)
-                    unbuilt.append(name)
+                    grown.append(name)
                     pending.append(name)
-        return sorted(unbuilt)
+        self.built.update(grown)
+        return sorted(grown)
 
-    def read_by(
+    def _read_by_built(
         self,
-        names: Iterable[str],
-        built: Iterable[str],
+        entered: Sequence[str],
         path_by_module: Mapping[str, str],
         text_by_module: Mapping[str, str],
     ) -> list[str]:
-        """Those of `names`, modules new to the scan, that a `built` module reads."""
+        """Those of the `entered` modules, new to the scan, that a built module reads."""
 
-        new = set(names)
-        if not new:
-            return []
+        new = set(entered)
         read: set[str] = set()
-        for module_name in built:
+        for module_name in self.built if new else ():
             reach = self._reach(
                 module_name, path_by_module[module_name], text_by_module[module_name]
             )
@@ -1259,7 +1379,59 @@ class ScannedImportClosure:
             )
         return sorted(read)
 
+    def settled(self, scanned: int) -> ScannedBuild:
+        """This closure, or the whole scan when it holds nothing or everything."""
 
+        return self if 0 < len(self.built) < scanned else WholeScanBuild()
+
+    def holds(self, module_name: str) -> bool:
+        return module_name in self.built
+
+    def delta(
+        self,
+        changed: list[tuple[str, str]],
+        removed: list[tuple[str, str]],
+        asked: Sequence[str],
+        entered: Sequence[str],
+        path_by_module: Mapping[str, str],
+        text_by_module: Mapping[str, str],
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[str]]:
+        built_removed = [
+            (module_name, path) for module_name, path in removed if module_name in self.built
+        ]
+        self.built.difference_update(module_name for module_name, _path in removed)
+        built_changed = [
+            (module_name, path) for module_name, path in changed if module_name in self.built
+        ]
+        grown = self.grow(
+            (
+                *(module_name for module_name, _path in built_changed),
+                *asked,
+                *self._read_by_built(entered, path_by_module, text_by_module),
+            ),
+            path_by_module,
+            text_by_module,
+        )
+        built_changed += [(module_name, path_by_module[module_name]) for module_name in grown]
+        return built_changed, built_removed, grown
+
+    def unbuilt(self, module_names: Iterable[str]) -> list[str]:
+        return sorted(set(module_names) - self.built)
+
+    def type_errors(
+        self, view: Callable[[], FineGrainedTypeErrors]
+    ) -> FineGrainedTypeErrors | None:
+        del view
+        return None
+
+    def describe(self, scanned: int) -> str:
+        return (
+            f"{len(self.built)} built, the import closure of those asked about, "
+            f"of {scanned} module(s)"
+        )
+
+
+@ScanCache.cached
 def _incremental_type_checker_slot() -> list[FineGrainedTypeChecker | None]:
     """The active fine-grained mypy engine for this ``ScanCache.scope()``, if seeded."""
 
@@ -1288,8 +1460,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         path_by_module: dict[str, str],
         shared: dict[str, str],
         mtime: int,
-        closure: ScannedImportClosure | None = None,
-        built: Iterable[str] = (),
+        build_scope: ScannedBuild,
     ) -> None:
         self._manager = manager
         self._fscache = fscache
@@ -1332,10 +1503,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             path_by_module=self._path_by_module,
             text_by_module=self._text_by_module,
         )
-        self._closure = closure
-        """None when every scanned module is built; else what the build grows by, so
-        it holds the import closure of each module asked about or edited."""
-        self._built: set[str] = set(built)
+        self._build_scope = build_scope
 
     def shared_type_errors(self) -> FineGrainedTypeErrors | None:
         """The lockstep ``FineGrainedTypeErrors`` view backed by this engine, if active."""
@@ -1434,11 +1602,11 @@ class FineGrainedTypeChecker(TypeCheckerSession):
 
     @classmethod
     def seeded(
-        cls, sources: SourceTexts, roots: frozenset[str] | None = None
+        cls, sources: SourceTexts, request: ScannedBuildRequest = WholeScanRequest()
     ) -> TypeCheckerSession:
         """Seed one live ``FineGrainedBuildManager`` over ``sources`` in memory: over
-        every one, or, given the files `roots` whose receivers are asked about first,
-        over their import closure only, grown as later questions and edits reach more."""
+        every one, or over what `request` asks about, grown as later questions and
+        edits reach more."""
 
         if importlib.util.find_spec("mypy") is None:
             return AstAnnotationTypeChecker(
@@ -1489,25 +1657,9 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             )
             text_by_module[source.module] = text
             path_by_module[source.module] = path
-        closure: ScannedImportClosure | None = None
-        built = frozenset(path_by_module)
-        if roots is not None:
-            module_by_path = {path: module for module, path in path_by_module.items()}
-            closure = ScannedImportClosure(
-                {module.module_name: module for module in sources.modules}
-            )
-            asked = closure.unbuilt(
-                (module_by_path[path] for path in roots if path in module_by_path),
-                (),
-                path_by_module,
-                text_by_module,
-            )
-            if asked and len(asked) < len(path_by_module):
-                built = frozenset(asked)
-            else:
-                closure = None
+        build_scope = request.settled(sources, path_by_module, text_by_module)
         for path, source in unique:
-            if source.module in built:
+            if build_scope.holds(source.module):
                 build_sources.append(build_source(path, source.module, None))
         CodemodProgress.phase(
             f"typing receivers: mypy over {len(build_sources)} of {len(sources.modules)} files"
@@ -1544,28 +1696,24 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             path_by_module=path_by_module,
             shared=shared,
             mtime=mtime,
-            closure=closure,
-            built=built,
+            build_scope=build_scope,
         )
-        if (
-            closure is None
-            and sys.platform.startswith("linux")
-            and len(path_by_module) >= 16
-        ):
-            # Whole-tree errors need every scanned module built.
-            checker._type_errors = FineGrainedTypeErrors(
-                manager=manager,
-                fscache=fscache,
-                options=options,
-                module_prefix=update_mod.module_prefix,
-                hash_digest=hash_digest,
-                text_by_module=text_by_module,
-                path_by_module=path_by_module,
-                errors_by_file_target=FineGrainedTypeErrors._extract_errors_by_file_target(
-                    manager.manager.errors
-                ),
-                mtime=mtime,
-                source_checker=checker,
+        if sys.platform.startswith("linux") and len(path_by_module) >= 16:
+            checker._type_errors = build_scope.type_errors(
+                lambda: FineGrainedTypeErrors(
+                    manager=manager,
+                    fscache=fscache,
+                    options=options,
+                    module_prefix=update_mod.module_prefix,
+                    hash_digest=hash_digest,
+                    text_by_module=text_by_module,
+                    path_by_module=path_by_module,
+                    errors_by_file_target=FineGrainedTypeErrors._extract_errors_by_file_target(
+                        manager.manager.errors
+                    ),
+                    mtime=mtime,
+                    source_checker=checker,
+                )
             )
         return checker
 
@@ -1648,39 +1796,14 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._ast_fallback._module_by_path.update(
             {path: module_name for module_name, path, _text in changed}
         )
-        built_changed: list[tuple[str, str]] = [
-            (module_name, path) for module_name, path, _text in changed
-        ]
-        built_removed = removed
-        grown: list[str] = []
-        if self._closure is not None:
-            built_removed = [
-                (module_name, path)
-                for module_name, path in removed
-                if module_name in self._built
-            ]
-            self._built.difference_update(module_name for module_name, _path in removed)
-            built_changed = [
-                (module_name, path)
-                for module_name, path in built_changed
-                if module_name in self._built
-            ]
-            grown = self._closure.unbuilt(
-                (
-                    *(module_name for module_name, _path in built_changed),
-                    *asked,
-                    *self._closure.read_by(
-                        entered, self._built, self._path_by_module, self._text_by_module
-                    ),
-                ),
-                self._built,
-                self._path_by_module,
-                self._text_by_module,
-            )
-            self._built.update(grown)
-            built_changed += [
-                (module_name, self._path_by_module[module_name]) for module_name in grown
-            ]
+        built_changed, built_removed, grown = self._build_scope.delta(
+            [(module_name, path) for module_name, path, _text in changed],
+            removed,
+            asked,
+            entered,
+            self._path_by_module,
+            self._text_by_module,
+        )
         self._manager.previous_targets_with_errors = set()
         updated_modules: list[str] = []
         processed_targets: Iterable[str] = ()
@@ -2667,17 +2790,15 @@ class FineGrainedTypeChecker(TypeCheckerSession):
     def _build_asked(self, paths: Iterable[str]) -> None:
         """Grow a closure build by the import closure of each scanned file asked about."""
 
-        if self._closure is None or self._failed:
+        if self._failed:
             return
         unbuilt = set(paths).difference(self._state_by_path)
         if not unbuilt:
             return
         module_by_path = {path: module for module, path in self._path_by_module.items()}
-        asked = [
-            module_by_path[path]
-            for path in sorted(unbuilt)
-            if path in module_by_path and module_by_path[path] not in self._built
-        ]
+        asked = self._build_scope.unbuilt(
+            module_by_path[path] for path in unbuilt if path in module_by_path
+        )
         if not asked:
             return
         if self._deferred_split_delta and not self._flush_deferred_split_delta():
@@ -2701,13 +2822,8 @@ class FineGrainedTypeChecker(TypeCheckerSession):
 
     @property
     def status(self) -> str:
-        built = (
-            ""
-            if self._closure is None
-            else f"{len(self._built)} built, the import closure of those asked about, of "
-        )
         return (
-            f"mypy fine-grained ({built}{len(self._path_by_module)} module(s); "
+            f"mypy fine-grained ({self._build_scope.describe(len(self._path_by_module))}; "
             f"{len(self._shared)} file(s) left out for a module name another file shares)"
         )
 
