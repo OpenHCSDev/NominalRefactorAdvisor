@@ -35,7 +35,7 @@ from dataclasses import asdict, dataclass
 from functools import cache, wraps
 from importlib import import_module
 from pathlib import Path
-from typing import ClassVar, Protocol, cast
+from typing import Any, ClassVar, Protocol, cast
 
 from pycodify import Assignment, generate_python_source
 from zmqruntime.config import ZMQConfig
@@ -157,6 +157,11 @@ class HeavyAnswer:
     exit_code: int
     stdout: str
     stderr: str
+
+    @classmethod
+    def of(cls, record: ExecutionRecord) -> HeavyAnswer:
+        """The answer a completed record carries: `finalize_execution_record` puts it there."""
+        return cls(**cast(dict[str, Any], record.results_summary))
 
     def replay(self) -> int:
         """Print the answer as the run would have, and return its exit code."""
@@ -300,15 +305,18 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 file=sys.stderr,
                 flush=True,
             )
-            record = ExecutionWaitResult.from_wire(client.execute(request)).execution
+            waited = ExecutionWaitResult.from_wire(client.execute(request))
+            record = waited.require_completed_execution(
+                "the host's heavy NRA server could not answer",
+                expected_execution_id=str(waited.execution_id),
+            )
         except EndpointLaunchMismatchError as refusal:
             return RunsHere(f"the host's heavy NRA server runs other NRA code: {refusal}")
+        except RuntimeError as failure:
+            return RunsHere(str(failure))
         finally:
             client.disconnect()
-        if record is None or record.results_summary is None:
-            reason = "no answer" if record is None else record.error
-            return RunsHere(f"the host's heavy NRA server could not answer: {reason}")
-        return ServerAnswered(HeavyAnswer(**record.results_summary))
+        return ServerAnswered(HeavyAnswer.of(record))
 
 
 class HeavyOutcome(ABC):
