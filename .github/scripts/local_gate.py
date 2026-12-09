@@ -46,6 +46,7 @@ class CheckedCommit:
 
     sha: str
     base: str
+    """The commit where this branch left the base ref: what both checks compare against."""
     repository: str
     recorded: list[str] = field(default_factory=list)
     """The checks whose pass GitHub accepted as a status on this commit."""
@@ -62,7 +63,10 @@ class CheckedCommit:
         # owner/name from the remote URL: `gh repo view` goes through GraphQL, which
         # Claude Code cloud sessions are refused.
         repository = "/".join(_out("git", "remote", "get-url", "origin").removesuffix(".git").split("/")[-2:])
-        return cls(sha, base, repository)
+        # Compare against where the branch left `base`, not its moving tip: a branch
+        # merely behind main would otherwise read main's newer work as its own deletions.
+        fork_point = _out("git", "merge-base", base, "HEAD")
+        return cls(sha, fork_point, repository)
 
     def changed_python(self) -> tuple[str, ...]:
         listed = _out("git", "diff", "--name-only", "--diff-filter=ACMR", f"{self.base}...HEAD", "--", PACKAGE)
