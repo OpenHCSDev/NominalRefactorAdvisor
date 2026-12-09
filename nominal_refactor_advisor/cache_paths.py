@@ -121,7 +121,10 @@ class HeavyRun:
     other sessions' work killed (Tristan, #nra 30879). Asking every agent to serialize did not
     hold, since each one's own lock covered only itself. Queries and the MCP server's reads stay
     outside the lock; they are cheap. A run that already holds the lock re-enters it (a plan
-    that scans), and children forked by a run share its lock."""
+    that scans), and children forked by a run share its lock. A child that execs a new NRA
+    process does not: the lock file is opened close-on-exec, so a heavy run that starts another
+    heavy `nra` and waits for it would wait forever. No heavy run does today (nra-forge, #nra
+    30923, checked every spawn); a heavy child must run in-process or after the lock is released."""
 
     lock_name: ClassVar[str] = "heavy-run.lock"
     _depth: ClassVar[int] = 0
