@@ -48,6 +48,7 @@ from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
+from nominal_refactor_advisor.exit_status import ExitStatus
 
 
 class HeavyRun:
@@ -181,7 +182,7 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
             try:
                 exit_code = cli.main(hard_exit_on_deadline=False)
             except SystemExit as exit:
-                exit_code = exit.code if isinstance(exit.code, int) else 1
+                exit_code = ExitStatus.of(exit)
             except Exception:
                 traceback.print_exc()
                 exit_code = 1

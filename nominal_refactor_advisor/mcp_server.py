@@ -36,6 +36,7 @@ from nominal_refactor_advisor.query import (
     registered_query_verbs,
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -88,9 +89,6 @@ class _JsonValueAdapter(ForeignValueAdapter):
     def as_rpc_id(self) -> JsonRpcId:
         raise ValueError("JSON-RPC 'id' must be string, integer, or null")
 
-    def as_exit_code(self) -> int:
-        return 1
-
 
 @dataclass(frozen=True)
 class _UnsupportedJsonAdapter(_JsonValueAdapter):
@@ -133,9 +131,6 @@ class _NoneJsonAdapter(_RpcIdJsonAdapter):
     def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]:
         return ()
 
-    def as_exit_code(self) -> int:
-        return 0
-
 
 @dataclass(frozen=True)
 class _StrJsonAdapter(_RpcIdJsonAdapter):
@@ -169,9 +164,6 @@ class _IntJsonAdapter(_RpcIdJsonAdapter):
 
     def as_optional_float(self, key: str) -> float | None:
         return float(self.value)
-
-    def as_exit_code(self) -> int:
-        return self.value
 
 
 @dataclass(frozen=True)
@@ -1304,7 +1296,7 @@ class NraMcpServer:
             try:
                 exit_code = run_codemod_argv(argv)
             except SystemExit as exc:
-                exit_code = _JsonValueAdapter.decode(exc.code).as_exit_code()
+                exit_code = ExitStatus.of(exc)
 
         if apply and exit_code == 0:
             self._index_cache.clear()
@@ -1411,7 +1403,7 @@ class NraMcpServer:
                 try:
                     exit_code = run_nra_cli_main(hard_exit_on_deadline=False)
                 except SystemExit as exc:
-                    exit_code = _JsonValueAdapter.decode(exc.code).as_exit_code()
+                    exit_code = ExitStatus.of(exc)
         finally:
             sys.argv = prev_argv
             os.chdir(prev_cwd)
