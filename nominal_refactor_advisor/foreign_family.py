@@ -120,6 +120,41 @@ class IfStatement(ForeignFamily, _BlockFields):
     orelse: list[ast.stmt]
 
 
+class ConditionalBlock(ForeignFamily, _BlockFields):
+    """An `if` or `while`: a test choosing between its body and its else branch."""
+
+    members = (ast.If, ast.While)
+
+    test: ast.expr
+    orelse: list[ast.stmt]
+
+
+class ConditionalExpression(ForeignFamily):
+    """`body if test else orelse`."""
+
+    members = (ast.IfExp,)
+
+    test: ast.expr
+    body: ast.expr
+    orelse: ast.expr
+
+
+class MatchCase(ForeignFamily):
+    """One `case` of a `match`: its pattern, guard and body."""
+
+    members = (ast.match_case,)
+
+    body: list[ast.stmt]
+
+
+class ImportStatement(ForeignFamily, _LocatedFields):
+    """`import a.b as c`."""
+
+    members = (ast.Import,)
+
+    names: list[ast.alias]
+
+
 class Expression(ForeignFamily):
     """An expression node: what an optional child slot (`return`'s value, an annotation)
     holds when it holds anything."""
