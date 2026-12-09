@@ -68,8 +68,24 @@ _BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | froze
 class CodemodLexicalScopeError(NeedsInput):
     """Raised when a simulated codemod introduces a new lexical-scope error."""
 
-    def __init__(self, message: str, *needs: NeededInput) -> None:
+    def __init__(
+        self,
+        message: str,
+        *needs: NeededInput,
+        issues: tuple[tuple[str, LexicalScopeIssue], ...] = (),
+    ) -> None:
         super().__init__(message, *(needs or (NeededInput.OPERATION,)))
+        self.issues = issues
+
+    @property
+    def undefined_names(self) -> tuple[str, ...]:
+        return tuple(
+            dict.fromkeys(
+                issue.name
+                for _file_path, issue in self.issues
+                if issue.kind == "undefined_name"
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -650,7 +666,8 @@ def validate_rewritten_lexical_scopes_batch(
     )
     extra = f" (+{len(new_entries) - 6} more)" if len(new_entries) > 6 else ""
     raise CodemodLexicalScopeError(
-        f"rewritten module introduces {len(new_entries)} lexical-scope error(s): {details}{extra}"
+        f"rewritten module introduces {len(new_entries)} lexical-scope error(s): {details}{extra}",
+        issues=tuple(new_entries),
     )
 
 
