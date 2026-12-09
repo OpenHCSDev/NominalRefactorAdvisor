@@ -137,6 +137,73 @@ def _fork_map_batches(
 
 
 @dataclass(frozen=True)
+class NraHostProcesses:
+    """The NRA processes running on this host that hold their own memory: each
+    scan's top process, not the workers it forks (their pages are its own,
+    copy-on-write, and their growth already shows in `MemAvailable`)."""
+
+    resident_kib_by_pid: dict[int, int]
+
+    _ENTRY_POINT_PREFIX = "nra"
+    _PACKAGE = "nominal_refactor_advisor"
+
+    @classmethod
+    def read(cls) -> NraHostProcesses:
+        own_pid = os.getpid()
+        parents: dict[int, int] = {}
+        resident: dict[int, int] = {own_pid: cls._resident_kib(own_pid) or 0}
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                argv = (entry / "cmdline").read_bytes().split(b"\0")
+                stat = (entry / "stat").read_text(encoding="ascii")
+            except OSError:
+                continue
+            if not cls._runs_nra(argv):
+                continue
+            parents[pid] = int(stat.rsplit(")", 1)[1].split()[1])
+            if pid != own_pid:
+                kib = cls._resident_kib(pid)
+                if kib is not None:
+                    resident[pid] = kib
+        return cls(
+            {
+                pid: kib
+                for pid, kib in resident.items()
+                if pid == own_pid or parents.get(pid) not in parents
+            }
+        )
+
+    @classmethod
+    def _runs_nra(cls, argv: list[bytes]) -> bool:
+        """An `nra*` entry point (`bin/nra`, `nra-mcp`, run directly or by its
+        interpreter) or `python -m nominal_refactor_advisor`; never a shell whose
+        script merely mentions one."""
+
+        words = [word.decode(errors="replace") for word in argv[:3]]
+        return any(
+            word.rsplit("/", 1)[-1].startswith(cls._ENTRY_POINT_PREFIX)
+            for word in words[:2]
+        ) or any(
+            flag == "-m" and module.split(".", 1)[0] == cls._PACKAGE
+            for flag, module in zip(words, words[1:])
+        )
+
+    @staticmethod
+    def _resident_kib(pid: int) -> int | None:
+        try:
+            statm = Path(f"/proc/{pid}/statm").read_text(encoding="ascii")
+        except OSError:
+            return None
+        return int(statm.split()[1]) * os.sysconf("SC_PAGE_SIZE") // 1024
+
+    def resident_kib(self) -> int:
+        return sum(self.resident_kib_by_pid.values())
+
+
+@dataclass(frozen=True)
 class DetectorAnalysisWorkerPlan:
     """Resolve detector-analysis process parallelism for one scan."""
 
@@ -215,16 +282,22 @@ class DetectorAnalysisWorkerPlan:
 
     @cached_property
     def memory_worker_ceiling(self) -> int:
-        """How many workers the free memory holds when each, at worst, ends up
-        holding its own copy of everything this process holds now (its resident
-        size): `MemAvailable` over that, read once so every answer this plan gives
-        agrees. It is a floor on the true cost: on NRA's own source each worker held
-        about 1.2 times the parent's resident size. Without `/proc` there is no
-        ceiling."""
+        """How many workers this scan's share of the host's free memory holds.
+
+        Every NRA scan on the host draws on one `MemAvailable`, and each one
+        deciding alone that it may fill all of it is how ten agents' scans put a
+        16 GB box 17 GB into swap (2026-12-09). The free memory is shared out in
+        proportion to what each live NRA process holds, so this scan's share is
+        `MemAvailable * mine / total`; each worker it forks costs, at worst, about
+        1.2 times this process's resident size (measured on NRA's own source).
+        The two `mine` cancel: the ceiling is `MemAvailable` over 1.2 times
+        everything the host's NRA processes hold. Alone, that is the free memory
+        over 1.2 times this process; beside nine scans its size, it is one: run
+        serially. Read once, so every answer this plan gives agrees. Without
+        `/proc` there is no ceiling."""
 
         try:
             meminfo = Path("/proc/meminfo").read_text(encoding="ascii")
-            statm = Path("/proc/self/statm").read_text(encoding="ascii")
         except OSError:
             return self.max_auto_worker_count
         available_kib = next(
@@ -232,8 +305,7 @@ class DetectorAnalysisWorkerPlan:
             for line in meminfo.splitlines()
             if line.startswith("MemAvailable:")
         )
-        resident_kib = int(statm.split()[1]) * os.sysconf("SC_PAGE_SIZE") // 1024
-        return available_kib // max(1, resident_kib)
+        return available_kib // max(1, NraHostProcesses.read().resident_kib() * 6 // 5)
 
     @property
     def uses_process_pool(self) -> bool:
