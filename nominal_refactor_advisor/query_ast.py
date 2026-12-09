@@ -1128,6 +1128,7 @@ def _summarize_module(
         call_args=tuple(collector.call_args),
         signatures=tuple(collector.signatures),
         call_shapes=tuple(collector.call_shapes),
+        constructions=tuple(collector.constructions),
     )
     return (
         record,

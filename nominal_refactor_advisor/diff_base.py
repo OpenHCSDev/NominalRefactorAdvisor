@@ -56,6 +56,11 @@ from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast import _extract_class_members
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
+from nominal_refactor_advisor.query_verbs.construction_protocols import (
+    SkippedSetupCall,
+    construction_protocols,
+)
 from nominal_refactor_advisor.query_verbs.stale_members import (
     DeletedMemberRead,
     StaleReferences,
@@ -2154,18 +2159,21 @@ def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> d
     return names
 
 
-def _newly_written_stale_read_findings(
+def _newly_written_index_findings(
     base_modules: ParsedModuleSet,
     *,
     repo_root: Path,
     changed_files: Sequence[str],
 ) -> tuple[RefactorFinding, ...]:
-    """Gate a read this diff writes of a member its receiver's class family never declares.
+    """Gate what this diff writes against the whole repository's query index.
 
-    `deleted_owner_kept_reader` covers a member the diff deletes; this covers the read the diff
-    writes: a caller moved onto a name that does not exist (`RuntimeSliceProjection.map_slices`,
-    which the class never had, openhcs Pass 21). A stale read whose text the changed file
-    already held at the base is not this diff's to answer."""
+    - A read of a member its receiver's class family never declares, or a keyword no callee
+      accepts. `deleted_owner_kept_reader` covers a member the diff deletes; this covers the
+      read the diff writes: a caller moved onto a name that does not exist
+      (`RuntimeSliceProjection.map_slices`, which the class never had, openhcs Pass 21).
+    - A construction site that skips the setup call the class's other construction sites make
+      (personal-model's `PlateauTracker(...)` never followed by `.observe(start, step=0)`).
+    Text the changed file already held at the base is not this diff's to answer."""
 
     resolved_root = repo_root.resolve()
     changed = frozenset(str((resolved_root / rel_path).resolve()) for rel_path in changed_files)
@@ -2198,12 +2206,25 @@ def _newly_written_stale_read_findings(
         or absolute(stale_keyword.path) in changed
         and f"{stale_keyword.keyword}=" not in base_sources.get(absolute(stale_keyword.path), "")
     )
-    reads = tuple(
-        read
-        for read in stale.reads(within)
-        if read.expression not in base_sources.get(absolute(read.path), "")
+    base_lines = {
+        path: frozenset(line.strip() for line in source.splitlines())
+        for path, source in base_sources.items()
+    }
+
+    def written_here(path: str, line: int) -> bool:
+        """Whether the diff wrote this line: its text appears nowhere in the base file."""
+        head_line = Path(absolute(path)).read_text().splitlines()[line - 1].strip()
+        return head_line not in base_lines.get(absolute(path), frozenset())
+
+    reads = tuple(read for read in stale.reads(within) if written_here(read.path, read.line_number))
+    skipped = tuple(
+        SkippedSetupCall(protocol, site)
+        for protocol in construction_protocols(index)
+        for site in protocol.skipping
+        if absolute(site.path) in changed
+        and f"{site.bound} = {protocol.short}(" not in base_sources.get(absolute(site.path), "")
     )
-    return tuple(reference.finding() for reference in (*keywords, *reads))
+    return tuple(finding.finding() for finding in (*keywords, *reads, *skipped))
 
 
 
@@ -2244,15 +2265,13 @@ def _newly_orphaned_attribute_read_findings(
         return ()
     deleted_names = frozenset(name for names in deleted_by_class.values() for name in names)
     index = RepositoryQueryIndex.load(resolved_root, include_tests=True)
-    accesses_by_name = index.field_accesses_by_name
+    writes_by_name = index.accesses_by_name(WriteAccess)
     instance_writes: dict[str, set[str]] = defaultdict(set)
-    written_anywhere: set[str] = set()
-    for name in deleted_names:
-        for _path, _line, _scope, mode, _hint, _loop, receiver in accesses_by_name.get(name, ()):
-            if mode == "write":
-                written_anywhere.add(name)
-                if receiver:
-                    instance_writes[receiver].add(name)
+    written_anywhere = deleted_names & writes_by_name.keys()
+    for name in written_anywhere:
+        for _path, _line, _scope, _mode, _hint, _loop, receiver in writes_by_name[name]:
+            if receiver:
+                instance_writes[receiver].add(name)
     declared_anywhere = written_anywhere | {
         name
         for record in index.classes_by_fqn.values()
@@ -2313,9 +2332,9 @@ def _newly_orphaned_attribute_read_findings(
 
     findings: list[RefactorFinding] = []
     for name in sorted(deleted_names):
-        for path, line, scope, mode, hint, _loop, receiver in accesses_by_name.get(name, ()):
-            if mode != "read":
-                continue
+        for path, line, scope, _mode, hint, _loop, receiver in index.accesses_by_name(
+            ReadAccess
+        ).get(name, ()):
             if receiver in index.classes_by_fqn:
                 owners = stranded(receiver, name)
                 if not owners:
@@ -2607,7 +2626,7 @@ def run_diff_base_analysis(
                 repo_root=repo_root,
                 changed_files=changed_files,
             )
-            stale_read_findings = _newly_written_stale_read_findings(
+            stale_read_findings = _newly_written_index_findings(
                 base_modules,
                 repo_root=repo_root,
                 changed_files=changed_files,

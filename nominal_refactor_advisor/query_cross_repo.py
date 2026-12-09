@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.query_records import UseAccess
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 
 
@@ -134,9 +135,9 @@ class SiblingUses:
             if not target.member:
                 continue
             for src_path, line, scope, mode, owner_hint, _depth, receiver in (
-                self.sibling.field_accesses_by_name.get(target.member, ())
+                self.sibling.accesses_by_name(UseAccess).get(target.member, ())
             ):
-                if mode == "declare" or not receiver:
+                if not receiver:
                     continue
                 if any(
                     target.names_declaration(fqn)

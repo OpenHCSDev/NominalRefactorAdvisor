@@ -25,6 +25,10 @@ from nominal_refactor_advisor.adoption_reach import (
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
+    DeclareAccess,
+    ReadAccess,
+    WriteAccess,
+    UseAccess,
     QueryClassRecord,
     QueryModuleRecord,
     _is_receiver_param_name,
@@ -334,7 +338,7 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
         )
         calls_by_path = index.call_sites_by_path
         refs_by_path = index.references_by_path
-        fields_by_path = index.field_accesses_by_path
+        fields_by_path = index.accesses_by_path(UseAccess)
 
         # Precompute repo-wide and consumer-wide method call/reference/attribute indices.
         external_call_scopes_by_name: dict[str, set[tuple[str, str]]] = defaultdict(set)
@@ -366,8 +370,6 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
                 _receiver_type,
                 _receiver_chain,
             ) in fields_by_path.get(mod.source_path, ()):
-                if mode not in {"read", "write"}:
-                    continue
                 key = (mod.import_name, scope)
                 external_call_scopes_by_name[fname].add(key)
                 if in_consumers:
@@ -1235,15 +1237,15 @@ class _MroAlertWriteOrDeclareHandler(_MroAlertAccessHandler):
 
 
 class _MroAlertWriteHandler(_MroAlertWriteOrDeclareHandler):
-    mode_name = "write"
+    mode_name = WriteAccess.label
 
 
 class _MroAlertDeclareHandler(_MroAlertWriteOrDeclareHandler):
-    mode_name = "declare"
+    mode_name = DeclareAccess.label
 
 
 class _MroAlertReadHandler(_MroAlertAccessHandler):
-    mode_name = "read"
+    mode_name = ReadAccess.label
 
     @classmethod
     def record(

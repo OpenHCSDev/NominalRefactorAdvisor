@@ -19,6 +19,8 @@ from nominal_refactor_advisor.query_index import (
     _tarjan_sccs,
 )
 from nominal_refactor_advisor.query_records import (
+    ReadAccess,
+    UseAccess,
     QuerySymbolRecord,
     _matches_subtrees,
     _normalize_subtree_prefixes,
@@ -478,7 +480,7 @@ class CallsQueryVerb(QueryVerb):
         hits: list[tuple[str, int, str, str, str, int, str]] = []
         called_dotted_keys: set[tuple[str, int, str]] = set()
         calls_by_path = index.call_sites_by_path
-        fields_by_path = index.field_accesses_by_path if dotted_targets else {}
+        fields_by_path = index.accesses_by_path(UseAccess) if dotted_targets else {}
 
         for mod in index.modules:
             rel_path = index.relpath(mod.source_path)
@@ -514,8 +516,6 @@ class CallsQueryVerb(QueryVerb):
                     _receiver_type,
                     _receiver_chain,
                 ) in fields_by_path.get(mod.source_path, ()):
-                    if mode == "declare":
-                        continue
                     if in_loop_only and loop_depth <= 0:
                         continue
                     full_chain = f"{owner_hint}.{fname}"
@@ -551,9 +551,9 @@ class CallsQueryVerb(QueryVerb):
                 owner_hint,
                 loop_depth,
                 receiver_fqn,
-            ) in index.field_accesses_by_name.get(typed.member, ()):
+            ) in index.accesses_by_name(ReadAccess).get(typed.member, ()):
                 rel_path = index.relpath(src_path)
-                if mode != "read" or not _matches_subtrees(rel_path, subtrees):
+                if not _matches_subtrees(rel_path, subtrees):
                     continue
                 if in_loop_only and loop_depth <= 0:
                     continue

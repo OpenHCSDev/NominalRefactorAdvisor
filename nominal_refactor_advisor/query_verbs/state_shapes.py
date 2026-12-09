@@ -24,7 +24,12 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import _matches_subtrees
+from nominal_refactor_advisor.query_records import (
+    DeclareAccess,
+    ReadAccess,
+    WriteAccess,
+    _matches_subtrees,
+)
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 
 _CAMEL_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
@@ -290,7 +295,7 @@ class _SlotAccess(ABC, metaclass=AutoRegisterMeta):
 
 
 class _DeclaredSlot(_SlotAccess):
-    mode_name = "declare"
+    mode_name = DeclareAccess.label
 
     @classmethod
     def record(
@@ -301,7 +306,7 @@ class _DeclaredSlot(_SlotAccess):
 
 
 class _WrittenSlot(_SlotAccess):
-    mode_name = "write"
+    mode_name = WriteAccess.label
 
     @classmethod
     def record(
@@ -313,7 +318,7 @@ class _WrittenSlot(_SlotAccess):
 
 
 class _ReadSlot(_SlotAccess):
-    mode_name = "read"
+    mode_name = ReadAccess.label
 
     @classmethod
     def record(

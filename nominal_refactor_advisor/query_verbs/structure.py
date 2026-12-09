@@ -19,6 +19,8 @@ from nominal_refactor_advisor.query_index import (
     _TypedMatchReceiver,
 )
 from nominal_refactor_advisor.query_records import (
+    AccessMode,
+    UseAccess,
     ClassMemberTuple,
     DataclassFieldTuple,
     QueryClassRecord,
@@ -839,10 +841,10 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             owner_hint,
             _loop_depth,
             receiver_type,
-        ) in index.field_accesses_by_name.get(m_name, ()):
+        ) in index.accesses_by_name(UseAccess).get(m_name, ()):
             if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
                 continue
-            if mode != "declare" and (src_path, lineno) not in direct_keys:
+            if (src_path, lineno) not in direct_keys:
                 bucket = index.classify_receiver(
                     receiver_type, target_fqns, target_shorts
                 )
@@ -1121,10 +1123,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             owner_hint,
             _loop_depth,
             receiver_type,
-        ) in index.field_accesses_by_name.get(m_name, ()):
+        ) in index.accesses_by_name(UseAccess).get(m_name, ()):
             if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
-                continue
-            if mode == "declare":
                 continue
             bucket: type[_ReceiverClassification] = _TypedMatchReceiver
             if receiver_filter_data is not None:
@@ -1606,7 +1606,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
 
         categories = tuple(
             (label, sorted(by_mode.get(label, ()), key=lambda s: (s[0], s[1])))
-            for label in ("declare", "write", "read")
+            for label in AccessMode.__registry__
         )
         untyped_sites.sort(key=lambda s: (s[0], s[1]))
         summary_counts = ", ".join(f"{len(sites)} {label}" for label, sites in categories)

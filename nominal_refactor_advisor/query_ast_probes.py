@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
@@ -373,3 +375,269 @@ class _DocstringConstantIdProbe(ShallowAstNodeProbe):
     def visit_Expr(self, node: ast.Expr) -> None:
         if _constant_str_values(node.value):
             self._target_ids.add(id(node.value))
+
+
+class _NestedBlocksProbe(ShallowAstNodeProbe):
+    """The statement lists one compound statement runs in its own scope's frame; a nested
+    function or class runs in another scope and contributes none."""
+
+    def __init__(self) -> None:
+        self.blocks: list[Sequence[ast.stmt]] = []
+
+    def _body_and_else(self, node: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
+        self.blocks += [node.body, node.orelse]
+
+    visit_If = _body_and_else
+    visit_For = _body_and_else
+    visit_AsyncFor = _body_and_else
+    visit_While = _body_and_else
+
+    def _body(self, node: ast.With | ast.AsyncWith) -> None:
+        self.blocks.append(node.body)
+
+    visit_With = _body
+    visit_AsyncWith = _body
+
+    def _try(self, node: ast.Try | ast.TryStar) -> None:
+        self.blocks += [node.body, *(handler.body for handler in node.handlers)]
+        self.blocks += [node.orelse, node.finalbody]
+
+    visit_Try = _try
+    visit_TryStar = _try
+
+    def visit_Match(self, node: ast.Match) -> None:
+        self.blocks += [case.body for case in node.cases]
+
+
+def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
+    """`body` and every statement list nested in its compound statements, not entering nested
+    functions or classes, whose statements run in another scope."""
+
+    yield body
+    for stmt in body:
+        probe = _NestedBlocksProbe()
+        probe.visit(stmt)
+        for block in probe.blocks:
+            yield from _statement_blocks(block)
+
+
+class _LiteralProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_literal = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        self.is_literal = True
+
+
+def _passes_literal(call: ast.Call) -> bool:
+    """Whether any argument the call passes is a literal constant (`step=0`, `None`, `True`)."""
+    for arg in (*call.args, *(keyword.value for keyword in call.keywords)):
+        probe = _LiteralProbe()
+        probe.visit(arg)
+        if probe.is_literal:
+            return True
+    return False
+
+
+def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
+    """(the call, its receiver, the method) when `node` calls a method on a receiver."""
+    call = _CallNodeProbe.of(node)
+    if call is None:
+        return None
+    probe = _AttrAccessProbe()
+    probe.visit(call.func)
+    return (call, *probe.matches[0]) if probe.matches else None
+
+
+class _ConstructionAssignProbe(ShallowAstNodeProbe):
+    """`target = callee(...)` with one target: the bound expression and the call."""
+
+    def __init__(self) -> None:
+        self.bound: tuple[ast.expr, ast.Call] | None = None
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        call = _CallNodeProbe.of(node.value)
+        if len(node.targets) == 1 and call is not None:
+            self.bound = (node.targets[0], call)
+
+    @classmethod
+    def of(cls, stmt: ast.stmt) -> tuple[ast.expr, ast.Call] | None:
+        probe = cls()
+        probe.visit(stmt)
+        return probe.bound
+
+
+class _CallNodeProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.call: ast.Call | None = None
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.call = node
+
+    @classmethod
+    def of(cls, node: ast.AST) -> ast.Call | None:
+        probe = cls()
+        probe.visit(node)
+        return probe.call
+
+
+class _FirstUseProbe(ast.NodeVisitor):
+    """Each occurrence of `bound` keyed by source position, ranked: a method call on it (2)
+    outranks an attribute read of it (1), which outranks the bare occurrence (0) both contain."""
+
+    def __init__(self, bound: str) -> None:
+        self.bound = bound
+        self.uses: dict[tuple[int, int], tuple[int, str, bool]] = {}
+
+    def _note(self, node: ast.expr, rank: int, member: str = "", literal: bool = False) -> None:
+        position = (node.lineno, node.col_offset)
+        if rank > self.uses.get(position, (-1, "", False))[0]:
+            self.uses[position] = (rank, member, literal)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        method = _method_call(node)
+        if method is not None and ast.unparse(method[1]) == self.bound:
+            self._note(method[1], 2, method[2], _passes_literal(node))
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if ast.unparse(node.value) == self.bound:
+            self._note(node.value, 1)
+        if ast.unparse(node) == self.bound:
+            self._note(node, 0)
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == self.bound:
+            self._note(node, 0)
+
+
+def _first_use(statements: Sequence[ast.stmt], bound: str) -> tuple[str, bool, bool]:
+    """How `bound` is first used in `statements`, in source order: (the method called on it or
+    "", whether that call passes a literal, whether the object is handed on instead: returned,
+    passed or stored elsewhere, so whatever setup it needs moves with it). Reading an attribute
+    of it first is a use without the call. No later use at all is ("", False, False)."""
+
+    probe = _FirstUseProbe(bound)
+    for stmt in statements:
+        probe.visit(stmt)
+    if not probe.uses:
+        return "", False, False
+    rank, member, literal = probe.uses[min(probe.uses)]
+    return member, literal, rank == 0
+
+
+def _self_call(node: ast.expr, leading: str) -> str:
+    """The method `node` calls on `self`/`cls` with `leading` as its first argument, or ""."""
+
+    method = _method_call(node)
+    if method is None:
+        return ""
+    call, receiver, member = method
+    first = _bare_name_id(call.args[0]) if call.args else ""
+    return member if _bare_name_id(receiver) in {"self", "cls"} and first == leading else ""
+
+
+class _OrProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_or = False
+
+    def visit_Or(self, node: ast.Or) -> None:
+        self.is_or = True
+
+
+class _AnsweredValueProbe(ShallowAstNodeProbe):
+    """How a returned expression answers from a sibling call on `leading`."""
+
+    def __init__(self, leading: str) -> None:
+        self.leading = leading
+        self.answer: tuple[str, str] = ("", "")
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> None:
+        op = _OrProbe()
+        op.visit(node.op)
+        if op.is_or and len(node.values) == 2:
+            self.answer = (_self_call(node.values[0], self.leading), "`or` default")
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        sibling = _self_call(node.body, self.leading) or _self_call(node.orelse, self.leading)
+        self.answer = (sibling, "conditional default")
+
+    def visit_Call(self, node: ast.Call) -> None:
+        sibling = _self_call(node, self.leading)
+        convert = _bare_name_id(node.func)
+        if sibling and not sibling.startswith("_"):
+            self.answer = (sibling, "no fallback (an alias)")
+        elif convert and _passes_one_value(node):
+            inner = _self_call(node.args[0], self.leading)
+            self.answer = (inner, f"its result converted by `{convert}`") if inner else ("", "")
+
+
+def _passes_one_value(call: ast.Call) -> bool:
+    """A call taking exactly one positional argument and nothing else, as a converter does."""
+    return len(call.args) == 1 and not call.keywords
+
+
+class _AnsweringStatementProbe(ShallowAstNodeProbe):
+    """How a function's only statement answers from a sibling call on `leading`."""
+
+    def __init__(self, leading: str) -> None:
+        self.leading = leading
+        self.answer: tuple[str, str] = ("", "")
+
+    def visit_Return(self, node: ast.Return) -> None:
+        for value in optional_values(node):
+            probe = _AnsweredValueProbe(self.leading)
+            probe.visit(value)
+            self.answer = probe.answer
+
+    def visit_Try(self, node: ast.Try) -> None:
+        returned = _ReturnedValueProbe.of(node.body)
+        handled = [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers]
+        if returned is not None and handled == [True]:
+            self.answer = (_self_call(returned, self.leading), "default on exception")
+
+
+class _ReturnedValueProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.returns_value = False
+        self.value: ast.expr | None = None
+
+    def visit_Return(self, node: ast.Return) -> None:
+        self.returns_value = True
+        self.value = next(iter(optional_values(node)), None)
+
+    @classmethod
+    def of(cls, body: Sequence[ast.stmt]) -> ast.expr | None:
+        """The value of a body that is one `return value` statement."""
+        if len(body) != 1:
+            return None
+        probe = cls()
+        probe.visit(body[0])
+        return probe.value
+
+    @classmethod
+    def returns(cls, body: Sequence[ast.stmt]) -> bool:
+        """Whether a body is one `return` statement."""
+        if len(body) != 1:
+            return False
+        probe = cls()
+        probe.visit(body[0])
+        return probe.returns_value
+
+
+def _answered_from(body: Sequence[ast.stmt], leading: str) -> tuple[str, str]:
+    """(the sibling method a function body answers from, how it falls back) when the whole body,
+    docstring aside, returns that method's result on the function's own leading argument. A bare
+    forward to a private helper is implementation sharing, not a second name for one fact."""
+
+    docstring: set[int] = set()
+    if body:
+        _DocstringConstantIdProbe(docstring).visit(body[0])
+    leading_docstring = bool(docstring)
+    statements = body[1:] if leading_docstring else body
+    if len(statements) != 1:
+        return "", ""
+    probe = _AnsweringStatementProbe(leading)
+    probe.visit(statements[0])
+    return probe.answer

@@ -1647,6 +1647,23 @@ class PatternId(IntEnum):
             CapabilityTag.MRO_ORDERING,
         ),
     )
+    CONSTRUCTION_SITE_SKIPS_SETUP_CALL = _pattern(
+        stable_id=125,
+        display_name="Construction Site Skips the Setup Call Its Siblings Make",
+        required_relation=(
+            "When construction sites of a class follow `x = Cls(...)` with one method call on "
+            "the new object before any other use, that call is a step of constructing it: it "
+            "belongs in `Cls.__init__`, taking its argument as a constructor parameter. A new "
+            "construction site that skips the step builds an object the other sites never see "
+            "(personal-model's `PlateauTracker`: 6 of 8 sites never seeded the starting score, "
+            "so the first reading was promoted unconditionally). 'Remember to call X after "
+            "building it' is a fact copied to every site (Paper1 Thm 4.6; IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+    )
 
     def __new__(
         cls,

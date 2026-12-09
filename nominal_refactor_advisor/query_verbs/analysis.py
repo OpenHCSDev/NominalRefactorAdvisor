@@ -17,6 +17,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
+    UseAccess,
     CallSiteTuple,
     ClassMemberTuple,
     QueryClassRecord,
@@ -536,9 +537,7 @@ def _find_parallel_method_contracts(
             owner_hint,
             _loop_depth,
             _recv_type,
-        ) in index.field_accesses_by_name.get(m_name, ()):
-            if mode == "declare":
-                continue
+        ) in index.accesses_by_name(UseAccess).get(m_name, ()):
             if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
                 continue
             caller_cls = index.enclosing_class(caller_scope)
@@ -624,7 +623,7 @@ def _build_direct_callers_map(
                 if caller_scope != target_sym:
                     callers[target_sym].add(caller_scope)
 
-    fields_by_name = index.field_accesses_by_name
+    fields_by_name = index.accesses_by_name(UseAccess)
     for m_name in target_methods:
         for (
             _src_path,
@@ -635,7 +634,7 @@ def _build_direct_callers_map(
             _loop_depth,
             recv_type,
         ) in fields_by_name.get(m_name, ()):
-            if mode == "declare" or not recv_type:
+            if not recv_type:
                 continue
             resolved_cls = index._resolve_class_fqn(recv_type)
             if not resolved_cls:
