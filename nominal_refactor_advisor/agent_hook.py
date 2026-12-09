@@ -99,7 +99,7 @@ def _read_hint(path: str) -> Hint:
 
 def _search_hint(pattern: str, where: str) -> Hint:
     names = [word for word in _IDENTIFIER.findall(pattern) if word not in _PATTERN_KEYWORDS]
-    name = names[0] if names else "NAME"
+    name = names[-1].rpartition(".")[2] if names else "NAME"
     return Hint(
         f"{pattern} in {where}",
         (
@@ -160,16 +160,41 @@ class BashUse(ToolUse):
                 words = shlex.split(segment)
             except ValueError:
                 continue
-            files = [word for word in words[1:] if word.endswith(".py") or word.endswith("*.py")]
-            if not words or not files:
+            if not words:
                 continue
             program = Path(words[0]).name
-            if program in _SHELL_SEARCHERS:
-                pattern = next((word for word in words[1:] if not word.startswith("-")), "")
-                return _search_hint(pattern, " ".join(files))
+            arguments = _ShellArguments.of(words[1:])
+            if program in _SHELL_SEARCHERS and arguments.operands[1:]:
+                pattern, *paths = arguments.operands
+                files = [path for path in paths if path.endswith(".py")]
+                if files:
+                    return _search_hint(pattern, " ".join(files))
             if program in _SHELL_READERS:
-                return _read_hint(files[0])
+                files = [path for path in arguments.operands if path.endswith(".py")]
+                if files:
+                    return _read_hint(files[0])
         return None
+
+
+@dataclass(frozen=True)
+class _ShellArguments:
+    """A command's operands: its words minus flags and the targets of `>`/`>>` redirects, so
+    `cat > new.py <<EOF` writes a file rather than reading one."""
+
+    operands: tuple[str, ...]
+
+    @classmethod
+    def of(cls, words: Sequence[str]) -> _ShellArguments:
+        operands: list[str] = []
+        redirected = False
+        for word in words:
+            if word in (">", ">>"):
+                redirected = True
+            elif redirected or word.startswith((">", "-")):
+                redirected = False
+            else:
+                operands.append(word)
+        return cls(tuple(operands))
 
 
 @dataclass(frozen=True)
