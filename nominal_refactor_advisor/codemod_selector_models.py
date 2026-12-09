@@ -28,7 +28,6 @@ from nominal_refactor_advisor.codemod_payload import (
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
-from nominal_refactor_advisor.finding_fix import display_path
 from nominal_refactor_advisor.json_reports import (
     JsonValue,
     json_report_object,
@@ -63,16 +62,6 @@ class SourceRewriteTarget(
         OptionalStringPayloadValueCodec(),
         default=None,
     )
-
-    def group_by_file(self, grouped: dict[str, list[str]]) -> None:
-        """Record this target's declaration under its file as a reader types it;
-        a target addressed by id alone names no file and adds nothing."""
-
-        if self.file_path is None:
-            return
-        names = grouped.setdefault(display_path(self.file_path), [])
-        if self.qualname and self.qualname not in names:
-            names.append(self.qualname)
 
     @classmethod
     def from_semantic_target(cls, target: AstTargetDigest) -> Self:

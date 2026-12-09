@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.finding_fix import display_path
 from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipePlan,
     RefactorRecipe,
@@ -34,10 +35,13 @@ class FindingRecipePlanSummary:
         targets: dict[str, list[str]] = {}
         for operation in recipe.operations:
             for target in operation.referenced_source_targets():
-                target.group_by_file(targets)
+                names = targets.setdefault(target.file_path or "", [])
+                if target.qualname and target.qualname not in names:
+                    names.append(target.qualname)
         where = "; ".join(
-            f"{path} ({', '.join(names)})" if names else path
+            f"{display_path(path)} ({', '.join(names)})" if names else display_path(path)
             for path, names in targets.items()
+            if path
         )
         reason = recipe.reason or next(
             (operation.rationale for operation in recipe.operations if operation.rationale),

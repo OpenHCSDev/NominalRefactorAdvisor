@@ -35,6 +35,7 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
+from typing import Any
 
 from nominal_refactor_advisor.class_overlap import ClassOverlapMetrics, ExtractMixin
 from nominal_refactor_advisor.json_reports import SemanticRecord
@@ -198,14 +199,12 @@ class OwnerPicks:
             owner, because, _candidates = finding.metrics.owner_pick_template_defaults(
                 finding.authority_evidence
             )
-            pick = replace(
-                OwnerPick(
-                    finding=finding.stable_id,
-                    owner=owner,
-                    because=because or "picked with nra fix --pick",
-                ),
+            values: dict[str, Any] = {
+                "owner": owner,
+                "because": because or "picked with nra fix --pick",
                 **named,
-            )
+            }
+            pick = OwnerPick(finding=finding.stable_id, **values)
             if not pick.owner:
                 raise ValueError(
                     f"{finding.detector_id} offers no default owner; "
