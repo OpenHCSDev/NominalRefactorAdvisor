@@ -5,7 +5,8 @@ from __future__ import annotations
 from abc import ABC
 import ast
 from collections import Counter, defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from functools import cache
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
@@ -18,6 +19,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.analysis import (
     AnalysisPathScope,
     DetectorConfig,
@@ -1453,11 +1455,8 @@ class DiffBaseReport(DataclassJsonReport):
             lines.append("")
             lines.append(f"## NEW ({len(self.new_findings)})")
             for finding in self.new_findings:
-                loc = finding.primary_evidence
-                where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
-                lines.append(
-                    f"- [{finding.detector_id}] `{where}` {finding.title} — {finding.summary}"
-                )
+                lines.append(_finding_line(finding))
+                lines.append(_fix_line(finding))
         if self.class_complete is not None:
             lines.extend(self.class_complete.format_markdown_lines())
         if self.touched_symbol_existing:
@@ -1466,22 +1465,53 @@ class DiffBaseReport(DataclassJsonReport):
                 f"## TOUCHED-SYMBOL EXISTING ({len(self.touched_symbol_existing)})"
             )
             for finding in self.touched_symbol_existing:
-                loc = finding.primary_evidence
-                where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
-                lines.append(
-                    f"- [{finding.detector_id}] `{where}` {finding.title} — {finding.summary}"
-                )
+                lines.append(_finding_line(finding))
         if self.gone_findings:
             lines.append("")
             lines.append(f"## GONE ({len(self.gone_findings)})")
             for finding in self.gone_findings:
-                loc = finding.primary_evidence
-                where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
-                lines.append(
-                    f"- [{finding.detector_id}] `{where}` {finding.title} — {finding.summary}"
-                )
+                lines.append(_finding_line(finding))
         return "\n".join(lines)
 
+
+def _finding_line(finding: RefactorFinding) -> str:
+    loc = finding.primary_evidence
+    where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
+    return f"- [{finding.detector_id}] `{where}` {finding.title} — {finding.summary}"
+
+
+def _fix_line(finding: RefactorFinding) -> str:
+    """The command that fixes `finding`, ready to paste, or a plain note that no
+    codemod covers it yet."""
+
+    loc = finding.primary_evidence
+    if finding.detector_id not in _codemod_detector_ids() or loc is None:
+        return f"  fix: no codemod covers `{finding.detector_id}` yet; fix it at its owner"
+    return (
+        f"  fix: `nra {loc.file_path} --codemod-goal-detector {finding.detector_id} "
+        "--codemod-synthesize-plan` (read the plan, then add `--codemod-apply`)"
+    )
+
+
+def _subclasses(root: type) -> Iterator[type]:
+    for subclass in root.__subclasses__():
+        yield subclass
+        yield from _subclasses(subclass)
+
+
+@cache
+def _codemod_detector_ids() -> frozenset[str]:
+    """The detectors that synthesize a codemod for their own findings. Listing the
+    detectors imports their modules, so it comes before walking the synthesizers."""
+
+    detectors = default_detector_types_for_analysis()
+    synthesizers = frozenset(_subclasses(FindingRecipeSynthesizer))
+    return frozenset(
+        detector_id
+        for detector in detectors
+        if detector in synthesizers
+        and (detector_id := detector.effective_detector_id()) is not None
+    )
 
 def _has_untouched_evidence(
     finding: RefactorFinding,
