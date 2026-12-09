@@ -1355,6 +1355,20 @@ class RepositoryQueryIndex:
         return {m.import_name: m for m in self.modules}
 
     @cached_property
+    def runtime_class_bases(self) -> frozenset[str]:
+        """Every class some module names as a base of a class it creates at run time."""
+
+        return frozenset(base for module in self.modules for base in module.runtime_class_bases)
+
+    def gains_members_outside_body(self, fqn: str) -> bool:
+        """Whether an instance typed as `fqn` can carry members no class body declares:
+        its `__init_subclass__` binds computed names, or a class created at run time
+        inherits it beside bases this index cannot see."""
+
+        record = self.classes_by_fqn.get(fqn)
+        return fqn in self.runtime_class_bases or (record is not None and record.subclass_hook_computes)
+
+    @cached_property
     def classes_by_fqn(self) -> dict[str, QueryClassRecord]:
         out: dict[str, QueryClassRecord] = {}
         for mod in self.modules:

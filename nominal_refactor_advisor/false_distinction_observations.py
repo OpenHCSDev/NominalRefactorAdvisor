@@ -31,6 +31,7 @@ from typing import Any, ClassVar, cast
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
+    BuiltinCall,
     BuiltinCallName,
     CollectedFamily,
     ParsedModule,
@@ -748,11 +749,10 @@ class IdentityRead:
     @staticmethod
     def of(node: ast.AST, bound: str) -> bool:
         match node:
-            case ast.Call(
-                func=ast.Name(id="type") | ast.Attribute(value=ast.Name(id="builtins"), attr="type"),
-                args=[ast.Name(id=read)],
-            ):
-                return read == bound
+            case ast.Call():
+                match BuiltinCall.decoded(node).queried_type_subject:
+                    case ast.Name(id=read):
+                        return read == bound
             case ast.Attribute(value=ast.Name(id=read), attr="__class__"):
                 return read == bound
         return False

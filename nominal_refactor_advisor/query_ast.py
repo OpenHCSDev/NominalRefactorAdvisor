@@ -18,6 +18,8 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import BuiltinCall
+from nominal_refactor_advisor.class_creation_store import CreatedClassStore, module_callees
 from nominal_refactor_advisor.import_cycle_cuts import (
     collect_module_lightweight_declarations,
 )
@@ -991,6 +993,17 @@ def member_source_span(source_text: str, member_line: int) -> tuple[int, int]:
     return visitor.span
 
 
+class _RuntimeClassBases(ast.NodeVisitor):
+    """The bases each `type(name, (base, ...), namespace)` call in a module names."""
+
+    def __init__(self) -> None:
+        self.bases: list[ast.expr] = []
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.bases.extend(BuiltinCall.decoded(node).created_class_bases)
+        self.generic_visit(node)
+
+
 def _summarize_module(
     identity: PythonModulePathIdentity,
     *,
@@ -1033,6 +1046,9 @@ def _summarize_module(
     )
     collector.precollect_module(tree)
     collector.visit(tree)
+    callees = module_callees(tree.body)
+    runtime_bases = _RuntimeClassBases()
+    runtime_bases.visit(tree)
 
     classes: list[QueryClassRecord] = []
 
@@ -1085,6 +1101,9 @@ def _summarize_module(
                     family_key_spec=_extract_family_key_spec(cls_node),
                     enum_member_values=_extract_enum_member_values(cls_node, raw_bases),
                     member_types=collector.class_member_type_rows(fqn),
+                    subclass_hook_computes=CreatedClassStore.of_module_callees(cls_node, callees)
+                    .subclass_hook_bindings()
+                    .computed,
                 )
             )
             _collect_classes(cls_node.body, qual)
@@ -1126,6 +1145,10 @@ def _summarize_module(
         signatures=tuple(collector.signatures),
         call_shapes=tuple(collector.call_shapes),
         constructions=tuple(collector.constructions),
+        runtime_class_bases=tuple(
+            _resolve_expr_to_symbol(base, top_bindings, module_name, local_top_level)
+            for base in runtime_bases.bases
+        ),
         docstrings=tuple(collector.docstrings),
     )
     return (
