@@ -51,6 +51,7 @@ from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
+from nominal_refactor_advisor.refactors.method_to_classvar import MethodToClassVarOperation
 from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
 from nominal_refactor_advisor.refactors.require_param import RequireParameterOperation
 from nominal_refactor_advisor.refactors.binding_rename import (
@@ -1093,6 +1094,21 @@ def inline_forwarder_operation(
     )
 
 
+def method_to_classvar_operation(
+    target_path: str | Path,
+    target_class: str,
+    method_name: str,
+    *,
+    rationale: str = "",
+) -> MethodToClassVarOperation:
+    """Build an atomic operation stating a constant method once as a class attribute."""
+
+    return MethodToClassVarOperation(
+        target=_qualified_rewrite_target(target_path, f"{target_class}.{method_name}"),
+        rationale=rationale,
+    )
+
+
 def rename_class_member_operation(
     target_path: str | Path,
     target_class: str,
@@ -1854,6 +1870,24 @@ class InlineForwarderCodemodVerb(SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return inline_forwarder_operation(args.target_file, args.target_class, args.method_name)
+
+
+class MethodToClassVarCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "method-to-classvar"
+    help_text = (
+        "State a method every family member overrides only to return a constant once: "
+        "`name: ClassVar[T]` on the base, `name = value` in each member, `x.name()` becomes `x.name`"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the family base")
+        parser.add_argument("target_class", help="Qualname of the family base")
+        parser.add_argument("method_name", help="The constant method")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return method_to_classvar_operation(args.target_file, args.target_class, args.method_name)
 
 
 class RenameMemberCodemodVerb(SingleOperationCodemodVerb):
