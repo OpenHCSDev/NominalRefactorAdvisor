@@ -47,6 +47,16 @@ def statements_after_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     return body
 
 
+def local_base_names(node: ast.ClassDef) -> tuple[str, ...]:
+    """Unqualified base names (excluding `module.Base`), subscripts unwrapped."""
+
+    return tuple(
+        chain[0]
+        for base in node.bases
+        if len(chain := ExpressionReference.decoded(base).attribute_chain) == 1
+    )
+
+
 def base_names(node: ast.ClassDef) -> tuple[str, ...]:
     """The simple name each base is written with, subscripts removed."""
 
@@ -616,17 +626,21 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
         classes = {node.name: node for node in module.body if isinstance(node, ast.ClassDef)}
         children: dict[str, list[ast.ClassDef]] = defaultdict(list)
         for node in classes.values():
-            for base in base_names(node):
-                if base in classes:
+            for base in local_base_names(node):
+                if base in classes and base != node.name:
                     children[base].append(node)
         derived = {child.name for nodes in children.values() for child in nodes}
         for name, node in classes.items():
             if name in derived or name not in children:
                 continue
             members: list[ast.ClassDef] = []
+            seen: set[str] = {name}
             pending = list(children[name])
             while pending:
                 member = pending.pop()
+                if member.name in seen:
+                    continue
+                seen.add(member.name)
                 members.append(member)
                 pending.extend(children.get(member.name, ()))
             if len(members) >= cls.MINIMUM_MEMBERS:
