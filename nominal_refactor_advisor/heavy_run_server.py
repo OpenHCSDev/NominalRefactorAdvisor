@@ -49,6 +49,7 @@ from zmqruntime.runner import serve_forever
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
+from nominal_refactor_advisor.fork_point_types import ForkPointTypes
 from nominal_refactor_advisor.result_reuse import ResultReuse
 
 
@@ -209,7 +210,9 @@ class HeavyRunConfig(ZMQConfig):
 class HeavyRunServer(ExecutionServer):
     """Runs queued heavy requests one at a time, and lingers `idle_seconds` after the last so a
     burst of gates shares one warm process. It keeps the newest `kept_reports` gate reports
-    (`result_reuse`), so an identical gate is answered again instead of run again."""
+    (`result_reuse`), so an identical gate is answered again instead of run again, and one fork
+    point's type-error build (`fork_point_types`), so each gate's type errors are one update of
+    it; that build goes once the server is idle."""
 
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 30.0
@@ -218,6 +221,7 @@ class HeavyRunServer(ExecutionServer):
     def __init__(self) -> None:
         super().__init__(config=HeavyRunConfig())
         ResultReuse.keep(reports=self.kept_reports)
+        ForkPointTypes.keep_warm()
         self._last_finished = time.monotonic()
         self._answers: dict[str, HeavyAnswer] = {}
 
@@ -240,6 +244,13 @@ class HeavyRunServer(ExecutionServer):
     def has_unfinished_work(self) -> bool:
         lingering = time.monotonic() - self._last_finished < self.idle_seconds
         return super().has_unfinished_work() or lingering
+
+    def process_messages(self) -> None:
+        """Serve the message loop; once idle, let the warm fork-point build go."""
+
+        super().process_messages()
+        if not self.has_unfinished_work():
+            ForkPointTypes.drop_idle()
 
 
 class HeavyRunClient(ExecutionClient[HeavyRequest, None]):

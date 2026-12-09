@@ -48,6 +48,7 @@ from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.heavy_run_server import code_identity
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
+from nominal_refactor_advisor.fork_point_types import ForkPointKey
 from nominal_refactor_advisor.new_type_errors import type_errors_written
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.spelled_locations import spelled_locations_written
@@ -2458,14 +2459,15 @@ walk goes."""
 
 
 def _module_sources_digest(modules: ParsedModuleSet) -> str:
-    """Which modules a scan read and what each said: their paths and the source signatures the
-    parse cache computes for them."""
+    """Which modules a scan read and what each said: their paths (resolved, and as a build
+    names them), module names, and the source signatures the parse cache computes for them."""
 
     digest = hashlib.blake2s(digest_size=16)
-    for path, signature in sorted(
-        (module.resolved_file_path, module.source_signature) for module in modules
+    for entry in sorted(
+        (module.resolved_file_path, module.file_path, module.module_name, module.source_signature)
+        for module in modules
     ):
-        digest.update(f"{path}\0{signature}\n".encode())
+        digest.update(("\0".join(entry) + "\n").encode())
     return digest.hexdigest()
 
 
@@ -2861,7 +2863,16 @@ def run_diff_base_analysis(
                             DeclaredRoot.project_name(repo_root),
                         ),
                         *type_errors_written(
-                            head_modules, base_modules, repo_root, git_changes.renamed
+                            head_modules,
+                            base_modules,
+                            repo_root,
+                            git_changes.renamed,
+                            ForkPointKey.of(
+                                repo_root=str(repo_root),
+                                fork_point=base_commit,
+                                base_sources=_module_sources_digest(base_modules),
+                                code=code_identity(),
+                            ),
                         ),
                     )
                 )
