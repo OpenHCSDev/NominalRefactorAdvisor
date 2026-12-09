@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh pr create *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr view *)",
+      "Bash(gh api -X POST repos/OpenHCSDev/NominalRefactorAdvisor/pulls *)",
+      "Bash(gh api -X PUT repos/OpenHCSDev/NominalRefactorAdvisor/pulls/*/merge *)",
+      "Bash(gh api repos/OpenHCSDev/NominalRefactorAdvisor/pulls/*)"
+    ]
+  }
+}
