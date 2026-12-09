@@ -26,7 +26,15 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import cast
 
-from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope
+from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.foreign_family import (
+    AttributeAccess,
+    CallExpression,
+    FunctionDefinition,
+    NameExpression,
+    NestedScope,
+)
+from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 
 @dataclass(frozen=True)
@@ -73,36 +81,47 @@ def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:
 
     for function in FunctionDefinition.within(ast.walk(tree)):
         feeds: dict[Slot, list[SlotFeed]] = defaultdict(list)
-        for slot, feed in _slot_feeds(_own_nodes(cast(ast.AST, function))):
-            feeds[slot].append(feed)
+        for call in _calls(_own_nodes(cast(ast.AST, function))):
+            for subject in NameExpression.within(call.args[:1]):
+                for callee in _spelled(call.func):
+                    for keyword, value in CallKeywords.of(call.keywords).by_name.items():
+                        if facts := _facts(value):
+                            feeds[Slot(callee, subject.id, keyword)].append(SlotFeed(call.lineno, facts))
         for slot, sites in feeds.items():
             if any(not (first.facts & second.facts) for first, second in combinations(sites, 2)):
                 yield ParallelFacts(file, function.name, slot, tuple(sites))
 
 
-def _slot_feeds(nodes: Iterable[ast.AST]) -> Iterator[tuple[Slot, SlotFeed]]:
-    for node in nodes:
-        match node:
-            case ast.Call(
-                func=ast.Attribute(attr=callee) | ast.Name(id=callee),
-                args=[ast.Name(id=subject), *_],
-                keywords=keywords,
-            ):
-                for keyword in keywords:
-                    facts = _facts(keyword.value)
-                    if keyword.arg is not None and facts:
-                        yield Slot(callee, subject, keyword.arg), SlotFeed(node.lineno, facts)
-
-
 def _facts(value: ast.expr) -> frozenset[str]:
-    found: set[str] = set()
-    for node in ast.walk(value):
-        match node:
-            case ast.Call(func=ast.Attribute(attr=method), args=[], keywords=[]) if method[:1].islower():
-                found.add(f"{method}()")
-            case ast.Call(func=ast.Name(id="bool"), args=[ast.Attribute(attr=held) | ast.Name(id=held)]):
-                found.add(f"bool({held})")
-    return frozenset(found)
+    """The zero-argument method calls and `bool(...)` truth tests `value` reads."""
+
+    calls = tuple(_calls(ast.walk(value)))
+    queries = {
+        f"{access.attr}()"
+        for call in calls
+        if not (call.args or call.keywords)
+        for access in AttributeAccess.within((call.func,))
+        if access.attr[:1].islower()
+    }
+    truths = {
+        f"bool({held})"
+        for call in calls
+        if len(call.args) == 1
+        for function in NameExpression.within((call.func,))
+        if function.id == bool.__name__
+        for held in _spelled(call.args[0])
+    }
+    return frozenset(queries | truths)
+
+
+def _calls(nodes: Iterable[object]) -> Iterator[ast.Call]:
+    return (cast(ast.Call, call) for call in CallExpression.within(nodes))
+
+
+def _spelled(expression: ast.expr) -> Iterator[str]:
+    """The last name a name or dotted attribute spells; nothing for any other expression."""
+
+    return (reference.terminal_name for reference in filter(None, (LexicalValueReference.from_expression(expression),)))
 
 
 def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
