@@ -13,7 +13,7 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
-_QUERY_CACHE_SCHEMA_VERSION = 13
+_QUERY_CACHE_SCHEMA_VERSION = 14
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -110,11 +110,6 @@ _CLASS_FACTORY_METHOD_PREFIXES: tuple[str, ...] = (
     "from_",
     "for_",
     "of",
-    "decode",
-    "parse",
-    "load",
-    "build",
-    "create",
     "member_named",
     "member_or_default",
     "recorded_member",
