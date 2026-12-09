@@ -38,10 +38,10 @@ _QUERY_HELP_DESCRIPTION = """\
 Sub-second cached static Python compiler queries (zero runtime import tax).
 Use before read_file/grep — or call warm `nra_query` / `nra_query_batch` via `nra-mcp` (<15ms).
 
-Understand a Class or Family (supports batch targets):
+Understand a Class or Family (supports batch targets & uniform --in SUBTREE):
   nra query mro BaseClass SubA SubB .                     # C3 MRO, overrides, fields, subclasses
-  nra query symbol Class.method BareMethod . --source     # exact file:line, sig, typed refs & source
-  nra query file-context path/to/file.py .                # classes, MROs & repo siblings before editing
+  nra query symbol Class.method BareMethod . --all-sources # exact file:line, overrides, typed refs & source
+  nra query file-context path/to/file.py .                # classes, MROs, siblings & full symbol outline
   nra query family-keys ChatRole .                        # dicts/sets/DeclaredFamilies restating keys
 
 Trace Usages, Receivers & Boundaries:

@@ -1,10 +1,12 @@
 """Warm pure-stdlib JSON-RPC 2.0 stdio MCP server for NRA (`nra-mcp`).
 
-Exposes three cohesive, low-cognitive-load tools on the same shelf as `read_file`
-and `edit_file`:
+Exposes four cohesive, low-cognitive-load tools on the same shelf as `read_file`
+and `edit_file` covering the complete inspect -> edit -> verify/refactor loop:
 - `nra_query`: warm single/batch static compiler query (<15ms, zero import tax)
 - `nra_query_batch`: heterogeneous multi-verb query batch in ONE warm round-trip
 - `nra_codemod`: proof-checked repo-wide structural surgery (dry-run by default)
+- `nra_check`: warm --diff-base / --class-complete / --class --expect-zero /
+  --raw-findings / --codemod-synthesize-plan verification & auto-refactor gate
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import time
 from abc import ABC, abstractmethod
@@ -22,6 +25,7 @@ from typing import BinaryIO, ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.cli import main as run_nra_cli_main
 from nominal_refactor_advisor.codemod_cli import (
     _registered_codemod_verbs,
     run_codemod_argv,
@@ -36,7 +40,7 @@ from nominal_refactor_advisor.query_records import ForeignValueAdapter
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "nra-mcp"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 
 _JSONRPC_INVALID_REQUEST = -32600
 _JSONRPC_METHOD_NOT_FOUND = -32601
@@ -295,6 +299,7 @@ class _NraQueryToolArgs:
     root: str
     include_tests: bool
     source: bool
+    all_sources: bool
     receiver: str
     limit: int | None
     method: str
@@ -328,6 +333,8 @@ class _NraQueryToolArgs:
             argv.append("--include-tests")
         if self.source:
             argv.append("--source")
+        if self.all_sources:
+            argv.append("--all-sources")
         if self.receiver:
             argv.extend(("--receiver", self.receiver))
         if self.limit is not None:
@@ -405,6 +412,7 @@ def _decode_query_args(
         root=_optional_str(raw, "root", default_root).strip() or default_root,
         include_tests=_optional_bool(raw, "include_tests", default_include_tests),
         source=_optional_bool(raw, "source", False),
+        all_sources=_optional_bool(raw, "all_sources", False),
         receiver=_optional_str(raw, "receiver", "").strip(),
         limit=_optional_int(raw, "limit"),
         method=_optional_str(raw, "method", "").strip(),
@@ -504,6 +512,11 @@ def _query_item_properties(
             "type": "boolean",
             "default": False,
             "description": "Include exact source lines for `symbol`.",
+        },
+        "all_sources": {
+            "type": "boolean",
+            "default": False,
+            "description": "Include exact source lines for the root AND every polymorphic override on `symbol`.",
         },
         "receiver": {
             "type": "string",
@@ -794,6 +807,105 @@ class _NraCodemodToolHandler(_McpToolHandler):
         return server.execute_nra_codemod(raw_args)
 
 
+class _NraCheckToolHandler(_McpToolHandler):
+    tool_name = "nra_check"
+
+    @classmethod
+    def descriptor(cls) -> dict[str, object]:
+        format_names = sorted(_McpOutputFormat.__registry__)
+        return {
+            "name": cls.tool_name,
+            "description": (
+                "Run NRA structural audit, pre-merge `--diff-base` gate, whole-class "
+                "`--class-complete` / `--class ... --expect-zero` check, or automatic "
+                "`--codemod-synthesize-plan` (DRY-RUN by default; pass apply=true to "
+                "apply proved refactors directly from findings). Zero CLI flag memorization."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Python files or packages to scan (default: repo root / cwd).",
+                    },
+                    "root": {
+                        "type": "string",
+                        "default": ".",
+                        "description": "Repository root working directory to run the check from.",
+                    },
+                    "diff_base": {
+                        "type": "string",
+                        "description": "Git ref for diff-gated audit (e.g. 'origin/main', 'HEAD').",
+                    },
+                    "fail_on_new": {
+                        "type": "boolean",
+                        "description": "Exit non-zero if NEW findings appear (defaults true when diff_base is set).",
+                    },
+                    "class_complete": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "With diff_base, fail if any touched pattern class still has survivors in the package.",
+                    },
+                    "class_complete_allow": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Explicit PATTERN:file:line exceptions for --class-complete.",
+                    },
+                    "pattern_classes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Filter scan/expect-zero to specific pattern IDs (e.g. ['P37', 'P24']).",
+                    },
+                    "expect_zero": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Fail non-zero if any finding remains in the selected --class set.",
+                    },
+                    "raw_findings": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Include all raw findings alongside semantic boundary groups.",
+                    },
+                    "no_structural_overlap": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Skip structural-overlap pass for faster focused audits.",
+                    },
+                    "synthesize_plan": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Synthesize a proof-checked codemod plan directly from findings.",
+                    },
+                    "apply": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Apply synthesized proved codemods to disk (requires synthesize_plan=true; default false = dry-run).",
+                    },
+                    "extra_args": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional extra raw `nra` CLI flags.",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": format_names,
+                        "default": _TextOutputFormat.format_name,
+                        "description": "Render audit output as Markdown text or JSON.",
+                    },
+                },
+            },
+        }
+
+    @classmethod
+    def execute(
+        cls,
+        raw_args: Mapping[str, object],
+        server: NraMcpServer,
+    ) -> dict[str, object]:
+        return server.execute_nra_check(raw_args)
+
+
 class _McpMethodHandler(ABC, metaclass=AutoRegisterMeta):
     """Nominal family of JSON-RPC 2.0 MCP method handlers."""
 
@@ -949,7 +1061,7 @@ class _StdioJsonRpcTransport:
 
 
 class NraMcpServer:
-    """Warm stdio MCP server exposing `nra_query`, `nra_query_batch`, and `nra_codemod`."""
+    """Warm stdio MCP server exposing `nra_query`, `nra_query_batch`, `nra_codemod`, and `nra_check`."""
 
     def __init__(self) -> None:
         self._index_cache = _WarmQueryIndexCache()
@@ -1101,6 +1213,116 @@ class NraMcpServer:
             "isError": exit_code != 0,
             "_meta": {
                 "verb": verb,
+                "applied": apply and exit_code == 0,
+                "elapsed_ms": round(elapsed_ms, 2),
+                "exit_code": exit_code,
+            },
+        }
+
+    def execute_nra_check(self, raw_args: Mapping[str, object]) -> dict[str, object]:
+        t0 = time.perf_counter()
+        try:
+            paths = _optional_str_tuple(raw_args, "paths")
+            root = _optional_str(raw_args, "root", ".").strip() or "."
+            diff_base = _optional_str(raw_args, "diff_base", "").strip()
+            raw_fail_on_new = raw_args.get("fail_on_new")
+            fail_on_new = (
+                bool(diff_base)
+                if raw_fail_on_new is None
+                else _optional_bool(raw_args, "fail_on_new", False)
+            )
+            class_complete = _optional_bool(raw_args, "class_complete", False)
+            class_complete_allow = _optional_str_tuple(
+                raw_args, "class_complete_allow"
+            )
+            pattern_classes = _optional_str_tuple(raw_args, "pattern_classes")
+            expect_zero = _optional_bool(raw_args, "expect_zero", False)
+            raw_findings = _optional_bool(raw_args, "raw_findings", False)
+            no_structural_overlap = _optional_bool(
+                raw_args, "no_structural_overlap", False
+            )
+            synthesize_plan = _optional_bool(raw_args, "synthesize_plan", False)
+            apply = _optional_bool(raw_args, "apply", False)
+            extra_args = _optional_str_tuple(raw_args, "extra_args")
+            output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
+            if apply and not synthesize_plan:
+                raise ValueError("apply=true requires synthesize_plan=true")
+        except ValueError as exc:
+            return {
+                "content": [{"type": "text", "text": f"nra_check error: {exc}"}],
+                "isError": True,
+            }
+
+        root_path = Path(root).resolve()
+        if not root_path.is_dir():
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"nra_check error: root directory does not exist: {root_path}",
+                    }
+                ],
+                "isError": True,
+            }
+
+        argv: list[str] = ["nra", *paths]
+        if diff_base:
+            argv.extend(("--diff-base", diff_base))
+        if fail_on_new:
+            argv.append("--fail-on-new")
+        if class_complete:
+            argv.append("--class-complete")
+        for allow_entry in class_complete_allow:
+            argv.extend(("--class-complete-allow", allow_entry))
+        if pattern_classes:
+            argv.extend(("--class", ",".join(pattern_classes)))
+        if expect_zero:
+            argv.append("--expect-zero")
+        if raw_findings:
+            argv.append("--raw-findings")
+        if no_structural_overlap:
+            argv.append("--no-structural-overlap")
+        if synthesize_plan:
+            argv.append("--codemod-synthesize-plan")
+        if apply:
+            argv.append("--codemod-apply")
+        argv.extend(output_format.codemod_cli_flags())
+        argv.extend(extra_args)
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        exit_code = 0
+        prev_cwd = os.getcwd()
+        prev_argv = sys.argv[:]
+        try:
+            os.chdir(root_path)
+            sys.argv = argv
+            with (
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                try:
+                    exit_code = run_nra_cli_main(hard_exit_on_deadline=False)
+                except SystemExit as exc:
+                    exit_code = _JsonValueAdapter.decode(exc.code).as_exit_code()
+        finally:
+            sys.argv = prev_argv
+            os.chdir(prev_cwd)
+
+        if apply and exit_code == 0:
+            self._index_cache.clear()
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        out_text = stdout_buf.getvalue()
+        err_text = stderr_buf.getvalue()
+        combined = out_text if not err_text else (
+            f"{out_text}\n{err_text}" if out_text else err_text
+        )
+        return {
+            "content": [{"type": "text", "text": combined.strip() or "(no output)"}],
+            "isError": exit_code != 0,
+            "_meta": {
+                "diff_base": diff_base,
                 "applied": apply and exit_code == 0,
                 "elapsed_ms": round(elapsed_ms, 2),
                 "exit_code": exit_code,
