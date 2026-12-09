@@ -1342,16 +1342,24 @@ class BlockOwnerQuestion:
     def _composers(self) -> tuple[str, ...]:
         return (self.first.symbol, self.second.symbol, *self._co_restaters())
 
+    def _composer_classes(self) -> tuple[CompactIndexedClass, ...]:
+        """The pair and every co-restater the index holds. The pair is never looked up:
+        a focused index need not hold the pair's own symbols, and every module the
+        question walks is one of the pair's."""
+
+        return (
+            *self.pair,
+            *(
+                indexed_class
+                for symbol in self._co_restaters()
+                if (indexed_class := self.class_for(symbol)) is not None
+            ),
+        )
+
     def _composer_modules(self) -> tuple[str, ...]:
         """Every composer's module, each of which imports the owner."""
 
-        return tuple(
-            dict.fromkeys(
-                indexed_class.module_name
-                for symbol in self._composers()
-                if (indexed_class := self.class_for(symbol)) is not None
-            )
-        )
+        return tuple(dict.fromkeys(indexed_class.module_name for indexed_class in self._composer_classes()))
 
     def _held(self, symbol: str) -> tuple[str, ...]:
         return tuple(name for name in self.block if symbol in self.holders_of(name))
@@ -1637,9 +1645,8 @@ class BlockOwnerQuestion:
             anchor = min(
                 (
                     indexed_class
-                    for symbol in composers
-                    if (indexed_class := effective.class_for(symbol)) is not None
-                    and indexed_class.module_name == anchor_module
+                    for indexed_class in effective._composer_classes()
+                    if indexed_class.module_name == anchor_module
                 ),
                 key=lambda indexed_class: indexed_class.line,
             )

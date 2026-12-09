@@ -213,6 +213,13 @@ def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
     return tuple(sorted({line.strip() for line in output.splitlines() if line.strip()}))
 
 
+
+class DiffBaseArgumentError(ValueError):
+    """A `--diff-base` argument (a `--class` token, a `--class-complete-allow` entry)
+    that does not parse: the user's input, reported as a usage error. Every other
+    failure inside the analysis is a defect and surfaces with its traceback."""
+
+
 class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
     """Git `--name-status --no-renames` status decoded once at the git boundary."""
 
@@ -1054,18 +1061,18 @@ class ClassCompleteAllowSpec:
         pattern_name = pattern_part.strip()
         file_name = file_part.strip()
         if not all((sep_first, sep_last, pattern_name, file_name)):
-            raise ValueError(
+            raise DiffBaseArgumentError(
                 f"invalid --class-complete-allow {raw!r}; expected PATTERN:file:line "
                 "(e.g. P37:train_offbox/foo.py:42 or family_flattened:train_offbox/foo.py:42)"
             )
         try:
             line = int(line_part.strip())
         except ValueError as error:
-            raise ValueError(
+            raise DiffBaseArgumentError(
                 f"invalid line number in --class-complete-allow {raw!r}; expected integer after final ':'"
             ) from error
         if line < 1:
-            raise ValueError(
+            raise DiffBaseArgumentError(
                 f"invalid line number {line} in --class-complete-allow {raw!r}; must be >= 1"
             )
         return cls(
@@ -1135,7 +1142,7 @@ def resolve_detector_ids_for_class_tokens(
                 seen.add(det_id)
                 resolved.append(det_id)
     if unknown:
-        raise ValueError(
+        raise DiffBaseArgumentError(
             "unknown pattern/detector class token(s): "
             + ", ".join(repr(item) for item in unknown)
             + " (pass e.g. P37, P24, P14, or a detector_id like family_flattened)"
