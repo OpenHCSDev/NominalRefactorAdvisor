@@ -1489,6 +1489,37 @@ class PatternId(IntEnum):
         ),
     )
 
+    KIND_KEYED_HANDLER_TABLE = _pattern(
+        stable_id=115,
+        display_name="Kind-Keyed Handler Dispatch Table Restating a Family",
+        required_relation=(
+            "A dict keyed by string literals or `*.declared_name` mapping kinds to "
+            "handler functions and dispatched via `.get(...)` or subscript restates "
+            "polymorphic family dispatch as a lookup table instead of methods owned "
+            "by each declared family member (Paper1 Thm 4.6; IMPL-1 / IMPL-6 / MEMB-1)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.CLOSED_FAMILY_DISPATCH,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+    )
+
+    DEAD_EXCEPT_FAMILY_LOOKUP = _pattern(
+        stable_id=116,
+        display_name="Dead `except KeyError` Around `DeclaredFamily.member_named`",
+        required_relation=(
+            "`DeclaredFamily.member_named(...)` raises `UnknownFamilyMember` "
+            "(a `ValueError`), never `KeyError`; catching only `KeyError` around it "
+            "leaves a dead fallback branch that crashes on real unknown inputs instead "
+            "of calling `member_or_default(...)` or catching `UnknownFamilyMember` "
+            "(BOUND-1 / FAIL-LOUD)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,

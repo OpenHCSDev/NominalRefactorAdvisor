@@ -343,10 +343,11 @@ _CLI_ARGUMENT_SPECS = (
         CliArgumentSpec(
             flags=("paths",),
             nargs="*",
-            default=["nominal_refactor_advisor"],
+            default=[],
             help=(
                 "File or directory paths to analyze "
-                "(defaults to nominal_refactor_advisor)."
+                "(defaults to current working directory, or nominal_refactor_advisor "
+                "inside the NRA repository)."
             ),
         ),
         CliArgumentSpec(
@@ -2494,12 +2495,20 @@ class CliArguments:
         )
 
     @cached_property
+    def requested_paths(self) -> tuple[Path, ...]:
+        if self.args.paths:
+            return tuple(Path(path) for path in self.args.paths)
+        if self.args.diff_base is None and Path("nominal_refactor_advisor").is_dir():
+            return (Path("nominal_refactor_advisor"),)
+        return (Path.cwd(),)
+
+    @cached_property
     def path_scope(self) -> AnalysisPathScope:
-        missing = [path for path in self.args.paths if not Path(path).exists()]
+        missing = [str(path) for path in self.requested_paths if not path.exists()]
         if missing:
             self.parser.error(f"scan paths do not exist: {', '.join(missing)}")
         return AnalysisPathScope.from_requested_roots(
-            tuple(Path(path) for path in self.args.paths),
+            self.requested_paths,
             tuple(self.args.context_roots),
             auto_context=self.args.auto_context_root,
         )
@@ -2510,7 +2519,7 @@ class CliArguments:
         executing an explicit recipe plan without finding analysis or guards."""
 
         explicit_roots = (
-            *(Path(path) for path in self.args.paths),
+            *self.requested_paths,
             *self.args.context_roots,
         )
         include_tests = (
@@ -2773,7 +2782,7 @@ class DiffBaseCliCommand(CliReportCommand):
 
     @cached_property
     def report(self) -> DiffBaseReport:
-        requested_paths = tuple(Path(item) for item in (self.args.paths or ()))
+        requested_paths = self.requested_paths
         try:
             return run_diff_base_analysis(
                 requested_paths,
@@ -2826,7 +2835,7 @@ class ClassZeroCliCommand(CliReportCommand):
             self.parser.error(
                 "--expect-zero without --diff-base requires --class PATTERNS"
             )
-        requested_paths = tuple(Path(item) for item in (self.args.paths or ()))
+        requested_paths = self.requested_paths
         try:
             return run_class_zero_audit(
                 requested_paths,
