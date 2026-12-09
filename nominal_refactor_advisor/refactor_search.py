@@ -611,8 +611,8 @@ class RefactorSearch:
         )
         need_so = settled_so_key not in _base_sibling_override_slots()
         need_sos = settled_so_key not in _base_sibling_override_steps_slots()
-        min_reg_sites = max(2, self.config.min_registration_sites)
-        need_lr = min_reg_sites not in _base_latent_roster_slots()
+        min_descendants = self.config.min_family_cases
+        need_lr = min_descendants not in _base_latent_roster_slots()
         if not (
             need_rb
             or need_ro
@@ -659,7 +659,7 @@ class RefactorSearch:
                     projs, self.config, class_index=class_index
                 )
                 _compact_latent_implementation_roster_candidates(cf_ctx, self.config)
-                lr_entry = _base_latent_roster_slots().get(min_reg_sites)
+                lr_entry = _base_latent_roster_slots().get(min_descendants)
                 if lr_entry is not None:
                     lr_val = (
                         lr_entry.candidates_by_root,
@@ -844,7 +844,7 @@ class RefactorSearch:
                     lr_val, es_val, mf_val, pop_indices = val  # type: ignore[misc]
                     if lr_val is not None:
                         cands_by_root, root_auth_names, all_lr_cands = lr_val
-                        _base_latent_roster_slots()[min_reg_sites] = _LatentRosterBaseline(
+                        _base_latent_roster_slots()[min_descendants] = _LatentRosterBaseline(
                             by_path=projs_by_path,
                             class_index=class_index,
                             candidates_by_root=cands_by_root,

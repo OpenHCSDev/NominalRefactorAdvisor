@@ -2262,7 +2262,7 @@ def _compact_latent_implementation_roster_candidates(
     config: DetectorConfig,
 ) -> tuple[LatentImplementationRosterCandidate, ...]:
     class_index = context.class_index
-    min_descendants = max(2, config.min_registration_sites)
+    min_descendants = config.min_family_cases
     cur_projs = context.projections
     if ScanCache.active() is not None and cur_projs:
         slots = _base_latent_roster_slots()
@@ -2982,7 +2982,7 @@ class StringLiteralDispatchOwnershipLeadDetector(
                     unresolved.append(f"branch {branch}: {original_test or ast.unparse(item.test)}")
                     continue
                 literal_cases.append(literal_case)
-            if len(literal_cases) < max(2, config.min_string_cases):
+            if len(literal_cases) < config.min_string_cases:
                 continue
             assert axis_expression is not None
             symbol = index.lexical_symbol(node_index)

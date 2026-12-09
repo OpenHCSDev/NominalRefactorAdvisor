@@ -1047,7 +1047,7 @@ def _projection_builder_groups(
     for builder in _module_builder_call_shapes(module):
         if builder.is_nominal_owner_projection:
             continue
-        if len(builder.field_names) < max(config.min_builder_keywords, 6):
+        if len(builder.field_names) < config.min_projection_builder_keywords:
             continue
         if not all(
             (

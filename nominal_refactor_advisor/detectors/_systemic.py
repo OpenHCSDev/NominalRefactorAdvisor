@@ -465,8 +465,8 @@ def _compact_repeated_concrete_type_case_candidates(
 ) -> tuple[RepeatedConcreteTypeCaseAnalysisCandidate, ...]:
     if class_index is None:
         class_index = build_compact_class_family_index(class_projections)
-    min_function_count = max(3, config.min_registration_sites)
-    min_class_count = max(2, config.min_reflective_selector_values)
+    min_function_count = config.min_type_case_functions
+    min_class_count = config.min_reflective_selector_values
     candidates: list[RepeatedConcreteTypeCaseAnalysisCandidate] = []
     for projection in projections:
         grouped: dict[str, list[ConcreteTypeCaseFunctionCandidate]] = defaultdict(list)
@@ -528,7 +528,7 @@ def _compact_implicit_self_contract_mixin_candidates(
 ) -> tuple[ImplicitSelfContractMixinCandidate, ...]:
     if class_index is None:
         class_index = build_compact_class_family_index(class_projections)
-    min_consumer_count = max(2, config.min_registration_sites)
+    min_consumer_count = config.min_family_consumers
     facts_by_class_symbol = {
         class_symbol: fact
         for projection in projections
@@ -2189,7 +2189,7 @@ class RepeatedKeyedFamilyDetector(
             scanned_roots=frozenset(
                 projection.module_name.partition(".")[0] for projection in projections
             ),
-            minimum_root_count=max(3, config.min_registration_sites),
+            minimum_root_count=config.min_keyed_family_roots,
         )
 
     def _finding_for_candidate(
@@ -2311,8 +2311,8 @@ def _compact_keyed_registry_axis_facts(
     consumer_index = _compact_registry_consumer_index(
         projections, relevant_consumer_keys
     )
-    min_case_count = max(2, config.min_registration_sites)
-    min_consumer_count = max(2, config.min_registration_sites)
+    min_case_count = config.min_family_cases
+    min_consumer_count = config.min_family_consumers
     facts: list[KeyedRegistryAxisFact] = []
     for indexed_class, (key_type_name, registry_key_attr_name) in sorted(
         registry_classes, key=lambda item: item[0].symbol
