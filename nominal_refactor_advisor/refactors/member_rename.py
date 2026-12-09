@@ -33,6 +33,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import ClassVar
 
+from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
@@ -123,8 +124,11 @@ class RenamedMember(FamilySuperReads):
                 NeededInput.SOURCE_CHANGE,
             )
         renamed = cls(snapshot, source_class, declaration, member_name, new_name)
+        CodemodProgress.phase(f"proving every lookup of {member_name!r} stays inside its family")
         renamed.require_dispatch_inside_family()
+        CodemodProgress.phase(f"proving {new_name!r} is free across the family and its callers")
         renamed.require_free_new_name()
+        CodemodProgress.phase(f"proving no string or reflective lookup spells {member_name!r}")
         renamed.require_no_name_strings()
         renamed.require_field_constructions()
         return renamed
