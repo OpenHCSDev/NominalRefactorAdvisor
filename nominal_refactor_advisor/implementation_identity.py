@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
+from functools import cache
 import hashlib
 from pathlib import Path
 import sys
@@ -62,10 +63,14 @@ def declaration_implementation_module_names(
     return _declaration_implementation_module_names(tuple(declarations))
 
 
-@ScanCache.cached
+@cache
 def _declaration_implementation_module_names(
     declaration_tuple: tuple[type[object], ...],
 ) -> tuple[str, ...]:
+    """Kept for the process, not the scan: the walk reads only imported declarations, which
+    cannot change under a live process, and the heavy-run server answers only requests whose
+    code identity matches what it imported. Per scan, the server re-walked every detector's
+    closure on each request: 3.3 s of a served gate on NRA's own tree."""
     return implementation_module_names(declaration_tuple)
 
 
