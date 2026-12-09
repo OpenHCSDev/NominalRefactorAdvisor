@@ -29,6 +29,29 @@ _DEFAULT_MIN_METHODS = 3
 
 
 @dataclass(frozen=True)
+class DerivedPair:
+    """One family method answering from another on the same argument."""
+
+    answering: str
+    answered_from: str
+
+    @property
+    def text(self) -> str:
+        return f"{self.answering} answers from {self.answered_from}"
+
+
+@dataclass(frozen=True)
+class WrapperPair(DerivedPair):
+    """A method whose whole body is a sibling's answer plus `fallback`: one fact, two names."""
+
+    fallback: str
+
+    @property
+    def text(self) -> str:
+        return f"{super().text}: {self.fallback}"
+
+
+@dataclass(frozen=True)
 class BoundArgumentFamily(TextReportRow):
     """One class whose introduced methods share a leading parameter."""
 
@@ -37,17 +60,19 @@ class BoundArgumentFamily(TextReportRow):
     methods: tuple[str, ...]
     introducers: tuple[str, ...]
     co_calls: tuple[str, ...]
-    derived_pairs: tuple[str, ...]
+    derived_pairs: tuple[DerivedPair, ...]
+    wrapper_pairs: tuple[WrapperPair, ...]
 
     @property
-    def strength(self) -> tuple[int, int, int]:
-        return len(self.co_calls), len(self.derived_pairs), len(self.methods)
+    def strength(self) -> tuple[int, int, int, int]:
+        return len(self.wrapper_pairs), len(self.co_calls), len(self.derived_pairs), len(self.methods)
 
     def lines(self) -> list[str]:
         short = self.owner.rsplit(".", 1)[-1]
         return [
             f"  {short} [{self.location}]: {len(self.methods)} methods take `{self.parameter}` "
-            f"first; {len(self.co_calls)} co-call scope(s), {len(self.derived_pairs)} derived pair(s)",
+            f"first; {len(self.co_calls)} co-call scope(s), {len(self.derived_pairs)} derived "
+            f"pair(s), {len(self.wrapper_pairs)} wrapper pair(s)",
             f"    methods: {', '.join(self.methods)}",
             *(
                 [f"    introduced across: {', '.join(self.introducers)}"]
@@ -55,7 +80,13 @@ class BoundArgumentFamily(TextReportRow):
                 else []
             ),
             *(f"    co-call  {co_call}" for co_call in self.co_calls),
-            *(f"    derived  {pair}" for pair in self.derived_pairs),
+            *(f"    wrapper  {pair.text}" for pair in self.wrapper_pairs),
+            *(
+                f"    derived  {pair.text}"
+                for pair in self.derived_pairs
+                if DerivedPair(pair.answering, pair.answered_from)
+                not in {DerivedPair(w.answering, w.answered_from) for w in self.wrapper_pairs}
+            ),
             f"    Next: nra codemod bind-leading-arg {self.location.rsplit(':', 1)[0]} {short} "
             f"{self.parameter.split(':', 1)[0]}",
         ]
@@ -107,6 +138,19 @@ class BoundArgumentFamilies:
             groups[(root, leading)].update(methods)
         return {key: methods for key, methods in groups.items() if len(methods) >= self.min_methods}
 
+    def _wrapper_pairs(self, methods: dict[str, tuple[str, str]]) -> tuple[WrapperPair, ...]:
+        """Methods whose whole body is a sibling family method on the same argument, with the
+        fallback each adds: one fact answered by two names (a lenient getter over a strict one)."""
+        pairs = (
+            WrapperPair(name, sibling, fallback)
+            for name, (introducer, _annotation) in methods.items()
+            for sibling, fallback in [
+                self.index.answered_from.get(f"{introducer}.{name}", ("", ""))
+            ]
+            if sibling in methods and sibling != name
+        )
+        return tuple(sorted(pairs, key=str))
+
     def families(self) -> list[BoundArgumentFamily]:
         index = self.index
         groups = self._groups()
@@ -118,7 +162,7 @@ class BoundArgumentFamilies:
         co_called: dict[tuple[str, str], dict[tuple[str, str, str], set[str]]] = defaultdict(
             lambda: defaultdict(set)
         )
-        derived: dict[tuple[str, str], set[str]] = defaultdict(set)
+        derived: dict[tuple[str, str], set[DerivedPair]] = defaultdict(set)
         for module in index.modules:
             for owner_key, member, _keywords, line, scope, leading_arg in module.call_shapes:
                 if not leading_arg:
@@ -131,7 +175,7 @@ class BoundArgumentFamilies:
                 caller_name = scope.rpartition(".")[2]
                 if caller_key == key and leading_arg == key[1]:
                     if _answers_another_fact(caller_name, member):
-                        derived[key].add(f"{caller_name} answers from {member}")
+                        derived[key].add(DerivedPair(caller_name, member))
                     continue
                 site = (index.relpath(module.source_path), scope, leading_arg)
                 co_called[key][site].add(f"{member}@{line}")
@@ -154,7 +198,8 @@ class BoundArgumentFamilies:
                         sorted({introducer.rsplit(".", 1)[-1] for introducer, _ in methods.values()})
                     ),
                     co_calls=tuple(sites),
-                    derived_pairs=tuple(sorted(derived[(cls, leading)])),
+                    derived_pairs=tuple(sorted(derived[(cls, leading)], key=str)),
+                    wrapper_pairs=self._wrapper_pairs(methods),
                 )
             )
         return sorted(rows, key=lambda row: row.strength, reverse=True)
@@ -185,7 +230,7 @@ class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
         families = [
             family
             for family in BoundArgumentFamilies(index, int(args.min_methods)).families()
-            if family.co_calls or family.derived_pairs
+            if family.co_calls or family.derived_pairs or family.wrapper_pairs
             if cls.in_scope(args, family.location)
         ]
         shown = families if args.limit <= 0 else families[: args.limit]

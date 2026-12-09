@@ -37,11 +37,18 @@ from nominal_refactor_advisor.query_ast_probes import (
     _leading_positional_args,
     _is_property_decorator,
     _LambdaNodeProbe,
+    _ConstructionAssignProbe,
+    _answered_from,
+    _first_use,
     _name_or_attr_tail,
+    _statement_blocks,
     _SequenceEltsProbe,
     _TupleDescentProbe,
 )
 from nominal_refactor_advisor.query_records import (
+    DeclareAccess,
+    ReadAccess,
+    WriteAccess,
     _CLI_RUNNER_TOKENS,
     _CONTAINER_ELEMENT_WRAPPERS,
     _FAMILY_ITER_METHOD_NAMES,
@@ -56,6 +63,7 @@ from nominal_refactor_advisor.query_records import (
     ArgvBuilderTuple,
     CallArgTuple,
     CallShapeTuple,
+    ConstructionTuple,
     CallSiteTuple,
     FamilyRosterTuple,
     FieldAccessTuple,
@@ -144,6 +152,8 @@ class _AnnotationElemTypeProbe(ShallowAstNodeProbe):
         if base_tail in _CONTAINER_ELEMENT_WRAPPERS:
             seq = _SequenceEltsProbe()
             seq.visit(node.slice)
+            if _positional_tuple(seq.elts):
+                return
             inner = seq.elts[0] if seq.elts else node.slice
             self.result = self._collector._type_from_annotation(inner)
             return
@@ -155,6 +165,12 @@ class _AnnotationElemTypeProbe(ShallowAstNodeProbe):
             )
             if value_type:
                 self.result = f"{_MAPPING_VALUE_MARK}{value_type}"
+
+
+def _positional_tuple(elts: Sequence[ast.expr]) -> bool:
+    """`tuple[A, B]`: each position has its own type, so no one type is the element type
+    (`tuple[A, ...]` is homogeneous)."""
+    return len(elts) > 1 and ast.unparse(elts[1]) != "..."
 
 
 class _ExprTypeProbe(ShallowAstNodeProbe):
@@ -611,7 +627,7 @@ class _ClassBodyVisitProbe(ShallowAstNodeProbe):
             self._collector._add_field(
                 field_name,
                 line=node.lineno,
-                mode="declare",
+                mode=DeclareAccess.label,
                 owner_hint=self._class_name,
                 receiver_type=self._class_fqn,
             )
@@ -626,7 +642,7 @@ class _ClassBodyVisitProbe(ShallowAstNodeProbe):
             self._collector._add_field(
                 node.name,
                 line=node.lineno,
-                mode="declare",
+                mode=DeclareAccess.label,
                 owner_hint=self._class_name,
                 receiver_type=self._class_fqn,
             )
@@ -709,24 +725,24 @@ class _AttrAccessBuiltinCallHandler(_SpecialBuiltinCallHandler):
 
 class _GetAttrCallHandler(_AttrAccessBuiltinCallHandler):
     call_name = "getattr"
-    access_mode = "read"
+    access_mode = ReadAccess.label
 
 
 class _HasAttrCallHandler(_AttrAccessBuiltinCallHandler):
     call_name = "hasattr"
-    access_mode = "read"
+    access_mode = ReadAccess.label
 
 
 class _SetAttrCallHandler(_AttrAccessBuiltinCallHandler):
     call_name = "setattr"
-    access_mode = "write"
+    access_mode = WriteAccess.label
 
 
 class _ObjectSetAttrCallHandler(_AttrAccessBuiltinCallHandler):
     """`object.__setattr__(self, "name", value)`, how frozen classes assign their fields."""
 
     call_name = "object.__setattr__"
-    access_mode = "write"
+    access_mode = WriteAccess.label
 
 
 class _SetRosterBuiltinCallHandler(_SpecialBuiltinCallHandler):
@@ -978,6 +994,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self.call_args: list[CallArgTuple] = []
         self.signatures: list[SignatureTuple] = []
         self.call_shapes: list[CallShapeTuple] = []
+        self.constructions: list[ConstructionTuple] = []
 
     def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
         if body:
@@ -1715,11 +1732,34 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._mark_leading_docstring(node.body)
         for stmt in node.body:
             self.visit(stmt)
+        self._record_constructions(node.body)
         self._pop_type_frame()
         self._local_bound_stack.pop()
         self._scope_stack.pop()
         self._local_imports = saved_local_imports
         self._loop_depth = saved_depth
+
+    def _record_constructions(self, body: Sequence[ast.stmt]) -> None:
+        """Each `x = Cls(...)` / `self.x = Cls(...)` in this function's statement lists (not
+        nested functions or classes), with the method called on `x` at its first use in the
+        statements after it, or "" when its first use is anything but a method call."""
+
+        for block in _statement_blocks(body):
+            for position, stmt in enumerate(block):
+                assigned = _ConstructionAssignProbe.of(stmt)
+                if assigned is None:
+                    continue
+                target, call = assigned
+                constructed = self._infer_expr_type(call)
+                if not constructed or constructed.rsplit(".", 1)[-1] != _name_or_attr_tail(
+                    call.func
+                ):
+                    continue
+                bound = ast.unparse(target)
+                member, literal, handed_on = _first_use(block[position + 1 :], bound)
+                self.constructions.append(
+                    (constructed, self._scope(), stmt.lineno, bound, member, literal, handed_on)
+                )
 
     def _record_untyped_params(
         self,
@@ -1752,6 +1792,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             implicit = int(in_class and "staticmethod" not in decorators)
             explicit = (*node.args.posonlyargs, *node.args.args)[implicit:]
             leading = explicit[0] if explicit else None
+            answered_from, fallback = (
+                _answered_from(node.body, leading.arg) if leading and implicit else ("", "")
+            )
             self.signatures.append(
                 (
                     f"{self._scope()}.{node.name}",
@@ -1759,6 +1802,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                     bool(node.args.kwarg),
                     leading.arg if leading else "",
                     ast.unparse(leading.annotation) if leading and leading.annotation else "",
+                    answered_from,
+                    fallback,
                 )
             )
 
@@ -1851,7 +1896,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         ctx_probe = _CtxModeProbe()
         ctx_probe.visit(node.ctx)
-        mode = "write" if ctx_probe.is_write else "read"
+        mode = (WriteAccess if ctx_probe.is_write else ReadAccess).label
         owner_hint = _compact_expr_label(node.value)
         receiver_type, receiver_chain = self._receiver_type_and_chain(node.value)
         self._add_field(

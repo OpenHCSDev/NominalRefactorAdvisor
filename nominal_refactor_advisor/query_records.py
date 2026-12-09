@@ -13,7 +13,7 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
-_QUERY_CACHE_SCHEMA_VERSION = 19
+_QUERY_CACHE_SCHEMA_VERSION = 26
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -189,14 +189,20 @@ CallArgTuple = tuple[str, str, str, str]
 for a class named directly, `@F:fqn` for a module-level callable (member empty), otherwise the
 receiver's `@T:fqn` or chain. The slot is the positional index or `kw=name`; the argument key is
 `@T:fqn` or a receiver chain."""
-SignatureTuple = tuple[str, tuple[str, ...], bool, str, str]
+SignatureTuple = tuple[str, tuple[str, ...], bool, str, str, str, str]
 """(function fqn, the parameter names a call may pass by keyword, whether `**kwargs` accepts any
-other, the first parameter a call passes explicitly (after an implicit `self`/`cls`), and that
-parameter's annotation as written). Recorded only for functions whose decorators keep their
-signature."""
+other, the first parameter a call passes explicitly (after an implicit `self`/`cls`), that
+parameter's annotation as written, the sibling method its whole body answers from on that
+parameter or "", and how it falls back when it does). Recorded only for functions whose
+decorators keep their signature."""
 CallShapeTuple = tuple[str, str, tuple[str, ...], int, str, str]
 """(callee owner key, callee member, keyword names the call passes, line, calling scope, the
 source text of its first positional argument), with the owner key as in `CallArgTuple`."""
+ConstructionTuple = tuple[str, str, int, str, str, bool, bool]
+"""(constructed class fqn, constructing scope, line, the name the object is bound to, the method
+called on it at its first later use in the block or "", whether that call passes a literal,
+whether the object is handed on first instead: returned, passed or stored elsewhere, so the
+obligation moves with it)."""
 FamilyRosterTuple = tuple[int, str, str, tuple[str, ...]]
 FamilyKeySpecTuple = tuple[str, str, bool]
 ArgvBuilderTuple = tuple[int, str, str, tuple[str, ...], tuple[str, ...], str]
@@ -433,6 +439,39 @@ class QuerySymbolRecord(QueryDeclaration):
         )
 
 
+class AccessMode(ABC, metaclass=AutoRegisterMeta):
+    """How one recorded field access touches its member. Records carry the member's `label`;
+    a consumer asks the index for the kinds it wants instead of comparing labels."""
+
+    __registry__: ClassVar[dict[str, type[AccessMode]]]
+    __registry_key__ = "label"
+    __skip_if_no_key__ = True
+    label: ClassVar[str]
+
+    @classmethod
+    def admits(cls, label: str, kinds: tuple[type[AccessMode], ...]) -> bool:
+        """Whether a record labelled `label` is one of `kinds` (a kind may be a capability)."""
+        return issubclass(cls.__registry__[label], kinds)
+
+
+class DeclareAccess(AccessMode):
+    """A class-body declaration of the member."""
+
+    label = "declare"
+
+
+class UseAccess(AccessMode):
+    """An access in running code: what callers, readers and writers are counted from."""
+
+
+class WriteAccess(UseAccess):
+    label = "write"
+
+
+class ReadAccess(UseAccess):
+    label = "read"
+
+
 @dataclass(frozen=True)
 class ForeignValueAdapter(ABC, metaclass=AutoRegisterMeta):
     """Shared MRO-dispatched value adapter base; each family root declares `__registry_key__ = 'adapts'`."""
@@ -478,6 +517,7 @@ class QueryModuleRecord:
     call_args: tuple[CallArgTuple, ...] = ()
     signatures: tuple[SignatureTuple, ...] = ()
     call_shapes: tuple[CallShapeTuple, ...] = ()
+    constructions: tuple[ConstructionTuple, ...] = ()
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:

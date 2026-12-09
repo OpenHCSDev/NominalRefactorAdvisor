@@ -12,7 +12,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import CallSiteTuple
+from nominal_refactor_advisor.query_records import CallSiteTuple, UseAccess
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
@@ -379,9 +379,7 @@ class _InterproceduralCallResolver:
                 _loop_depth,
                 recv_type,
                 recv_chain,
-            ) in self.index.field_accesses_by_path.get(src_path, ()):
-                if mode == "declare":
-                    continue
+            ) in self.index.accesses_by_path(UseAccess).get(src_path, ()):
                 resolved = recv_type or (
                     self.index.resolve_receiver_chain(recv_chain) if recv_chain else ""
                 )

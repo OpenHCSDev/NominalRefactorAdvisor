@@ -28,6 +28,7 @@ from nominal_refactor_advisor.query_ast import (
     parse_external_module_classes,
 )
 from nominal_refactor_advisor.query_records import (
+    AccessMode,
     CallSiteTuple,
     ClassMemberTuple,
     FieldAccessTuple,
@@ -1040,7 +1041,7 @@ class RepositoryQueryIndex:
         return {
             func_fqn: (frozenset(names), accepts_any)
             for mod in self.modules
-            for func_fqn, names, accepts_any, _leading, _annotation in mod.signatures
+            for func_fqn, names, accepts_any, *_leading in mod.signatures
         }
 
     @cached_property
@@ -1049,8 +1050,19 @@ class RepositoryQueryIndex:
         return {
             func_fqn: (leading, annotation)
             for mod in self.modules
-            for func_fqn, _names, _accepts_any, leading, annotation in mod.signatures
+            for func_fqn, _names, _accepts_any, leading, annotation, *_answer in mod.signatures
             if leading
+        }
+
+    @cached_property
+    def answered_from(self) -> dict[str, tuple[str, str]]:
+        """Method fqn -> (the sibling method its whole body answers from on its own leading
+        argument, how it falls back), for methods that are such a wrapper."""
+        return {
+            func_fqn: (sibling, fallback)
+            for mod in self.modules
+            for func_fqn, *_signature, sibling, fallback in mod.signatures
+            if sibling
         }
 
     def callee(
@@ -1209,6 +1221,44 @@ class RepositoryQueryIndex:
         if attr_name.startswith(_CLASS_FACTORY_METHOD_PREFIXES):
             return owner_type, ""
         return "", ""
+
+    def accesses_by_name(
+        self, *kinds: type[AccessMode]
+    ) -> Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]:
+        """Member name -> its recorded accesses of `kinds`, receivers resolved."""
+        memo = self._accesses_by_name_memo
+        if kinds not in memo:
+            memo[kinds] = {
+                name: kept
+                for name, sites in self.field_accesses_by_name.items()
+                if (kept := tuple(site for site in sites if AccessMode.admits(site[3], kinds)))
+            }
+        return memo[kinds]
+
+    def accesses_by_path(
+        self, *kinds: type[AccessMode]
+    ) -> Mapping[str, tuple[FieldAccessTuple, ...]]:
+        """Source path -> its recorded accesses of `kinds`, receivers as recorded."""
+        memo = self._accesses_by_path_memo
+        if kinds not in memo:
+            memo[kinds] = {
+                path: kept
+                for path, sites in self.field_accesses_by_path.items()
+                if (kept := tuple(site for site in sites if AccessMode.admits(site[3], kinds)))
+            }
+        return memo[kinds]
+
+    @cached_property
+    def _accesses_by_name_memo(
+        self,
+    ) -> dict[tuple[type[AccessMode], ...], Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]]:
+        return {}
+
+    @cached_property
+    def _accesses_by_path_memo(
+        self,
+    ) -> dict[tuple[type[AccessMode], ...], Mapping[str, tuple[FieldAccessTuple, ...]]]:
+        return {}
 
     @cached_property
     def field_accesses_by_name(

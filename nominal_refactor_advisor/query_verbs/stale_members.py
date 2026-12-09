@@ -30,6 +30,7 @@ from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -203,9 +204,9 @@ class StaleReferences:
         """Names each class gains by assignment: `self.x =`, `setattr(self, "x", ...)`."""
 
         assigned: dict[str, set[str]] = defaultdict(set)
-        for name, sites in self.index.field_accesses_by_name.items():
-            for _path, _line, _scope, mode, _hint, _loop, receiver in sites:
-                if mode == "write" and receiver:
+        for name, sites in self.index.accesses_by_name(WriteAccess).items():
+            for _path, _line, _scope, _mode, _hint, _loop, receiver in sites:
+                if receiver:
                     assigned[receiver].add(name)
         return {cls: frozenset(names) for cls, names in assigned.items()}
 
@@ -268,11 +269,11 @@ class StaleReferences:
         index = self.index
         files = frozenset(within)
         found: list[StaleMemberRead] = []
-        for name, sites in index.field_accesses_by_name.items():
+        for name, sites in index.accesses_by_name(ReadAccess).items():
             if name.startswith("__") and name.endswith("__"):
                 continue
-            for path, line, scope, mode, hint, _loop, receiver in sites:
-                if mode != "read" or receiver not in index.classes_by_fqn:
+            for path, line, scope, _mode, hint, _loop, receiver in sites:
+                if receiver not in index.classes_by_fqn:
                     continue
                 if files and path not in files:
                     continue
