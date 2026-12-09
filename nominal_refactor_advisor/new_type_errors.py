@@ -81,9 +81,9 @@ def type_errors_written(
     Each build covers the whole scanned tree, so an unchanged file a diff breaks reports too; a
     file git pairs as moved (`renamed`, old to new relative path) is compared at its new path."""
 
-    TypeErrors.require_available()
-    head = TypeErrors.of(SourceTexts(tuple(head_modules)))
-    built = TypeErrors.of(SourceTexts(tuple(base_modules)))
+    head, built = TypeErrors.in_child(
+        (SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules)))
+    )
     head_key = {str(Path(path).resolve()): path for path in head.by_file}
     moved = {
         str((repo_root / old).resolve()): head_key.get(

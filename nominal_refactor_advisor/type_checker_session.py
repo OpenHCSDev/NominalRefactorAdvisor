@@ -22,6 +22,7 @@ import re
 import signal
 import stat
 import struct
+import subprocess
 import sys
 import traceback
 from abc import ABC, abstractmethod
@@ -170,16 +171,41 @@ class SourceFiles(TypeCheckerSources):
         return build_ast_resolver_for_files(self.paths)
 
 
-@dataclass(frozen=True)
-class SourceTexts(TypeCheckerSources):
-    """Parsed modules' own text under their own names: a search state that exists
-    only in memory types the same as one written to disk."""
+class SourceState(TypeCheckerSources):
+    """Every file one build reads, with its module name and text."""
 
-    modules: tuple[ParsedModule, ...]
+    @property
+    @abstractmethod
+    def state(self) -> tuple[tuple[str, str, str], ...]: ...
 
     def build_sources(self, options: Options) -> list[BuildSource]:
         build_source = importlib.import_module("mypy.modulefinder").BuildSource
         return [build_source(path, name, text=text) for path, name, text in self.state]
+
+
+@dataclass(frozen=True)
+class TextState(SourceState):
+    """A state as plain text, for a child process: no parsed trees cross the process boundary."""
+
+    texts: tuple[tuple[str, str, str], ...]
+
+    @property
+    def state(self) -> tuple[tuple[str, str, str], ...]:
+        return self.texts
+
+    def ast_resolver(self) -> AstAnnotationResolver:
+        return AstAnnotationResolver(
+            path_by_module={name: path for path, name, _text in self.texts},
+            text_by_module={name: text for _path, name, text in self.texts},
+        )
+
+
+@dataclass(frozen=True)
+class SourceTexts(SourceState):
+    """Parsed modules' own text under their own names: a search state that exists
+    only in memory types the same as one written to disk."""
+
+    modules: tuple[ParsedModule, ...]
 
     def parsed_trees(self) -> Mapping[str, ast.Module]:
         return {module.file_path: module.module for module in self.modules}
@@ -2566,7 +2592,7 @@ class FineGrainedTypeErrors:
 
     @classmethod
     def seeded(
-        cls, sources: SourceTexts
+        cls, sources: SourceState
     ) -> tuple[FineGrainedTypeErrors, TypeErrors] | None:
         TypeErrors.require_available()
         build = importlib.import_module("mypy.build")
@@ -2637,7 +2663,7 @@ class FineGrainedTypeErrors:
         )
         return engine, TypeErrors(dict(engine._errors_by_file))
 
-    def errors_for(self, sources: SourceTexts) -> TypeErrors | None:
+    def errors_for(self, sources: SourceState) -> TypeErrors | None:
         if self._source_checker is not None:
             if self._source_checker._failed or not self._source_checker._flush_deferred_split_delta():
                 self._failed = True
@@ -2807,6 +2833,24 @@ class FineGrainedTypeErrors:
 _LINE_IN_MESSAGE = re.compile(r"\bline \d+")
 
 
+def child_type_errors(
+    states: tuple[tuple[tuple[str, str, str], ...], ...],
+) -> tuple[dict[str, tuple[str, ...]], ...]:
+    """`TypeErrors.in_child`'s child: each state's errors through `TypeErrors.of`, in one scan."""
+
+    with ScanCache.isolated_scope():
+        return tuple(dict(TypeErrors.of(TextState(texts)).by_file) for texts in states)
+
+
+_TYPE_ERRORS_CHILD = (
+    f"import pickle, sys; from {__name__} import {child_type_errors.__name__}; "
+    f"sys.stdout.buffer.write(pickle.dumps({child_type_errors.__name__}("
+    "pickle.load(sys.stdin.buffer))))"
+)
+"""The command `TypeErrors.in_child` runs: a plain interpreter that imports only this module, so it
+never re-runs the caller's main script the way a `multiprocessing` spawn does."""
+
+
 @dataclass(frozen=True)
 class TypeErrors:
     """The errors one whole-tree build reports, by file and message: a change is
@@ -2827,7 +2871,7 @@ class TypeErrors:
         return {path: tuple(messages) for path, messages in found.items()}
 
     @classmethod
-    def of(cls, sources: SourceTexts) -> TypeErrors:
+    def of(cls, sources: SourceState) -> TypeErrors:
         """The errors of these sources' build, built once per source state in a scan.
 
         Inside a ``ScanCache.scope()``, an in-memory ``FineGrainedTypeErrors``
@@ -2891,6 +2935,32 @@ class TypeErrors:
         with _quiet_mypy():
             result = build.build([source for _path, source in unique], options)
         return cls(cls._parse_error_lines(result.errors))
+
+    @classmethod
+    def in_child(cls, states: Sequence[SourceState]) -> tuple[TypeErrors, ...]:
+        """The errors of each state's build, in order, computed by `of` in one child process:
+        the first state seeds the fine-grained engine and the rest update it, as in this process,
+        but the mypy graph (~770 MB for NRA's own tree) lives and dies in the child."""
+
+        cls.require_available()
+        request = pickle.dumps(tuple(state.state for state in states))
+        package_parent = str(Path(__file__).resolve().parents[1])
+        child = subprocess.run(
+            [sys.executable, "-P", "-c", _TYPE_ERRORS_CHILD],
+            input=request,
+            capture_output=True,
+            check=False,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                (package_parent, *filter(None, (os.environ.get("PYTHONPATH"),)))
+            )},
+        )
+        if child.returncode != 0:
+            raise RuntimeError(
+                "the type-error build's child process failed:\n"
+                + child.stderr.decode(errors="replace")[-2000:]
+            )
+        found: tuple[dict[str, tuple[str, ...]], ...] = pickle.loads(child.stdout)
+        return tuple(cls(by_file) for by_file in found)
 
     def introduced_since(self, before: TypeErrors) -> tuple[CheckerSite, ...]:
         """Each error this build reports that `before` does not. Errors match by file and message,
