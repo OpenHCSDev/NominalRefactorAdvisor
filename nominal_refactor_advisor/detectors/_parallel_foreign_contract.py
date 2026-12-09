@@ -55,10 +55,29 @@ class ClassContractSite(RestatingSite):
 
 
 @dataclass(frozen=True)
+class DispatchCopySite(RestatingSite):
+    """A module function whose type-test ladder hands one arm to an imported owner's method
+    of the same name: the owner already dispatches every arm the ladder restates."""
+
+    owner_module: str
+    owner: str
+    method: str
+    arms: int
+
+    def foreign_owner(self) -> str:
+        return f"{self.owner_module}.{self.owner}.{self.method}"
+
+
+@dataclass(frozen=True)
 class ClassContractModule(RestatingSiteModule):
-    """One module's class contracts and the absolute modules it imports names from."""
+    """One module's class contracts, its dispatch copies, and the absolute modules it imports
+    names from."""
 
     imported_modules: tuple[str, ...] = ()
+    dispatch_copies: tuple[DispatchCopySite, ...] = ()
+
+
+_MIN_LADDER_ARMS = 3
 
 
 class ClassContractProjectionFamily(RestatingSiteFamily[ClassContractModule]):
@@ -78,8 +97,49 @@ class ClassContractProjectionFamily(RestatingSiteFamily[ClassContractModule]):
             }
         )
         return ClassContractModule(
-            module_name=parsed_module.module_name, sites=sites, imported_modules=tuple(imported)
+            module_name=parsed_module.module_name,
+            sites=sites,
+            imported_modules=tuple(imported),
+            dispatch_copies=tuple(cls._dispatch_copies(parsed_module)),
         )
+
+    @staticmethod
+    def _dispatch_copies(parsed_module: ParsedModule) -> Iterator[DispatchCopySite]:
+        imported_from = {
+            alias.asname or alias.name: node.module
+            for node in parsed_module.module.body
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
+            for alias in node.names
+        }
+        for function in parsed_module.module.body:
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            arms = sum(
+                1
+                for statement in function.body
+                if isinstance(statement, ast.If) and isinstance(statement.body[-1], ast.Return)
+            )
+            if arms < _MIN_LADDER_ARMS:
+                continue
+            words = frozenset(function.name.strip("_").split("_"))
+            for node in ast.walk(function):
+                match node:
+                    case ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr=method)) if (
+                        owner in imported_from and method in words
+                    ):
+                        symbol = f"{parsed_module.module_name}.{function.name}"
+                        yield DispatchCopySite(
+                            file_path=parsed_module.file_path,
+                            lineno=function.lineno,
+                            symbol=symbol,
+                            group=symbol,
+                            detail=(owner, method),
+                            owner_module=imported_from[owner],
+                            owner=owner,
+                            method=method,
+                            arms=arms,
+                        )
+                        break
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassContractSite]:
@@ -165,6 +225,14 @@ def _parallel_contracts(
                     yield ParallelContractSite(site, foreign)
 
 
+def _dispatch_copies(contract_modules: Sequence[ClassContractModule]) -> Iterator[DispatchCopySite]:
+    scanned = frozenset(module.module_name for module in contract_modules)
+    for module in contract_modules:
+        for copy in module.dispatch_copies:
+            if copy.owner_module not in scanned:
+                yield copy
+
+
 class ParallelForeignContractDetector(CompactClassIndexMultiProjectionDetector):
     """Detect a repo class re-declaring the contract of a same-named imported class."""
 
@@ -205,6 +273,14 @@ class ParallelForeignContractDetector(CompactClassIndexMultiProjectionDetector):
                 (site.repo.location, site.foreign.location),
             )
             for site in _parallel_contracts(class_index, contract_modules)
+        ] + [
+            self.build_finding(
+                f"`{copy.symbol}` dispatches on the type of its argument in {copy.arms} arms and "
+                f"hands one of them to `{copy.foreign_owner()}`, the imported owner of that "
+                "dispatch: the other arms restate cases the owner already encodes.",
+                (copy.location,),
+            )
+            for copy in _dispatch_copies(contract_modules)
         ]
 
 
@@ -212,6 +288,7 @@ __all__ = (
     "ClassContractModule",
     "ClassContractProjectionFamily",
     "ClassContractSite",
+    "DispatchCopySite",
     "ParallelContractSite",
     "ParallelForeignContractDetector",
 )
