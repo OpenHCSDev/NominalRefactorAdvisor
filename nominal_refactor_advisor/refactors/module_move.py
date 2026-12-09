@@ -23,6 +23,7 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.declared_family import ForeignAdapter
+from nominal_refactor_advisor.foreign_family import LiteralSequence
 from nominal_refactor_advisor.refactors.module_move_redirects import (
     _NOQA_F401_RE,
     FilesReachingModule,
@@ -3604,7 +3605,7 @@ class _ForBinding(_NameBinding):
         return ExpressionReference.decoded(self.node.target).identifier == name
 
     def literals(self, name: str) -> tuple[ast.Constant, ...] | None:
-        return _LiteralSequence.decoded(self.node.iter).literals
+        return LiteralSequence.decoded(self.node.iter).literals
 
 
 class _ComprehensionBinding(_NameBinding):
@@ -3627,7 +3628,7 @@ class _ComprehensionBinding(_NameBinding):
 
     def literals(self, name: str) -> tuple[ast.Constant, ...] | None:
         generator = self._generator(name)
-        return None if generator is None else _LiteralSequence.decoded(generator.iter).literals
+        return None if generator is None else LiteralSequence.decoded(generator.iter).literals
 
 
 class _SetComprehensionBinding(_ComprehensionBinding):
@@ -3681,14 +3682,14 @@ def _parametrized(decorator: ast.expr, name: str) -> tuple[ast.Constant, ...] | 
             names = [part.strip() for part in argnames.split(",")]
         case _:
             return None
-    rows = _LiteralSequence.decoded(rows_node).elements
+    rows = LiteralSequence.decoded(rows_node).elements
     if name not in names or rows is None:
         return None
     column = names.index(name)
     cells = tuple(_ParametrizeRow.decoded(row).cells(len(names)) for row in rows)
     if any(len(row_cells) <= column for row_cells in cells):
         return None
-    return _LiteralSequence(ast.Tuple(elts=[row_cells[column] for row_cells in cells])).literals
+    return LiteralSequence.decoded(ast.Tuple(elts=[row_cells[column] for row_cells in cells])).literals
 
 
 class _ParametrizeRow(ForeignAdapter):
@@ -3730,58 +3731,6 @@ class _TupleRow(_ParametrizeRow):
 
 class _ListRow(_TupleRow):
     adapts = ast.List
-
-
-class _LiteralSequence(ForeignAdapter):
-    """An expression read as a literal sequence of strings."""
-
-    __registry_key__ = "adapts"
-
-    @classmethod
-    def decoded(cls, node: object) -> _LiteralSequence:
-        """Total: `_OpaqueSequence` adapts `object`."""
-
-        return cast(_LiteralSequence, super().decoded(node))
-
-    @property
-    def elements(self) -> tuple[ast.expr, ...] | None:
-        return tuple(self.node.elts)
-
-    @property
-    def literals(self) -> tuple[ast.Constant, ...] | None:
-        """Every element when all are string constants, else None."""
-
-        elements = self.elements
-        if elements is None:
-            return None
-        literals: list[ast.Constant] = []
-        for node in elements:
-            match node:
-                case ast.Constant(value=str()):
-                    literals.append(node)
-                case _:
-                    return None
-        return tuple(literals)
-
-
-class _TupleSequence(_LiteralSequence):
-    adapts = ast.Tuple
-
-
-class _ListSequence(_LiteralSequence):
-    adapts = ast.List
-
-
-class _SetSequence(_LiteralSequence):
-    adapts = ast.Set
-
-
-class _OpaqueSequence(_LiteralSequence):
-    adapts = object
-
-    @property
-    def elements(self) -> tuple[ast.expr, ...] | None:
-        return None
 
 
 class _ProjectScripts:
