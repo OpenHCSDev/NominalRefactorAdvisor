@@ -255,6 +255,7 @@ from nominal_refactor_advisor.codemod_cli import (
     fold_keywords_operation as fold_keywords_operation,
     require_param_operation as require_param_operation,
     promote_guarded_import_operations as promote_guarded_import_operations,
+    rename_top_level_operation as rename_top_level_operation,
     rebase_class_operation as rebase_class_operation,
     cutover_module as cutover_module,
     cutover_module_operation as cutover_module_operation,

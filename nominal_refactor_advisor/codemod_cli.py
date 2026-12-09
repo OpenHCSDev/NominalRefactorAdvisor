@@ -53,6 +53,10 @@ from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
 from nominal_refactor_advisor.refactors.require_param import RequireParameterOperation
+from nominal_refactor_advisor.refactors.binding_rename import (
+    RenameTopLevelBindingAuthorityOperation,
+    RenameTopLevelDeclarationAuthorityOperation,
+)
 from nominal_refactor_advisor.refactors.class_base import (
     DeleteUnusedBaseOperation,
     HoistSharedBaseOperation,
@@ -79,7 +83,7 @@ from nominal_refactor_advisor.refactors.module_move_registration_wiring import D
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.lexical_bindings import ImportFromModuleName
-from nominal_refactor_advisor.foreign_family import ImportFromStatement
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, ImportFromStatement
 from nominal_refactor_advisor.refactors.parameter_object import (
     IntroduceParameterObjectOperation,
 )
@@ -979,6 +983,40 @@ def delete_unused_base(
     )
 
 
+def rename_top_level_operation(
+    target_path: str | Path,
+    name: str,
+    new_name: str,
+    *,
+    snapshot: CodemodSourceSnapshot,
+    rationale: str = "",
+) -> RenameTopLevelDeclarationAuthorityOperation | RenameTopLevelBindingAuthorityOperation:
+    """Rename a module-level class, function or assignment and every import and use
+    of it across the snapshot's roots."""
+
+    resolved = _resolved_posix(target_path)
+    declared = ModuleSymbolTable.indexed(snapshot, resolved).declared_names
+    if name not in declared:
+        raise NeedsInput(f"{resolved} declares no top-level {name!r}", NeededInput.SOURCE_CHANGE)
+    assignment = any(
+        AssignmentStatement.decoded(statement) is not None
+        and name in ModuleSymbolTable.bound_names_for_statement(statement)
+        for statement in snapshot.module_nodes_by_file_path[resolved].body
+    )
+    if assignment:
+        return RenameTopLevelBindingAuthorityOperation(
+            target=SourceRewriteTarget(file_path=resolved),
+            binding_name=name,
+            new_name=new_name,
+            rationale=rationale,
+        )
+    return RenameTopLevelDeclarationAuthorityOperation(
+        target=_qualified_rewrite_target(resolved, name),
+        new_name=new_name,
+        rationale=rationale,
+    )
+
+
 def promote_guarded_import_operations(
     source_path: str | Path,
     snapshot: CodemodSourceSnapshot,
@@ -1706,6 +1744,28 @@ def _add_annotation_import_flags(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Optional import statement added to files whose annotation is updated",
     )
+
+
+class RenameCodemodVerb(CodemodCliVerb):
+    verb_name = "rename"
+    help_text = (
+        "Rename a module-level class, function or assignment, rewriting every import "
+        "and use across all --root trees (submodules included)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the name")
+        parser.add_argument("name", help="The top-level name to rename")
+        parser.add_argument("new_name", help="Its new name")
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        return (rename_top_level_operation(args.target_file, args.name, args.new_name, snapshot=snapshot),)
 
 
 class PromoteGuardedImportCodemodVerb(CodemodCliVerb):
