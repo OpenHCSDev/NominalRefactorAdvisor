@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import ast
 import keyword as keyword_module
+from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
     CodemodPayloadRecord,
@@ -73,6 +75,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     CapturedArgument,
     ClassEnclosure,
     ComprehensionFlatteningRenderMixin,
+    ConsumerBranchProofBase,
     DispatchKind,
     DispatchSite,
     ElifDispatchSite,
@@ -2153,25 +2156,58 @@ def _infer_branch_return_annotation(
     return ast.parse(source, mode="eval").body
 
 
-@dataclass(frozen=True)
-class ConstantAnswerPushProof:
-    """One consumer branch on a constant subtype answer proved safe to push onto its family."""
+@dataclass(frozen=True, kw_only=True)
+class AnswerBranchPushProofABC(ConsumerBranchProofBase, ABC):
+    """Shared proved consumer branch state and call-site replacement for answer-family pushes."""
 
-    source_path: str
-    test_line: int
-    function: FunctionNode
-    enclosure: FunctionEnclosure
-    family: ConstantAnswerFamily
-    owner: ResolvedClassTarget
     branch_site: AnswerBranchSite
     in_place_base_method: bool
-    base_body: tuple[ast.stmt, ...]
-    overrides: tuple[tuple[ResolvedClassTarget, tuple[ast.stmt, ...]], ...]
-    captured_args: tuple[CapturedArgument, ...]
-    is_async: bool
     method_name: str
     docstring: str | None
-    outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
+
+    @property
+    @abstractmethod
+    def in_place_default_body(self) -> tuple[ast.stmt, ...]:
+        raise NotImplementedError
+
+    def consumer_replacement(
+        self, geometry: SourceTextGeometry
+    ) -> tuple[int, int, str]:
+        site = self.branch_site.dispatch
+        start, end = site.replaced_offsets(geometry)
+        line_start = geometry.source.rfind("\n", 0, start) + 1
+        line_indent = geometry.source[line_start:start]
+        if not line_indent.isspace():
+            line_indent = ""
+        if self.in_place_base_method:
+            rendered = site.render_in_place_default(
+                self.in_place_default_body, line_indent
+            )
+            assert rendered is not None
+            return start, end, rendered
+        call_args = ", ".join(arg.call_expr for arg in self.captured_args)
+        subject_text = ast.unparse(site.subject)
+        match site.subject:
+            case ast.Name() | ast.Attribute() | ast.Call() | ast.Subscript():
+                pass
+            case _:
+                subject_text = f"({subject_text})"
+        call = f"{subject_text}.{self.method_name}({call_args})"
+        if self.is_async:
+            call = f"await {call}"
+        return start, end, site.render_call_replacement(call, line_indent)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConstantAnswerPushProof(AnswerBranchPushProofABC):
+    """One consumer branch on a constant subtype answer proved safe to push onto its family."""
+
+    family: ConstantAnswerFamily
+    owner: ResolvedClassTarget
+    base_body: tuple[ast.stmt, ...]
+    overrides: tuple[tuple[ResolvedClassTarget, tuple[ast.stmt, ...]], ...]
+
+    in_place_default_body = AliasProperty[tuple[ast.stmt, ...]]("base_body")
 
     @classmethod
     def proved(
@@ -2505,31 +2541,6 @@ class ConstantAnswerPushProof:
             for node in ast.walk(test_node)
             if isinstance(node, ast.Attribute) and node.attr == member
         )
-
-    def consumer_replacement(
-        self, geometry: SourceTextGeometry
-    ) -> tuple[int, int, str]:
-        site = self.branch_site.dispatch
-        start, end = site.replaced_offsets(geometry)
-        line_start = geometry.source.rfind("\n", 0, start) + 1
-        line_indent = geometry.source[line_start:start]
-        if not line_indent.isspace():
-            line_indent = ""
-        if self.in_place_base_method:
-            rendered = site.render_in_place_default(self.base_body, line_indent)
-            assert rendered is not None
-            return start, end, rendered
-        call_args = ", ".join(arg.call_expr for arg in self.captured_args)
-        subject_text = ast.unparse(site.subject)
-        match site.subject:
-            case ast.Name() | ast.Attribute() | ast.Call() | ast.Subscript():
-                pass
-            case _:
-                subject_text = f"({subject_text})"
-        call = f"{subject_text}.{self.method_name}({call_args})"
-        if self.is_async:
-            call = f"await {call}"
-        return start, end, site.render_call_replacement(call, line_indent)
 
     def _resolved_annotations(
         self, snapshot: CodemodSourceSnapshot, rationale: str

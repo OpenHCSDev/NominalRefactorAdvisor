@@ -76,6 +76,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     CapturedArgument,
     DispatchSite,
     ElifSiteMixin,
+    EnclosedFunctionMixin,
     FunctionEnclosure,
     InlineCallReplacementMixin,
     InstanceDispatchKind,
@@ -86,6 +87,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     PrefixGuardedAndStatementSiteMixin,
     PrefixGuardedOrSiteMixin,
     PushableCallSiteMixin,
+    PushedBranchCallCaptureMixin,
     ResolvedMethodAnnotations,
     ReturningCallSiteMixin,
     SingleExprSpanSiteMixin,
@@ -1807,9 +1809,9 @@ def _is_passive_override(function: FunctionNode, param_name: str) -> bool:
     return True
 
 
-@dataclass(frozen=True)
-class _PassiveOverrideParamEdit:
-    """Parameter annotation/default rewrite for a passive (stub/unused/del-only) override."""
+@dataclass(frozen=True, kw_only=True)
+class _ParamSignatureRewriteMixin:
+    """Shared parameter annotation/default rewrite state and span builder for an override."""
 
     file_path: str
     param_annotations: tuple[ast.expr, ...]
@@ -1848,29 +1850,26 @@ class _PassiveOverrideParamEdit:
         return tuple(reps)
 
 
-@dataclass(frozen=True)
-class _ProvedBranch:
+@dataclass(frozen=True, kw_only=True)
+class _PassiveOverrideParamEdit(_ParamSignatureRewriteMixin):
+    """Parameter annotation/default rewrite for a passive (stub/unused/del-only) override."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ProvedBranch(PushedBranchCallCaptureMixin):
     """One proved absence branch ready to become a method on the Held/Absent family."""
 
     probe_line: int
     site: ThreadedAbsenceBranchSite
     absent_body: tuple[ast.stmt, ...]
     held_body: tuple[ast.stmt, ...]
-    captured_args: tuple[CapturedArgument, ...]
-    is_async: bool
-    outer_receiver_aliases: tuple[OuterReceiverAlias, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
-class _FamilyMethodSpec(_ProvedBranch):
+class _FamilyMethodSpec(_ProvedBranch, _ParamSignatureRewriteMixin, EnclosedFunctionMixin):
     """One branching method (primary or concrete override) pushed onto the Held/Absent family."""
 
-    file_path: str
-    function: FunctionNode
-    enclosure: FunctionEnclosure
     param_name: str
-    param_annotations: tuple[ast.expr, ...]
-    default_exprs: tuple[ast.expr, ...]
     method_name: str
     method_docstring: str | None
 
@@ -1879,16 +1878,22 @@ class _FamilyMethodSpec(_ProvedBranch):
         return _is_noop_body(self.absent_body)
 
 
-@dataclass(frozen=True)
-class _ResolvedThreadedHierarchy:
-    """Connected single-function or overriding hierarchy for a threaded parameter."""
+@dataclass(frozen=True, kw_only=True)
+class _ResolvedFamilyHierarchyMixin:
+    """Shared resolved hierarchy anchor and cross-file reachability facts."""
 
     family_anchor_line: int
+    reaching_symbols: frozenset[str]
+    owner_qualnames_by_file: Mapping[str, frozenset[str]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ResolvedThreadedHierarchy(_ResolvedFamilyHierarchyMixin):
+    """Connected single-function or overriding hierarchy for a threaded parameter."""
+
     passive_overrides: tuple[_PassiveOverrideParamEdit, ...]
     branching_overrides: tuple[_FamilyMethodSpec, ...]
     passthrough_super_args: frozenset[tuple[str, int, int]]
-    reaching_symbols: frozenset[str]
-    owner_qualnames_by_file: Mapping[str, frozenset[str]]
 
 
 class _OverrideParamPlacement(ABC):
@@ -2302,16 +2307,14 @@ def _locate_passive_override_param(
     )
 
 
-@dataclass(frozen=True)
-class _ForwardedCalleeTarget:
+@dataclass(frozen=True, kw_only=True)
+class _ForwardedCalleeTarget(EnclosedFunctionMixin):
     """Private same-module callee that owns the absence branch for a forwarding origin."""
 
     is_method: bool
     name: str
     param_name: str
     call_pos: int | None
-    enclosure: FunctionEnclosure
-    function: FunctionNode
     param_ann: ast.expr
     default_expr: ast.expr | None
     branches: tuple[_ProvedBranch, ...]
@@ -3318,8 +3321,26 @@ def _existing_shared_presence_hint(snapshot: CodemodSourceSnapshot) -> str:
     return ""
 
 
-@dataclass(frozen=True)
-class ThreadedAbsenceProof:
+@dataclass(frozen=True, kw_only=True)
+class NewNominalFamilySpecMixin:
+    """Shared target family name and docstring for codemods introducing a Held/Absent nominal family."""
+
+    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+
+@dataclass(frozen=True, kw_only=True)
+class NewNominalFamilyMethodSpecMixin(NewNominalFamilySpecMixin):
+    """Shared family and method naming spec for Held/Absent family proofs and operations."""
+
+    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_docstring: str | None = codemod_payload_field(
+        OptionalStringPayloadValueCodec(), default=None
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
     """A threaded `T | None` parameter proved safe to replace with a Held/Absent family."""
 
     source_path: str
@@ -3328,8 +3349,6 @@ class ThreadedAbsenceProof:
     param_annotation: ast.expr
     inner_type: ast.expr
     site: ThreadedAbsenceBranchSite
-    family_name: str
-    family_docstring: str
     method_specs: tuple[_FamilyMethodSpec, ...]
     call_args: tuple[_RewrittenCallArg, ...]
     callback_adapters: tuple[_CallbackAdapterArg, ...]
@@ -3928,24 +3947,9 @@ class ThreadedAbsenceProof:
 
         # Rewrite parameter annotation/default and absence branch for every branching method.
         for spec in self.method_specs:
-            for ann in spec.param_annotations:
-                ann_start, ann_end = source_geometry.required_node_offsets(ann)
-                replacements_by_file[self.source_path].append(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=ann_start,
-                        end_offset=ann_end,
-                        replacement_source=self.family_name,
-                    )
-                )
-            for default_expr in spec.default_exprs:
-                def_start, def_end = source_geometry.required_node_offsets(default_expr)
-                replacements_by_file[self.source_path].append(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=def_start,
-                        end_offset=def_end,
-                        replacement_source=f"Absent{self.family_name}()",
-                    )
-                )
+            replacements_by_file[self.source_path].extend(
+                spec.span_replacements(source_geometry, self.family_name)
+            )
             call_args_str = ", ".join(arg.call_expr for arg in spec.captured_args)
             raw_call = f"{spec.param_name}.{spec.method_name}({call_args_str})"
             call_expr = f"await {raw_call}" if spec.is_async else raw_call
@@ -4077,17 +4081,18 @@ class ThreadedAbsenceProof:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ThreadedAbsenceToFamilyOperation(RepositorySourceReprovedOperation):
+class NewNominalFamilyOperationABC(
+    RepositorySourceReprovedOperation, NewNominalFamilyMethodSpecMixin
+):
+    """Shared payload schema for codemods introducing a Held/Absent nominal family."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ThreadedAbsenceToFamilyOperation(NewNominalFamilyOperationABC):
     """Replace a threaded `T | None` parameter with a `Held` / `Absent` nominal family."""
 
     parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     probe_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    family_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    family_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    method_docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
 
     def __post_init__(self) -> None:
         if self.probe_line < 1:
