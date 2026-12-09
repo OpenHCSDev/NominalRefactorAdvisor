@@ -29,7 +29,7 @@ from nominal_refactor_advisor.class_index import (
     module_import_names,
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
@@ -50,6 +50,7 @@ from nominal_refactor_advisor.observation_shapes import (
     DeclaredNameTestShape,
     ForeignSubject,
     BinaryOperandSubject,
+    ForeignBaseHookSubject,
     ForeignUnionSubject,
     NoBranchSubject,
     OwnClassBoundaryCoercerSubject,
@@ -1812,10 +1813,28 @@ def _subject_reading(
     )
     if names is not None and len(names) >= 2:
         return ForeignUnionSubject(names)
+    if names is not None and names[0] in _enclosing_class_base_names(outside, resolver):
+        return ForeignBaseHookSubject(names[0])
     alias_name = None if names is None else _imported_alias_name(names)
     return _own_class_boundary_coercer_reading(
         function, subject, outside, ancestors[-1], resolver
     ).or_imported_alias(alias_name)
+
+
+def _enclosing_class_base_names(
+    outside: Sequence[ast.AST], resolver: TypeArgumentResolver
+) -> frozenset[str]:
+    """The resolved names of the direct bases of the class whose body holds the
+    method; empty for a function no class body holds."""
+
+    owner = next(ClassDefinition.within(outside[-1:]), None)
+    if owner is None:
+        return frozenset()
+    return frozenset(
+        name
+        for base in owner.bases
+        for name in (_annotation_member_names(base, resolver, outside) or ())
+    )
 
 
 def _element_reading(

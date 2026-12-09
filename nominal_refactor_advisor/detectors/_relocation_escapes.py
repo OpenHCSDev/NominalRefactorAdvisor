@@ -281,20 +281,32 @@ class MethodDeclarations:
             for ancestor in self.contract_ancestors(descendant, method)
         )
 
-    def is_repeated(self, attribute: str, method: str, owner: str) -> bool:
-        """Whether two or more compatible classes spell this same alias."""
+    def overridden_below(self, owner: str, method: str) -> bool:
+        """Whether a scanned descendant of `owner` declares `method` another way: the
+        alias is then the family's default answer, and deleting it would paste the
+        same body into every member that does not override it."""
 
+        return any(
+            method in declared and owner in self.ancestors(descendant)
+            for descendant, declared in self.declared_otherwise_by_class.items()
+        )
+
+    def is_repeated(self, attribute: str, method: str, owner: str) -> bool:
+        """Whether two or more compatible classes spell this same alias, none of
+        them a family default."""
+
+        others = [
+            other
+            for other in self.classes_by_alias[(attribute, method)]
+            if other != owner and not self.overridden_below(other, method)
+        ]
         owner_contracts = self.mi_contract_ancestors(owner, method)
         if owner_contracts:
             return any(
-                other != owner
-                and bool(owner_contracts & (self.ancestors(other) | self.mi_contract_ancestors(other, method)))
-                for other in self.classes_by_alias[(attribute, method)]
+                bool(owner_contracts & (self.ancestors(other) | self.mi_contract_ancestors(other, method)))
+                for other in others
             )
-        return any(
-            other != owner and not self.mi_contract_ancestors(other, method)
-            for other in self.classes_by_alias[(attribute, method)]
-        )
+        return any(not self.mi_contract_ancestors(other, method) for other in others)
 
     def is_only_answer(self, attribute: str, method: str) -> bool:
         """Whether no class declares the method any other way: none computes it,
@@ -358,6 +370,8 @@ class AttributeAliasMethodDetector(
 
     def restates(self, site: RestatingSite, context: MethodDeclarations) -> bool:
         attribute, owner = site.detail
+        if context.overridden_below(owner, site.group):
+            return False
         return context.is_repeated(attribute, site.group, owner) or (
             context.lineage_is_scanned(owner)
             and not context.mi_contract_ancestors(owner, site.group)
