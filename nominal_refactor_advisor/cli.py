@@ -25,6 +25,7 @@ from typing import ClassVar, Self, TypeAlias, cast
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.agent_tasks import CHANGE, GATE, UNDERSTAND, render_sections
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedger
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -2429,27 +2430,14 @@ class CliArguments:
             ),
             formatter_class=argparse.RawDescriptionHelpFormatter,
             description=(
-                "NominalRefactorAdvisor (nra): sub-second static Python compiler/tracing CLI,\n"
-                "warm MCP query server (`nra-mcp`), and proof-checked repo-wide codemod engine.\n\n"
-                "1. Inspect before reading or grepping (zero import tax, batchable, <10 ms via `nra-mcp`):\n"
-                "  nra-mcp                                      Warm stdio MCP (`nra_query`, `nra_query_batch`, `nra_codemod`)\n"
-                "  nra query file-context FILE... [ROOT]        MRO, sibling methods & unrooted peers before editing\n"
-                "  nra query mro Class... [ROOT]                C3 MRO, override owners, MRO fields, all subclasses\n"
-                "  nra query symbol Sym... [ROOT] [--source]    file:line, signature, typed callers, external bases\n"
-                "  nra query field Name... [ROOT] [--receiver C] Cross-repo declarations, writes & typed reads\n"
-                "  nra query family-keys Family... [ROOT]       Dict/frozenset/sibling-family key restatements\n"
-                "  nra query slice|deps|external-deps|calls|producers|adoption-matrix ... (`nra query --help`)\n\n"
-                "2. Refactor repo-wide (dry-run by default; add `--apply`, zero TIME-3 shims):\n"
-                "  nra codemod extract|move|move-package|dissolve ... [--apply]\n"
-                "  nra codemod hoist-base|rename-member|rename-param|replace-pattern|introduce-param-object ... [--apply]\n"
-                "  nra codemod --help                           Full 9-verb codemod cheat sheet\n"
-                "  nra PKG --codemod-synthesize-plan --codemod-apply\n\n"
-                "3. Gate every diff and zero whole defect classes (no salami-slicing):\n"
-                "  nra [PATH ...] --diff-base origin/main --fail-on-new --class-complete\n"
-                "  nra PATH ... --class P37,P24 --expect-zero\n\n"
-                "4. Full cached scans (<0.5s warm):\n"
-                "  nra PATH ... --raw-findings                  Markdown raw findings (cached compact engine)\n"
-                "  nra PATH ... --raw-findings --json           Structured JSON raw findings + pattern histogram"
+                "NominalRefactorAdvisor: understand, change and gate Python code from a cached\n"
+                "static index. Use it before reading or grepping Python: it answers in under a\n"
+                "second without importing anything, changes every site of a structure in one\n"
+                "proved step, and tells you whether a diff added a defect.\n"
+                "Attached as MCP? `nra-mcp` serves the same verbs warm (nra_query, nra_query_batch,\n"
+                "nra_codemod).\n\n"
+                + render_sections((UNDERSTAND, CHANGE, GATE))
+                + "\n\nMore: `nra query --help`, `nra codemod --help`, or VERB --help."
             ),
         )
         for spec in _CLI_ARGUMENT_SPECS:

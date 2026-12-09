@@ -18,6 +18,7 @@ import sys
 from abc import ABC, abstractmethod
 from typing import ClassVar, cast
 
+from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
@@ -2217,36 +2218,15 @@ def _build_codemod_parser() -> argparse.ArgumentParser:
         prog="nra codemod",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Direct proof-checked repo-wide codemods (dry-run by default; add --apply to write).\n\n"
-            "Highest-leverage workflows:\n"
-            "  1. Adopt a shared mixin & drop duplicate overrides across a family:  nra codemod adopt-mixin --base pkg/mixins.py:StreamRecordable --targets a.py:BatchA b.py:BatchB --drop-method record_stream --apply\n"
-            "  2. Hoist a capability base onto a common ancestor:                   nra codemod hoist-base pkg/base.py SharedBase pkg/mixin.py CapabilityMixin --apply\n"
-            "  3. Move or cut over a package (even cross-repo):                     nra codemod move-package repo_a/pkg/sub repo_b/src/lib/sub [--into-existing] --root repo_a --root repo_b --apply\n"
-            "  4. Carve a monolith / extract a registering base below subclasses:   nra codemod extract pkg/monolith.py pkg/base.py --roots BaseFamily --extract-base-below-subclasses --apply\n"
-            "  5. Rewrite an AST expression pattern repo-wide with metavariables:   nra codemod replace-pattern 'json.dumps($X)' 'compact_json($X)' --add-import 'from pkg.wire import compact_json' --apply\n"
-            "  6. Auto-synthesize & apply finding recipes:                          nra <paths> --codemod-synthesize-plan --codemod-apply\n\n"
-            "1. Carve & Move (zero TIME-3 re-export shims by default):\n"
-            "  nra codemod extract pkg/monolith.py pkg/wire.py --roots WireCodec,parse_wire [--stop BaseSym] [--extract-base-below-subclasses] --apply\n"
-            "  nra codemod move pkg/flat_helper.py pkg/subpkg/helper.py [--into-existing] --apply\n"
-            "  nra codemod move-package pkg/old_subpkg pkg/new_subpkg [--into-existing] --apply\n"
-            "  nra codemod dissolve pkg/old_facade.py --successor pkg/new_owner.py [--into-existing] --apply\n\n"
-            "2. Rename & Rewrite (typed AST & family-aware):\n"
-            "  nra codemod rename-member pkg/models.py BaseRecord old_field new_field --apply\n"
-            "  nra codemod rename-param pkg/runner.py run_stage old_arg new_arg --apply\n"
-            "  nra codemod replace-pattern 'json.dumps($X)' 'compact_json($X)' --add-import 'from pkg.wire import compact_json' --apply\n\n"
-            "3. Hoist, Adopt & Collapse:\n"
-            "  nra codemod adopt-mixin --base pkg/mixins.py:Capability --targets a.py:A b.py:B --drop-method handle --apply\n"
-            "  nra codemod rebase-class pkg/model.py:LogitSupport --from pkg.wire:WireValue --to agent_comms.nominal.field_codec:WireValue --apply\n"
-            "  nra codemod hoist-base pkg/base.py SharedBase pkg/mixin.py CapabilityMixin --apply\n"
-            "  nra codemod introduce-param-object pkg/build.py build_corpus CorpusSpec --base CacheInputs --apply\n\n"
-            "Native Python (atomic multi-stage batches, zero JSON files, one shared parse snapshot):\n"
-            "  from nominal_refactor_advisor.codemod import (\n"
-            "      run_codemod, adopt_mixin_operation, extract_symbol_closure_operation, relocate_module_operation, relocate_package_operations,\n"
-            "  )\n"
-            "  run_codemod([\n"
-            "      extract_symbol_closure_operation('pkg/a.py', 'pkg/b.py', ('SymA',), stop_at=('Base',)),\n"
-            "      relocate_module_operation('pkg/b.py', 'pkg/sub/b.py'),\n"
-            "  ], paths='.', apply=True)"
+            "Change every site of a structure at once. Each verb proves the whole change\n"
+            "first (binding, MRO, typed receivers, reflective lookups) and refuses with\n"
+            "file:line and what it needs when it can't; it writes nothing without --apply,\n"
+            "and leaves no compatibility shims.\n\n"
+            + render_sections((CHANGE,))
+            + "\n\nSeveral steps over one parse, in Python:\n"
+            "  from nominal_refactor_advisor.codemod import run_codemod, extract_symbol_closure_operation, relocate_module_operation\n"
+            "  run_codemod([extract_symbol_closure_operation('pkg/a.py', 'pkg/b.py', ('Sym',)),\n"
+            "               relocate_module_operation('pkg/b.py', 'pkg/sub/b.py')], paths='.', apply=True)"
         ),
     )
     _add_shared_codemod_flags(parser, suppress_defaults=False)

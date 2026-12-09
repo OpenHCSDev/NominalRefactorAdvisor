@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Never
 
+from nominal_refactor_advisor.agent_tasks import UNDERSTAND, render_sections
 from nominal_refactor_advisor.query_cross_repo import (
     load_sibling_indexes,
     with_sibling_uses,
@@ -33,39 +34,14 @@ class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
         raise ValueError((message or f"Query argument error (exit {status})").strip())
 
 
-_QUERY_HELP_DESCRIPTION = """\
-Sub-second cached static Python compiler queries (zero runtime import tax).
-Use before read_file/grep — or call warm `nra_query` / `nra_query_batch` via `nra-mcp` (<15ms).
-
-Highest-leverage workflows (start here before opening files):
-  nra query leverage .                                    # 1-shot ranked blast-radius levers (suitcases, parallel paths, bypasses, monoliths)
-  nra query adoption-matrix . --consumers pkg/stages/     # zero-caller suitcases & capabilities wired by hand instead of inherited
-  nra query parallel-paths . --in pkg/                    # unrooted parallel method contracts & convergent motif duplicates
-  nra query sinks Class.method . --to disk                # inter-procedural [IN-LOOP] vs [OUTSIDE-LOOP] disk/cuda/proc/net sinks
-  nra query slice pkg.monolith . --min-lines 50           # bottom-up leaf SCCs + ready `nra codemod extract`
-  nra query mro BaseClass .  |  nra query symbol foo . --all-sources  # C3 MRO, IMPL-13 bypasses, overrides & typed callers
-
-Understand a Class or Family (supports batch targets & uniform --in SUBTREE):
-  nra query mro BaseClass SubA SubB .                     # C3 MRO, overrides, fields, subclasses & IMPL-13 bypasses
-  nra query symbol Class.method BareMethod . --all-sources # exact file:line, overrides, typed refs & source
-  nra query file-context path/to/file.py .                # classes, MROs, siblings, MRO health alerts & outline
-  nra query family-keys ChatRole .                        # dicts/sets/DeclaredFamilies restating keys
-
-Trace Usages, Receivers, Sinks & Parallel Paths:
-  nra query field declared_name . --receiver ChatRole     # cross-module typed vs untyped field sites
-  nra query producers DomainType .                        # factories/samplers grouped by consumer
-  nra query calls item,cpu . --in stages --in-loop        # loop-nested call sites in a subtree
-  nra query sinks Class.method . --to disk|cuda|proc|net|all  # inter-procedural sink call chains
-  nra query parallel-paths [TARGET] . --in pkg/           # unrooted capability contracts + motif/call-graph clusters
-  nra query argv-builders LiveVmAction .                  # hand-built CLI argv lists & f-string cmds
-  nra query adoption-matrix pkg/ --consumers stages/ --capabilities "*Mixin,*Policy"
-  nra query leverage . --in pkg/                          # first-contact meta-query across all high-leverage signals
-
-Check Import Graph & Carve Monoliths:
-  nra query deps pkg.module .                             # upstream/downstream imports & cycles
-  nra query external-deps --pkg torch .                   # shortest chains to a 3rd-party dep
-  nra query slice pkg.monolith . --min-lines 50           # bottom-up SCCs + ready `nra codemod extract`
-"""
+_QUERY_HELP_DESCRIPTION = (
+    "Answer questions about Python code from a cached static index: no imports run, so\n"
+    "torch/Qt-heavy repos answer in under a second (warm `nra-mcp`: milliseconds).\n"
+    "Ask here before opening files or grepping; every verb takes `--json`, batch targets,\n"
+    "`--include-tests`, and `--in SUBTREE` where it filters.\n\n"
+    + render_sections((UNDERSTAND,))
+    + "\n\nEvery verb, with its own --help:"
+)
 
 
 def _build_query_parser(
