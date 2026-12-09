@@ -1003,6 +1003,20 @@ def _is_pure_builtin_call(call: ast.Call) -> bool:
     return isinstance(call.func, ast.Name) and call.func.id in _PURE_BUILTINS
 
 
+_DIVISION_OPS = (ast.Div, ast.FloorDiv, ast.Mod)
+_SHORT_CIRCUIT_OR_DEFERRED_EXPRS = (ast.BoolOp, ast.IfExp, ast.Lambda, ast.NamedExpr)
+_LOOP_BOUNDARY_NODES = (
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+)
+_LOOP_CONTROL_NODES = (ast.Break, ast.Continue)
+_UNHOISTABLE_GUARD_EXPRS = (ast.NamedExpr, ast.Yield, ast.YieldFrom)
+
+
 def _is_pure_expr(expr: ast.expr) -> bool:
     match expr:
         case ast.Constant() | ast.Name():
@@ -1013,7 +1027,7 @@ def _is_pure_expr(expr: ast.expr) -> bool:
             return _is_pure_expr(operand)
         case ast.BinOp(left=left, op=op, right=right):
             return (
-                not isinstance(op, (ast.Div, ast.FloorDiv, ast.Mod))
+                not isinstance(op, _DIVISION_OPS)
                 and _is_pure_expr(left)
                 and _is_pure_expr(right)
             )
@@ -1111,7 +1125,7 @@ def _leading_unconditional_step_expr(
                 walk(operand)
             case ast.BinOp(left=left, op=op, right=right):
                 walk(left)
-                if isinstance(op, (ast.Div, ast.FloorDiv, ast.Mod)):
+                if isinstance(op, _DIVISION_OPS):
                     barrier_hit = True
                     return
                 walk(right)
@@ -1246,7 +1260,7 @@ def _join_boolop_sources(
     for operand in operands:
         text = _render_expr_source(source, operand)
         if isinstance(
-            operand, (ast.BoolOp, ast.IfExp, ast.Lambda, ast.NamedExpr)
+            operand, _SHORT_CIRCUIT_OR_DEFERRED_EXPRS
         ) or "\n" in text:
             text = f"({text})"
         parts.append(text)
@@ -1257,7 +1271,7 @@ def _join_boolop_sources(
 def _render_boolop_atom(source: str, operand: ast.expr) -> str:
     text = _render_expr_source(source, operand)
     if isinstance(
-        operand, (ast.BoolOp, ast.IfExp, ast.Lambda, ast.NamedExpr)
+        operand, _SHORT_CIRCUIT_OR_DEFERRED_EXPRS
     ) or "\n" in text:
         return f"({text})"
     return text
@@ -1426,7 +1440,8 @@ class HoistedStepExpression:
 class SiblingHookBody(ABC):
     """How one sibling's differing middle body renders inside its hook method."""
 
-    @abstractmethod
+    preserve_return_annotation: bool = False
+
     def render_header(
         self,
         method: FunctionNode,
@@ -1434,7 +1449,14 @@ class SiblingHookBody(ABC):
         source_lines: Sequence[str],
         *,
         extra_params: ExtraHookParams,
-    ) -> str: ...
+    ) -> str:
+        return _method_header_signature(
+            method,
+            hook_name,
+            source_lines,
+            extra_params=extra_params,
+            preserve_return_annotation=self.preserve_return_annotation,
+        )
 
     @abstractmethod
     def render_body(
@@ -1452,22 +1474,6 @@ class DirectMiddleHookBody(SiblingHookBody):
     middle: tuple[ast.stmt, ...]
     leading_expr_replacement: tuple[int, ast.expr, str] | None = None
     preserve_return_annotation: bool = True
-
-    def render_header(
-        self,
-        method: FunctionNode,
-        hook_name: str,
-        source_lines: Sequence[str],
-        *,
-        extra_params: ExtraHookParams,
-    ) -> str:
-        return _method_header_signature(
-            method,
-            hook_name,
-            source_lines,
-            extra_params=extra_params,
-            preserve_return_annotation=self.preserve_return_annotation,
-        )
 
     def render_body(
         self,
@@ -1500,17 +1506,7 @@ def _outer_loop_continues(statements: Sequence[ast.stmt]) -> tuple[ast.Continue,
     found: list[ast.Continue] = []
 
     def walk(node: ast.AST) -> None:
-        if isinstance(
-            node,
-            (
-                ast.For,
-                ast.AsyncFor,
-                ast.While,
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-            ),
-        ):
+        if isinstance(node, _LOOP_BOUNDARY_NODES):
             return
         if isinstance(node, ast.Continue):
             found.append(node)
@@ -1525,17 +1521,7 @@ def _outer_loop_continues(statements: Sequence[ast.stmt]) -> tuple[ast.Continue,
 
 def _has_outer_loop_break(statements: Sequence[ast.stmt]) -> bool:
     def walk(node: ast.AST) -> bool:
-        if isinstance(
-            node,
-            (
-                ast.For,
-                ast.AsyncFor,
-                ast.While,
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-            ),
-        ):
+        if isinstance(node, _LOOP_BOUNDARY_NODES):
             return False
         if isinstance(node, ast.Break):
             return True
@@ -1578,22 +1564,6 @@ class LoopBodyHookBody(SiblingHookBody):
 
     body: tuple[ast.stmt, ...]
 
-    def render_header(
-        self,
-        method: FunctionNode,
-        hook_name: str,
-        source_lines: Sequence[str],
-        *,
-        extra_params: ExtraHookParams,
-    ) -> str:
-        return _method_header_signature(
-            method,
-            hook_name,
-            source_lines,
-            extra_params=extra_params,
-            preserve_return_annotation=False,
-        )
-
     def render_body(
         self,
         source: str,
@@ -1623,22 +1593,6 @@ class ReturningExprHookBody(SiblingHookBody):
     prep: tuple[ast.stmt, ...]
     return_expr: ast.expr
 
-    def render_header(
-        self,
-        method: FunctionNode,
-        hook_name: str,
-        source_lines: Sequence[str],
-        *,
-        extra_params: ExtraHookParams,
-    ) -> str:
-        return _method_header_signature(
-            method,
-            hook_name,
-            source_lines,
-            extra_params=extra_params,
-            preserve_return_annotation=False,
-        )
-
     def render_body(
         self,
         source: str,
@@ -1659,22 +1613,6 @@ class ReturningTupleHookBody(SiblingHookBody):
 
     prep: tuple[ast.stmt, ...]
     args: tuple[ast.expr, ...]
-
-    def render_header(
-        self,
-        method: FunctionNode,
-        hook_name: str,
-        source_lines: Sequence[str],
-        *,
-        extra_params: ExtraHookParams,
-    ) -> str:
-        return _method_header_signature(
-            method,
-            hook_name,
-            source_lines,
-            extra_params=extra_params,
-            preserve_return_annotation=False,
-        )
 
     def render_body(
         self,
@@ -1704,22 +1642,6 @@ class ReturningBoolOpHookBody(SiblingHookBody):
     prep: tuple[ast.stmt, ...]
     op: ast.boolop
     operands: tuple[ast.expr, ...]
-
-    def render_header(
-        self,
-        method: FunctionNode,
-        hook_name: str,
-        source_lines: Sequence[str],
-        *,
-        extra_params: ExtraHookParams,
-    ) -> str:
-        return _method_header_signature(
-            method,
-            hook_name,
-            source_lines,
-            extra_params=extra_params,
-            preserve_return_annotation=False,
-        )
 
     def render_body(
         self,
@@ -1839,13 +1761,22 @@ class DirectHookTemplate(SiblingBodyTemplate):
 
 
 @dataclass(frozen=True)
-class ReturnCallTemplate(SiblingBodyTemplate):
+class _SingleImportCheckedStatementTemplate(SiblingBodyTemplate):
+    """Body template whose lifted receiver call checks imports on one statement."""
+
+    import_checked_stmt: ast.stmt
+
+    def import_checked_statements(self) -> tuple[ast.stmt, ...]:
+        return (self.import_checked_stmt,)
+
+
+@dataclass(frozen=True)
+class ReturnCallTemplate(_SingleImportCheckedStatementTemplate):
     """Every sibling ends with the same receiver call differing in a single argument slot."""
 
     template_stmt: ast.stmt
     template_call: ast.Call
     varying_slot_expr: ast.expr
-    import_checked_stmt: ast.stmt
     hoist_var_name: str | None = None
 
     def render_template_call(
@@ -1873,12 +1804,9 @@ class ReturnCallTemplate(SiblingBodyTemplate):
             inner_indent,
         )
 
-    def import_checked_statements(self) -> tuple[ast.stmt, ...]:
-        return (self.import_checked_stmt,)
-
 
 @dataclass(frozen=True)
-class VariadicReturnCallTemplate(SiblingBodyTemplate):
+class VariadicReturnCallTemplate(_SingleImportCheckedStatementTemplate):
     """Every sibling ends with the same receiver call differing in positional arity or
     multiple positional arguments, unpacked via `*self._hook(...)`."""
 
@@ -1886,7 +1814,6 @@ class VariadicReturnCallTemplate(SiblingBodyTemplate):
     is_return: bool
     is_await: bool
     fixed_keywords: tuple[ast.keyword, ...]
-    import_checked_stmt: ast.stmt
     hoist_var_name: str | None = None
 
     def render_template_call(
@@ -1916,9 +1843,6 @@ class VariadicReturnCallTemplate(SiblingBodyTemplate):
                 f"{inner_indent}{stmt_text}\n"
             )
         return f"{inner_indent}{stmt_text}\n"
-
-    def import_checked_statements(self) -> tuple[ast.stmt, ...]:
-        return (self.import_checked_stmt,)
 
 
 @dataclass(frozen=True)
@@ -3752,7 +3676,7 @@ class SiblingOverrideStepHoist:
                 return None
             match middle[-1]:
                 case ast.If(test=cond, body=if_body, orelse=[]) if if_body and not _contains_node_type(
-                    (ast.Expr(value=cond),), (ast.NamedExpr, ast.Yield, ast.YieldFrom)
+                    (ast.Expr(value=cond),), _UNHOISTABLE_GUARD_EXPRS
                 ):
                     preps.append(prep)
                     conditions.append(cond)
@@ -3760,7 +3684,7 @@ class SiblingOverrideStepHoist:
                 case _:
                     return None
         first_body = bodies[0]
-        if _contains_node_type(first_body, (ast.Break, ast.Continue)):
+        if _contains_node_type(first_body, _LOOP_CONTROL_NODES):
             return None
         if not _statement_calls_any_step(first_body, receiver_name, restated_calls):
             return None
@@ -3820,7 +3744,7 @@ class SiblingOverrideStepHoist:
         if tail_len == 0:
             return None
         shared_tail = first_middle[len(first_middle) - tail_len :]
-        if _contains_node_type(shared_tail, (ast.Break, ast.Continue)):
+        if _contains_node_type(shared_tail, _LOOP_CONTROL_NODES):
             return None
         if not _statement_calls_any_step(shared_tail, receiver_name, restated_calls):
             return None
@@ -3841,7 +3765,7 @@ class SiblingOverrideStepHoist:
                     len(if_body) == 1
                     and isinstance(if_body[0], ast.Return)
                     and not _contains_node_type(
-                        (ast.Expr(value=cond),), (ast.NamedExpr, ast.Yield, ast.YieldFrom)
+                        (ast.Expr(value=cond),), _UNHOISTABLE_GUARD_EXPRS
                     )
                 ):
                     preps.append(prep)
@@ -3878,7 +3802,7 @@ class SiblingOverrideStepHoist:
         middles: tuple[tuple[ast.stmt, ...], ...],
         suffix: tuple[ast.stmt, ...],
     ) -> None:
-        if _contains_node_type(prefix, (ast.Break, ast.Continue)):
+        if _contains_node_type(prefix, _LOOP_CONTROL_NODES):
             raise NeedsInput(
                 f"leading step in `{declaring.qualname}.{member_name}` contains loop control flow",
                 NeededInput.PROOF,

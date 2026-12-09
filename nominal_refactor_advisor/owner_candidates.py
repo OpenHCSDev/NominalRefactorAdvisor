@@ -251,14 +251,24 @@ class BlockOwnerCandidate(OwnerCandidate):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ScannedClassOwner(BlockOwnerCandidate):
-    """An owner that is one scanned class, named by its symbol."""
+class SymbolOwnerCandidateABC(OwnerCandidate):
+    """Owner candidate identified by a single qualified symbol."""
 
-    symbol: str = ""
+    @property
+    @abstractmethod
+    def symbol(self) -> str:
+        raise NotImplementedError
 
     @property
     def subject(self) -> tuple[str, ...]:
         return (self.symbol,)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScannedClassOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
+    """An owner that is one scanned class, named by its symbol."""
+
+    symbol: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -78,6 +78,9 @@ def _expression_root_names(node: ast.AST) -> frozenset[str]:
     )
 
 
+_COMPOSITE_MODULE_EXPR_NODES = (ast.Tuple, ast.Subscript, ast.Compare)
+
+
 def _matching_composite_expressions_in_module(
     module_node: ast.Module,
     expression_key: str,
@@ -90,7 +93,7 @@ def _matching_composite_expressions_in_module(
         return []
     raw_matches: list[ast.expr] = []
     for node in ast.walk(module_node):
-        if not isinstance(node, (ast.Tuple, ast.Subscript, ast.Compare)):
+        if not isinstance(node, _COMPOSITE_MODULE_EXPR_NODES):
             continue
         if not _reads_only_modules(node, module_names):
             continue
@@ -139,7 +142,7 @@ def _top_level_constant_declarations_for_expression(
                 name, value = target_name, expr
         if name is None or value is None:
             continue
-        if not isinstance(value, (ast.Tuple, ast.Subscript, ast.Compare)):
+        if not isinstance(value, _COMPOSITE_MODULE_EXPR_NODES):
             continue
         if ast.dump(value, include_attributes=False) != expression_key:
             continue
@@ -182,7 +185,7 @@ def _resolve_expression_key_from_finding(
     parents = _parent_map(module_node)
     candidates: list[tuple[str, str]] = []
     for node in ast.walk(module_node):
-        if not isinstance(node, (ast.Tuple, ast.Subscript, ast.Compare)):
+        if not isinstance(node, _COMPOSITE_MODULE_EXPR_NODES):
             continue
         if node.lineno != first.line:
             continue
