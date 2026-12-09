@@ -321,6 +321,13 @@ class _ClassMemberStmtProbe(ShallowAstNodeProbe):
             val_src = _extract_field_default(node.value)
             sig = f"{attr_name} = {val_src}" if val_src else attr_name
             self._members.append((attr_name, "attr", node.lineno, sig, False, False))
+            if attr_name == "__slots__":
+                self._record_slots(node)
+
+    def _record_slots(self, node: ast.Assign) -> None:
+        """`__slots__ = ("_planes", "_lock")` declares each name as an instance attribute."""
+        for slot in (name for item in ast.walk(node.value) for name in _constant_str_values(item)):
+            self._members.append((slot, "slot", node.lineno, slot, False, False))
 
 
 def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
@@ -1119,6 +1126,8 @@ def _summarize_module(
         argv_builders=tuple(collector.argv_builders),
         param_signatures=tuple(collector.param_signatures),
         call_args=tuple(collector.call_args),
+        keyword_signatures=tuple(collector.keyword_signatures),
+        call_keywords=tuple(collector.call_keywords),
     )
     return (
         record,

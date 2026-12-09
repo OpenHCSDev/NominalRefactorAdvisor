@@ -42,27 +42,32 @@ from nominal_refactor_advisor.query_ast_probes import (
     _TupleDescentProbe,
 )
 from nominal_refactor_advisor.query_records import (
-    _CLASS_FACTORY_METHOD_PREFIXES,
     _CLI_RUNNER_TOKENS,
     _CONTAINER_ELEMENT_WRAPPERS,
     _FAMILY_ITER_METHOD_NAMES,
+    _MAPPING_VALUE_MARK,
     _MAPPING_VALUE_VIEWS,
     _MAPPING_VALUE_WRAPPERS,
     _MAX_ROSTER_LITERAL_ITEMS,
     _MEMBER_ROSTER_ATTR_NAMES,
     _NON_CLASS_TYPE_NAMES,
+    _SIGNATURE_KEEPING_DECORATORS,
     _TYPE_WRAPPER_NAMES,
     ArgvBuilderTuple,
     CallArgTuple,
+    CallKeywordTuple,
     CallSiteTuple,
     FamilyRosterTuple,
     FieldAccessTuple,
+    KeywordSignatureTuple,
     MemberTypeTuple,
     ParamSignatureTuple,
     ReferenceSiteTuple,
     _is_receiver_param_name,
     _looks_like_class_identifier,
     extract_cli_flags,
+    iterated_type,
+    mapping_value_type,
     extract_cli_scripts,
     has_cli_runner_token,
 )
@@ -91,14 +96,7 @@ class _AnnotationTypeProbe(ShallowAstNodeProbe):
         op_probe.visit(node.op)
         if not op_probe.is_bitor:
             return
-        left_t = self._collector._type_from_annotation(node.left)
-        right_t = self._collector._type_from_annotation(node.right)
-        if left_t and not right_t:
-            self.result = left_t
-        elif right_t and not left_t:
-            self.result = right_t
-        elif left_t == right_t:
-            self.result = left_t
+        self.result = self._collector._union_type((node.left, node.right))
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         base_tail = _dotted_name(node.value).rsplit(".", 1)[-1]
@@ -114,14 +112,7 @@ class _AnnotationTypeProbe(ShallowAstNodeProbe):
         if base_tail == "Union":
             seq = _SequenceEltsProbe()
             seq.visit(node.slice)
-            if seq.elts:
-                found = [
-                    t
-                    for elt in seq.elts
-                    if (t := self._collector._type_from_annotation(elt))
-                ]
-                if len(set(found)) == 1:
-                    self.result = found[0]
+            self.result = self._collector._union_type(seq.elts)
             return
         if base_tail in _CONTAINER_ELEMENT_WRAPPERS:
             return
@@ -159,8 +150,11 @@ class _AnnotationElemTypeProbe(ShallowAstNodeProbe):
         if base_tail in _MAPPING_VALUE_WRAPPERS:
             seq = _SequenceEltsProbe()
             seq.visit(node.slice)
-            if len(seq.elts) == 2:
-                self.result = self._collector._type_from_annotation(seq.elts[1])
+            value_type = (
+                self._collector._type_from_annotation(seq.elts[1]) if len(seq.elts) == 2 else ""
+            )
+            if value_type:
+                self.result = f"{_MAPPING_VALUE_MARK}{value_type}"
 
 
 class _ExprTypeProbe(ShallowAstNodeProbe):
@@ -212,10 +206,12 @@ class _ExprTypeProbe(ShallowAstNodeProbe):
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         ident = _bare_name_id(node.value)
-        if ident:
-            self.result = self._collector._lookup_var_elem_type(ident)
-            return
-        self.result = self._collector._infer_iter_elem_type(node.value)
+        container_elem = (
+            self._collector._lookup_var_elem_type(ident)
+            if ident
+            else self._collector._raw_elem_type(node.value)
+        )
+        self.result = mapping_value_type(container_elem)
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
         body_t = self._collector._infer_expr_type(node.body)
@@ -308,13 +304,6 @@ class _CallCalleeTypeProbe(ShallowAstNodeProbe):
             if member_val:
                 self.result = member_val
                 return
-            if node.attr.startswith(_CLASS_FACTORY_METHOD_PREFIXES):
-                val_name = _bare_name_id(node.value)
-                if val_name == "cls" or _looks_like_class_identifier(val_name):
-                    self.result = owner_type
-                    return
-        if node.attr in self._collector._local_return_types:
-            self.result = self._collector._local_return_types[node.attr][0]
             return
         if _looks_like_class_identifier(node.attr):
             dotted = _dotted_name(self._call_node.func)
@@ -360,7 +349,7 @@ class _IterElemTypeProbe(ShallowAstNodeProbe):
             if attr in _FAMILY_ITER_METHOD_NAMES:
                 self.result = owner_type
             elif attr in _MAPPING_VALUE_VIEWS:
-                self.result = self._collector._infer_iter_elem_type(owner)
+                self.result = mapping_value_type(self._collector._raw_elem_type(owner))
 
     def _infer_sequence_elts(self, elts: Sequence[ast.expr]) -> None:
         if not elts:
@@ -454,10 +443,8 @@ class _ExprChainProbe(ShallowAstNodeProbe):
                 return
             owner_chain = self._collector._infer_expr_chain(owner)
             if owner_chain:
-                if attr.startswith(_CLASS_FACTORY_METHOD_PREFIXES):
-                    self.chain = owner_chain
-                elif attr in _MAPPING_VALUE_VIEWS:
-                    self.chain = owner_chain
+                if attr in _MAPPING_VALUE_VIEWS:
+                    self.chain = f"{owner_chain}|values"
                 else:
                     self.chain = f"{owner_chain}|.{attr}()"
                 return
@@ -735,6 +722,13 @@ class _SetAttrCallHandler(_AttrAccessBuiltinCallHandler):
     access_mode = "write"
 
 
+class _ObjectSetAttrCallHandler(_AttrAccessBuiltinCallHandler):
+    """`object.__setattr__(self, "name", value)`, how frozen classes assign their fields."""
+
+    call_name = "object.__setattr__"
+    access_mode = "write"
+
+
 class _SetRosterBuiltinCallHandler(_SpecialBuiltinCallHandler):
     @classmethod
     def handle(
@@ -844,6 +838,9 @@ class _CallFuncDispatchProbe(ShallowAstNodeProbe):
             expr=f"{callee_dotted}(...)",
         )
         dotted = _dotted_name(self._call.func)
+        handler = _SpecialBuiltinCallHandler.__registry__.get(dotted)
+        if handler is not None:
+            handler.handle(self._collector, self._call)
         if dotted:
             head, sep, rest = dotted.partition(".")
             resolved = self._collector._resolve_head(head)
@@ -979,6 +976,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self.module_func_types: dict[str, tuple[str, str]] = {}
         self.param_signatures: list[ParamSignatureTuple] = []
         self.call_args: list[CallArgTuple] = []
+        self.keyword_signatures: list[KeywordSignatureTuple] = []
+        self.call_keywords: list[CallKeywordTuple] = []
 
     def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
         if body:
@@ -1016,6 +1015,17 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         if not self._class_stack:
             return ""
         return f"{self._module_name}.{'.'.join(self._class_stack)}"
+
+    def _union_type(self, members: Sequence[ast.expr]) -> str:
+        """The one class a union names besides `None`. `str | ArtifactSpec` has none: a
+        builtin member resolves to no class, and the value may well be the `str`."""
+
+        types = {
+            self._type_from_annotation(member)
+            for member in members
+            if ast.unparse(member) != "None"
+        }
+        return next(iter(types)) if len(types) == 1 else ""
 
     def _lookup_local_class_member_val(self, cls_fqn: str, attr: str) -> str:
         return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
@@ -1096,12 +1106,18 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._var_elem_type_stack.pop()
         self._var_chain_stack.pop()
 
+    def _binding_frame(self, name: str) -> int:
+        """The innermost frame binding `name` to a type or a chain: a local rebinding hides
+        the enclosing frame's type even when the index resolves its chain only later."""
+
+        for position in range(len(self._var_type_stack) - 1, -1, -1):
+            if name in self._var_type_stack[position] or name in self._var_chain_stack[position]:
+                return position
+        return -1
+
     def _lookup_var_type(self, name: str) -> str:
-        for frame in reversed(self._var_type_stack):
-            found = frame.get(name)
-            if found:
-                return found
-        return ""
+        position = self._binding_frame(name)
+        return self._var_type_stack[position].get(name, "") if position >= 0 else ""
 
     def _lookup_var_elem_type(self, name: str) -> str:
         for frame in reversed(self._var_elem_type_stack):
@@ -1111,11 +1127,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         return ""
 
     def _lookup_var_chain(self, name: str) -> str:
-        for frame in reversed(self._var_chain_stack):
-            found = frame.get(name)
-            if found:
-                return found
-        return ""
+        position = self._binding_frame(name)
+        return self._var_chain_stack[position].get(name, "") if position >= 0 else ""
 
     def _bind_var_type(
         self,
@@ -1124,23 +1137,32 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         elem_type: str = "",
         expr_chain: str = "",
     ) -> None:
-        if resolved_type:
-            self._var_type_stack[-1][name] = resolved_type
-            self._var_chain_stack[-1].pop(name, None)
-        elif expr_chain:
-            self._var_chain_stack[-1][name] = expr_chain
-        if elem_type:
-            self._var_elem_type_stack[-1][name] = elem_type
+        """A binding replaces what the name held: `result = subprocess.run(...)` after
+        `result = BenchmarkResult(...)` leaves `result` untyped, not still a `BenchmarkResult`."""
+
+        for frame, value in (
+            (self._var_type_stack[-1], resolved_type),
+            (self._var_chain_stack[-1], "" if resolved_type else expr_chain),
+            (self._var_elem_type_stack[-1], elem_type),
+        ):
+            frame.pop(name, None)
+            if value:
+                frame[name] = value
 
     def _infer_expr_type(self, expr: ast.expr) -> str:
         probe = _ExprTypeProbe(self)
         probe.visit(expr)
         return probe.result
 
-    def _infer_iter_elem_type(self, iter_expr: ast.expr) -> str:
+    def _raw_elem_type(self, container: ast.expr) -> str:
+        """The recorded element type, a mapping's still marked as its value type."""
         probe = _IterElemTypeProbe(self)
-        probe.visit(iter_expr)
+        probe.visit(container)
         return probe.result
+
+    def _infer_iter_elem_type(self, iter_expr: ast.expr) -> str:
+        """What iterating `iter_expr` yields: a mapping yields its keys, which carry no type."""
+        return iterated_type(self._raw_elem_type(iter_expr))
 
     def _infer_expr_chain(self, expr: ast.expr) -> str:
         probe = _ExprChainProbe(self)
@@ -1162,7 +1184,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             return "", ""
         if chain.startswith("@E:"):
             return chain[3:], ""
-        return "", f"{chain}|[]"
+        return "", f"{chain}|*"
 
     def _hint_lambda_arg(self, maybe_lambda: ast.expr, iter_expr: ast.expr) -> None:
         probe = _LambdaNodeProbe()
@@ -1676,6 +1698,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             if ret_type or ret_elem:
                 self._local_return_types[node.name] = (ret_type, ret_elem)
         param_chains = self._record_untyped_params(node)
+        self._record_keyword_signature(node)
         saved_depth = self._loop_depth
         saved_local_imports = dict(self._local_imports)
         local_names = ScopeBindingProjection.from_nodes(
@@ -1722,10 +1745,26 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             )
         return chains
 
+    def _record_keyword_signature(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if all(
+            _name_or_attr_tail(decorator) in _SIGNATURE_KEEPING_DECORATORS
+            for decorator in node.decorator_list
+        ):
+            self.keyword_signatures.append(
+                (
+                    f"{self._scope()}.{node.name}",
+                    tuple(arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)),
+                    bool(node.args.kwarg),
+                )
+            )
+
     def _record_call_args(self, node: ast.Call) -> None:
         owner_key, member = self._callee_key(node.func)
         if not owner_key:
             return
+        keywords = tuple(keyword.arg for keyword in node.keywords if keyword.arg)
+        if keywords:
+            self.call_keywords.append((owner_key, member, keywords, node.lineno, self._scope()))
         slots = [
             (str(position), arg) for position, arg in enumerate(_leading_positional_args(node))
         ] + [(f"kw={keyword.arg}", keyword.value) for keyword in node.keywords if keyword.arg]
@@ -1736,8 +1775,14 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                 self.call_args.append((owner_key, member, slot, arg_key))
 
     def _callee_key(self, func: ast.expr) -> tuple[str, str]:
+        """`super().name(...)` keys `@S:` with the enclosing class: it reaches the next class in
+        that class's MRO, never the class's own method."""
+
         probe = _CalleeKeyProbe(self)
         probe.visit(func)
+        if probe.member and ast.unparse(func).startswith("super()."):
+            enclosing = self._current_class_fqn()
+            return (f"@S:{enclosing}", probe.member) if enclosing else ("", "")
         return probe.owner_key, probe.member
 
     def _class_named(self, name: str) -> str:

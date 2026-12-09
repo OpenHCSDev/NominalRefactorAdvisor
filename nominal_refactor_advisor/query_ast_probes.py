@@ -87,7 +87,7 @@ class _ConstantStrProbe(ShallowAstNodeProbe):
         self.values.extend(_ConstantValueAdapter.decode(node.value).as_str_tuple())
 
 
-def _constant_str_values(node: ast.expr) -> tuple[str, ...]:
+def _constant_str_values(node: ast.AST) -> tuple[str, ...]:
     probe = _ConstantStrProbe()
     probe.visit(node)
     return tuple(probe.values)

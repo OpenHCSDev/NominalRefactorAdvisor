@@ -13,7 +13,7 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
-_QUERY_CACHE_SCHEMA_VERSION = 15
+_QUERY_CACHE_SCHEMA_VERSION = 18
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -65,7 +65,26 @@ _MAPPING_VALUE_WRAPPERS: frozenset[str] = frozenset(
 )
 """Mappings: subscripting or `.values()` / `.items()` yields the value type, their second argument."""
 _CALLABLE_MEMBER_KINDS: frozenset[str] = frozenset({"classmethod", "method", "staticmethod"})
+_SIGNATURE_KEEPING_DECORATORS: frozenset[str] = frozenset(
+    {"abstractmethod", "cached_property", "classmethod", "override", "property", "staticmethod"}
+)
+"""Decorators that leave a function's parameters as written; any other may wrap them."""
 """Member kinds whose plain attribute read is a callable, not the value its call returns."""
+_MAPPING_VALUE_MARK = "{"
+"""Prefix on a mapping's element type: `dict[str, X]` records `{X`. Indexing it or reading
+`.values()`/`.items()` gives `X`; iterating it gives the keys, which carry no recorded type."""
+
+
+def mapping_value_type(elem: str) -> str:
+    """What indexing a container with element type `elem` gives: a mapping's value."""
+    return elem.removeprefix(_MAPPING_VALUE_MARK)
+
+
+def iterated_type(elem: str) -> str:
+    """What iterating a container with element type `elem` gives: nothing known for a mapping."""
+    return "" if elem.startswith(_MAPPING_VALUE_MARK) else elem
+
+
 _MAPPING_VALUE_VIEWS: frozenset[str] = frozenset({"items", "values"})
 """Mapping methods whose iteration carries the mapping's value type (`.items()` in its second slot)."""
 _CONTAINER_ELEMENT_WRAPPERS: frozenset[str] = frozenset(
@@ -170,6 +189,12 @@ CallArgTuple = tuple[str, str, str, str]
 for a class named directly, `@F:fqn` for a module-level callable (member empty), otherwise the
 receiver's `@T:fqn` or chain. The slot is the positional index or `kw=name`; the argument key is
 `@T:fqn` or a receiver chain."""
+KeywordSignatureTuple = tuple[str, tuple[str, ...], bool]
+"""(function fqn, the parameter names a call may pass by keyword, whether `**kwargs` accepts any
+other). Recorded only for functions whose decorators keep their signature."""
+CallKeywordTuple = tuple[str, str, tuple[str, ...], int, str]
+"""(callee owner key, callee member, keyword names the call passes, line, calling scope), with
+the owner key as in `CallArgTuple`."""
 FamilyRosterTuple = tuple[int, str, str, tuple[str, ...]]
 FamilyKeySpecTuple = tuple[str, str, bool]
 ArgvBuilderTuple = tuple[int, str, str, tuple[str, ...], tuple[str, ...], str]
@@ -449,6 +474,8 @@ class QueryModuleRecord:
     argv_builders: tuple[ArgvBuilderTuple, ...] = ()
     param_signatures: tuple[ParamSignatureTuple, ...] = ()
     call_args: tuple[CallArgTuple, ...] = ()
+    keyword_signatures: tuple[KeywordSignatureTuple, ...] = ()
+    call_keywords: tuple[CallKeywordTuple, ...] = ()
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:

@@ -39,11 +39,16 @@ from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.import_cycle_cuts import (
     TopLevelImportEdge,
     collect_module_lightweight_declarations,
     collect_top_level_import_edges,
     rank_cycle_ring_cut_edges,
+)
+from nominal_refactor_advisor.installed_ancestry import (
+    InstalledAncestry,
+    installed_external_ancestry,
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -51,6 +56,10 @@ from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast import _extract_class_members
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_verbs.stale_members import (
+    DeletedMemberRead,
+    StaleReferences,
+)
 from nominal_refactor_advisor.taxonomy import (
     CERTIFIED,
     HIGH_CONFIDENCE,
@@ -65,9 +74,7 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.detectors._sibling_family_duplication import (
-    InstalledAncestry,
     find_parallel_unrooted_peers,
-    installed_external_ancestry,
     repeated_sibling_methods_for_base,
 )
 
@@ -1509,6 +1516,113 @@ def _filter_surviving_cross_file_gone_findings(
     return tuple(retained), surviving_unchanged
 
 
+@dataclass(frozen=True)
+class _LocatedGateFinding(DiffGateFinding):
+    """A gate finding at one source location."""
+
+    location: SourceLocation
+
+    @property
+    def evidence(self) -> tuple[SourceLocation, ...]:
+        return (self.location,)
+
+
+@dataclass(frozen=True)
+class NewTopLevelImportCycle(_LocatedGateFinding):
+    importer: str
+    cycle_text: str
+    cut_note: str
+
+    pattern_id = PatternId.HIDDEN_IMPORT_CYCLE
+    detector_id = "top_level_import_cycle"
+    title = "Diff introduces a new top-level circular import"
+    why = (
+        "Promoting a cycle-closing import to module top-level turns a hidden "
+        "cycle into a live load-time ImportError whenever Python executes "
+        "an ancestor package or cycle hub before the target finishes initializing."
+    )
+    capability_gap = "a shared lower module below both cycle endpoints that loads neither"
+    relation_context = (
+        "top-level runtime import added in a changed module closing a cycle "
+        "not mutually reachable at the base revision"
+    )
+    capability_tags = (CapabilityTag.PROVENANCE,)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+
+    @property
+    def summary(self) -> str:
+        return (
+            f"`{self.importer}` adds a top-level import closing a runtime import cycle: "
+            f"`{self.cycle_text}`. Cut the cycle by moving shared declarations below "
+            f"both modules instead of hoisting a cycle-closing import.{self.cut_note}"
+        )
+
+
+@dataclass(frozen=True)
+class ZeroCallerCapabilityMethod(_LocatedGateFinding):
+    text: str
+
+    pattern_id = PatternId.ZERO_CALLER_CAPABILITY_METHOD
+    detector_id = "zero_caller_capability_method"
+    title = "Diff introduces a zero-caller suitcase capability method"
+    why = (
+        "Adding a public method on a capability/policy/mixin class with zero "
+        "external callers leaves an unused suitcase alongside existing free "
+        "functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10)."
+    )
+    capability_gap = (
+        "wire at least one live consumer to the capability method and delete any parallel copy"
+    )
+    relation_context = (
+        "new public non-override capability method added in changed file with 0 external callers"
+    )
+    capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE)
+    observation_tags = (ObservationTag.METHOD_ROLE,)
+
+    @property
+    def summary(self) -> str:
+        return self.text
+
+
+@dataclass(frozen=True)
+class DuplicateDomainTypeFactory(_LocatedGateFinding):
+    domain_location: SourceLocation
+    producer: str
+    return_name: str
+    domain_symbol: str
+    factory_list: str
+
+    pattern_id = PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY
+    detector_id = "duplicate_domain_type_factory"
+    title = "Diff introduces a consumer factory duplicating an owned domain type's factories"
+    why = (
+        "Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) "
+        "inside a new consumer factory when that type already owns parametric "
+        "`@classmethod` factories duplicates construction authority and hardcodes "
+        "parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7)."
+    )
+    capability_gap = "call or hoist onto the domain type's own `@classmethod` factory family"
+    relation_context = (
+        "new consumer function/method returning an owned domain type via direct construction "
+        "or `.parse` despite existing `@classmethod` factories"
+    )
+    capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY)
+    observation_tags = (ObservationTag.METHOD_ROLE,)
+
+    @property
+    def evidence(self) -> tuple[SourceLocation, ...]:
+        return (self.location, self.domain_location)
+
+    @property
+    def summary(self) -> str:
+        return (
+            f"`{self.producer}` introduces a new producer returning `{self.return_name}` via "
+            f"direct construction/`.parse`, while `{self.domain_symbol}` already owns structured "
+            f"`@classmethod` factories ({self.factory_list}); reuse or hoist onto "
+            f"`{self.return_name}` instead of adding a consumer-side copy (IMPL-12 / TIME-7)."
+        )
+
+
 def _newly_introduced_top_level_cycle_findings(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
@@ -1586,33 +1700,12 @@ def _newly_introduced_top_level_cycle_findings(
             else ""
         )
         findings.append(
-            RefactorFinding(
-                pattern_id=PatternId.HIDDEN_IMPORT_CYCLE,
-                detector_id="top_level_import_cycle",
-                title="Diff introduces a new top-level circular import",
-                why=(
-                    "Promoting a cycle-closing import to module top-level turns a hidden "
-                    "cycle into a live load-time ImportError whenever Python executes "
-                    "an ancestor package or cycle hub before the target finishes initializing."
-                ),
-                capability_gap=(
-                    "a shared lower module below both cycle endpoints that loads neither"
-                ),
-                relation_context=(
-                    "top-level runtime import added in a changed module closing a cycle "
-                    "not mutually reachable at the base revision"
-                ),
-                confidence=HIGH_CONFIDENCE,
-                certification=CERTIFIED,
-                capability_tags=(CapabilityTag.PROVENANCE,),
-                observation_tags=(ObservationTag.PARTIAL_VIEW,),
-                summary=(
-                    f"`{importer}` adds a top-level import closing a runtime import cycle: "
-                    f"`{cycle_text}`. Cut the cycle by moving shared declarations below "
-                    f"both modules instead of hoisting a cycle-closing import.{cut_note}"
-                ),
-                evidence=(SourceLocation(rel_path, lineno, importer),),
-            )
+            NewTopLevelImportCycle(
+                location=SourceLocation(rel_path, lineno, importer),
+                importer=importer,
+                cycle_text=cycle_text,
+                cut_note=cut_note,
+            ).finding()
         )
     return tuple(findings)
 
@@ -1929,31 +2022,10 @@ def _newly_introduced_adoption_and_factory_findings(
                 "(IMPL-12 / TIME-6); wire consumers to call it or delete the unused suitcase."
             )
         findings.append(
-            RefactorFinding(
-                pattern_id=PatternId.ZERO_CALLER_CAPABILITY_METHOD,
-                detector_id="zero_caller_capability_method",
-                title="Diff introduces a zero-caller suitcase capability method",
-                why=(
-                    "Adding a public method on a capability/policy/mixin class with zero "
-                    "external callers leaves an unused suitcase alongside existing free "
-                    "functions or unmigrated consumers (Paper1 Theorem 4.6, Corollary 4.10)."
-                ),
-                capability_gap=(
-                    "wire at least one live consumer to the capability method and delete any parallel copy"
-                ),
-                relation_context=(
-                    "new public non-override capability method added in changed file with 0 external callers"
-                ),
-                confidence=HIGH_CONFIDENCE,
-                certification=CERTIFIED,
-                capability_tags=(
-                    CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-                    CapabilityTag.PROVENANCE,
-                ),
-                observation_tags=(ObservationTag.METHOD_ROLE,),
-                summary=summary,
-                evidence=(SourceLocation(rel_path, lineno, f"{qualname}.{method_name}"),),
-            )
+            ZeroCallerCapabilityMethod(
+                location=SourceLocation(rel_path, lineno, f"{qualname}.{method_name}"),
+                text=summary,
+            ).finding()
         )
 
     # 2. Newly introduced duplicate domain-type factories.
@@ -1996,42 +2068,44 @@ def _newly_introduced_adoption_and_factory_findings(
             dom_rel = _relative_posix(dom_file, repo_root)
             factory_list = ", ".join(f"`{name}`" for name in non_parse_factories[:5])
             findings.append(
-                RefactorFinding(
-                    pattern_id=PatternId.DUPLICATE_DOMAIN_TYPE_FACTORY,
-                    detector_id="duplicate_domain_type_factory",
-                    title="Diff introduces a consumer factory duplicating an owned domain type's factories",
-                    why=(
-                        "Constructing an owned dataclass or `DeclaredFamily` directly (or via `.parse`) "
-                        "inside a new consumer factory when that type already owns parametric "
-                        "`@classmethod` factories duplicates construction authority and hardcodes "
-                        "parallel schedules (Paper1 Theorem 4.6, Theorem 4.7; IMPL-12 / TIME-7)."
-                    ),
-                    capability_gap=(
-                        "call or hoist onto the domain type's own `@classmethod` factory family"
-                    ),
-                    relation_context=(
-                        "new consumer function/method returning an owned domain type via direct construction or `.parse` despite existing `@classmethod` factories"
-                    ),
-                    confidence=HIGH_CONFIDENCE,
-                    certification=CERTIFIED,
-                    capability_tags=(
-                        CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-                        CapabilityTag.NOMINAL_IDENTITY,
-                    ),
-                    observation_tags=(ObservationTag.METHOD_ROLE,),
-                    summary=(
-                        f"`{fn_qual}` introduces a new producer returning `{ret_name}` via direct "
-                        f"construction/`.parse`, while `{dom_sym}` already owns structured "
-                        f"`@classmethod` factories ({factory_list}); reuse or hoist onto `{ret_name}` "
-                        "instead of adding a consumer-side copy (IMPL-12 / TIME-7)."
-                    ),
-                    evidence=(
-                        SourceLocation(rel_path, lineno, fn_qual),
-                        SourceLocation(dom_rel, dom_line, ret_name),
-                    ),
-                )
+                DuplicateDomainTypeFactory(
+                    location=SourceLocation(rel_path, lineno, fn_qual),
+                    domain_location=SourceLocation(dom_rel, dom_line, ret_name),
+                    producer=fn_qual,
+                    return_name=ret_name,
+                    domain_symbol=dom_sym,
+                    factory_list=factory_list,
+                ).finding()
             )
     return tuple(findings)
+
+
+class _KeywordParameters(ast.NodeVisitor):
+    """The parameter names each function of one module accepts by keyword, keyed by its
+    qualified name, as they were before the diff."""
+
+    def __init__(self, module_name: str) -> None:
+        self._scope = [module_name]
+        self.by_function: dict[str, frozenset[str]] = {}
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scope.append(node.name)
+        self.generic_visit(node)
+        self._scope.pop()
+
+    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._scope.append(node.name)
+        self.by_function[".".join(self._scope)] = frozenset(
+            arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)
+        )
+        self.generic_visit(node)
+        self._scope.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._function(node)
 
 
 class _DeclaredMemberNames(ast.NodeVisitor):
@@ -2078,6 +2152,60 @@ def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> d
         for fqn, member_names in collector.names_by_class.items():
             names.setdefault(fqn, set()).update(member_names)
     return names
+
+
+def _newly_written_stale_read_findings(
+    base_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_files: Sequence[str],
+) -> tuple[RefactorFinding, ...]:
+    """Gate a read this diff writes of a member its receiver's class family never declares.
+
+    `deleted_owner_kept_reader` covers a member the diff deletes; this covers the read the diff
+    writes: a caller moved onto a name that does not exist (`RuntimeSliceProjection.map_slices`,
+    which the class never had, openhcs Pass 21). A stale read whose text the changed file
+    already held at the base is not this diff's to answer."""
+
+    resolved_root = repo_root.resolve()
+    changed = frozenset(str((resolved_root / rel_path).resolve()) for rel_path in changed_files)
+    if not changed:
+        return ()
+    base_sources = {
+        module.resolved_file_path: module.source
+        for module in base_modules
+        if module.resolved_file_path in changed
+    }
+    index = RepositoryQueryIndex.load(resolved_root, include_tests=True)
+    within = {
+        path for path in index.field_accesses_by_path if str(Path(path).resolve()) in changed
+    }
+    base_keywords: dict[str, frozenset[str]] = {}
+    for module in base_modules:
+        if module.resolved_file_path in changed:
+            collector = _KeywordParameters(module.module_name)
+            collector.visit(module.module)
+            base_keywords.update(collector.by_function)
+    stale = StaleReferences(index)
+
+    def absolute(rel_path: str) -> str:
+        return str((resolved_root / rel_path).resolve())
+
+    keywords = tuple(
+        stale_keyword
+        for stale_keyword in stale.keywords()
+        if stale_keyword.keyword in base_keywords.get(stale_keyword.callee, ())
+        or absolute(stale_keyword.path) in changed
+        and f"{stale_keyword.keyword}=" not in base_sources.get(absolute(stale_keyword.path), "")
+    )
+    reads = tuple(
+        read
+        for read in stale.reads(within)
+        if read.expression not in base_sources.get(absolute(read.path), "")
+    )
+    return tuple(reference.finding() for reference in (*keywords, *reads))
+
+
 
 
 def _newly_orphaned_attribute_read_findings(
@@ -2204,37 +2332,15 @@ def _newly_orphaned_attribute_read_findings(
                 continue
             rel_path = Path(path).resolve().relative_to(resolved_root).as_posix()
             findings.append(
-                RefactorFinding(
-                    pattern_id=PatternId.DELETED_OWNER_KEPT_READER,
-                    detector_id="deleted_owner_kept_reader",
-                    title="Diff deletes a member a typed reader still reads",
-                    why=(
-                        "The diff removes the only declaration of a member while a reader "
-                        "typed as that class family still reads it; the reader raises "
-                        "`AttributeError` at run time and no test that skips it can tell "
-                        "(Paper1 Theorem 4.7, Corollary 4.10)."
-                    ),
-                    capability_gap=(
-                        "delete or migrate the reader in the same change, or keep the declaration"
-                    ),
-                    relation_context=(
-                        f"`{name}` deleted from {', '.join(f'`{o}`' for o in owners)}; "
-                        f"read through {receiver_text}"
-                    ),
-                    confidence=HIGH_CONFIDENCE,
-                    certification=CERTIFIED,
-                    capability_tags=(
-                        CapabilityTag.FAIL_LOUD_CONTRACTS,
-                        CapabilityTag.MRO_ORDERING,
-                    ),
-                    observation_tags=(ObservationTag.MRO_HIERARCHY,),
-                    summary=(
-                        f"`{hint}.{name}` in `{scope}` reads `{name}` through "
-                        f"{receiver_text}, but this diff deleted `{name}` from "
-                        f"{', '.join(f'`{o}`' for o in owners)} and {no_owner_text}."
-                    ),
-                    evidence=(SourceLocation(rel_path, line, f"{hint}.{name}"),),
-                )
+                DeletedMemberRead(
+                    location=f"{rel_path}:{line}",
+                    scope=scope,
+                    expression=f"{hint}.{name}",
+                    member=name,
+                    owners=owners,
+                    receiver_text=receiver_text,
+                    no_owner_text=no_owner_text,
+                ).finding()
             )
     return tuple(findings)
 
@@ -2501,6 +2607,11 @@ def run_diff_base_analysis(
                 repo_root=repo_root,
                 changed_files=changed_files,
             )
+            stale_read_findings = _newly_written_stale_read_findings(
+                base_modules,
+                repo_root=repo_root,
+                changed_files=changed_files,
+            )
             adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
                 head_modules,
                 base_modules,
@@ -2514,6 +2625,7 @@ def run_diff_base_analysis(
         *cycle_findings,
         *adoption_gate_findings,
         *orphaned_reader_findings,
+        *stale_read_findings,
     )
     if extra_diff_findings:
         new_findings = (*new_findings, *extra_diff_findings)
