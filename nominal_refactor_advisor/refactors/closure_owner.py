@@ -68,7 +68,7 @@ class _Reference:
 
     @property
     def binds(self) -> bool:
-        return not isinstance(self.name.ctx, NameRead)
+        return not any(NameRead.within((self.name.ctx,)))
 
 
 @dataclass
@@ -88,11 +88,10 @@ class _CapturedReferences(ast.NodeVisitor):
     def live(self, name: str) -> bool:
         return name in self.captured and not any(name in hidden for hidden in self._hidden)
 
-    def _binds(self, line: int, name: str | None) -> None:
-        """A binding no `ast.Name` carries; optional AST name slots arrive here once."""
+    def _binds(self, line: int, *names: str | None) -> None:
+        """Bindings no `ast.Name` carries; an empty optional AST name slot binds nothing."""
 
-        if name is not None and self.live(name):
-            self.unwritable.append((line, name))
+        self.unwritable.extend((line, name) for name in filter(None, names) if self.live(name))
 
     def visit_Name(self, node: ast.Name) -> None:
         if self.live(node.id):
