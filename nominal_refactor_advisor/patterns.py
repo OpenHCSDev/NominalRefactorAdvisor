@@ -1583,6 +1583,37 @@ class PatternId(IntEnum):
         ),
     )
 
+    FAMILY_MEMBER_FLATTENED_TO_BUILTIN = _pattern(
+        stable_id=121,
+        display_name="Family Members Merged by a Builtin Coercion of Their Value",
+        required_relation=(
+            "A consumer must not pass a family attribute whose members bind values of "
+            "different kinds through `bool()`, `int()`, `str()`, `float()` or a truth test "
+            "that maps two members to one result: the consumer then runs one path for members "
+            "the family declares distinct. The member answers what the consumer needs as its "
+            "own property or method (BOUND-8; Paper1 Thm 3.2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
+    )
+
+    SIBLING_QUERIES_DISAGREE_IN_ONE_FUNCTION = _pattern(
+        stable_id=122,
+        display_name="One Function Reads a Query and Its Filtered Sibling",
+        required_relation=(
+            "A function must not take one answer from a query and another answer to the same "
+            "question from that query's filtered sibling: the two results disagree on every "
+            "member the filter drops, and the function combines them as if they agreed. One "
+            "question has one query the function reads once (IDEN-5 / IMPL-12; Paper1 Thm 4.7)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.NOMINAL_IDENTITY,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,
