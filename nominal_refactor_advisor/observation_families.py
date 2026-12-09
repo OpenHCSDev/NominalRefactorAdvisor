@@ -122,13 +122,21 @@ class ShapeFamily(CollectedFamily[FamilyItemT], Generic[FamilyItemT]):
     _registry_root = True
 
 
-class TypedLiteralObservationFamily(ObservationFamily[LiteralDispatchObservation]):
-    """Observation family root specialized by a literal-kind discriminator."""
+class _TypedLiteralKindContract:
+    """Shared registry-skip and literal-kind discriminator for literal observation families and specs."""
 
     _registry_skip = True
+    literal_kind: ClassVar[LiteralKind]
+
+
+class TypedLiteralObservationFamily(
+    _TypedLiteralKindContract,
+    ObservationFamily[LiteralDispatchObservation],
+):
+    """Observation family root specialized by a literal-kind discriminator."""
+
     item_type = LiteralDispatchObservation
     spec_root: ClassVar[type[AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]]]
-    literal_kind: ClassVar[LiteralKind]
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[LiteralDispatchObservation]:
@@ -347,9 +355,17 @@ class SentinelTypeUsageObservationSpec(SentinelTypeObservationSpec):
 
 
 class TypedLiteralObservationSpec(
-    AutoRegisteredModuleShapeSpec[LiteralDispatchObservation]
+    _TypedLiteralKindContract,
+    AutoRegisteredModuleShapeSpec[LiteralDispatchObservation],
 ):
-    literal_kind: ClassVar[LiteralKind]
+    _kind_collector: ClassVar[
+        Callable[[ParsedModule, LiteralKind], Sequence[LiteralDispatchObservation]]
+    ]
+
+    def collect(self, parsed_module: ParsedModule) -> list[LiteralDispatchObservation]:
+        return list(
+            type(self)._kind_collector(parsed_module, type(self).literal_kind)
+        )
 
     @classmethod
     def registered_specs_for_literal_type(
@@ -373,28 +389,12 @@ class TypedLiteralObservationSpec(
 
 class LiteralDispatchObservationSpec(TypedLiteralObservationSpec):
     _registry_root = True
-    _registry_skip = True
-    literal_kind: ClassVar[LiteralKind]
-
-    def collect(self, parsed_module: ParsedModule) -> list[LiteralDispatchObservation]:
-        return list(
-            _literal_dispatch_observations_for_kind(
-                parsed_module, type(self).literal_kind
-            )
-        )
+    _kind_collector = staticmethod(_literal_dispatch_observations_for_kind)
 
 
 class InlineLiteralDispatchObservationSpec(TypedLiteralObservationSpec):
     _registry_root = True
-    _registry_skip = True
-    literal_kind: ClassVar[LiteralKind]
-
-    def collect(self, parsed_module: ParsedModule) -> list[LiteralDispatchObservation]:
-        return list(
-            _inline_literal_dispatch_observations_for_kind(
-                parsed_module, type(self).literal_kind
-            )
-        )
+    _kind_collector = staticmethod(_inline_literal_dispatch_observations_for_kind)
 
 
 _NATIVE_REGISTRATION_QUERY = """

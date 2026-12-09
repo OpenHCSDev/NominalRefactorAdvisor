@@ -3362,7 +3362,6 @@ class ScopedShapeWrapperDetector(PerModuleIssueDetector):
 class ForeignFamilySiteDetector(
     CompactModuleProjectionDetectorMixin[ForeignFamilySiteModule],
     ForeignFamilySiteFindingRecipeSynthesizer,
-    IssueDetector,
 ):
     """Report, per declared family, the sites its recipe can move onto it."""
 

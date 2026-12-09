@@ -821,7 +821,6 @@ class SourceDefinitionDecoratorApplicationABC(
     SourceDefinitionResultABC,
     SourceNativeOperandInventoryABC,
     SourceDefinitionApplicationAuthorityABC,
-    ABC,
 ):
     """Shared source/compiler topology for one original decorator application."""
 
@@ -845,13 +844,10 @@ class SourceDefinitionDecoratorApplicationABC(
         "creation.definition"
     )
 
-    @property
-    def creation_results(self) -> tuple[SourceDefinitionResultABC, ...]:
-        return self.creation.creation_results
-
-    @property
-    def production(self) -> NativeValueStore:
-        return self.creation.native_result_store
+    creation_results = AliasProperty[tuple[SourceDefinitionResultABC, ...]](
+        "creation.creation_results"
+    )
+    production = AliasProperty[NativeValueStore]("creation.native_result_store")
 
     @property
     @abstractmethod

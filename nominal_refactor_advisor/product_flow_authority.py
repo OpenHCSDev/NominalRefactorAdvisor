@@ -565,17 +565,11 @@ class CompactResolvedFunctionCall(CompactFunctionCallResolution):
             and len(argument.values) == 1
         }
 
-    @property
-    def callee(self) -> CompactFunctionDeclaration:
-        return self.resolved_target.declaration
-
-    @property
-    def target_resolution(self) -> ResolvedCompactFunctionTarget:
-        return self.resolved_target
-
-    @property
-    def call_signature(self) -> CompactFunctionSignature:
-        return self.resolved_target.call_signature
+    callee = AliasProperty[CompactFunctionDeclaration]("resolved_target.declaration")
+    target_resolution = AliasProperty[ResolvedCompactFunctionTarget]("resolved_target")
+    call_signature = AliasProperty[CompactFunctionSignature](
+        "resolved_target.call_signature"
+    )
 
     @cached_property
     def binding(self) -> CompactCallBinding[CompactValueUse]:

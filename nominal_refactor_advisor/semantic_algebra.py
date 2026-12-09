@@ -402,11 +402,7 @@ class UndirectedGraph(Generic[ObjectT]):
 class ConfusabilityGraph(UndirectedGraph[ObjectT]):
     """Undirected confusability graph over finite semantic objects."""
 
-    @property
-    def is_transitive(self) -> bool:
-        """Confusability is transitive exactly when components are cliques."""
-
-        return self.components_are_cliques
+    is_transitive = AliasProperty[bool]("components_are_cliques")
 
     @property
     def component_tag_bits(self) -> int:

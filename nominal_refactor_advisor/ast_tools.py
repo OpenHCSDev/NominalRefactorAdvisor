@@ -5175,4 +5175,5 @@ def _registration_key_fingerprint(node: ast.AST) -> str | None:
 def _class_name_from_expr(
     node: ast.AST, known_class_family: AstNameFamily
 ) -> str | None:
-    return known_class_family.matching_name(node)
+    terminal_name = ExpressionReference.decoded(node).terminal_name
+    return terminal_name if terminal_name in known_class_family.names else None

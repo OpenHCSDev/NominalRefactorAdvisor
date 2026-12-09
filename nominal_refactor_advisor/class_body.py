@@ -28,6 +28,7 @@ from nominal_refactor_advisor.class_index import (
     FieldDeclarationIndex,
     StarSettlements,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 
@@ -105,17 +106,9 @@ class ClassBodyDeclaration(ABC):
     def require_proved(self, spelling: str) -> ProvedClassBodyDeclaration:
         raise NotImplementedError
 
-    @property
-    def name(self) -> str:
-        return self.declaration.name
-
-    @property
-    def kind(self) -> ClassBodyDeclarationKind:
-        return self.declaration.kind
-
-    @property
-    def line(self) -> int:
-        return self.declaration.line
+    name = AliasProperty[str]("declaration.name")
+    kind = AliasProperty[ClassBodyDeclarationKind]("declaration.kind")
+    line = AliasProperty[int]("declaration.line")
 
 
 @dataclass(frozen=True)

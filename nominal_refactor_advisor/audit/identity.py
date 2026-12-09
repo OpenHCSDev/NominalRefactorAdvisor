@@ -320,7 +320,18 @@ class DeclaredSpellings:
                 and self.kind_spelling.fullmatch(node.value) is not None)
 
 
-class StringIdentity(InventoryMeasure[ModuleDeclarations]):
+class ProductionInventoryMeasure(InventoryMeasure[ModuleDeclarations]):
+    """Inventory measure spanning every production Python path in the repository."""
+
+    @classmethod
+    def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]:
+        return repo.production_paths(ref)
+
+    reading = DeclaredSpellings.declarations
+    align = PerFileMeasure.align
+
+
+class StringIdentity(ProductionInventoryMeasure):
     """Literal strings standing for something the code declares, per production file.
 
     A class, module or function named by its spelling, a kind decided by comparing spellings,
@@ -331,20 +342,12 @@ class StringIdentity(InventoryMeasure[ModuleDeclarations]):
     """
 
     @classmethod
-    def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]:
-        return repo.production_paths(ref)
-
-    reading = DeclaredSpellings.declarations
-
-    @classmethod
     def measured(cls, repo: Project, ref: str, base: str, head: str,
                  readings: dict[str, ModuleDeclarations], root: str) -> Counts:
         spellings = DeclaredSpellings.read(readings)
         selected = readings.keys() & ChangedPaths.of(repo, base, head).touched
         return {cls.at(path): len(spellings.sites(repo, source, path))
                 for path, source in repo.sources(ref, selected)}
-
-    align = PerFileMeasure.align
 
 
 class OwnTypeTests(TypeTests):
@@ -384,7 +387,7 @@ class OwnTypeTests(TypeTests):
         return tests.found
 
 
-class OwnTypeTest(InventoryMeasure[ModuleDeclarations]):
+class OwnTypeTest(ProductionInventoryMeasure):
     """Type tests against a class this repository declares, per changed file under --root.
 
     A test of our own class re-derives at the call site what the class's method already
@@ -393,12 +396,6 @@ class OwnTypeTest(InventoryMeasure[ModuleDeclarations]):
     which tests their foreign types, never ours. The declared classes are every production
     file's, since a tested class and its test can sit in different trees.
     """
-
-    @classmethod
-    def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]:
-        return repo.production_paths(ref)
-
-    reading = DeclaredSpellings.declarations
 
     @classmethod
     def measured(cls, repo: Project, ref: str, base: str, head: str,
@@ -412,5 +409,3 @@ class OwnTypeTest(InventoryMeasure[ModuleDeclarations]):
         return {cls.at(path): sum(name in declared for _, name in
                                               OwnTypeTests.of(source, path, ours))
                 for path, source in repo.sources(ref, selected)}
-
-    align = PerFileMeasure.align

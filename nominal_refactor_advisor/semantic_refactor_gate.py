@@ -16,6 +16,7 @@ from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
     JsonReport,
     SemanticRecord,
+    json_report_alias,
     json_report_field,
     json_report_property,
 )
@@ -366,13 +367,10 @@ class SemanticRefactorGateReport(SemanticRecord):
             authority_discovery_findings=(),
         )
 
-    @json_report_property(field_name="policy")
-    def report_policy(self) -> str:
-        return self.policy
-
-    @json_report_property(field_name="raw_findings_default")
-    def report_raw_findings_default(self) -> str:
-        return self.raw_findings_default
+    report_policy = json_report_alias("policy", field_name="policy")
+    report_raw_findings_default = json_report_alias(
+        "raw_findings_default", field_name="raw_findings_default"
+    )
 
     @staticmethod
     def _boundary_evidence(

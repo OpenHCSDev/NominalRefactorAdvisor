@@ -25,12 +25,9 @@ a store NRA cannot read is not claimed.
 from __future__ import annotations
 
 import ast
-from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar, TypeAlias
-
-from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 
@@ -106,51 +103,6 @@ def _parameters(function: FunctionNode) -> list[str]:
 class _Callee:
     function: FunctionNode
     binds_receiver: bool
-
-
-class CreatedClassStoreCallStoresDispatchCase(ABC, metaclass=AutoRegisterMeta):
-    __registry__: ClassVar[dict[object, type[CreatedClassStoreCallStoresDispatchCase]]] = {}
-    __registry_key__ = "case"
-    __skip_if_no_key__ = True
-    case: ClassVar[object] = None
-
-    @classmethod
-    def single_key_setter_names(cls) -> frozenset[str]:
-        return frozenset(
-            name
-            for case_cls in cls.__registry__.values()
-            for name in case_cls.contributed_single_key_setter_names()
-        )
-
-    @classmethod
-    def contributed_single_key_setter_names(cls) -> tuple[str, ...]:
-        return ()
-
-    @abstractmethod
-    def apply(_dispatch_strategy, self, call, tracked):
-        raise NotImplementedError
-
-
-class SetdefaultCreatedClassStoreCallStoresDispatchCase(CreatedClassStoreCallStoresDispatchCase):
-    case = 'setdefault'
-
-    @classmethod
-    def contributed_single_key_setter_names(cls) -> tuple[str, ...]:
-        return (str(cls.case),)
-
-    def apply(_dispatch_strategy, self, call, tracked):
-        return len(call.args) >= 2 and self._is_tracked(call.args[-1], tracked)
-
-
-class SetitemCreatedClassStoreCallStoresDispatchCase(SetdefaultCreatedClassStoreCallStoresDispatchCase):
-    case = '__setitem__'
-
-
-class UpdateCreatedClassStoreCallStoresDispatchCase(CreatedClassStoreCallStoresDispatchCase):
-    case = 'update'
-
-    def apply(_dispatch_strategy, self, call, tracked):
-        return any((isinstance(argument, ast.Dict) and any((self._is_tracked(value, tracked) for value in argument.values)) for argument in call.args)) or any((self._is_tracked(keyword.value, tracked) for keyword in call.keywords))
 
 
 @dataclass(frozen=True)
@@ -489,10 +441,17 @@ class CreatedClassStore:
     def _call_stores(self, call: ast.Call, tracked: frozenset[str]) -> bool:
         if not isinstance(call.func, ast.Attribute):
             return False
-        _dispatch_case_type = CreatedClassStoreCallStoresDispatchCase.__registry__.get(call.func.attr)
-        if _dispatch_case_type is None:
-            return False
-        return _dispatch_case_type().apply(self, call, tracked)
+        if call.func.attr in _NAMESPACE_KEY_SETTERS:
+            return len(call.args) >= 2 and self._is_tracked(call.args[-1], tracked)
+        if call.func.attr == "update":
+            return any(
+                isinstance(argument, ast.Dict)
+                and any(self._is_tracked(value, tracked) for value in argument.values)
+                for argument in call.args
+            ) or any(
+                self._is_tracked(keyword.value, tracked) for keyword in call.keywords
+            )
+        return False
 
     def _callee(self, func: ast.expr, receiver: str | None) -> _Callee | None:
         match func:
@@ -565,9 +524,7 @@ MODELLED_BINDINGS = CreationBindings(
 READ_ONLY_CALLS = frozenset(("cast", "isinstance", "issubclass", "getattr", "hasattr", "type", "id", "repr", "vars"))
 """Calls that read the class handed to them and bind nothing on it."""
 
-_NAMESPACE_KEY_SETTERS = (
-    CreatedClassStoreCallStoresDispatchCase.single_key_setter_names()
-)
+_NAMESPACE_KEY_SETTERS = frozenset(("setdefault", "__setitem__"))
 _READ_ONLY_NAMESPACE_METHODS = frozenset(
     ("get", "__getitem__", "__contains__", "keys", "values", "items", "copy")
 )

@@ -470,11 +470,11 @@ def _repository_importable(pyproject: Path) -> Iterator[None]:
     """The repository's own sources first on the import path: the rule a scanned
     repository declares is its source's, installed or not."""
 
-    roots = [
-        str(directory)
-        for directory in (pyproject.parent / "src", pyproject.parent)
-        if directory.is_dir()
-    ]
+    repo_root = pyproject.parent
+    if not repo_root.is_dir():
+        raise FileNotFoundError(f"Repository root directory not found: {repo_root}")
+    src_root = repo_root / "src"
+    roots = [str(src_root), str(repo_root)] if src_root.is_dir() else [str(repo_root)]
     sys.path[:0] = roots
     try:
         yield

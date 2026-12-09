@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.lexical import ModuleScope
@@ -212,11 +212,11 @@ class Change(Family, ABC, root=True):
     @abstractmethod
     def from_paths(cls, paths: list[str]) -> Change: ...
 
-    @abstractmethod
-    def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome: ...
+    def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome:
+        return census.measure(base, self.path)
 
-    @abstractmethod
-    def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome: ...
+    def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome:
+        return census.measure(rev, self.path)
 
     def touched(self) -> tuple[str, ...]:
         """The paths whose content the change alters."""
@@ -247,18 +247,21 @@ def _absent(path: str) -> ParseOutcome:
 
 
 @dataclass(frozen=True)
-class Added(Change, name="A"):
+class SinglePathChange(Change, abstract=True):
+    """A change identified by a single path."""
+
     path: str
 
     @classmethod
-    def from_paths(cls, paths: list[str]) -> Added:
+    def from_paths(cls, paths: list[str]) -> Self:
         return cls(paths[-1])
+
+
+@dataclass(frozen=True)
+class Added(SinglePathChange, name="A"):
 
     def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome:
         return _absent(self.path)
-
-    def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome:
-        return census.measure(rev, self.path)
 
     def added(self) -> tuple[str, ...]:
         return (self.path,)
@@ -275,18 +278,8 @@ class Copied(Added, name="C"):
 
 
 @dataclass(frozen=True)
-class Modified(Change, name="M"):
-    path: str
-
-    @classmethod
-    def from_paths(cls, paths: list[str]) -> Modified:
-        return cls(paths[-1])
-
-    def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome:
-        return census.measure(base, self.path)
-
-    def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome:
-        return census.measure(rev, self.path)
+class Modified(SinglePathChange, name="M"):
+    pass
 
 
 @dataclass(frozen=True)
@@ -307,9 +300,6 @@ class Renamed(Change, name="R"):
     def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome:
         return census.measure(base, self.old)
 
-    def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome:
-        return census.measure(rev, self.path)
-
     def touched(self) -> tuple[str, ...]:
         return (self.old, self.path)
 
@@ -318,15 +308,7 @@ class Renamed(Change, name="R"):
 
 
 @dataclass(frozen=True)
-class Deleted(Change, name="D"):
-    path: str
-
-    @classmethod
-    def from_paths(cls, paths: list[str]) -> Deleted:
-        return cls(paths[-1])
-
-    def before(self, census: MeasuredRevisions, base: str) -> ParseOutcome:
-        return census.measure(base, self.path)
+class Deleted(SinglePathChange, name="D"):
 
     def after(self, census: MeasuredRevisions, rev: str) -> ParseOutcome:
         return _absent(self.path)

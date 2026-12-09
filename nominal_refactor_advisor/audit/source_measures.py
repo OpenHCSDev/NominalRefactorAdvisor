@@ -118,10 +118,6 @@ class PlainStrIdAnnotation(PerFileOccurrenceMeasure):
                     case _:
                         break
 
-    @staticmethod
-    def occurrences(node: ast.AST) -> int:
-        return 1
-
 
 class OwnInstanceWrites(ast.NodeVisitor):
     """A method body's object.__setattr__ calls on its own instance; nested scopes own theirs."""
@@ -853,10 +849,6 @@ class StoreLockCalls(PerFileOccurrenceMeasure):
                 case ast.Call(func=ast.Attribute(attr=name)) | ast.Call(
                         func=ast.Name(id=name)) if name in functions:
                     yield node
-
-    @staticmethod
-    def occurrences(node: ast.AST) -> int:
-        return 1
 
 
 class UnannotatedParameter(PerFileOccurrenceMeasure):

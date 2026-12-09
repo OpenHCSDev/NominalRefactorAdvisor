@@ -1723,7 +1723,6 @@ class ParallelKeyedTableAndFamilyDetector(
 
 class InheritedAutoRegisterConfigBoilerplateDetector(
     CompactModuleProjectionDetectorMixin[CompactModuleClassProjection],
-    IssueDetector,
     InheritedAutoRegisterConfigBoilerplateFindingRecipeSynthesizer,
 ):
     module_projection_family = CompactModuleClassProjectionFamily
@@ -1813,7 +1812,6 @@ _EXPLICIT_CLASS_ORDER_AXIS_NAMES = ("priority", "precedence", "rank", "order")
 
 class _CompactClassIndexDetectorBase(
     CompactModuleProjectionDetectorMixin[CompactModuleClassProjection],
-    IssueDetector,
 ):
     module_projection_family = CompactModuleClassProjectionFamily
     compact_shared_context_builder = staticmethod(
@@ -3160,11 +3158,9 @@ class ImplicitSelfContractMixinDetector(
         )
 
 
-class RepeatedResultAssemblyPipelineDetector(
-    ConfiguredModuleCollectorCandidateDetector[RepeatedResultAssemblyPipelineCandidate]
-):
-    candidate_collector = staticmethod(_repeated_result_assembly_pipeline_candidates)
-    finding_spec = high_confidence_spec(
+declare_candidate_rule_detector(
+    RepeatedResultAssemblyPipelineCandidate,
+    high_confidence_spec(
         PatternId.SHARED_ALGORITHM_AUTHORITY,
         "Repeated result-assembly pipeline should collapse into one authoritative assembler",
         "Several owners repeat the same downstream result-assembly stages and differ only in the upstream source or projection that feeds the pipeline. The docs treat that as shared algorithm authority that should move into one template method or authoritative helper with one orthogonal source hook.",
@@ -3175,45 +3171,13 @@ class RepeatedResultAssemblyPipelineDetector(
             CapabilityTag.AUTHORITATIVE_MAPPING,
             CapabilityTag.NOMINAL_IDENTITY,
         ),
-    )
-
-    def _finding_for_candidate(
-        self, pipeline_candidate: RepeatedResultAssemblyPipelineCandidate
-    ) -> RefactorFinding:
-        function_names = ", ".join(
-            (function.qualname for function in pipeline_candidate.functions[:4])
-        )
-        stage_names = ", ".join(
-            (stage.callee_name for stage in pipeline_candidate.shared_tail)
-        )
-        evidence = tuple(
-            (function.evidence for function in pipeline_candidate.functions[:6])
-        )
-        return self.build_finding(
-            (
-                f"Functions {function_names} share the same result-assembly tail "
-                f"{stage_names} and differ only in their leading source stages."
-            ),
-            evidence,
-            metrics=RepeatedMethodMetrics.from_duplicate_family(
-                duplicate_site_count=len(pipeline_candidate.functions),
-                statement_count=len(pipeline_candidate.shared_tail),
-                class_count=len(
-                    {
-                        function.qualname.split(".", 1)[0]
-                        for function in pipeline_candidate.functions
-                        if "." in function.qualname
-                    }
-                    or {pipeline_candidate.functions[0].qualname}
-                ),
-                method_symbols=tuple(
-                    function.qualname for function in pipeline_candidate.functions
-                ),
-                shared_statement_texts=tuple(
-                    stage.callee_name for stage in pipeline_candidate.shared_tail
-                ),
-            ),
-        )
+    ),
+    summary=lambda candidate: candidate.summary_text,
+    evidence=lambda candidate: candidate.candidate_evidence,
+    metrics=lambda candidate: candidate.finding_metrics,
+    detector_base=ConfiguredModuleCollectorCandidateDetector,
+    candidate_collector=_repeated_result_assembly_pipeline_candidates,
+)
 
 
 class CandidateCollectorBoilerplateDetectorBase(
@@ -3723,11 +3687,9 @@ class StructuralConfusabilityDetector(
         )
 
 
-class SemanticWitnessFamilyDetector(
-    ModuleCollectorCandidateDetector[WitnessCarrierFamilyCandidate]
-):
-    candidate_collector = _witness_carrier_family_candidates
-    finding_spec = high_confidence_spec(
+declare_candidate_rule_detector(
+    WitnessCarrierFamilyCandidate,
+    high_confidence_spec(
         PatternId.NOMINAL_WITNESS_CARRIER,
         "Renamed semantic carrier roles need one nominal inheritance spine",
         "Several frozen dataclass carriers repeat location and naming roles under distinct field names. One root should own family identity while reusable role mixins own the orthogonal slices and compose through MRO.",
@@ -3739,37 +3701,11 @@ class SemanticWitnessFamilyDetector(
             CapabilityTag.AUTHORITATIVE_MAPPING,
             CapabilityTag.MRO_ORDERING,
         ),
-    )
-
-    def _finding_for_candidate(
-        self, witness_candidate: WitnessCarrierFamilyCandidate
-    ) -> RefactorFinding:
-        evidence = tuple(
-            (
-                SourceLocation(witness_candidate.file_path, line, class_name)
-                for class_name, line in zip(
-                    witness_candidate.class_names,
-                    witness_candidate.line_numbers,
-                    strict=True,
-                )
-            )
-        )
-        role_summary = "; ".join(
-            (
-                f"{role.require_mixin_name()} for {field_names}"
-                for role, field_names in witness_candidate.role_field_names
-            )
-        )
-        shared_role_names = tuple(
-            role.value for role in witness_candidate.shared_role_names
-        )
-        return self.build_finding(
-            f"Frozen carrier classes {', '.join(witness_candidate.class_names)} repeat semantic roles {shared_role_names} under renamed fields; establish one nominal carrier root and compose {role_summary} through MRO.",
-            evidence,
-            metrics=WitnessCarrierMetrics(
-                class_count=len(witness_candidate.class_names),
-                shared_role_count=len(witness_candidate.shared_role_names),
-                class_names=witness_candidate.class_names,
-                shared_role_names=shared_role_names,
-            ),
-        )
+    ),
+    summary=lambda candidate: candidate.summary_text,
+    evidence=lambda candidate: candidate.candidate_evidence,
+    metrics=lambda candidate: candidate.finding_metrics,
+    detector_name="SemanticWitnessFamilyDetector",
+    detector_base=ModuleCollectorCandidateDetector,
+    candidate_collector=_witness_carrier_family_candidates,
+)

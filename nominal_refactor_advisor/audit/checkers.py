@@ -297,12 +297,6 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
     threshold = 500
 
     @classmethod
-    def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]:
-        # Complete inventories distinguish a moved declaration from another
-        # same-named class in an unchanged module.
-        return repo.python_paths(ref, root)
-
-    @classmethod
     def context(cls, repo: Project, ref: str) -> str:
         """Black formats each file under the revision's own configuration."""
         return CheckedRevision.configuration(repo, ref)

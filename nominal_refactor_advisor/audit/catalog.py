@@ -12,7 +12,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import ClassVar
 
-CATALOG = Path(str(files("nominal_refactor_advisor.audit") / "patterns"))
+CATALOG = Path(str(files(__package__) / "patterns"))
 
 
 @dataclass(frozen=True)

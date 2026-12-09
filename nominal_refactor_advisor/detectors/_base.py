@@ -1132,7 +1132,10 @@ class CompactProjectionGroupContextCacheKey:
     context_builder: CompactProjectionGroupContextBuilder
 
 
-class CompactModuleProjectionDetectorMixin(Generic[CompactProjectionItemT]):
+class CompactModuleProjectionDetectorMixin(
+    IssueDetector,
+    Generic[CompactProjectionItemT],
+):
     """Global detector whose cross-module input is a compact cached fact family."""
 
     module_projection_family: ClassVar[type[CollectedFamily]]
@@ -1333,7 +1336,6 @@ class RequireAnyTargetProjectionMixin:
 
 class CompactMultiModuleProjectionDetectorMixin(
     CompactModuleProjectionDetectorMixin[object],
-    ABC,
 ):
     """Global detector joining two or more reusable compact fact families."""
 
@@ -1866,8 +1868,8 @@ class RenderedFindingMixin(Generic[CandidateItemT]):
 
 
 class CandidateFindingDetector(
-    RenderedFindingMixin[CandidateItemT],
     PerModuleIssueDetector,
+    RenderedFindingMixin[CandidateItemT],
     Generic[CandidateItemT],
 ):
     """Detector base for candidate-to-finding pipelines."""
@@ -2030,8 +2032,8 @@ class CandidateCollectorBaseReference:
 
 
 class DerivedCandidateCollectorMixin(
-    Generic[CandidateItemT],
     _DetectorDeclarationContract,
+    Generic[CandidateItemT],
 ):
     candidate_collector: ClassVar[DetectorCollector[CandidateItemT]]
     collector_scope: ClassVar[CandidateCollectorScope | None] = None
@@ -2192,8 +2194,8 @@ class SourceModuleCollectorCandidateDetector(
 
 class CrossModuleCandidateDetector(
     ContextualGlobalCacheContract,
-    RenderedFindingMixin[CandidateItemT],
     IssueDetector,
+    RenderedFindingMixin[CandidateItemT],
     Generic[CandidateItemT],
 ):
     """Detector base for repository-wide candidate-to-finding pipelines."""
@@ -7276,6 +7278,40 @@ class RepeatedResultAssemblyPipelineCandidate:
     shared_tail: tuple[PipelineAssemblyStage, ...]
     functions: tuple[ResultAssemblyPipelineFunction, ...]
 
+    @property
+    def summary_text(self) -> str:
+        function_names = ", ".join(
+            function.qualname for function in self.functions[:4]
+        )
+        stage_names = ", ".join(stage.callee_name for stage in self.shared_tail)
+        return (
+            f"Functions {function_names} share the same result-assembly tail "
+            f"{stage_names} and differ only in their leading source stages."
+        )
+
+    @property
+    def candidate_evidence(self) -> tuple[SourceLocation, ...]:
+        return tuple(function.evidence for function in self.functions[:6])
+
+    @property
+    def finding_metrics(self) -> RepeatedMethodMetrics:
+        return RepeatedMethodMetrics.from_duplicate_family(
+            duplicate_site_count=len(self.functions),
+            statement_count=len(self.shared_tail),
+            class_count=len(
+                {
+                    function.qualname.split(".", 1)[0]
+                    for function in self.functions
+                    if "." in function.qualname
+                }
+                or {self.functions[0].qualname}
+            ),
+            method_symbols=tuple(function.qualname for function in self.functions),
+            shared_statement_texts=tuple(
+                stage.callee_name for stage in self.shared_tail
+            ),
+        )
+
 
 @dataclass(frozen=True)
 class CandidateCollectorBoilerplateCandidate(
@@ -7752,7 +7788,10 @@ class MethodFamilySharedResidueCarrier:
 
 
 @dataclass(frozen=True)
-class MethodFamilyResidueEvidenceCarrier(MethodFamilySharedResidueCarrier):
+class MethodFamilyResidueEvidenceCarrier(
+    MethodFamilySharedResidueCarrier,
+    ResidueHookNamesCarrier,
+):
     shared_to_residue_ratio: float
 
 
@@ -7790,7 +7829,6 @@ class MethodFamilyAggregateEvidenceSurface(
 @dataclass(frozen=True)
 class SemanticOverlapMethodCandidate(
     ClassFamilyCompressionSurface,
-    ResidueHookNamesCarrier,
     MethodFamilyRelationSpecCarrier,
     MethodFamilyLatticeMetricsCarrier,
     MethodFamilyResidueEvidenceCarrier,
@@ -7811,7 +7849,6 @@ class SemanticOverlapMethodCandidate(
 class SemanticOverlapMethodFamilyCandidate(
     MethodFamilyAggregateEvidenceSurface,
     MethodFamilyResidueEvidenceCarrier,
-    ResidueHookNamesCarrier,
 ):
     pass
 
@@ -7866,6 +7903,39 @@ class WitnessCarrierClassCandidate(WitnessCarrierCandidate):
 class WitnessCarrierFamilyCandidate(ClassLineNumbersGroup):
     shared_role_names: tuple[SemanticFieldRole, ...]
     role_field_names: tuple[tuple[SemanticFieldRole, tuple[str, ...]], ...]
+
+    @property
+    def summary_text(self) -> str:
+        role_summary = "; ".join(
+            f"{role.require_mixin_name()} for {field_names}"
+            for role, field_names in self.role_field_names
+        )
+        shared_role_names = tuple(role.value for role in self.shared_role_names)
+        return (
+            f"Frozen carrier classes {', '.join(self.class_names)} repeat semantic roles "
+            f"{shared_role_names} under renamed fields; establish one nominal carrier root "
+            f"and compose {role_summary} through MRO."
+        )
+
+    @property
+    def candidate_evidence(self) -> tuple[SourceLocation, ...]:
+        return tuple(
+            SourceLocation(self.file_path, line, class_name)
+            for class_name, line in zip(
+                self.class_names,
+                self.line_numbers,
+                strict=True,
+            )
+        )
+
+    @property
+    def finding_metrics(self) -> WitnessCarrierMetrics:
+        return WitnessCarrierMetrics(
+            class_count=len(self.class_names),
+            shared_role_count=len(self.shared_role_names),
+            class_names=self.class_names,
+            shared_role_names=tuple(role.value for role in self.shared_role_names),
+        )
 
 
 class ShallowMethodVisitor(ast.NodeVisitor):

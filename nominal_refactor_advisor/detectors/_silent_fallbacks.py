@@ -23,7 +23,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import ast
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -51,6 +51,10 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 )
 from nominal_refactor_advisor.refactors.manual_wire_codec import (
     ManualWireCodecFindingRecipeSynthesizer,
+    _PureFromPayloadRepair,
+    _PureFromWireRepair,
+    _PureToWireRepair,
+    _RedundantCoerceWireFieldRepair,
 )
 from nominal_refactor_advisor.refactors.silent_exception_fallback import (
     SilentExceptionFallbackFindingRecipeSynthesizer,
@@ -942,7 +946,7 @@ class ClonedDeclaredFamilyDetector(
         roots_by_name: dict[str, list[CompactIndexedClass]] = defaultdict(list)
         for indexed in index.classes_by_symbol.values():
             if any(
-                base.rsplit(".", 1)[-1] == "DeclaredFamily"
+                base.rsplit(".", 1)[-1] == _DECLARED_FAMILY_CLASS_NAME
                 for base in indexed.declared_base_names
             ):
                 roots_by_name[indexed.simple_name].append(indexed)
@@ -1092,133 +1096,113 @@ _WIRE_CODEC_OWNER_NAMES = frozenset(
 )
 
 
-class _WireCodecMethodRule:
-    """One method-level check for hand-rolled dataclass wire serialization."""
+def _describe_manual_to_wire(
+    item: ast.FunctionDef,
+    symbol: str,
+    declared_fields: frozenset[str],
+) -> str | None:
+    del declared_fields
+    if item.name != _PureToWireRepair.method_name:
+        return None
+    calls_fields = any(
+        isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == "fields")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "fields")
+        )
+        for node in ast.walk(item)
+    )
+    has_isinstance = any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "isinstance"
+        for node in ast.walk(item)
+    )
+    if not (calls_fields and has_isinstance):
+        return None
+    return (
+        f"`{symbol}` loops `dataclasses.fields(self)` with `isinstance` "
+        "chains to serialize wire fields by hand (IMPL-3 / BOUND-2); "
+        "derive from `WireRecord` / `FieldCodec`."
+    )
 
-    by_method_name: dict[str, type[_WireCodecMethodRule]] = {}
-    method_names: tuple[str, ...] = ()
 
-    def __init_subclass__(cls, **kwargs: object) -> None:
-        super().__init_subclass__(**kwargs)
-        for name in cls.method_names:
-            _WireCodecMethodRule.by_method_name[name] = cls
-
-    @classmethod
-    def describe_violation(
-        cls,
-        item: ast.FunctionDef,
-        symbol: str,
-        declared_fields: frozenset[str],
-    ) -> str | None:
-        raise NotImplementedError
-
-
-class _ManualToWireRule(_WireCodecMethodRule):
-    method_names = ("to_wire",)
-
-    @classmethod
-    def describe_violation(
-        cls,
-        item: ast.FunctionDef,
-        symbol: str,
-        declared_fields: frozenset[str],
-    ) -> str | None:
-        del declared_fields
-        calls_fields = any(
-            isinstance(node, ast.Call)
-            and (
-                (isinstance(node.func, ast.Name) and node.func.id == "fields")
-                or (isinstance(node.func, ast.Attribute) and node.func.attr == "fields")
+def _switched_wire_string_values(expr: ast.expr) -> tuple[str, ...]:
+    match expr:
+        case ast.Constant(value=str() as item):
+            return (item,)
+        case ast.Tuple(elts=elts) | ast.Set(elts=elts) | ast.List(elts=elts):
+            return tuple(
+                elt.value
+                for elt in elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
             )
+    return ()
+
+
+def _describe_manual_coerce_wire_field(
+    item: ast.FunctionDef,
+    symbol: str,
+    declared_fields: frozenset[str],
+) -> str | None:
+    if item.name != _RedundantCoerceWireFieldRepair.method_name:
+        return None
+    switched_fields = sorted(
+        {
+            field_name
             for node in ast.walk(item)
-        )
-        has_isinstance = any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "isinstance"
-            for node in ast.walk(item)
-        )
-        if not (calls_fields and has_isinstance):
-            return None
-        return (
-            f"`{symbol}` loops `dataclasses.fields(self)` with `isinstance` "
-            "chains to serialize wire fields by hand (IMPL-3 / BOUND-2); "
-            "derive from `WireRecord` / `FieldCodec`."
-        )
+            if isinstance(node, ast.Compare)
+            for comp in node.comparators
+            for field_name in _switched_wire_string_values(comp)
+            if not declared_fields or field_name in declared_fields
+        }
+    )
+    if not switched_fields:
+        return None
+    return (
+        f"`{symbol}` dispatches on field name strings "
+        f"({', '.join(repr(f) for f in switched_fields)}) instead of "
+        "letting each field's declared type own its wire form (IMPL-1 / TIME-9)."
+    )
 
 
-class _ManualCoerceWireFieldRule(_WireCodecMethodRule):
-    method_names = ("_coerce_wire_field",)
-
-    @classmethod
-    def _switched_string_values(cls, expr: ast.expr) -> tuple[str, ...]:
-        match expr:
-            case ast.Constant(value=str() as item):
-                return (item,)
-            case ast.Tuple(elts=elts) | ast.Set(elts=elts) | ast.List(elts=elts):
-                return tuple(
-                    elt.value
-                    for elt in elts
-                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-                )
-        return ()
-
-    @classmethod
-    def describe_violation(
-        cls,
-        item: ast.FunctionDef,
-        symbol: str,
-        declared_fields: frozenset[str],
-    ) -> str | None:
-        switched_fields = sorted(
-            {
-                field_name
-                for node in ast.walk(item)
-                if isinstance(node, ast.Compare)
-                for comp in node.comparators
-                for field_name in cls._switched_string_values(comp)
-                if not declared_fields or field_name in declared_fields
-            }
-        )
-        if not switched_fields:
-            return None
-        return (
-            f"`{symbol}` dispatches on field name strings "
-            f"({', '.join(repr(f) for f in switched_fields)}) instead of "
-            "letting each field's declared type own its wire form (IMPL-1 / TIME-9)."
-        )
+def _describe_manual_from_wire(
+    item: ast.FunctionDef,
+    symbol: str,
+    declared_fields: frozenset[str],
+) -> str | None:
+    if item.name not in (_PureFromPayloadRepair.method_name, _PureFromWireRepair.method_name):
+        return None
+    if not _has_classmethod_decorator(item) or len(declared_fields) < 3:
+        return None
+    read_keys: set[str] = set()
+    for node in ast.walk(item):
+        match node:
+            case ast.Subscript(slice=ast.Constant(value=str() as key)):
+                read_keys.add(key)
+            case ast.Call(
+                func=ast.Attribute(attr="get"),
+                args=[ast.Constant(value=str() as key), *_],
+            ):
+                read_keys.add(key)
+    matched = sorted(read_keys & declared_fields)
+    if len(matched) < 3:
+        return None
+    return (
+        f"`{symbol}` manually unpacks {len(matched)} declared dataclass "
+        f"fields ({', '.join(repr(k) for k in matched[:6])}) from a raw "
+        "mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
+    )
 
 
-class _ManualFromWireRule(_WireCodecMethodRule):
-    method_names = ("from_payload", "from_wire")
-
-    @classmethod
-    def describe_violation(
-        cls,
-        item: ast.FunctionDef,
-        symbol: str,
-        declared_fields: frozenset[str],
-    ) -> str | None:
-        if not _has_classmethod_decorator(item) or len(declared_fields) < 3:
-            return None
-        read_keys: set[str] = set()
-        for node in ast.walk(item):
-            match node:
-                case ast.Subscript(slice=ast.Constant(value=str() as key)):
-                    read_keys.add(key)
-                case ast.Call(
-                    func=ast.Attribute(attr="get"),
-                    args=[ast.Constant(value=str() as key), *_],
-                ):
-                    read_keys.add(key)
-        matched = sorted(read_keys & declared_fields)
-        if len(matched) < 3:
-            return None
-        return (
-            f"`{symbol}` manually unpacks {len(matched)} declared dataclass "
-            f"fields ({', '.join(repr(k) for k in matched[:6])}) from a raw "
-            "mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
-        )
+_WIRE_CODEC_METHOD_CHECKERS: tuple[
+    Callable[[ast.FunctionDef, str, frozenset[str]], str | None],
+    ...,
+] = (
+    _describe_manual_to_wire,
+    _describe_manual_coerce_wire_field,
+    _describe_manual_from_wire,
+)
 
 
 class ManualWireCodecDetector(
@@ -1256,18 +1240,17 @@ class ManualWireCodecDetector(
             for item in class_node.body:
                 if not isinstance(item, ast.FunctionDef):
                     continue
-                rule = _WireCodecMethodRule.by_method_name.get(item.name)
-                if rule is None:
-                    continue
                 symbol = f"{class_node.name}.{item.name}"
-                message = rule.describe_violation(item, symbol, declared_fields)
-                if message is not None:
-                    findings.append(
-                        self.build_finding(
-                            message,
-                            (SourceLocation(module.file_path, item.lineno, symbol),),
+                for check in _WIRE_CODEC_METHOD_CHECKERS:
+                    message = check(item, symbol, declared_fields)
+                    if message is not None:
+                        findings.append(
+                            self.build_finding(
+                                message,
+                                (SourceLocation(module.file_path, item.lineno, symbol),),
+                            )
                         )
-                    )
+                        break
         return findings
 
 

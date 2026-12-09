@@ -200,7 +200,7 @@ def _listed(items: Iterable[str]) -> str:
     return f"{shown}, and {hidden} more" if hidden > 0 else shown
 
 
-class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT], ABC):
+class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT]):
     """One finding per restater: the sites, the fact, the owner, the factoring."""
 
     restated: ClassVar[RestatedFact]

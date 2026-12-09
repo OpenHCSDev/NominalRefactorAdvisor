@@ -491,12 +491,8 @@ class SourceIndex(DataclassJsonReport):
         )
 
     @cached_property
-    def target_index_by_file(self) -> TargetsByFileIndex:
-        return TargetsByFileIndex.from_targets(self.ast_targets)
-
-    @cached_property
     def targets_by_file(self) -> TargetsByFileIndex:
-        return self.target_index_by_file
+        return TargetsByFileIndex.from_targets(self.ast_targets)
 
     @cached_property
     def target_file_paths(self) -> tuple[str, ...]:

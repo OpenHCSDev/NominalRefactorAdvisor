@@ -110,6 +110,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
     SemanticRecord,
+    json_report_alias,
     json_report_property,
 )
 from nominal_refactor_advisor.models import (
@@ -1518,7 +1519,7 @@ class PresentationProjection(SemanticProjectionReference):
         """Return whether this projection declares Python's module export API."""
 
         return (
-            self.owner_symbol == ProjectionOwnerSymbol.module_owner_value
+            self.owner.module_level
             and self.label == PYTHON_PUBLIC_EXPORT_ASSIGNMENT
         )
 
@@ -2957,10 +2958,7 @@ class SemanticDescentCertificate(DataclassJsonReport):
 
     edge: SemanticAuthorityProjectionRelation
     status: ClassVar[DescentStatus]
-
-    @json_report_property(field_name="status")
-    def report_status(self) -> DescentStatus:
-        return self.status
+    report_status = json_report_alias("status", field_name="status")
 
 
 @dataclass(frozen=True)

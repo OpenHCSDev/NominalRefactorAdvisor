@@ -26,11 +26,14 @@ class Family:
     family_name: ClassVar[str]
 
     def __init_subclass__(cls, *, root: bool = False, affix: str = "",
-                          name: str | None = None, **kwargs: object) -> None:
+                          name: str | None = None, abstract: bool = False,
+                          **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         if root:
             cls._declared = []
             cls._affix = affix
+            return
+        if abstract:
             return
         cls.family_name = name or snake_case(cls.__name__.removesuffix(cls._affix))
         cls._declared.append(cls)
