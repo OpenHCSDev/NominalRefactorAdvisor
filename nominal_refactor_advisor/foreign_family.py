@@ -5,10 +5,79 @@ from __future__ import annotations
 import ast
 from abc import ABCMeta, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
-from typing import ClassVar, Self
+from typing import ClassVar, Self, cast
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.declared_family import DeclaredFamily, ForeignAdapter
+
+
+class LiteralSequence(ForeignAdapter):
+    """An expression read as a tuple, list or set literal: its elements, and whether
+    every one is a string; any other expression has neither."""
+
+    __registry_key__ = "adapts"
+
+    @classmethod
+    def decoded(cls, node: object) -> LiteralSequence:
+        """Total: `_OpaqueSequence` adapts `object`."""
+
+        return cast(LiteralSequence, super().decoded(node))
+
+    @property
+    def elements(self) -> tuple[ast.expr, ...] | None:
+        """The literal's elements; any other expression has none."""
+
+        return None
+
+    def holds(self, element: object) -> bool:
+        """Whether `element` is one of the literal's own elements."""
+
+        return False
+
+    @property
+    def literals(self) -> tuple[ast.Constant, ...] | None:
+        """Every element when all are string constants, else None."""
+
+        elements = self.elements
+        if elements is None:
+            return None
+        literals: list[ast.Constant] = []
+        for node in elements:
+            match node:
+                case ast.Constant(value=str()):
+                    literals.append(node)
+                case _:
+                    return None
+        return tuple(literals)
+
+
+class _SequenceDisplay(LiteralSequence):
+    """A tuple, list or set written out element by element."""
+
+    node: ast.Tuple | ast.List | ast.Set
+
+    @property
+    def elements(self) -> tuple[ast.expr, ...]:
+        return tuple(self.node.elts)
+
+    def holds(self, element: object) -> bool:
+        return any(own is element for own in self.node.elts)
+
+
+class _TupleSequence(_SequenceDisplay):
+    adapts = ast.Tuple
+
+
+class _ListSequence(_SequenceDisplay):
+    adapts = ast.List
+
+
+class _SetSequence(_SequenceDisplay):
+    adapts = ast.Set
+
+
+class _OpaqueSequence(LiteralSequence):
+    adapts = object
 
 
 class ForeignFamilyMeta(ABCMeta):
