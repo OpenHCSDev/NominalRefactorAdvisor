@@ -31,6 +31,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_records import (
+    ArgvBuilderTuple,
     CallSiteTuple,
     ClassMemberTuple,
     DataclassFieldTuple,
@@ -46,6 +47,7 @@ from nominal_refactor_advisor.query_records import (
     ReferenceSiteTuple,
     _BUILTIN_NAMES,
     _CLASS_FACTORY_METHOD_PREFIXES,
+    _CLI_RUNNER_TOKENS,
     _CONTAINER_ELEMENT_WRAPPERS,
     _ENUM_BASE_NAMES,
     _FAMILY_ITER_METHOD_NAMES,
@@ -56,10 +58,16 @@ from nominal_refactor_advisor.query_records import (
     _TYPE_WRAPPER_NAMES,
     _is_receiver_param_name,
     _looks_like_class_identifier,
+    extract_cli_flags,
+    extract_cli_scripts,
+    has_cli_runner_token,
 )
 
 _PASSTHROUGH_ITER_FUNCS: frozenset[str] = frozenset(
     {"enumerate", "reversed", "sorted", "iter", "tuple", "list", "set", "frozenset"}
+)
+_ARGPARSE_DECL_CALL_NAMES: frozenset[str] = frozenset(
+    {"ArgumentParser", "add_argument", "add_parser", "add_mutually_exclusive_group"}
 )
 
 
@@ -1723,8 +1731,40 @@ def _is_enumerate_call(node: ast.expr) -> bool:
     return probe.is_enumerate
 
 
+class _FormattedPartProbe(ShallowAstNodeProbe):
+    """Inspect one element of an `ast.JoinedStr` (literal text vs formatted value)."""
+
+    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
+        self._collector = collector
+        self.literal_parts: list[str] = []
+        self.preview_parts: list[str] = []
+        self.refs: list[str] = []
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        for raw in _constant_str_values(node):
+            self.literal_parts.append(raw)
+            self.preview_parts.append(raw)
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
+        self.preview_parts.append("{" + _compact_expr_label(node.value, max_len=36) + "}")
+        for key in self._collector._extract_roster_key(node.value):
+            if key.startswith("@member:"):
+                self.refs.append(key)
+
+
+class _DocstringConstantIdProbe(ShallowAstNodeProbe):
+    """Record the `id()` of a leading docstring `Expr(Constant)` node."""
+
+    def __init__(self, target_ids: set[int]) -> None:
+        self._target_ids = target_ids
+
+    def visit_Expr(self, node: ast.Expr) -> None:
+        if _constant_str_values(node.value):
+            self._target_ids.add(id(node.value))
+
+
 class _ReferenceAndFieldCollector(ast.NodeVisitor):
-    """Single-pass AST collector for cross-module refs, typed field accesses, calls, and rosters."""
+    """Single-pass AST collector for cross-module refs, typed field accesses, calls, rosters, and argv builders."""
 
     def __init__(
         self,
@@ -1750,14 +1790,24 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._lambda_arg_hints: dict[int, tuple[str, str]] = {}
         self._covered_ref_node_ids: set[int] = set()
         self._covered_roster_ids: set[int] = set()
+        self._covered_argv_ids: set[int] = set()
+        self._docstring_const_ids: set[int] = set()
+        self._argparse_decl_depth: int = 0
+        self._joined_str_depth: int = 0
         self._loop_depth: int = 0
         self.references: list[ReferenceSiteTuple] = []
         self.field_accesses: list[FieldAccessTuple] = []
         self.call_sites: list[CallSiteTuple] = []
         self.rosters: list[FamilyRosterTuple] = []
+        self.argv_builders: list[ArgvBuilderTuple] = []
         self.module_func_types: dict[str, tuple[str, str]] = {}
 
+    def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
+        if body:
+            _DocstringConstantIdProbe(self._docstring_const_ids).visit(body[0])
+
     def precollect_module(self, tree: ast.Module) -> None:
+        self._mark_leading_docstring(tree.body)
         probe = _PrecollectModuleProbe(self)
         for stmt in tree.body:
             probe.visit(stmt)
@@ -2078,6 +2128,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._push_type_frame()
         self._bind_loop_target(node.target, node.iter)
         self.visit(node.target)
+        self._mark_leading_docstring(node.body)
         for stmt in node.body:
             self.visit(stmt)
         self._pop_type_frame()
@@ -2094,6 +2145,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
     def visit_While(self, node: ast.While) -> None:
         self._loop_depth += 1
         self.visit(node.test)
+        self._mark_leading_docstring(node.body)
         for stmt in node.body:
             self.visit(stmt)
         for stmt in node.orelse:
@@ -2174,16 +2226,179 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         )
         self.generic_visit(node)
 
+    def _compact_argv_preview(self, text: str) -> str:
+        collapsed = " ".join(text.split())
+        if len(collapsed) <= 116:
+            return collapsed
+        return f"{collapsed[:113]}..."
+
+    @staticmethod
+    def _argv_sequence_qualifies(
+        *,
+        elt_count: int,
+        flag_count: int,
+        has_refs: bool,
+        has_runner: bool,
+    ) -> bool:
+        if flag_count >= 2:
+            return True
+        if has_runner and has_refs:
+            return True
+        if flag_count == 0:
+            return False
+        if elt_count >= 3:
+            return True
+        return has_refs or has_runner
+
+    @staticmethod
+    def _fstring_cmd_qualifies(
+        *,
+        flag_count: int,
+        has_refs: bool,
+        has_scripts: bool,
+        has_runner: bool,
+        has_part_refs: bool,
+    ) -> bool:
+        if flag_count >= 2:
+            return True
+        if flag_count > 0 and (has_refs or has_runner):
+            return True
+        return has_scripts and (has_runner or has_part_refs)
+
+    @staticmethod
+    def _is_cli_module_token(raw: str) -> bool:
+        return bool(raw) and not raw.startswith("-")
+
+    def _should_skip_str_cmd(self, node: ast.Constant) -> bool:
+        if self._argparse_decl_depth > 0 or self._joined_str_depth > 0:
+            return True
+        return id(node) in self._docstring_const_ids
+
+    def _record_argv_sequence(
+        self,
+        node: ast.Tuple | ast.List,
+        *,
+        kind: str,
+    ) -> None:
+        if self._argparse_decl_depth > 0 or id(node) in self._covered_argv_ids:
+            return
+        if len(node.elts) < 2 or len(node.elts) > 64:
+            return
+        flags: list[str] = []
+        refs: list[str] = []
+        preview_tokens: list[str] = []
+        has_runner = False
+        prev_was_dash_m = False
+        for idx, elt in enumerate(node.elts):
+            const_strs = _constant_str_values(elt)
+            if const_strs:
+                raw = const_strs[0]
+                preview_tokens.append(raw)
+                flags.extend(extract_cli_flags(raw))
+                refs.extend(extract_cli_scripts(raw))
+                if prev_was_dash_m and self._is_cli_module_token(raw):
+                    refs.append(f"-m {raw}")
+                prev_was_dash_m = raw == "-m"
+                if idx == 0:
+                    base = raw.rsplit("/", 1)[-1]
+                    if base in _CLI_RUNNER_TOKENS or has_cli_runner_token(raw):
+                        has_runner = True
+                continue
+            prev_was_dash_m = False
+            label = _compact_expr_label(elt, max_len=32)
+            preview_tokens.append("{" + label + "}")
+            if idx == 0 and label in ("sys.executable", "executable"):
+                has_runner = True
+            for key in self._extract_roster_key(elt):
+                if key.startswith("@member:"):
+                    refs.append(key)
+        unique_flags = tuple(sorted(set(flags)))
+        unique_refs = tuple(dict.fromkeys(refs))
+        if not self._argv_sequence_qualifies(
+            elt_count=len(node.elts),
+            flag_count=len(unique_flags),
+            has_refs=bool(unique_refs),
+            has_runner=has_runner,
+        ):
+            return
+        self._covered_argv_ids.add(id(node))
+        self.argv_builders.append(
+            (
+                node.lineno,
+                self._scope(),
+                kind,
+                unique_flags,
+                unique_refs,
+                self._compact_argv_preview(" ".join(preview_tokens)),
+            )
+        )
+
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
+        if self._argparse_decl_depth == 0 and self._joined_str_depth == 0:
+            part_probe = _FormattedPartProbe(self)
+            for part in node.values:
+                part_probe.visit(part)
+            literal_text = " ".join(part_probe.literal_parts)
+            flags = extract_cli_flags(literal_text)
+            scripts = extract_cli_scripts(literal_text)
+            refs = tuple(dict.fromkeys((*scripts, *part_probe.refs)))
+            runner = has_cli_runner_token(literal_text)
+            if self._fstring_cmd_qualifies(
+                flag_count=len(flags),
+                has_refs=bool(refs),
+                has_scripts=bool(scripts),
+                has_runner=runner,
+                has_part_refs=bool(part_probe.refs),
+            ):
+                self.argv_builders.append(
+                    (
+                        node.lineno,
+                        self._scope(),
+                        "fstring_cmd",
+                        flags,
+                        refs,
+                        self._compact_argv_preview("".join(part_probe.preview_parts)),
+                    )
+                )
+        self._joined_str_depth += 1
+        self.generic_visit(node)
+        self._joined_str_depth -= 1
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if self._should_skip_str_cmd(node):
+            return
+        for raw in _constant_str_values(node):
+            if len(raw) < 12 or len(raw) > 2000:
+                continue
+            flags = extract_cli_flags(raw)
+            if len(flags) < 2:
+                continue
+            scripts = extract_cli_scripts(raw)
+            if not scripts and not has_cli_runner_token(raw):
+                continue
+            self.argv_builders.append(
+                (
+                    node.lineno,
+                    self._scope(),
+                    "str_cmd",
+                    flags,
+                    scripts,
+                    self._compact_argv_preview(raw),
+                )
+            )
+
     def visit_Tuple(self, node: ast.Tuple) -> None:
         self._record_roster(
             node, lineno=node.lineno, container_kind="tuple", key_nodes=node.elts
         )
+        self._record_argv_sequence(node, kind="tuple_argv")
         self.generic_visit(node)
 
     def visit_List(self, node: ast.List) -> None:
         self._record_roster(
             node, lineno=node.lineno, container_kind="list", key_nodes=node.elts
         )
+        self._record_argv_sequence(node, kind="list_argv")
         self.generic_visit(node)
 
     def visit_ListComp(self, node: ast.ListComp) -> None:
@@ -2240,6 +2455,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         precollect = _ClassBodyPrecollectProbe(self, member_types)
         for stmt in node.body:
             precollect.visit(stmt)
+        self._mark_leading_docstring(node.body)
         body_probe = _ClassBodyVisitProbe(self, node.name, cur_cls_fqn)
         for stmt in node.body:
             body_probe.visit(stmt)
@@ -2292,6 +2508,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._scope_stack.append(node.name)
         self._local_bound_stack.append(local_names)
         self._push_type_frame(var_types=param_types, elem_types=param_elem_types)
+        self._mark_leading_docstring(node.body)
         for stmt in node.body:
             self.visit(stmt)
         self._pop_type_frame()
@@ -2332,7 +2549,12 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         _CallFuncDispatchProbe(self, node).visit(node.func)
+        is_argparse_decl = _name_or_attr_tail(node.func) in _ARGPARSE_DECL_CALL_NAMES
+        if is_argparse_decl:
+            self._argparse_decl_depth += 1
         self.generic_visit(node)
+        if is_argparse_decl:
+            self._argparse_decl_depth -= 1
 
     def _record_type_test(self, arg: ast.expr, line: int) -> None:
         _TypeTestArgProbe(self, line).visit(arg)
@@ -2910,6 +3132,7 @@ def _summarize_module(
         marker_classes=lightweight.marker_classes,
         rosters=tuple(collector.rosters),
         func_return_types=collector.module_func_type_rows(),
+        argv_builders=tuple(collector.argv_builders),
     )
     return (
         record,

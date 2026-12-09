@@ -75,6 +75,14 @@ class _BatchTargetQueryVerb(QueryVerb):
             default="",
             help="Repository root to query (default: trailing directory arg or .)",
         )
+        parser.add_argument(
+            "--in",
+            dest="in_subtrees",
+            action="append",
+            default=[],
+            metavar="SUBTREE",
+            help="Restrict results to relative file/directory prefix (repeatable)",
+        )
         cls.configure_verb_arguments(parser)
 
     @classmethod
@@ -147,7 +155,19 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
+        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_classes(target_name)
+        if subtrees and len(matches) > 1:
+            scoped = tuple(
+                item
+                for item in matches
+                if _matches_subtrees(
+                    index.relpath(index.module_source_path(item.owner_module)),
+                    subtrees,
+                )
+            )
+            if scoped:
+                matches = scoped
         if not matches:
             return QueryResult.not_found(
                 "class",
@@ -161,6 +181,15 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         target = matches[0]
         mro = index.c3_mro(target.fqn)
         subclasses = index.all_subclasses(target.fqn)
+        if subtrees:
+            subclasses = tuple(
+                sub
+                for sub in subclasses
+                if _matches_subtrees(
+                    index.relpath(index.module_source_path(sub.owner_module)),
+                    subtrees,
+                )
+            )
 
         method_owners: dict[str, list[tuple[str, ClassMemberTuple, str]]] = defaultdict(
             list
@@ -247,7 +276,8 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 )
 
         if subclasses:
-            lines.append(f"  subclasses ({len(subclasses)}):")
+            scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
+            lines.append(f"  subclasses ({len(subclasses)}{scope_note}):")
             for sub in subclasses[:40]:
                 sub_loc = f"{index.relpath(index.module_source_path(sub.owner_module))}:{sub.start_line}"
                 lines.append(f"    {sub.fqn}  ({sub_loc})")
@@ -259,6 +289,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             "file": target_file,
             "line": target.start_line,
             "end_line": target.stop_line,
+            "in_subtrees": list(subtrees),
             "mro": list(mro),
             "fields": [
                 {
@@ -326,7 +357,19 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
+        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_symbols(target_name)
+        if subtrees and len(matches) > 1:
+            scoped = tuple(
+                sym
+                for sym in matches
+                if _matches_subtrees(
+                    index.relpath(index.module_source_path(sym.owner_module)),
+                    subtrees,
+                )
+            )
+            if scoped:
+                matches = scoped
         if not matches:
             return cls._execute_method_fallback(index, target_name, args)
         if len(matches) > 1:
@@ -336,6 +379,10 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         mod_path = index.module_source_path(sym.owner_module)
         rel_file = index.relpath(mod_path)
         refs = index.references_to(sym.fqn, short_name=sym.local_qualname)
+        if subtrees:
+            refs = tuple(
+                r for r in refs if _matches_subtrees(index.relpath(r[0]), subtrees)
+            )
         by_role: dict[str, list[tuple[str, int, str, str, str]]] = defaultdict(list)
         for ref in refs:
             by_role[ref[3]].append(ref)
@@ -360,7 +407,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             )
             lines.append(f"  free refs ({len(sym.free_names)}): {shown_deps}{extra}")
 
-        lines.append(f"  references ({len(refs)} total):")
+        scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
+        lines.append(f"  references ({len(refs)} total{scope_note}):")
         shown = 0
         for role in ("call", "base", "type_test", "reference"):
             role_refs = by_role.get(role, [])
@@ -402,6 +450,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             "line": sym.start_line,
             "end_line": sym.stop_line,
             "signature": sym.call_sig,
+            "in_subtrees": list(subtrees),
             "free_refs": list(sym.free_names),
             "references": [
                 {
@@ -445,6 +494,65 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             return loc_str, end_line, source_snippet
         return f"{cls_file}:{m_line}", m_line, ""
 
+    @staticmethod
+    def _collect_subclass_overrides(
+        index: RepositoryQueryIndex,
+        owner_cls: QueryClassRecord,
+        member_name: str,
+    ) -> list[tuple[QueryClassRecord, ClassMemberTuple]]:
+        overrides: list[tuple[QueryClassRecord, ClassMemberTuple]] = []
+        for sub in index.all_subclasses(owner_cls.fqn):
+            for entry in sub.members:
+                if entry[0] == member_name:
+                    overrides.append((sub, entry))
+                    break
+        overrides.sort(key=lambda item: item[0].fqn)
+        return overrides
+
+    @staticmethod
+    def _group_member_matches_by_family(
+        index: RepositoryQueryIndex,
+        direct_matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple, str]],
+    ) -> list[
+        tuple[
+            QueryClassRecord,
+            ClassMemberTuple,
+            list[tuple[QueryClassRecord, ClassMemberTuple]],
+        ]
+    ]:
+        by_fqn = {
+            owner_cls.fqn: (owner_cls, member_row)
+            for owner_cls, member_row, _src in direct_matches
+        }
+        overrides_by_root: dict[
+            str, list[tuple[QueryClassRecord, ClassMemberTuple]]
+        ] = {}
+        for owner_cls, member_row, _src in direct_matches:
+            mro = index.c3_mro(owner_cls.fqn)
+            root_fqn = owner_cls.fqn
+            for anc_fqn in reversed(mro):
+                if anc_fqn in by_fqn:
+                    root_fqn = anc_fqn
+                    break
+            overrides_by_root.setdefault(root_fqn, [])
+            if owner_cls.fqn != root_fqn:
+                overrides_by_root[root_fqn].append((owner_cls, member_row))
+        groups: list[
+            tuple[
+                QueryClassRecord,
+                ClassMemberTuple,
+                list[tuple[QueryClassRecord, ClassMemberTuple]],
+            ]
+        ] = []
+        for root_fqn in sorted(overrides_by_root):
+            root_cls, root_row = by_fqn[root_fqn]
+            overrides = sorted(
+                overrides_by_root[root_fqn],
+                key=lambda item: item[0].fqn,
+            )
+            groups.append((root_cls, root_row, overrides))
+        return groups
+
     @classmethod
     def _render_member_result(
         cls,
@@ -456,21 +564,48 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         *,
         owner_source_path: str = "",
         is_external_owner: bool = False,
+        family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]] = (),
     ) -> QueryResult:
         m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
+        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         mod_path = owner_source_path or index.module_source_path(owner_cls.owner_module)
         cls_file = mod_path if is_external_owner else index.relpath(mod_path)
-        refs = index.references_to(
-            f"{owner_cls.fqn}.{m_name}",
-            short_name="",
-        )
-        if requested_cls.fqn != owner_cls.fqn:
-            req_refs = index.references_to(
-                f"{requested_cls.fqn}.{m_name}",
+        overrides = list(family_overrides)
+        if not overrides and not is_external_owner:
+            if requested_cls.fqn == owner_cls.fqn:
+                overrides = cls._collect_subclass_overrides(index, owner_cls, m_name)
+        if subtrees and overrides:
+            overrides = [
+                (ov_cls, ov_row)
+                for ov_cls, ov_row in overrides
+                if _matches_subtrees(
+                    index.relpath(index.module_source_path(ov_cls.owner_module)),
+                    subtrees,
+                )
+            ]
+
+        ref_list = list(
+            index.references_to(
+                f"{owner_cls.fqn}.{m_name}",
                 short_name="",
             )
-            seen_refs = set(refs)
-            refs = tuple((*refs, *(r for r in req_refs if r not in seen_refs)))
+        )
+        seen_refs = set(ref_list)
+        extra_ref_fqns: list[str] = []
+        if requested_cls.fqn != owner_cls.fqn:
+            extra_ref_fqns.append(f"{requested_cls.fqn}.{m_name}")
+        for ov_cls, _ov_row in overrides:
+            extra_ref_fqns.append(f"{ov_cls.fqn}.{m_name}")
+        for target_fqn in extra_ref_fqns:
+            for r in index.references_to(target_fqn, short_name=""):
+                if r not in seen_refs:
+                    seen_refs.add(r)
+                    ref_list.append(r)
+        if subtrees:
+            ref_list = [
+                r for r in ref_list if _matches_subtrees(index.relpath(r[0]), subtrees)
+            ]
+        refs = tuple(ref_list)
         direct_keys = {(r[0], r[1]) for r in refs}
 
         receiver_query = str(args.receiver or "") or requested_cls.fqn
@@ -494,6 +629,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             _loop_depth,
             receiver_type,
         ) in index.field_accesses_by_name.get(m_name, ()):
+            if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
+                continue
             if mode != "declare" and (src_path, lineno) not in direct_keys:
                 bucket = index.classify_receiver(
                     receiver_type, target_fqns, target_shorts
@@ -528,12 +665,26 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         )
 
         limit = int(args.limit)
+        scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
         lines = [
             header,
             f"  loc: {loc_str}",
             f"  sig: {m_sig}",
-            f"  direct qualified refs ({len(refs)}):",
         ]
+        if overrides:
+            lines.append(f"  overrides in family ({len(overrides)}{scope_note}):")
+            shown_ov = overrides if limit <= 0 else overrides[:limit]
+            for ov_cls, ov_row in shown_ov:
+                ov_file = index.relpath(index.module_source_path(ov_cls.owner_module))
+                lines.append(
+                    f"    {ov_cls.fqn}.{ov_row[0]}  [{ov_row[1]}]  "
+                    f"({ov_file}:{ov_row[2]})  :: {ov_row[3]}"
+                )
+            if limit > 0 and len(overrides) > limit:
+                lines.append(
+                    f"    ... +{len(overrides) - limit} more (pass --limit 0 to expand)"
+                )
+        lines.append(f"  direct qualified refs ({len(refs)}{scope_note}):")
         shown_direct = refs if limit <= 0 else refs[:limit]
         for r in shown_direct:
             lines.append(
@@ -544,7 +695,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 f"    ... +{len(refs) - limit} more (pass --limit N to expand)"
             )
         lines.append(
-            f"  attribute refs across repo ({len(attr_refs)} total: "
+            f"  attribute refs across repo ({len(attr_refs)} total{scope_note}: "
             f"{len(typed_refs)} typed match [{receiver_short}], "
             f"{len(untyped_refs)} untyped / name-only, "
             f"{len(other_typed_refs)} other typed receivers):"
@@ -627,7 +778,18 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             "line": m_line,
             "end_line": end_line,
             "signature": m_sig,
+            "in_subtrees": list(subtrees),
             "receiver_filter": receiver_label,
+            "overrides": [
+                {
+                    "fqn": f"{ov_cls.fqn}.{ov_row[0]}",
+                    "kind": ov_row[1],
+                    "file": index.relpath(index.module_source_path(ov_cls.owner_module)),
+                    "line": ov_row[2],
+                    "signature": ov_row[3],
+                }
+                for ov_cls, ov_row in overrides
+            ],
             "references": [
                 {
                     "file": index.relpath(r[0]),
@@ -672,9 +834,22 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         owner_ext_cls: QueryClassRecord,
         member_row: ClassMemberTuple,
         owner_source_path: str,
+        *,
+        family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]] = (),
     ) -> QueryResult:
         m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
+        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         repo_subs = index.repo_subclasses_of_external_base(requested_ext_cls)
+        overrides = list(family_overrides)
+        if subtrees and overrides:
+            overrides = [
+                (ov_cls, ov_row)
+                for ov_cls, ov_row in overrides
+                if _matches_subtrees(
+                    index.relpath(index.module_source_path(ov_cls.owner_module)),
+                    subtrees,
+                )
+            ]
         receiver_query = str(args.receiver or "")
         receiver_filter_data = (
             index.receiver_family_set(receiver_query) if receiver_query else None
@@ -704,6 +879,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             _loop_depth,
             receiver_type,
         ) in index.field_accesses_by_name.get(m_name, ()):
+            if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
+                continue
             if mode == "declare":
                 continue
             bucket: type[_ReceiverClassification] = _TypedMatchReceiver
@@ -744,22 +921,36 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             owner_source_path, owner_source_path, m_line, bool(args.source)
         )
 
+        limit = int(args.limit)
+        scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
         lines = [
             header,
             f"  loc: {loc_str}",
             f"  sig: {m_sig}",
             f"  repo subclasses of {requested_ext_cls.short_name}: {len(repo_subs)}",
         ]
+        if overrides:
+            lines.append(f"  overrides in family ({len(overrides)}{scope_note}):")
+            shown_ov = overrides if limit <= 0 else overrides[:limit]
+            for ov_cls, ov_row in shown_ov:
+                ov_file = index.relpath(index.module_source_path(ov_cls.owner_module))
+                lines.append(
+                    f"    {ov_cls.fqn}.{ov_row[0]}  [{ov_row[1]}]  "
+                    f"({ov_file}:{ov_row[2]})  :: {ov_row[3]}"
+                )
+            if limit > 0 and len(overrides) > limit:
+                lines.append(
+                    f"    ... +{len(overrides) - limit} more (pass --limit 0 to expand)"
+                )
         filter_note = (
             f", filtered receiver={receiver_query!r}, excluded_other_typed={excluded_other}"
             if receiver_query
             else ""
         )
         lines.append(
-            f"  sites by receiver family ({total_sites} total across "
+            f"  sites by receiver family ({total_sites} total{scope_note} across "
             f"{typed_family_count} typed families, {untyped_sites} untyped{filter_note}):"
         )
-        limit = int(args.limit)
         shown = 0
         for fam_key, fam_rows in ordered_families:
             fam_rows.sort(key=lambda item: (item[0], item[1]))
@@ -791,7 +982,18 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             "line": m_line,
             "end_line": end_line,
             "signature": m_sig,
+            "in_subtrees": list(subtrees),
             "repo_subclass_count": len(repo_subs),
+            "overrides": [
+                {
+                    "fqn": f"{ov_cls.fqn}.{ov_row[0]}",
+                    "kind": ov_row[1],
+                    "file": index.relpath(index.module_source_path(ov_cls.owner_module)),
+                    "line": ov_row[2],
+                    "signature": ov_row[3],
+                }
+                for ov_cls, ov_row in overrides
+            ],
             "total_sites": total_sites,
             "untyped_site_count": untyped_sites,
             "sites_by_receiver_family": {
@@ -830,29 +1032,52 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     return mro_cls, entry
         return None
 
-    @staticmethod
+    @classmethod
     def _ambiguous_members_result(
+        cls,
         index: RepositoryQueryIndex,
         target: str,
         matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple, str]],
     ) -> QueryResult:
+        repo_matches = [item for item in matches if not item[2]]
+        ext_matches = [item for item in matches if item[2]]
         lines = [f"Multiple class members match {target!r}; qualify with Class.member:"]
         ambiguous_items: list[dict[str, object]] = []
-        for owner_cls, member_row, src_override in matches:
-            m_name, m_kind, m_line, _m_sig, _m_abs, _m_call = member_row
-            rel_file = (
-                src_override
-                if src_override
-                else index.relpath(index.module_source_path(owner_cls.owner_module))
-            )
-            fqn = f"{owner_cls.fqn}.{m_name}"
-            lines.append(f"  {fqn}  [{m_kind}]  ({rel_file}:{m_line})")
+        for root_cls, root_row, overrides in cls._group_member_matches_by_family(
+            index, repo_matches
+        ):
+            m_name, m_kind, m_line, _m_sig, _m_abs, _m_call = root_row
+            rel_file = index.relpath(index.module_source_path(root_cls.owner_module))
+            fqn = f"{root_cls.fqn}.{m_name}"
+            override_note = ""
+            if overrides:
+                preview = ", ".join(ov_cls.short_name for ov_cls, _row in overrides[:4])
+                extra = f", +{len(overrides) - 4}" if len(overrides) > 4 else ""
+                override_note = f"  (+{len(overrides)} overrides: {preview}{extra})"
+            lines.append(f"  {fqn}  [{m_kind}]  ({rel_file}:{m_line}){override_note}")
             ambiguous_items.append(
                 {
                     "fqn": fqn,
                     "kind": m_kind,
                     "file": rel_file,
                     "line": m_line,
+                    "override_count": len(overrides),
+                    "overrides": [
+                        f"{ov_cls.fqn}.{ov_row[0]}" for ov_cls, ov_row in overrides
+                    ],
+                }
+            )
+        for owner_cls, member_row, src_override in ext_matches:
+            m_name, m_kind, m_line, _m_sig, _m_abs, _m_call = member_row
+            fqn = f"{owner_cls.fqn}.{m_name}"
+            lines.append(f"  {fqn}  [{m_kind}]  ({src_override}:{m_line}) [external]")
+            ambiguous_items.append(
+                {
+                    "fqn": fqn,
+                    "kind": m_kind,
+                    "file": src_override,
+                    "line": m_line,
+                    "external": True,
                 }
             )
         return QueryResult.from_lines(lines, {"ambiguous": ambiguous_items}, exit_code=2)
@@ -864,9 +1089,21 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
+        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         if "." in target_name:
             cls_query, method_name = target_name.rsplit(".", 1)
             cls_matches = index.find_classes(cls_query)
+            if subtrees and len(cls_matches) > 1:
+                scoped_cls = tuple(
+                    item
+                    for item in cls_matches
+                    if _matches_subtrees(
+                        index.relpath(index.module_source_path(item.owner_module)),
+                        subtrees,
+                    )
+                )
+                if scoped_cls:
+                    cls_matches = scoped_cls
             resolved: list[
                 tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str, bool]
             ] = []
@@ -961,6 +1198,17 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 if entry[0] == member_name:
                     direct_matches.append((owner_cls, entry, ""))
                     break
+        if subtrees and len(direct_matches) > 1:
+            scoped_direct = [
+                item
+                for item in direct_matches
+                if _matches_subtrees(
+                    index.relpath(index.module_source_path(item[0].owner_module)),
+                    subtrees,
+                )
+            ]
+            if scoped_direct:
+                direct_matches = scoped_direct
 
         ext_matches: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
         seen_ext_fqns: set[str] = set()
@@ -975,16 +1223,42 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     ext_matches.append((ext_cls, entry, ext_src))
                     break
 
-        if len(direct_matches) == 1 and not ext_matches:
-            owner_cls, member_row, _src = direct_matches[0]
-            return cls._render_member_result(
-                index, args, owner_cls, owner_cls, member_row
-            )
-        if len(ext_matches) == 1 and not direct_matches:
+        if direct_matches and not ext_matches:
+            family_groups = cls._group_member_matches_by_family(index, direct_matches)
+            if len(family_groups) == 1:
+                root_cls, root_row, overrides = family_groups[0]
+                return cls._render_member_result(
+                    index,
+                    args,
+                    root_cls,
+                    root_cls,
+                    root_row,
+                    family_overrides=overrides,
+                )
+        if len(ext_matches) == 1:
             ext_cls, member_row, ext_src = ext_matches[0]
-            return cls._render_external_member_result(
-                index, args, ext_cls, ext_cls, member_row, ext_src
-            )
+            if not direct_matches:
+                return cls._render_external_member_result(
+                    index, args, ext_cls, ext_cls, member_row, ext_src
+                )
+            repo_sub_fqns = {
+                sub.fqn for sub in index.repo_subclasses_of_external_base(ext_cls)
+            }
+            if all(
+                owner_cls.fqn in repo_sub_fqns
+                for owner_cls, _row, _src in direct_matches
+            ):
+                return cls._render_external_member_result(
+                    index,
+                    args,
+                    ext_cls,
+                    ext_cls,
+                    member_row,
+                    ext_src,
+                    family_overrides=[
+                        (owner_cls, row) for owner_cls, row, _src in direct_matches
+                    ],
+                )
         combined = [*direct_matches, *ext_matches]
         if combined:
             return cls._ambiguous_members_result(index, target_name, combined)
@@ -1008,14 +1282,6 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             "--receiver",
             default="",
             help="Filter accesses to receivers matching this class or family",
-        )
-        parser.add_argument(
-            "--in",
-            dest="in_subtrees",
-            action="append",
-            default=[],
-            metavar="SUBTREE",
-            help="Restrict results to relative file/directory prefix (repeatable)",
         )
         parser.add_argument(
             "--in-loop",
@@ -1236,7 +1502,19 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
+        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_classes(target_name)
+        if subtrees and len(matches) > 1:
+            scoped = tuple(
+                item
+                for item in matches
+                if _matches_subtrees(
+                    index.relpath(index.module_source_path(item.owner_module)),
+                    subtrees,
+                )
+            )
+            if scoped:
+                matches = scoped
         if not matches:
             return QueryResult.not_found(
                 "class",
@@ -1282,6 +1560,8 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         ] = []
         for mod in index.modules:
             mod_rel = index.relpath(mod.source_path)
+            if subtrees and not _matches_subtrees(mod_rel, subtrees):
+                continue
             for lineno, scope, kind, raw_keys in mod.rosters:
                 matched_wires: set[str] = set()
                 extra_keys: list[str] = []
@@ -1338,6 +1618,8 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
                 cand_rel = index.relpath(
                     index.module_source_path(cand_cls.owner_module)
                 )
+                if subtrees and not _matches_subtrees(cand_rel, subtrees):
+                    continue
                 colliding_families.append(
                     (cand_fqn, cand_rel, cand_cls.start_line, overlap, len(cand_names))
                 )
@@ -1347,11 +1629,12 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
             f"{wire} ({fqn.rsplit('.', 1)[-1]})"
             for wire, fqn in sorted(member_names.items())
         )
+        scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
         lines = [
             f"FAMILY KEYS {family_cls.fqn} ({rel_file}:{family_cls.start_line}) — "
             f"{len(member_names)} member names",
             f"  members: {member_preview}",
-            f"  dict / literal rosters intersecting >= {min_overlap} names ({len(roster_hits)}):",
+            f"  dict / literal rosters intersecting >= {min_overlap} names ({len(roster_hits)}{scope_note}):",
         ]
         limit = int(args.limit)
         shown_rosters = roster_hits if limit <= 0 else roster_hits[:limit]
@@ -1401,6 +1684,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
                 "family": family_cls.fqn,
                 "file": rel_file,
                 "line": family_cls.start_line,
+                "in_subtrees": list(subtrees),
                 "min_overlap": min_overlap,
                 "members": dict(sorted(member_names.items())),
                 "rosters": [

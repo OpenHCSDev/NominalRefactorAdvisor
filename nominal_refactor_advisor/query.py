@@ -48,6 +48,7 @@ Trace Usages, Receivers & Boundaries:
   nra query field declared_name . --receiver ChatRole     # cross-module typed vs untyped field sites
   nra query producers DomainType .                        # factories/samplers grouped by consumer
   nra query calls item,cpu . --in stages --in-loop        # loop-nested call sites in a subtree
+  nra query argv-builders LiveVmAction .                  # hand-built CLI argv lists & f-string cmds
   nra query adoption-matrix pkg/ --consumers stages/ --capabilities "*Mixin,*Policy"
 
 Check Import Graph & Carve Monoliths:
