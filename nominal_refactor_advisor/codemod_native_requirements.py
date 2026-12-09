@@ -20,6 +20,7 @@ from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordArrayValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
+    ResolvableCodemodPayloadRecord,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -74,7 +75,11 @@ class NativeUseReceipt(CodemodPayloadRecord):
 
 
 @dataclass(frozen=True)
-class DeclaredNativeUseInvariants(CodemodPayloadRecord):
+class DeclaredNativeUseInvariants(
+    ResolvableCodemodPayloadRecord[
+        "tuple[NativeUseRequirement, ...]", "tuple[NativeUseResolution, ...]"
+    ]
+):
     """Practitioner-declared native identity and behavior at every transformed use.
 
     Acceptance covers all supported executions of the selected uses, including

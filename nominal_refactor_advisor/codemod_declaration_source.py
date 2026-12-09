@@ -769,6 +769,9 @@ class FunctionAliasSourceAuthority(FunctionRegionSourceAuthority):
         )
 
 
+_LINE_BREAK_CHARS = ("\n", "\r")
+
+
 @dataclass(frozen=True)
 class DeclarationDecoratorsSourceAuthority(DeclarationRegionSourceAuthority):
     """Own only the decorator block preceding an unchanged declaration header."""
@@ -785,7 +788,7 @@ class DeclarationDecoratorsSourceAuthority(DeclarationRegionSourceAuthority):
             self.geometry.lines[self.node.lineno - 1], "Declaration header"
         )
         prefix = decorators_source
-        if prefix and not prefix.endswith(("\n", "\r")):
+        if prefix and not prefix.endswith(_LINE_BREAK_CHARS):
             prefix += header.newline or "\n"
         scaffold = PythonBlockSource(prefix + "def _decorated(): pass\n")
         module = scaffold.parsed_module
@@ -851,7 +854,7 @@ class FunctionSuiteLayout:
 
     def render(self, source: str) -> str:
         body = PythonBlockSource(source).indented_source(self.indentation)
-        return body if body.endswith(("\n", "\r")) else body + self.newline
+        return body if body.endswith(_LINE_BREAK_CHARS) else body + self.newline
 
 
 @dataclass(frozen=True)
@@ -957,7 +960,7 @@ class FunctionBodyPrefixSourceAuthority(FunctionSuiteSourceAuthority):
             )
             insertion = self.geometry.line_offsets[first_statement_line - 1]
         separator = (
-            "" if self.source[:insertion].endswith(("\n", "\r")) else layout.newline
+            "" if self.source[:insertion].endswith(_LINE_BREAK_CHARS) else layout.newline
         )
         return SourceTextSpanReplacement.from_offsets(
             start_offset=insertion,

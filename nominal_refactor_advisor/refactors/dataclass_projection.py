@@ -1413,13 +1413,23 @@ class DataclassProjectionBoundary:
 
 
 @dataclass(frozen=True)
-class SourceDerivedDataclassProjection(Generic[ProjectionTargetT]):
+class SourceDerivedDataclassProjection(Generic[ProjectionTargetT], ABC):
     """Current-source proof and edits derived for one dataclass projection."""
 
     authority: DataclassPayloadAuthorityTarget
     projection: ProjectionTargetT
     source_replacement: SourceTextReplacement
     import_sources: tuple[str, ...]
+
+    @classmethod
+    @abstractmethod
+    def from_context(
+        cls,
+        context: CodemodSelectorContext,
+        authority_reference: SourceRewriteTarget,
+        projection_reference: SourceRewriteTarget,
+    ) -> Self:
+        raise NotImplementedError
 
 
 @dataclass(frozen=True, kw_only=True)

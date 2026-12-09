@@ -1273,7 +1273,19 @@ class NominalEditBatch:
 
 
 @dataclass(frozen=True)
-class RefactorRecipe(SourceRewriteReferences):
+class SourceRewriteBatchContainer(SourceRewriteReferences):
+    """Payload container that resolves its rewrite batch against one source snapshot."""
+
+    @abstractmethod
+    def source_rewrite_batch(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[PlannedSourceRewrite, ...]:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class RefactorRecipe(SourceRewriteBatchContainer):
     """Executable batch of source rewrites and post-refactor invariants."""
 
     recipe_id: str = codemod_payload_field(RequiredStringPayloadValueCodec())
@@ -1595,7 +1607,7 @@ class CodemodPlanRoot(JsonReport):
 
 
 @dataclass(frozen=True)
-class CodemodPlanDocument(SourceRewriteReferences, CodemodPlanRoot):
+class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     """Caller-supplied codemod plan plus post-refactor guard invariants."""
 
     recipes: tuple[RefactorRecipe, ...] = codemod_payload_field(
@@ -1842,7 +1854,7 @@ class CodemodPlanDocumentPreflight:
 
 
 @dataclass(frozen=True)
-class CodemodPlanSequence(SourceRewriteReferences, CodemodPlanRoot):
+class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
     """Ordered codemod documents resolved against each prior simulated stage."""
 
     documents: tuple[CodemodPlanDocument, ...] = codemod_payload_field(

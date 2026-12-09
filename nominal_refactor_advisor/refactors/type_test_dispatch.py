@@ -24,7 +24,7 @@ import tokenize
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import ClassVar, cast
+from typing import ClassVar, Generic, Self, TypeVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import (
     TYPE_PARAMETERS,
@@ -7219,11 +7219,23 @@ def _matching_existing_dispatch_methods(
     return tuple(matched_names)
 
 
+_ProofT = TypeVar("_ProofT", contravariant=True)
+
+
 @dataclass(frozen=True)
-class DispatchMethodTarget(ABC):
-    """Whether a type-test push adds a new polymorphic method family or reuses an exact existing one."""
+class ProofMethodTargetABC(Generic[_ProofT], ABC):
+    """Target method specification owning the rationale for a proved branch push."""
 
     method_name: str
+
+    @abstractmethod
+    def rationale(self, proof: _ProofT) -> str:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class DispatchMethodTarget(ProofMethodTargetABC["TypeTestDispatchProof"]):
+    """Whether a type-test push adds a new polymorphic method family or reuses an exact existing one."""
 
     @property
     def docstring(self) -> str | None:
@@ -7248,10 +7260,6 @@ class DispatchMethodTarget(ABC):
         rationale: str,
     ) -> tuple[tuple[NominalSourceEdit, ...], frozenset[str]]:
         """Return `(extra_edits, retained_names_in_source)` beyond the consumer call replacement."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def rationale(self, proof: TypeTestDispatchProof) -> str:
         raise NotImplementedError
 
 
@@ -8134,6 +8142,28 @@ class EnclosedFunctionMixin:
     function: FunctionNode
     enclosure: FunctionEnclosure = ModuleEnclosure()
 
+    @staticmethod
+    def is_non_dunder_identifier(name: str) -> bool:
+        """Whether `name` is a valid Python non-keyword, non-dunder identifier."""
+
+        if not name.isidentifier() or keyword_module.iskeyword(name):
+            return False
+        return not (name.startswith("__") and name.endswith("__"))
+
+
+class SourceEditProofABC(ABC):
+    """Proved refactor carrying its own rationale and materialized source edits."""
+
+    @abstractmethod
+    def rationale(self) -> str:
+        raise NotImplementedError
+
+    @abstractmethod
+    def edits(
+        self, snapshot: CodemodSourceSnapshot, rationale: str
+    ) -> tuple[NominalSourceEdit, ...]:
+        raise NotImplementedError
+
 
 @dataclass(frozen=True, kw_only=True)
 class PushedBranchCallCaptureMixin:
@@ -8153,7 +8183,20 @@ class ConsumerBranchProofBase(EnclosedFunctionMixin, PushedBranchCallCaptureMixi
 
 
 @dataclass(frozen=True, kw_only=True)
-class TypeTestDispatchProof(ConsumerBranchProofBase):
+class MethodTargetProofABC(ConsumerBranchProofBase, SourceEditProofABC):
+    """Consumer branch proof whose rationale is owned by its declared `method_target`."""
+
+    @property
+    @abstractmethod
+    def method_target(self) -> ProofMethodTargetABC[Self]:
+        raise NotImplementedError
+
+    def rationale(self) -> str:
+        return self.method_target.rationale(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TypeTestDispatchProof(MethodTargetProofABC):
     """A type test proved safe to push onto a closed scanned class family."""
 
     site: DispatchSite
@@ -8266,11 +8309,7 @@ class TypeTestDispatchProof(ConsumerBranchProofBase):
         *,
         required_tested_symbols: Sequence[str] = (),
     ) -> TypeTestDispatchProof:
-        if (
-            not method_name.isidentifier()
-            or keyword_module.iskeyword(method_name)
-            or (method_name.startswith("__") and method_name.endswith("__"))
-        ):
+        if not cls.is_non_dunder_identifier(method_name):
             raise NeedsInput(
                 f"`{method_name}` is not a valid non-dunder method name",
                 NeededInput.OWNER_PICK,
@@ -9406,9 +9445,6 @@ class TypeTestDispatchProof(ConsumerBranchProofBase):
             for file_path, spans in replacements_by_file.items()
         )
         return (*span_edits, *extra_edits)
-
-    def rationale(self) -> str:
-        return self.method_target.rationale(self)
 
 
 def _enclosing_comprehension_locals(

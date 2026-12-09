@@ -123,7 +123,7 @@ class RewrittenLineFit:
 
 
 @dataclass(frozen=True)
-class SourceRewriteAuthority:
+class SourceRewriteAuthority(ABC):
     """One module's tree, source geometry and line budget, for rewriting it."""
 
     parsed_module: ParsedModule
@@ -133,6 +133,12 @@ class SourceRewriteAuthority:
     @cached_property
     def fit(self) -> RewrittenLineFit:
         return RewrittenLineFit(self.geometry, self.line_length)
+
+    @abstractmethod
+    def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
+        """Span replacements proving this authority's source rewrite."""
+
+        raise NotImplementedError
 
 
 @dataclass(frozen=True)

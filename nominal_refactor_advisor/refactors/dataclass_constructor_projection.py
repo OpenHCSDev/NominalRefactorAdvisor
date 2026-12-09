@@ -327,7 +327,7 @@ class DataclassConstructorProjectionDerivation(
             field_arguments=field_arguments,
             remaining_keywords=remaining_keywords,
         )
-        source_replacement = cls.projection_replacement(
+        source_replacement = cls._constructor_replacement(
             context,
             boundary.authority,
             projection,
@@ -357,7 +357,7 @@ class DataclassConstructorProjectionDerivation(
         )
 
     @staticmethod
-    def projection_replacement(
+    def _constructor_replacement(
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
         projection: DataclassConstructorProjectionTarget,

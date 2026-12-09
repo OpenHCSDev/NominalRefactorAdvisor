@@ -81,6 +81,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     FunctionEnclosure,
     FunctionNode,
     InstanceDispatchKind,
+    SourceEditProofABC,
     TypeTestDispatchProof,
     _render_method,
 )
@@ -1283,7 +1284,10 @@ def _collect_closed_consumers(
 
 @dataclass(frozen=True, kw_only=True)
 class ZeroOneTupleProof(
-    EnclosedFunctionMixin, _ZeroOneHierarchySpecMixin, NewNominalFamilyMethodSpecMixin
+    EnclosedFunctionMixin,
+    SourceEditProofABC,
+    _ZeroOneHierarchySpecMixin,
+    NewNominalFamilyMethodSpecMixin,
 ):
     """A 0/1 tuple producer (or overriding hierarchy) proved safe to replace with a Held/Absent family."""
 
@@ -1303,11 +1307,7 @@ class ZeroOneTupleProof(
         method_docstring: str | None = None,
     ) -> ZeroOneTupleProof:
         for label, ident in (("family_name", family_name), ("method_name", method_name)):
-            if (
-                not ident.isidentifier()
-                or keyword_module.iskeyword(ident)
-                or (ident.startswith("__") and ident.endswith("__"))
-            ):
+            if not cls.is_non_dunder_identifier(ident):
                 raise ValueError(f"{label} `{ident}` is not a valid non-dunder identifier")
         if not family_docstring.strip():
             raise ValueError("family_docstring must be non-empty")

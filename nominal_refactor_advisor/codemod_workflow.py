@@ -953,6 +953,9 @@ class CodemodRefactorGuardEvaluatedTerminal(DataclassJsonReport):
     def stage_count(self) -> int:
         return self.state.depth
 
+    def markdown_lines(self) -> tuple[str, ...]:
+        return ()
+
 
 @dataclass(frozen=True)
 class CodemodRefactorTrajectoryTerminal(CodemodRefactorGuardEvaluatedTerminal):
@@ -963,9 +966,6 @@ class CodemodRefactorTrajectoryTerminal(CodemodRefactorGuardEvaluatedTerminal):
     def __post_init__(self) -> None:
         if not self.guard_report.is_clean:
             raise ValueError("proved trajectory terminal requires clean guard evidence")
-
-    def markdown_lines(self) -> tuple[str, ...]:
-        return ()
 
 
 @dataclass(frozen=True)

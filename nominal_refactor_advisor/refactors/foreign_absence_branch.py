@@ -90,7 +90,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AssigningCallSiteMixin,
     CompOffsetsMixin,
     ComprehensionFlatteningRenderMixin,
-    ConsumerBranchProofBase,
     CapturedArgument,
     ClassDispatchKind,
     DispatchKind,
@@ -101,8 +100,10 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     InlineCallReplacementMixin,
     InstanceDispatchKind,
     LocalEscapeCheckedNonPropagatingSiteMixin,
+    MethodTargetProofABC,
     ModuleEnclosure,
     NestedFunctionEnclosure,
+    ProofMethodTargetABC,
     OrElseGuardedRenderMixin,
     PrefixGuardedAndAssigningRenderMixin,
     PrefixGuardedAndReturningSiteMixin,
@@ -2548,10 +2549,8 @@ def _matching_existing_method_names(
 
 
 @dataclass(frozen=True)
-class OwnerAbsenceMethodTarget(ABC):
+class OwnerAbsenceMethodTarget(ProofMethodTargetABC["ForeignAbsenceBranchProof"]):
     """Whether an absence-branch push adds a new method or reuses an exact existing one."""
-
-    method_name: str
 
     @abstractmethod
     def owner_edits(
@@ -2570,10 +2569,6 @@ class OwnerAbsenceMethodTarget(ABC):
         snapshot: CodemodSourceSnapshot,
         rationale: str,
     ) -> tuple[NominalSourceEdit, ...]:
-        raise NotImplementedError
-
-    @abstractmethod
-    def rationale(self, proof: ForeignAbsenceBranchProof) -> str:
         raise NotImplementedError
 
 
@@ -2976,7 +2971,7 @@ def _optional_callback_trampoline_reason(
 
 
 @dataclass(frozen=True, kw_only=True)
-class ForeignAbsenceBranchProof(ConsumerBranchProofBase):
+class ForeignAbsenceBranchProof(MethodTargetProofABC):
     """A foreign absence probe proved safe to push onto the scanned owner class."""
 
     site: AbsenceBranchSite
@@ -3003,11 +2998,7 @@ class ForeignAbsenceBranchProof(ConsumerBranchProofBase):
         *,
         subject_source: str | None = None,
     ) -> ForeignAbsenceBranchProof:
-        if (
-            not method_name.isidentifier()
-            or keyword_module.iskeyword(method_name)
-            or (method_name.startswith("__") and method_name.endswith("__"))
-        ):
+        if not cls.is_non_dunder_identifier(method_name):
             raise NeedsInput(
                 f"`{method_name}` is not a valid non-dunder method name",
                 NeededInput.OWNER_PICK,
@@ -3189,9 +3180,6 @@ class ForeignAbsenceBranchProof(ConsumerBranchProofBase):
             dispatch_kind=dispatch_kind,
         )
 
-    def rationale(self) -> str:
-        return self.method_target.rationale(self)
-
     def edits(
         self, snapshot: CodemodSourceSnapshot, rationale: str
     ) -> tuple[NominalSourceEdit, ...]:
@@ -3270,13 +3258,16 @@ class PushForeignAbsenceBranchOperation(RepositorySourceReprovedOperation):
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
 
+_AST_MODULE_NAMES = ("ast", "_ast")
+
+
 def _module_imports_ast(module: ast.Module) -> bool:
     for node in ast.walk(module):
         if isinstance(node, ast.Import):
-            if any(alias.name in ("ast", "_ast") for alias in node.names):
+            if any(alias.name in _AST_MODULE_NAMES for alias in node.names):
                 return True
         elif isinstance(node, ast.ImportFrom):
-            if node.module in ("ast", "_ast"):
+            if node.module in _AST_MODULE_NAMES:
                 return True
     return False
 

@@ -130,7 +130,7 @@ class DataclassKeyValueSequenceProjectionDerivation(
             or not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)
         ):
             return None
-        source_replacement = cls.projection_replacement(
+        source_replacement = cls._key_value_replacement(
             context,
             boundary.authority,
             projection,
@@ -147,7 +147,7 @@ class DataclassKeyValueSequenceProjectionDerivation(
         )
 
     @staticmethod
-    def projection_replacement(
+    def _key_value_replacement(
         context: CodemodSelectorContext,
         authority: DataclassPayloadAuthorityTarget,
         projection: ReturnKeyValueSequenceProjectionTarget,
@@ -160,12 +160,9 @@ class DataclassKeyValueSequenceProjectionDerivation(
         last_offsets = geometry.node_offsets(element_run.last_element_node)
         sequence_offsets = geometry.node_offsets(projection.sequence_node)
         owner_source = geometry.segment_for_node(element_run.instance.owner_node)
-        if (
-            first_offsets is None
-            or last_offsets is None
-            or sequence_offsets is None
-            or owner_source is None
-        ):
+        if first_offsets is None or last_offsets is None:
+            return None
+        if sequence_offsets is None or owner_source is None:
             return None
         replacement_span = SourceTextSpan(
             start_offset=first_offsets[0],

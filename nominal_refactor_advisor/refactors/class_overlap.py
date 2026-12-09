@@ -3562,7 +3562,7 @@ class BaseFold:
             if descendant.option("order") == "True":
                 raise NeedsInput(f"`{descendant.qualname}` orders by field position", NeededInput.SOURCE_CHANGE)
             descendant.own_field_names
-            if {"__init__", "__match_args__"} & descendant.target.bound_names:
+            if _CONSTRUCTION_SURFACE_NAMES & descendant.target.bound_names:
                 raise NeedsInput(
                     f"`{descendant.qualname}` declares its own construction surface", NeededInput.PROOF
                 )
@@ -3704,6 +3704,9 @@ class BaseFold:
         )
 
 
+_CONSTRUCTION_SURFACE_NAMES = frozenset({"__init__", "__match_args__"})
+
+
 def require_no_positional_self_construction(
     snapshot: CodemodSourceSnapshot, symbols: Iterable[str]
 ) -> None:
@@ -3761,7 +3764,7 @@ class KeywordOnlyComposition:
             member = OverlapClass.for_symbol(self.snapshot, symbol)
             if member.option("order") == "True":
                 raise NeedsInput(f"`{member.qualname}` orders by field position", NeededInput.SOURCE_CHANGE)
-            if {"__init__", "__match_args__"} & member.target.bound_names:
+            if _CONSTRUCTION_SURFACE_NAMES & member.target.bound_names:
                 raise NeedsInput(
                     f"`{member.qualname}` declares its own construction surface", NeededInput.PROOF
                 )
