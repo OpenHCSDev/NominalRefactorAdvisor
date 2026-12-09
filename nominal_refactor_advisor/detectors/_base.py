@@ -427,8 +427,10 @@ def finding_spec_factory_for_defaults(
     return None
 
 
-def detector_config_option(default: object, help_text: str) -> object:
-    return field(default=default, metadata={"cli_help": help_text})
+def detector_config_option(default: int, help_text: str) -> int:
+    """A threshold the CLI exposes as `--name`, with `help_text` as its help."""
+    option: int = field(default=default, metadata={"cli_help": help_text})
+    return option
 
 
 @dataclass(frozen=True)
@@ -450,6 +452,30 @@ class DetectorConfig:
         "Minimum manual registration sites before surfacing a class-registration finding.",
     )
     min_reflective_selector_values: int = 2
+    min_type_case_functions: int = detector_config_option(
+        3,
+        "Minimum functions repeating one concrete type case analysis before surfacing it.",
+    )
+    min_structural_record_classes: int = detector_config_option(
+        3,
+        "Minimum classes hand-writing one structural record mechanic before surfacing it.",
+    )
+    min_keyed_family_roots: int = detector_config_option(
+        3,
+        "Minimum top-level packages repeating one keyed family before surfacing it.",
+    )
+    min_family_consumers: int = detector_config_option(
+        2,
+        "Minimum consumers of one implicit contract or keyed registry before surfacing it.",
+    )
+    min_family_cases: int = detector_config_option(
+        2,
+        "Minimum cases or descendants of one family before surfacing its hand-kept roster.",
+    )
+    min_projection_builder_keywords: int = detector_config_option(
+        6,
+        "Minimum keywords of a projection-only builder (every value a name, attribute or constant) before surfacing it.",
+    )
     min_repeated_module_expression_sites: int = detector_config_option(
         2,
         "Minimum sites of one pure module-attribute expression before surfacing a value-owner lead.",
@@ -5163,7 +5189,7 @@ def _manual_structural_record_mechanics_group_candidates(
     module: ParsedModule,
     config: DetectorConfig,
 ) -> tuple[ManualStructuralRecordMechanicsGroupCandidate, ...]:
-    threshold = max(3, config.min_registration_sites)
+    threshold = config.min_structural_record_classes
     classes: list[ManualStructuralRecordMechanicsClassCandidate] = []
     for node in (
         class_node
@@ -5471,8 +5497,8 @@ def _repeated_concrete_type_case_analysis_candidates(
     config: DetectorConfig,
 ) -> tuple[RepeatedConcreteTypeCaseAnalysisCandidate, ...]:
     class_index = modules.fact(ClassFamilyIndex)
-    min_function_count = max(3, config.min_registration_sites)
-    min_class_count = max(2, config.min_reflective_selector_values)
+    min_function_count = config.min_type_case_functions
+    min_class_count = config.min_reflective_selector_values
     candidates: list[RepeatedConcreteTypeCaseAnalysisCandidate] = []
     for module in modules:
         grouped: dict[str, list[ConcreteTypeCaseFunctionCandidate]] = defaultdict(list)
@@ -5567,7 +5593,7 @@ def _implicit_self_contract_mixin_candidates(
     config: DetectorConfig,
 ) -> tuple[ImplicitSelfContractMixinCandidate, ...]:
     class_index = modules.fact(ClassFamilyIndex)
-    min_consumer_count = max(2, config.min_registration_sites)
+    min_consumer_count = config.min_family_consumers
     candidates: list[ImplicitSelfContractMixinCandidate] = []
     for indexed_class in sorted(
         class_index.classes_by_symbol.values(), key=lambda item: item.symbol
