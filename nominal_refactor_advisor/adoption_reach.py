@@ -2,8 +2,10 @@
 names, by hand, or not at all.
 
 A capability every consumer should have belongs in an MRO every consumer shares.
-Where one consumer inherits a class and another constructs or calls it by hand, the
-second restates wiring the first gets from its lineage, and the two can disagree.
+Where one consumer inherits a class and another declares a class restating the
+capability's methods without inheriting it, the second restates what the first gets
+from its lineage, and the two can disagree. A consumer that only calls into or
+constructs the capability's family uses it; that is not holding it by hand.
 This module computes that distinction for `nra query adoption-matrix`.
 """
 
@@ -17,7 +19,36 @@ from pathlib import Path
 from string import Template
 from typing import ClassVar
 
-from nominal_refactor_advisor.query_report_rows import CapabilityReportRow
+from nominal_refactor_advisor.query_report_rows import CapabilityReportRow, QueryReportRow
+
+
+@dataclass(frozen=True)
+class HandWiredSite(QueryReportRow):
+    """One method of a consumer class restating a capability's own method (same name, same
+    parameters) where neither the capability nor any declaration of the method is in the
+    consumer class's MRO. `relation` is "forwards" when the body calls the same-named method
+    on something else, else "implements"."""
+
+    unit: str
+    consumer_class: str
+    capability_fqn: str
+    method: str
+    relation: str
+
+    @property
+    def text(self) -> str:
+        capability = self.capability_fqn.rsplit(".", 1)[-1]
+        consumer = self.consumer_class.rsplit(".", 1)[-1]
+        return (
+            f"{self.unit}: {consumer}.{self.method} {self.relation} "
+            f"{capability}.{self.method} ({self.location})"
+        )
+
+    @property
+    def target(self) -> str:
+        """`file:Class` for `nra codemod adopt-mixin --targets`."""
+
+        return f"{self.location.rsplit(':', 1)[0]}:{self.consumer_class.rsplit('.', 1)[-1]}"
 
 
 @dataclass(frozen=True)
@@ -40,23 +71,28 @@ class ClassGraph:
 
 @dataclass(frozen=True)
 class ConsumerUnit:
-    """One column of the matrix: the classes a consumer declares and the modules it owns."""
+    """One column of the matrix: the classes a consumer declares, the modules it owns, and
+    the methods of its classes that restate a capability's methods."""
 
     name: str
     classes: frozenset[str]
     modules: frozenset[str]
+    hand_sites: tuple[HandWiredSite, ...]
 
 
 @dataclass(frozen=True)
 class UnitReach:
     """`declared` is the consumer's own classes. `held_by_hop[h]` is every class in the MRO
     of a class reached within `h` hops: hop 0 is the consumer's own classes, and each
-    further hop is the classes the previous hop's code names. `named` is every class named
-    anywhere in that code."""
+    further hop is the classes the previous hop's code names. `hand_sites` is the consumer's
+    own methods restating a capability's methods."""
 
     declared: frozenset[str]
     held_by_hop: tuple[frozenset[str], ...]
-    named: frozenset[str]
+    hand_sites: tuple[HandWiredSite, ...]
+
+    def hand_sites_for(self, name: str) -> tuple[HandWiredSite, ...]:
+        return tuple(site for site in self.hand_sites if site.capability_fqn == name)
 
     @classmethod
     def of(cls, unit: ConsumerUnit, graph: ClassGraph, hops: int) -> UnitReach:
@@ -74,7 +110,7 @@ class UnitReach:
             frontier = graph.named_by(frontier | reached) - named - held
             named |= frontier
         return cls(
-            declared=unit.classes, held_by_hop=tuple(held_by_hop), named=frozenset(named)
+            declared=unit.classes, held_by_hop=tuple(held_by_hop), hand_sites=unit.hand_sites
         )
 
 
@@ -158,21 +194,24 @@ class InheritsThrough(Adoption):
 class ByHand(Adoption):
     hand_wired = True
     style = "by-hand"
-    meaning = "named in code the consumer reaches, in no MRO it reaches: constructed or called per consumer"
+    meaning = (
+        "in no MRO the consumer reaches, while a class it declares restates the class's methods "
+        "(same names and parameters)"
+    )
 
     @property
     def mark(self) -> str:
         return "by hand"
 
     def admits(self, name: str, reach: UnitReach) -> bool:
-        return name in reach.named
+        return bool(reach.hand_sites_for(name))
 
 
 @dataclass(frozen=True)
 class Absent(Adoption):
     held = False
     style = "absent"
-    meaning = "not reached"
+    meaning = "in no MRO the consumer reaches and restated by none of its classes (it may still call or construct it)"
 
     @property
     def mark(self) -> str:
@@ -184,10 +223,35 @@ class Absent(Adoption):
 
 @dataclass(frozen=True)
 class AdoptionCells(CapabilityReportRow):
-    """One class against every consumer, in consumer order."""
+    """One class against every consumer, in consumer order, with the restating methods of
+    every consumer that holds it by hand."""
 
     units: tuple[str, ...]
     cells: tuple[Adoption, ...]
+    hand_sites: tuple[HandWiredSite, ...]
+
+    @classmethod
+    def of(
+        cls,
+        capability: str,
+        capability_fqn: str,
+        location: str,
+        reach_by_unit: Mapping[str, UnitReach],
+    ) -> AdoptionCells:
+        cells = tuple(Adoption.of(capability_fqn, reach) for reach in reach_by_unit.values())
+        return cls(
+            capability=capability,
+            capability_fqn=capability_fqn,
+            location=location,
+            units=tuple(reach_by_unit),
+            cells=cells,
+            hand_sites=tuple(
+                site
+                for reach, cell in zip(reach_by_unit.values(), cells, strict=True)
+                if cell.hand_wired
+                for site in reach.hand_sites_for(capability_fqn)
+            ),
+        )
 
     def units_where(self, holds: Callable[[Adoption], bool]) -> tuple[str, ...]:
         return tuple(unit for unit, cell in zip(self.units, self.cells, strict=True) if holds(cell))
@@ -231,6 +295,7 @@ class AdoptionCells(CapabilityReportRow):
             "inherits": list(self.inheriting_units),
             "declares": list(self.declaring_units),
             "by_hand": list(self.hand_wired_units),
+            "by_hand_sites": [site.to_payload() for site in self.hand_sites],
             "missing": list(self.missing_units),
         }
 
@@ -251,7 +316,9 @@ class AdoptionMatrixPage:
         head = "".join(f"<th>{html.escape(unit)}</th>" for unit in rows[0].units)
         body = "".join(
             f"<tr class='{'split' if row.is_split else 'uniform'}'><td><b>{html.escape(row.capability)}</b>"
-            f"<br><span class='where'>{html.escape(row.location)}</span></td>"
+            f"<br><span class='where'>{html.escape(row.location)}</span>"
+            + "".join(f"<br><span class='where'>{html.escape(site.text)}</span>" for site in row.hand_sites)
+            + "</td>"
             + "".join(f"<td class='{cell.style}'>{html.escape(cell.mark)}</td>" for cell in row.cells)
             + "</tr>"
             for row in rows
@@ -278,7 +345,7 @@ class AdoptionMatrixPage:
                 (
                     self.section(
                         "Inherited by some, wired by hand by others",
-                        "The same class is in one consumer's MRO and constructed or called directly by another.",
+                        "The same class is in one consumer's MRO while another declares a class restating its methods.",
                         [row for row in held if row.is_hand_wired_beside_inheritors],
                     ),
                     self.section(
@@ -288,7 +355,7 @@ class AdoptionMatrixPage:
                     ),
                     self.section(
                         "Wired by hand everywhere it is used",
-                        "No consumer inherits the class; each one that has it names it directly.",
+                        "No consumer inherits the class; each one that has it restates its methods.",
                         [row for row in held if not row.inheriting_units and row.hand_wired_units],
                     ),
                     self.section(
