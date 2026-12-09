@@ -1235,7 +1235,7 @@ def _extract_one_contract_member(
                     body=[ast.Expr(value=ast.Constant(value=...))],
                     decorator_list=stub_decorators,
                     returns=copy.deepcopy(stmt.returns),
-                    type_params=copy.deepcopy(getattr(stmt, "type_params", [])),
+                    type_params=copy.deepcopy(stmt.type_params),
                 )
                 ast.fix_missing_locations(stub_node)
                 return ContractMember(

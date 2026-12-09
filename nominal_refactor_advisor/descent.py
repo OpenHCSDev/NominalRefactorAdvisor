@@ -27,7 +27,10 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     optional_values,
 )
-from nominal_refactor_advisor.ast_projection import StatementValue
+from nominal_refactor_advisor.ast_projection import (
+    StatementValue,
+    ast_body_statements,
+)
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import (
     REGISTERED_TYPE_LINEAGE,
@@ -2172,7 +2175,8 @@ class Fold(Cases):
             and _is_any_name(test.args[1], holder_names)
         ):
             return False
-        block = getattr(parents.get(node), "body", [])
+        parent = parents.get(node)
+        block = () if parent is None else ast_body_statements(parent)
         position = next(
             (index for index, statement in enumerate(block) if statement is node), None
         )
