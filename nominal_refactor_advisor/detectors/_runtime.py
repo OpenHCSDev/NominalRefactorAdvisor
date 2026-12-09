@@ -1395,24 +1395,21 @@ def _builder_call_projection_sort_key(
 
 @dataclass(frozen=True)
 class RepeatedBuilderCallProjectionDemand(CollectedFamilyDemand):
-    """Exact mapping keys capable of producing a repeated-builder finding."""
+    """Callees whose constructions can share a keyword bundle with a report target."""
 
-    exact_mapping_keys: frozenset[tuple[str, tuple[str, ...], tuple[str, ...]]]
+    callee_names: frozenset[str]
 
     @classmethod
     def from_report_targets(
         cls,
         target_items: tuple[object, ...],
     ) -> RepeatedBuilderCallProjectionDemand:
-        """Derive exact repository mapping keys from report-target shapes."""
+        """Derive the demanded callees from report-target shapes: any construction of
+        the same callee can share a sub-bundle of keywords with a target."""
 
         return cls(
-            exact_mapping_keys=frozenset(
-                (
-                    builder.callee_name,
-                    builder.field_names,
-                    builder.value_fingerprint,
-                )
+            callee_names=frozenset(
+                builder.callee_name
                 for builder in target_items
                 if isinstance(builder, BuilderCallShape)
             )
@@ -1421,11 +1418,7 @@ class RepeatedBuilderCallProjectionDemand(CollectedFamilyDemand):
     def includes(self, builder: BuilderCallShape) -> bool:
         """Return whether one builder participates in the demanded mapping."""
 
-        return (
-            builder.callee_name,
-            builder.field_names,
-            builder.value_fingerprint,
-        ) in self.exact_mapping_keys
+        return builder.callee_name in self.callee_names
 
     def project(self, items: tuple[object, ...]) -> tuple[BuilderCallShape, ...]:
         """Project cached or freshly collected shapes through this demand."""
@@ -1443,12 +1436,10 @@ def _collect_repeated_builder_call_ast_demand(
 ) -> list[object]:
     if not isinstance(demand, RepeatedBuilderCallProjectionDemand):
         raise TypeError("repeated-builder demand has the wrong authority type")
-    callee_names = frozenset(
-        callee_name
-        for callee_name, *_remainder in demand.exact_mapping_keys
-    )
     return list(
-        demand.project(module.fact(ModuleBuilderCallShapes).calling(callee_names))
+        demand.project(
+            module.fact(ModuleBuilderCallShapes).calling(demand.callee_names)
+        )
     )
 
 
@@ -1507,6 +1498,120 @@ class RepeatedBuilderCallShapeProjectionFamily(CollectedFamily[BuilderCallShape]
         )
 
 
+@dataclass(frozen=True)
+class KeywordBundle:
+    """`keyword=value` pairs that two or more constructions of one callee repeat verbatim.
+
+    A bundle is the pairs those constructions share, not their whole argument lists:
+    `HealStopStep(should_stop=False, promotes_best=reading.promotes_best, ...)` and
+    `HealStopStep(should_stop=True, reason=..., promotes_best=reading.promotes_best, ...)`
+    restate one projection of `reading` even though their full keyword sets differ.
+    """
+
+    pairs: frozenset[tuple[str, str]]
+    builders: tuple[BuilderCallShape, ...]
+
+    @property
+    def field_names(self) -> tuple[str, ...]:
+        order = self.builders[0].field_names
+        names = {name for name, _value in self.pairs}
+        return tuple(name for name in order if name in names)
+
+    @property
+    def is_whole_mapping(self) -> bool:
+        return all(len(builder.field_names) == len(self.pairs) for builder in self.builders)
+
+    @property
+    def summary(self) -> str:
+        callee = self.builders[0].callee_name
+        if self.is_whole_mapping:
+            return (
+                f"Call `{callee}` repeats the same field-mapping shape across "
+                f"{len(self.builders)} sites."
+            )
+        keywords = ", ".join(f"`{name}=`" for name in self.field_names)
+        return (
+            f"Call `{callee}` repeats the keyword bundle {keywords} verbatim across "
+            f"{len(self.builders)} constructions: declare it once (a factory taking its "
+            "source) and pass only what differs."
+        )
+
+    @staticmethod
+    def pairs_of(builder: BuilderCallShape) -> frozenset[tuple[str, str]]:
+        return frozenset(zip(builder.field_names, builder.value_fingerprint))
+
+    @classmethod
+    def repeated(
+        cls,
+        builders: Sequence[BuilderCallShape],
+        module_name_by_file: Mapping[str, str],
+        resolver: CompactClassReferenceResolver,
+        config: DetectorConfig,
+    ) -> tuple[KeywordBundle, ...]:
+        by_callee: dict[str, list[BuilderCallShape]] = defaultdict(list)
+        for builder in builders:
+            module_name = module_name_by_file.get(builder.file_path)
+            if module_name is None:
+                continue
+            callee_symbol = resolver.symbol_for(
+                module_name=module_name,
+                reference_parts=(builder.callee_name,),
+                allow_unique_unqualified=False,
+            )
+            if callee_symbol is not None:
+                by_callee[callee_symbol].append(builder)
+        bundles: list[KeywordBundle] = []
+        for _callee, group in sorted(by_callee.items()):
+            bundles.extend(cls._maximal_bundles(group, config))
+        return tuple(bundles)
+
+    @classmethod
+    def _maximal_bundles(
+        cls,
+        group: Sequence[BuilderCallShape],
+        config: DetectorConfig,
+    ) -> list[KeywordBundle]:
+        """Every pair of constructions proposes its shared pairs; a proposal is kept when
+        its supporting constructions are not already covered by a larger kept bundle."""
+
+        pair_sets = [cls.pairs_of(builder) for builder in group]
+        proposals: set[frozenset[tuple[str, str]]] = set()
+        for left in range(len(group)):
+            for right in range(left + 1, len(group)):
+                shared = pair_sets[left] & pair_sets[right]
+                if len(shared) == len(pair_sets[left]) == len(pair_sets[right]):
+                    if len(shared) >= config.min_builder_keywords:
+                        proposals.add(shared)
+                elif len(shared) >= config.min_shared_builder_keywords:
+                    proposals.add(shared)
+        ranked = sorted(
+            (
+                (
+                    pairs,
+                    tuple(
+                        builder
+                        for builder, builder_pairs in zip(group, pair_sets)
+                        if pairs <= builder_pairs
+                    ),
+                )
+                for pairs in proposals
+            ),
+            key=lambda item: (-len(item[1]) * len(item[0]), sorted(item[0])),
+        )
+        kept: list[KeywordBundle] = []
+        for pairs, supporters in ranked:
+            support = frozenset(supporters)
+            if any(support <= frozenset(bundle.builders) for bundle in kept):
+                continue
+            kept.append(
+                cls(
+                    pairs,
+                    sorted_tuple(supporters, key=lambda item: (item.file_path, item.lineno)),
+                )
+            )
+        return kept
+
+
 class RepeatedBuilderCallDetector(
     CompactClassIndexMultiProjectionDetector,
     SsotAuthorityBoundaryDetector,
@@ -1560,73 +1665,34 @@ class RepeatedBuilderCallDetector(
             ),
             key=lambda item: (item.file_path, item.lineno, item.symbol),
         )
-        return self._exact_mapping_findings(
-            builders, module_name_by_file, resolver, config
-        )
+        return [
+            self._bundle_finding(bundle)
+            for bundle in KeywordBundle.repeated(
+                builders, module_name_by_file, resolver, config
+            )
+        ]
 
-    def _exact_mapping_findings(
-        self,
-        builders: Sequence[BuilderCallShape],
-        module_name_by_file: Mapping[str, str],
-        resolver: CompactClassReferenceResolver,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        grouped: dict[
-            tuple[str, tuple[str, ...], tuple[str, ...]],
-            list[BuilderCallShape],
-        ] = defaultdict(list)
-        for builder in builders:
-            if len(builder.field_names) < config.min_builder_keywords:
-                continue
-            module_name = module_name_by_file.get(builder.file_path)
-            if module_name is None:
-                continue
-            callee_symbol = resolver.symbol_for(
-                module_name=module_name,
-                reference_parts=(builder.callee_name,),
-                allow_unique_unqualified=False,
-            )
-            if callee_symbol is None:
-                continue
-            grouped[
-                callee_symbol,
-                builder.field_names,
-                builder.value_fingerprint,
-            ].append(builder)
-        findings: list[RefactorFinding] = []
-        for group in grouped.values():
-            ordered = sorted_tuple(
-                group, key=lambda item: (item.file_path, item.lineno)
-            )
-            if (
-                len(ordered) < 2
-                or len({(builder.file_path, builder.symbol) for builder in ordered}) < 2
-            ):
-                continue
-            same_source = all(builder.source_arity == 1 for builder in ordered)
-            if len(ordered) < 3 and not same_source:
-                continue
-            evidence = tuple(builder.source_location for builder in ordered[:6])
-            findings.append(
-                self.build_finding(
-                    f"Call `{ordered[0].callee_name}` repeats the same field-mapping shape across {len(ordered)} sites.",
-                    evidence,
-                    capability_gap=(
-                        "single authoritative data-to-record mapping"
-                        if same_source
-                        else self.finding_spec.capability_gap
-                    ),
-                    projection_evidence=ordered[0].source_location,
-                    metrics=ConstructorOwnedMappingMetrics.from_field_names(
-                        mapping_site_count=len(ordered),
-                        mapping_name=ordered[0].callee_name,
-                        field_names=ordered[0].field_names,
-                        source_name=ordered[0].source_name,
-                        identity_field_names=ordered[0].identity_field_names,
-                    ),
-                )
-            )
-        return findings
+    def _bundle_finding(self, bundle: KeywordBundle) -> RefactorFinding:
+        first = bundle.builders[0]
+        return self.build_finding(
+            bundle.summary,
+            tuple(builder.source_location for builder in bundle.builders[:6]),
+            capability_gap=(
+                "single authoritative data-to-record mapping"
+                if bundle.is_whole_mapping
+                else self.finding_spec.capability_gap
+            ),
+            projection_evidence=first.source_location,
+            metrics=ConstructorOwnedMappingMetrics.from_field_names(
+                mapping_site_count=len(bundle.builders),
+                mapping_name=first.callee_name,
+                field_names=bundle.field_names,
+                source_name=first.source_name if bundle.is_whole_mapping else None,
+                identity_field_names=tuple(
+                    name for name in first.identity_field_names if name in bundle.field_names
+                ),
+            ),
+        )
 
 
 @dataclass(frozen=True)

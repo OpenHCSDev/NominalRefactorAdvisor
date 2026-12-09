@@ -1,0 +1,511 @@
+"""Track C of `nra query parallel-paths`: one state role declared by several owners.
+
+Function motifs (Track B) see what code *does*. A role such as "the accepted best checkpoint"
+is often not a function at all: one stage declares `_BestCheckpoint(val_ce, step, state)`,
+another keeps `best_state`, `best_step`, `best_val_loss` as loose instance fields, a third
+rebinds `best_obj`, `best_step`, `best_state` through `nonlocal` in a closure. Each owner
+names its slots with one shared leading word; the words after it (`step`, `state`, `val`,
+`loss`) are the role's fields. Owners whose slot groups share a leading word and overlap in
+their field words restate one state role; a declared class or a base class among them is the
+existing owner the others fold into.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from abc import ABC, abstractmethod
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import ClassVar
+
+from metaclass_registry import AutoRegisterMeta
+
+from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_records import _matches_subtrees
+from nominal_refactor_advisor.query_report_rows import QueryReportRow
+
+_CAMEL_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
+_MIN_SHARED_WORDS = 2
+_MIN_ROLE_WORD = 3
+
+
+def _slot_words(name: str) -> tuple[str, ...]:
+    return tuple(word for word in name.strip("_").lower().split("_") if word)
+
+
+def _class_role_word(class_fqn: str) -> str:
+    """The leading word of a class name, the role it declares (`_BestCheckpoint` -> `best`);
+    empty when that word is too short to name a role."""
+    words = _CAMEL_WORD.findall(class_fqn.rsplit(".", 1)[-1])
+    role = words[0].lower() if words else ""
+    return role if len(role) >= _MIN_ROLE_WORD else ""
+
+
+def _by_leading_word(names: Iterable[str]) -> dict[str, frozenset[str]]:
+    """Names grouped by their first `_` word, keeping groups of two or more under a role-sized word."""
+    groups: dict[str, set[str]] = defaultdict(set)
+    for name in names:
+        words = _slot_words(name)
+        if len(words) >= 2:
+            groups[words[0]].add(name)
+    return {
+        token: frozenset(slots)
+        for token, slots in groups.items()
+        if len(token) >= _MIN_ROLE_WORD and len(slots) >= 2
+    }
+
+
+@dataclass
+class _RoleBuckets:
+    """Slot groups sorted by what their form does in a cluster."""
+
+    holders: list[StateSlotGroup] = field(default_factory=list)
+    declared: list[StateSlotGroup] = field(default_factory=list)
+    owners: list[StateSlotGroup] = field(default_factory=list)
+    copies: list[StateSlotGroup] = field(default_factory=list)
+
+
+class _StateOwnerForm(ABC, metaclass=AutoRegisterMeta):
+    """How one owner holds a state role's slots."""
+
+    __registry_key__ = "form_name"
+    __skip_if_no_key__ = True
+    form_name: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def describe(cls, group: StateSlotGroup) -> str: ...
+
+    @classmethod
+    def place_for_clustering(cls, group: StateSlotGroup, buckets: _RoleBuckets) -> None:
+        """Groups that hold state join clusters by overlapping each other."""
+        buckets.holders.append(group)
+
+    @classmethod
+    def place_by_ownership(cls, group: StateSlotGroup, buckets: _RoleBuckets) -> None:
+        """A group is a copy of the role unless its form already owns it."""
+        buckets.copies.append(group)
+
+
+class _RoleOwnerForm(_StateOwnerForm):
+    """Forms that already own the role: the copies fold into them."""
+
+    @classmethod
+    def place_by_ownership(cls, group: StateSlotGroup, buckets: _RoleBuckets) -> None:
+        buckets.owners.append(group)
+
+
+class _DeclaredStateClass(_RoleOwnerForm):
+    form_name = "declared class"
+
+    @classmethod
+    def describe(cls, group: StateSlotGroup) -> str:
+        return f"class {group.owner_name} declares {', '.join(group.slots)}"
+
+    @classmethod
+    def place_for_clustering(cls, group: StateSlotGroup, buckets: _RoleBuckets) -> None:
+        """A class named `RouterTracker` shares a prefix with `router_head`, not necessarily a
+        role, so declared classes attach to a cluster only after it forms."""
+        buckets.declared.append(group)
+
+
+class _InheritedFields(_RoleOwnerForm):
+    form_name = "base-class fields"
+
+    @classmethod
+    def describe(cls, group: StateSlotGroup) -> str:
+        return f"base {group.owner_name} already declares {', '.join(group.slots)} for its subclasses"
+
+
+class _LooseInstanceFields(_StateOwnerForm):
+    form_name = "loose fields"
+
+    @classmethod
+    def describe(cls, group: StateSlotGroup) -> str:
+        return f"{group.owner_name} keeps loose fields {', '.join(group.slots)}"
+
+
+class _ClosureState(_StateOwnerForm):
+    form_name = "closure"
+
+    @classmethod
+    def describe(cls, group: StateSlotGroup) -> str:
+        return f"{group.owner_name} rebinds nonlocal {', '.join(group.slots)}"
+
+
+@dataclass(frozen=True)
+class StateSlotGroup:
+    """One owner's slots sharing a leading word, with where they are written and read."""
+
+    owner: str
+    form: type[_StateOwnerForm]
+    token: str
+    slots: tuple[str, ...]
+    location: str
+    writers: tuple[str, ...]
+    readers: tuple[str, ...]
+
+    @classmethod
+    def of(
+        cls,
+        owner: str,
+        form: type[_StateOwnerForm],
+        token: str,
+        slots: Iterable[str],
+        location: str,
+        writers: Iterable[str],
+        readers: Iterable[str],
+    ) -> StateSlotGroup:
+        return cls(
+            owner, form, token, tuple(sorted(slots)), location,
+            tuple(sorted(set(writers))), tuple(sorted(set(readers))),
+        )
+
+    @property
+    def key(self) -> str:
+        return f"{self.owner}:{self.token}:{','.join(self.slots)}"
+
+    @property
+    def owner_name(self) -> str:
+        return self.owner.rsplit(".", 1)[-1]
+
+    @property
+    def field_words(self) -> frozenset[str]:
+        words: set[str] = set()
+        for slot in self.slots:
+            parts = _slot_words(slot)
+            words.update(parts[1:] if parts and parts[0] == self.token else parts)
+        return frozenset(words)
+
+    def shares_role_with(self, other: StateSlotGroup) -> bool:
+        return self.owner != other.owner and (
+            len(self.field_words & other.field_words) >= _MIN_SHARED_WORDS
+        )
+
+    def covers_role(self, role_words: frozenset[str]) -> bool:
+        """Whether this group declares at least half of a role's fields (and two of them)."""
+        needed = max(_MIN_SHARED_WORDS, (len(role_words) + 1) // 2)
+        return len(self.field_words & role_words) >= needed
+
+    def line_text(self, new_keys: frozenset[str] = frozenset()) -> str:
+        lifecycle = ""
+        if self.writers:
+            lifecycle += f"; written in {', '.join(self.writers[:4])}"
+        if self.readers:
+            lifecycle += f"; read in {', '.join(self.readers[:4])}"
+        mark = "+" if self.key in new_keys else "-"
+        return f"    {mark} [{self.form.form_name}] {self.form.describe(self)} ({self.location}){lifecycle}"
+
+
+@dataclass(frozen=True)
+class StateShapeCluster(QueryReportRow):
+    """Owners whose slot groups restate one state role."""
+
+    token: str
+    shared_words: tuple[str, ...]
+    declared_owners: tuple[str, ...]
+    owner_count: int
+    members: tuple[str, ...]
+    codemod_hint: str
+
+    def lines(
+        self, groups: Sequence[StateSlotGroup], new_keys: frozenset[str] = frozenset()
+    ) -> list[str]:
+        owner_note = (
+            f"  existing owner: {', '.join(self.declared_owners)}"
+            if self.declared_owners
+            else "  no declared owner yet"
+        )
+        header = (
+            f"  [{self.token}_*] {self.owner_count} owners restate one state role; shared fields: "
+            f"{', '.join(self.shared_words)} |{owner_note}"
+        )
+        return [
+            header,
+            *(group.line_text(new_keys) for group in groups),
+            f"    Next: {self.codemod_hint}",
+        ]
+
+
+@dataclass
+class _SlotLedger:
+    """Instance slots per class, with the methods that write and read each one."""
+
+    slots: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    writers: dict[tuple[str, str], set[str]] = field(default_factory=lambda: defaultdict(set))
+    readers: dict[tuple[str, str], set[str]] = field(default_factory=lambda: defaultdict(set))
+    locations: dict[str, str] = field(default_factory=dict)
+
+    def add_slot(self, owner: str, name: str, location: str) -> None:
+        self.slots[owner].add(name)
+        self.locations.setdefault(owner, location)
+
+    def methods(self, table: Mapping[tuple[str, str], set[str]], owner: str, slots: Iterable[str]) -> set[str]:
+        return {method for slot in slots for method in table.get((owner, slot), ())}
+
+
+class _SlotAccess(ABC, metaclass=AutoRegisterMeta):
+    """What one field-access mode of the query index contributes to the slot ledger."""
+
+    __registry__: ClassVar[dict[str, type[_SlotAccess]]]
+    __registry_key__: ClassVar[str] = "mode_name"
+    mode_name: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def record(
+        cls, ledger: _SlotLedger, owner: str, name: str, method: str, on_self: bool, location: str
+    ) -> None: ...
+
+
+class _DeclaredSlot(_SlotAccess):
+    mode_name = "declare"
+
+    @classmethod
+    def record(
+        cls, ledger: _SlotLedger, owner: str, name: str, method: str, on_self: bool, location: str
+    ) -> None:
+        del method, on_self
+        ledger.add_slot(owner, name, location)
+
+
+class _WrittenSlot(_SlotAccess):
+    mode_name = "write"
+
+    @classmethod
+    def record(
+        cls, ledger: _SlotLedger, owner: str, name: str, method: str, on_self: bool, location: str
+    ) -> None:
+        if on_self:
+            ledger.add_slot(owner, name, location)
+            ledger.writers[owner, name].add(method)
+
+
+class _ReadSlot(_SlotAccess):
+    mode_name = "read"
+
+    @classmethod
+    def record(
+        cls, ledger: _SlotLedger, owner: str, name: str, method: str, on_self: bool, location: str
+    ) -> None:
+        del location
+        if on_self:
+            ledger.readers[owner, name].add(method)
+
+
+@dataclass(frozen=True)
+class _SlotCollector:
+    """Per-owner slot groups from the query index (classes) and the source (closures)."""
+
+    index: RepositoryQueryIndex
+    subtrees: tuple[str, ...]
+
+    def _in_scope(self, src_path: str) -> bool:
+        return not self.subtrees or _matches_subtrees(self.index.relpath(src_path), self.subtrees)
+
+    def _ledger(self) -> _SlotLedger:
+        ledger = _SlotLedger()
+        for name, rows in self.index.field_accesses_by_name.items():
+            for src_path, line, scope, mode, owner_hint, _depth, receiver in rows:
+                access = _SlotAccess.__registry__.get(mode)
+                if access is None or receiver not in self.index.classes_by_fqn:
+                    continue
+                if self._in_scope(src_path):
+                    access.record(
+                        ledger, receiver, name, scope.rsplit(".", 1)[-1],
+                        owner_hint == "self", f"{self.index.relpath(src_path)}:{line}",
+                    )
+        return ledger
+
+    def class_groups(self) -> Iterable[StateSlotGroup]:
+        ledger = self._ledger()
+        for owner, written_slots in ledger.slots.items():
+            inherited = {
+                slot
+                for ancestor in self.index.c3_mro(owner)[1:]
+                for slot in ledger.slots.get(ancestor, ())
+            }
+            owner_slots = written_slots - inherited
+            if len(owner_slots) < 2:
+                continue
+            by_token = _by_leading_word(owner_slots)
+            role_word = _class_role_word(owner)
+            groups: dict[str, tuple[type[_StateOwnerForm], frozenset[str]]] = {
+                token: (
+                    _InheritedFields if self.index.all_subclasses(owner) else _LooseInstanceFields,
+                    token_slots,
+                )
+                for token, token_slots in by_token.items()
+            }
+            if role_word and role_word not in by_token:
+                groups[role_word] = (_DeclaredStateClass, frozenset(owner_slots))
+            for token, (form, token_slots) in groups.items():
+                yield StateSlotGroup.of(
+                    owner, form, token, token_slots, ledger.locations.get(owner, ""),
+                    ledger.methods(ledger.writers, owner, token_slots),
+                    ledger.methods(ledger.readers, owner, token_slots),
+                )
+
+    def closure_groups(self) -> Iterable[StateSlotGroup]:
+        for module in self.index.modules:
+            src_path = module.source_path
+            if not self._in_scope(src_path):
+                continue
+            text = Path(src_path).read_text(encoding="utf-8")
+            if "nonlocal " not in text:
+                continue
+            visitor = _NonlocalVisitor([module.import_name], {})
+            visitor.visit(ast.parse(text))
+            rel_path = self.index.relpath(src_path)
+            for owner, (names, writers, line) in visitor.found.items():
+                for token, slots in _by_leading_word(names).items():
+                    yield StateSlotGroup.of(
+                        owner, _ClosureState, token, slots, f"{rel_path}:{line}", writers, ()
+                    )
+
+
+@dataclass
+class _NonlocalVisitor(ast.NodeVisitor):
+    """Nonlocal names per enclosing function, named by its full dotted scope, with the nested
+    functions that rebind them."""
+
+    scope: list[str]
+    found: dict[str, tuple[set[str], set[str], int]]
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.scope.append(node.name)
+        self.generic_visit(node)
+        self.scope.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        owner = ".".join(self.scope[:-1])
+        names, writers, _line = self.found.setdefault(owner, (set(), set(), node.lineno))
+        names.update(node.names)
+        writers.add(self.scope[-1])
+
+
+def find_state_shape_clusters(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    *,
+    target_filter: str,
+) -> list[tuple[StateShapeCluster, tuple[StateSlotGroup, ...]]]:
+    """Group owners' slot groups by leading word, joined where their field words overlap."""
+
+    collector = _SlotCollector(index, tuple(subtrees))
+    by_token: dict[str, list[StateSlotGroup]] = defaultdict(list)
+    for group in (*collector.class_groups(), *collector.closure_groups()):
+        by_token[group.token].append(group)
+
+    clusters: list[tuple[StateShapeCluster, tuple[StateSlotGroup, ...]]] = []
+    for token, groups in sorted(by_token.items()):
+        for component in _role_clusters(groups):
+            if target_filter and not _names_target(token, component, target_filter):
+                continue
+            row = _cluster_row(token, component)
+            if row is not None:
+                clusters.append(row)
+    clusters.sort(key=lambda item: (-item[0].owner_count * max(len(item[0].shared_words), 1), item[0].token))
+    return clusters
+
+
+def _names_target(token: str, component: Sequence[StateSlotGroup], target_filter: str) -> bool:
+    return token == target_filter.lower() or any(target_filter in group.owner for group in component)
+
+
+def _cluster_row(
+    token: str, component: Sequence[StateSlotGroup]
+) -> tuple[StateShapeCluster, tuple[StateSlotGroup, ...]] | None:
+    buckets = _RoleBuckets()
+    for group in component:
+        group.form.place_by_ownership(group, buckets)
+    owner_count = len({group.owner for group in component})
+    if owner_count < 2 or not buckets.copies:
+        return None
+    shared = _shared_words(component)
+    owners = sorted(buckets.owners, key=lambda group: (-len(group.field_words & shared), group.owner))
+    declared = tuple(f"{group.owner_name} ({group.location})" for group in owners)
+    hint = (
+        f"fold the other {len(buckets.copies)} owner(s) into {owners[0].owner_name}: "
+        "nra codemod rename-member / rebase-class"
+        if owners
+        else f"declare one `{token.title()}State` dataclass owning {', '.join(sorted(shared)[:6])}; "
+        "replace each loose group with one field of it"
+    )
+    ordered = (*owners, *sorted(buckets.copies, key=lambda group: group.owner))
+    return (
+        StateShapeCluster(
+            location=ordered[0].location,
+            token=token,
+            shared_words=tuple(sorted(shared)),
+            declared_owners=declared,
+            owner_count=owner_count,
+            members=tuple(group.form.describe(group) for group in ordered),
+            codemod_hint=hint,
+        ),
+        ordered,
+    )
+
+
+def _shared_words(groups: Iterable[StateSlotGroup]) -> frozenset[str]:
+    """Field words two or more of the groups use: the role's fields."""
+    counts: dict[str, int] = defaultdict(int)
+    for group in groups:
+        for word in group.field_words:
+            counts[word] += 1
+    return frozenset(word for word, count in counts.items() if count >= 2)
+
+
+def _role_clusters(groups: Sequence[StateSlotGroup]) -> list[list[StateSlotGroup]]:
+    """Components over the slot groups that hold state (fields, base-class fields, closures),
+    joined only by strong overlap (two shared field words), so one generic word never chains
+    unrelated owners together. A declared class joins a formed component when it covers half
+    of the component's role fields.
+    """
+
+    buckets = _RoleBuckets()
+    for group in groups:
+        group.form.place_for_clustering(group, buckets)
+    holders = buckets.holders
+    component_of = list(range(len(holders)))
+
+    def root(position: int) -> int:
+        path = [position]
+        for _hop in range(len(holders)):
+            parent = component_of[path[-1]]
+            if parent == path[-1]:
+                break
+            path.append(parent)
+        for item in path:
+            component_of[item] = path[-1]
+        return path[-1]
+
+    for left in range(len(holders)):
+        for right in range(left + 1, len(holders)):
+            if holders[left].shares_role_with(holders[right]):
+                component_of[root(left)] = root(right)
+    by_root: dict[int, list[StateSlotGroup]] = defaultdict(list)
+    for position, group in enumerate(holders):
+        by_root[root(position)].append(group)
+    clusters: list[list[StateSlotGroup]] = []
+    for members in by_root.values():
+        if len(members) < 2:
+            continue
+        role_words = _shared_words(members)
+        owners = {group.owner for group in members}
+        for group in buckets.declared:
+            if group.owner not in owners and group.covers_role(role_words):
+                members.insert(0, group)
+                owners.add(group.owner)
+        clusters.append(members)
+    return clusters

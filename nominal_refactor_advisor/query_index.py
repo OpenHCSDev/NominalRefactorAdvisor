@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pickle
+import subprocess
+import tempfile
 import time
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -656,6 +659,32 @@ class RepositoryQueryIndex:
     _inline_refs: Mapping[str, tuple[ReferenceSiteTuple, ...]] | None = None
     _inline_fields: Mapping[str, tuple[FieldAccessTuple, ...]] | None = None
     _inline_calls: Mapping[str, tuple[CallSiteTuple, ...]] | None = None
+
+    @contextlib.contextmanager
+    def at_revision(self, revision: str) -> Iterator[RepositoryQueryIndex]:
+        """This root's index as of git `revision`, built from an exported copy of that tree.
+
+        The copy lives until the context exits, so verbs that read source text from the
+        index's paths keep working on it."""
+
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ("git", "-C", str(self.root), *args),
+                capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
+            ).stdout.strip()
+
+        prefix = git("rev-parse", "--show-prefix")
+        with tempfile.TemporaryDirectory(prefix="nra-query-base-") as export_dir:
+            archive = subprocess.run(
+                ("git", "-C", str(self.root), "archive", revision, "--", prefix or "."),
+                capture_output=True, check=True, stdin=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ("tar", "-x", "-C", export_dir), input=archive.stdout, check=True
+            )
+            yield type(self).load(
+                Path(export_dir) / prefix, include_tests=self.include_tests, use_cache=False
+            )
 
     @classmethod
     def load(
