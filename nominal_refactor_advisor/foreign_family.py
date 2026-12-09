@@ -221,16 +221,20 @@ class LoopIteration(ForeignAdapter):
         """The nodes in which the target holds an item of the iterable."""
 
 
-class ForLoop(LoopIteration):
-    """`for target in iterable:`, its body and its `else` branch."""
-
-    adapts = ast.For
+class StatementLoop(LoopIteration):
+    """A `for` statement: the target holds in its body and its `else` branch."""
 
     def region(self, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:
         return (*self.node.body, *self.node.orelse)
 
 
-class AsyncForLoop(ForLoop):
+class ForLoop(StatementLoop):
+    """`for target in iterable:`."""
+
+    adapts = ast.For
+
+
+class AsyncForLoop(StatementLoop):
     """`async for target in iterable:`."""
 
     adapts = ast.AsyncFor
