@@ -219,6 +219,9 @@ from nominal_refactor_advisor.codemod_runtime import (
     format_codemod_unified_diff as format_codemod_unified_diff,
     simulate_planned_rewrites as simulate_planned_rewrites,
 )
+from nominal_refactor_advisor.refactors.rebase_class import (
+    RebaseClassOperation as RebaseClassOperation,
+)
 from nominal_refactor_advisor.refactors.adopt_mixin import (
     AdoptMixinOperation as AdoptMixinOperation,
 )
@@ -247,6 +250,12 @@ from nominal_refactor_advisor.codemod_cli import (
     CodemodExecutionResult as CodemodExecutionResult,
     adopt_mixin as adopt_mixin,
     adopt_mixin_operation as adopt_mixin_operation,
+    rebase_class as rebase_class,
+    inline_forwarder_operation as inline_forwarder_operation,
+    fold_keywords_operation as fold_keywords_operation,
+    require_param_operation as require_param_operation,
+    promote_guarded_import_operations as promote_guarded_import_operations,
+    rebase_class_operation as rebase_class_operation,
     cutover_module as cutover_module,
     cutover_module_operation as cutover_module_operation,
     delete_unused_base as delete_unused_base,

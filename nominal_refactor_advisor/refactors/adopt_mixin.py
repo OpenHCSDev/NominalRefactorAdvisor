@@ -165,21 +165,31 @@ class TrailingPlacement(MixinPlacement):
         return (*kept, mixin)
 
 
-class _MemberResolver:
+class MemberResolver:
     """Which class in a C3 order answers a member name. A native terminal
     (`object`, `ABC`) answers nothing a mixin is adopted for; a class NRA cannot
     read may answer any name."""
 
     def __init__(self, snapshot: CodemodSourceSnapshot) -> None:
-        self._bodies = snapshot.class_overlap_verdicts.bodies.classes_by_symbol
+        self._verdicts = snapshot.class_overlap_verdicts
+
+    def own_members(self, symbol: str) -> frozenset[str]:
+        """What the class itself declares."""
+
+        return self._members(symbol) or frozenset()
+
+    def _members(self, symbol: str) -> frozenset[str] | None:
+        """What a scanned or installed class declares; None when NRA cannot read it."""
+
+        declared = self._verdicts.ancestor(symbol)
+        return None if declared is None else declared.member_binding_names
 
     def offered_members(self, mixin_order: tuple[str, ...]) -> frozenset[str]:
         return frozenset(
             name
             for symbol in mixin_order
             if NativeMroBase.for_qualified_name(symbol) is None
-            and (body := self._bodies.get(symbol)) is not None
-            for name in body.member_binding_names
+            for name in self._members(symbol) or ()
         )
 
     def answer(
@@ -190,8 +200,8 @@ class _MemberResolver:
         for symbol in order[1:]:
             if NativeMroBase.for_qualified_name(symbol) is not None:
                 continue
-            body = self._bodies.get(symbol)
-            if body is None or member in body.member_binding_names:
+            members = self._members(symbol)
+            if members is None or member in members:
                 return symbol
         return None
 
@@ -208,8 +218,10 @@ class _MemberResolver:
     ) -> bool:
         new_answer = self.answer(member, new_order, own_after)
         if dropped:
-            return new_answer in mixin_lineage and (
-                self._bodies.get(new_answer) is not None
+            return (
+                new_answer is not None
+                and new_answer in mixin_lineage
+                and self._members(new_answer) is not None
             )
         old_answer = self.answer(member, old_order, own_before)
         if old_answer is None:
@@ -259,7 +271,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         verdicts = snapshot.class_overlap_verdicts
         family_index = snapshot.required_class_family_index
         mixin_lineage = frozenset(verdicts.linearized(mixin_symbol))
-        resolver = _MemberResolver(snapshot)
+        resolver = MemberResolver(snapshot)
         offered = resolver.offered_members(verdicts.linearized(mixin_symbol))
         placements: dict[str, type[MixinPlacement]] = {}
         for adopter_symbol, own_members in adopters:

@@ -9,13 +9,14 @@ serializing intermediate JSON plan files.
 from __future__ import annotations
 
 import argparse
+import ast
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import sys
 from abc import ABC, abstractmethod
-from typing import ClassVar
+from typing import ClassVar, cast
 
 from nominal_refactor_advisor.analysis import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import (
@@ -32,6 +33,7 @@ from nominal_refactor_advisor.codemod_operations import (
 from nominal_refactor_advisor.codemod_scope_validation import (
     CodemodLexicalScopeError,
 )
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import (
     SourceRewriteTarget,
 )
@@ -47,6 +49,10 @@ from nominal_refactor_advisor.codemod_runtime import (
 )
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
+from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
+from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
+from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
+from nominal_refactor_advisor.refactors.require_param import RequireParameterOperation
 from nominal_refactor_advisor.refactors.class_base import (
     DeleteUnusedBaseOperation,
     HoistSharedBaseOperation,
@@ -61,6 +67,7 @@ from nominal_refactor_advisor.refactors.module_move import (
     CutoverModuleToExistingModuleOperation,
     DependencyClosureModuleSymbolSelectionOperationABC,
     DissolveModuleOperation,
+    PromoteGuardedImportOperation,
     ExtractSymbolClosureToNewModuleOperation,
     MoveSymbolClosureToModuleOperation,
     RelocateModuleToNewModuleOperation,
@@ -69,6 +76,10 @@ from nominal_refactor_advisor.refactors.module_move import (
     WholeModuleRelocationOperationABC,
 )
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import DestinationRegistrationWiring
+from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.lexical_bindings import ImportFromModuleName
+from nominal_refactor_advisor.foreign_family import ImportFromStatement
 from nominal_refactor_advisor.refactors.parameter_object import (
     IntroduceParameterObjectOperation,
 )
@@ -343,6 +354,7 @@ def extract_symbol_closure_operation(
     existing_destination_owner: bool = False,
     extract_base_below_subclasses: bool = False,
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
+    registration_anchors: Iterable[str | Path] = (),
     rationale: str = "",
 ) -> DependencyClosureModuleSymbolSelectionOperationABC:
     """Build the canonical closure-move operation for carving symbols out of a module.
@@ -382,6 +394,7 @@ def extract_symbol_closure_operation(
                 maximum_moved_symbol_count=max_symbols,
                 stop_at_source_symbols=stop_names,
                 registration_wiring=resolved_wiring,
+                registration_anchors=tuple(_resolved_posix(anchor) for anchor in registration_anchors),
                 rationale=rationale,
             )
         return RelocateSymbolClosureToModuleOperation(
@@ -391,6 +404,7 @@ def extract_symbol_closure_operation(
             maximum_moved_symbol_count=max_symbols,
             stop_at_source_symbols=stop_names,
             registration_wiring=resolved_wiring,
+                registration_anchors=tuple(_resolved_posix(anchor) for anchor in registration_anchors),
             prune_source_exports=prune_source_exports,
             rationale=rationale,
         )
@@ -403,6 +417,7 @@ def extract_symbol_closure_operation(
             stop_at_source_symbols=stop_names,
             destination_docstring=destination_docstring,
             registration_wiring=resolved_wiring,
+                registration_anchors=tuple(_resolved_posix(anchor) for anchor in registration_anchors),
             rationale=rationale,
         )
     return RelocateSymbolClosureToNewModuleOperation(
@@ -413,6 +428,7 @@ def extract_symbol_closure_operation(
         stop_at_source_symbols=stop_names,
         destination_docstring=destination_docstring,
         registration_wiring=resolved_wiring,
+                registration_anchors=tuple(_resolved_posix(anchor) for anchor in registration_anchors),
         prune_source_exports=prune_source_exports,
         rationale=rationale,
     )
@@ -432,6 +448,7 @@ def extract_symbol_closure(
     import_destination_from_source: bool = False,
     existing_destination_owner: bool = False,
     extract_base_below_subclasses: bool = False,
+    registration_anchors: Iterable[str | Path] = (),
     registration_wiring: type[DestinationRegistrationWiring] | None = None,
     paths: str | Path | Iterable[str | Path] = ".",
     apply: bool = False,
@@ -456,6 +473,7 @@ def extract_symbol_closure(
         import_destination_from_source=import_destination_from_source,
         existing_destination_owner=existing_destination_owner,
         extract_base_below_subclasses=extract_base_below_subclasses,
+        registration_anchors=registration_anchors,
         registration_wiring=registration_wiring,
     )
     return run_codemod(
@@ -743,6 +761,68 @@ def _resolve_class_spec(
     return _qualified_rewrite_target(location_text, qualname)
 
 
+def _qualified_class_name(spec: str, snapshot: CodemodSourceSnapshot) -> str:
+    """`pkg.mod:Class`, `pkg.mod.Class`, or `path/to/file.py:Class` as one qualified name."""
+
+    location_text, separator, qualname = (part.strip() for part in spec.partition(":"))
+    if not separator:
+        return location_text
+    resolved = ResolvedClassTarget.from_rewrite_target(snapshot, _resolve_class_spec(spec, snapshot))
+    module_name = snapshot.module_import_graph.required_module_name_for_file_path(resolved.file_path)
+    return f"{module_name}.{qualname}"
+
+
+def rebase_class_operation(
+    target_spec: str,
+    old_base: str,
+    new_base: str,
+    *,
+    snapshot: CodemodSourceSnapshot,
+    rationale: str = "",
+) -> RebaseClassOperation:
+    """Build an atomic operation replacing one base of a class with another."""
+
+    return RebaseClassOperation(
+        target=_resolve_class_spec(target_spec, snapshot),
+        old_base=_qualified_class_name(old_base, snapshot),
+        new_base=_qualified_class_name(new_base, snapshot),
+        rationale=rationale,
+    )
+
+
+def rebase_class(
+    target_spec: str,
+    old_base: str,
+    new_base: str,
+    *,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Replace one base of a class with another class, import it, prune the old import."""
+
+    resolved_snapshot = (
+        snapshot
+        if snapshot is not None
+        else snapshot_from_paths(
+            paths,
+            include_tests=include_tests,
+            auto_context=auto_context,
+            context_roots=context_roots,
+            exclude_paths=exclude_paths,
+        )
+    )
+    return run_codemod(
+        rebase_class_operation(target_spec, old_base, new_base, snapshot=resolved_snapshot),
+        apply=apply,
+        snapshot=resolved_snapshot,
+    )
+
+
 def adopt_mixin_operation(
     base_spec: str,
     target_specs: Iterable[str],
@@ -896,6 +976,80 @@ def delete_unused_base(
         context_roots=context_roots,
         exclude_paths=exclude_paths,
         snapshot=snapshot,
+    )
+
+
+def promote_guarded_import_operations(
+    source_path: str | Path,
+    snapshot: CodemodSourceSnapshot,
+) -> tuple[PromoteGuardedImportOperation, ...]:
+    """One promotion per module the file's `if TYPE_CHECKING:` guards import from."""
+
+    resolved = _resolved_posix(source_path)
+    names_by_module: dict[str, list[str]] = {}
+    for statement in ImportFromStatement.within(
+        ModuleImportScope.TYPE_CHECKING.import_statements(snapshot.module_nodes_by_file_path[resolved])
+    ):
+        module = ImportFromModuleName.from_node(cast(ast.ImportFrom, statement)).source
+        names_by_module.setdefault(module, []).extend(alias.name for alias in statement.names)
+    if not names_by_module:
+        raise NeedsInput(f"{resolved} has no guarded `from ... import` to promote", NeededInput.SOURCE_CHANGE)
+    return tuple(
+        PromoteGuardedImportOperation(
+            target=SourceRewriteTarget(file_path=resolved),
+            module_name=module,
+            import_names=tuple(names),
+        )
+        for module, names in names_by_module.items()
+    )
+
+
+def require_param_operation(
+    target_path: str | Path,
+    function_qualname: str,
+    parameter_name: str,
+    *,
+    rationale: str = "",
+) -> RequireParameterOperation:
+    """Build an atomic operation making an optional parameter required and deleting its None guards."""
+
+    return RequireParameterOperation(
+        target=_qualified_rewrite_target(target_path, function_qualname),
+        parameter_name=parameter_name,
+        rationale=rationale,
+    )
+
+
+def fold_keywords_operation(
+    target_path: str | Path,
+    target_class: str,
+    source_name: str,
+    *,
+    factory_name: str = "",
+    rationale: str = "",
+) -> FoldKeywordBundleOperation:
+    """Build an atomic operation folding a keyword bundle copied from one source into a factory."""
+
+    return FoldKeywordBundleOperation(
+        target=_qualified_rewrite_target(target_path, target_class),
+        source_name=source_name,
+        factory_name=factory_name,
+        rationale=rationale,
+    )
+
+
+def inline_forwarder_operation(
+    target_path: str | Path,
+    target_class: str,
+    method_name: str,
+    *,
+    rationale: str = "",
+) -> InlineForwarderOperation:
+    """Build an atomic operation inlining a forwarding method at every call site and deleting it."""
+
+    return InlineForwarderOperation(
+        target=_qualified_rewrite_target(target_path, f"{target_class}.{method_name}"),
+        rationale=rationale,
     )
 
 
@@ -1290,6 +1444,16 @@ class ExtractCodemodVerb(SingleOperationCodemodVerb):
                 "via source's own callers/package without upward destination->source imports)"
             ),
         )
+        parser.add_argument(
+            "--registration-anchor",
+            dest="registration_anchors",
+            action="append",
+            default=[],
+            help=(
+                "Module every importer of the source's package loads (e.g. pkg/__init__.py); "
+                "it runtime-imports the source so subclasses left there still register. Repeatable"
+            ),
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -1306,6 +1470,7 @@ class ExtractCodemodVerb(SingleOperationCodemodVerb):
             import_destination_from_source=bool(args.import_destination_from_source),
             existing_destination_owner=bool(args.existing_destination_owner),
             extract_base_below_subclasses=bool(args.extract_base_below_subclasses),
+            registration_anchors=tuple(args.registration_anchors),
         )
 
 
@@ -1448,6 +1613,36 @@ class HoistBaseCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
+class RebaseClassCodemodVerb(CodemodCliVerb):
+    verb_name = "rebase-class"
+    help_text = (
+        "Replace one base of a class with another class (scanned or installed), "
+        "proving C3 and member owners, wiring the import and pruning the old one"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target", help="Class to rebase: `file.py:Class` or `pkg.mod:Class`")
+        parser.add_argument(
+            "--from", dest="old_base", required=True,
+            help="The base to replace: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`",
+        )
+        parser.add_argument(
+            "--to", dest="new_base", required=True,
+            help="The base to put in its place: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`",
+        )
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        return (
+            rebase_class_operation(args.target, args.old_base, args.new_base, snapshot=snapshot),
+        )
+
+
 class AdoptMixinCodemodVerb(CodemodCliVerb):
     verb_name = "adopt-mixin"
     help_text = (
@@ -1511,6 +1706,82 @@ def _add_annotation_import_flags(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Optional import statement added to files whose annotation is updated",
     )
+
+
+class PromoteGuardedImportCodemodVerb(CodemodCliVerb):
+    verb_name = "promote-guarded-import"
+    help_text = (
+        "Turn a module's `if TYPE_CHECKING:` imports into runtime imports when no import "
+        "cycle forms; otherwise name each cycle"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file whose guarded imports to promote")
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        return promote_guarded_import_operations(args.target_file, snapshot)
+
+
+class RequireParamCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "require-param"
+    help_text = (
+        "Make a `= None` parameter required: drop the default and `| None`, keep only the "
+        "present branch of its None guards, and prove every caller passes a value"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the function")
+        parser.add_argument("function", help="Qualname of the function or method (`Class.method`)")
+        parser.add_argument("parameter_name", help="The parameter to require")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return require_param_operation(args.target_file, args.function, args.parameter_name)
+
+
+class FoldKeywordsCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "fold-kwargs"
+    help_text = (
+        "Fold the `field=source.field` keywords every construction copies into one "
+        "`Class.from_<source>(source)` factory; other keywords go through `replace`"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the class")
+        parser.add_argument("target_class", help="Qualname of the class being constructed")
+        parser.add_argument("--from", dest="source_name", required=True, help="The variable the bundle reads (e.g. reading)")
+        parser.add_argument("--factory", dest="factory_name", default="", help="Factory name (default from_<source>)")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return fold_keywords_operation(
+            args.target_file, args.target_class, args.source_name, factory_name=args.factory_name
+        )
+
+
+class InlineForwarderCodemodVerb(SingleOperationCodemodVerb):
+    verb_name = "inline-forwarder"
+    help_text = (
+        "Inline a method whose body only forwards one call at every call site, then delete it"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the class")
+        parser.add_argument("target_class", help="Qualname of the declaring class")
+        parser.add_argument("method_name", help="The forwarding method to inline")
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return inline_forwarder_operation(args.target_file, args.target_class, args.method_name)
 
 
 class RenameMemberCodemodVerb(SingleOperationCodemodVerb):
@@ -1782,6 +2053,7 @@ def _build_codemod_parser() -> argparse.ArgumentParser:
             "  nra codemod replace-pattern 'json.dumps($X)' 'compact_json($X)' --add-import 'from pkg.wire import compact_json' --apply\n\n"
             "3. Hoist, Adopt & Collapse:\n"
             "  nra codemod adopt-mixin --base pkg/mixins.py:Capability --targets a.py:A b.py:B --drop-method handle --apply\n"
+            "  nra codemod rebase-class pkg/model.py:LogitSupport --from pkg.wire:WireValue --to agent_comms.nominal.field_codec:WireValue --apply\n"
             "  nra codemod hoist-base pkg/base.py SharedBase pkg/mixin.py CapabilityMixin --apply\n"
             "  nra codemod introduce-param-object pkg/build.py build_corpus CorpusSpec --base CacheInputs --apply\n\n"
             "Native Python (atomic multi-stage batches, zero JSON files, one shared parse snapshot):\n"

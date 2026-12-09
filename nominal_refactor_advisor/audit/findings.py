@@ -15,6 +15,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Iterator, Self
 
+from nominal_refactor_advisor.foreign_family import ClassDefinition
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.audit.chain_terms import ChainProfile
@@ -526,7 +527,7 @@ class GodObject(PerNodeFinding, Listed):
 @dataclass(frozen=True)
 class GodClass(GodObject):
     title = f"GOD CLASSES (over {GodClassExcess.threshold} lines)"
-    node_types = (ast.ClassDef,)
+    node_types = ClassDefinition.members
 
     @classmethod
     def threshold(cls) -> int:

@@ -846,15 +846,20 @@ class SourceModuleImportGraph:
         target_module: str,
         *,
         added_runtime_import_sources: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        retained_runtime_import_sources: tuple[tuple[str, tuple[str, ...]], ...] = (),
     ) -> tuple[str, ...] | None:
         """Return a shortest top-level runtime cycle if `importer_module` importing
         `target_module` (with planned runtime imports added to moved modules) closes
-        a cycle through Python's package-init execution order."""
+        a cycle through Python's package-init execution order. A module named in
+        `retained_runtime_import_sources` imports exactly those sources once the edit
+        lands: a move deletes the imports only its moved declarations read."""
 
         base_runtime_edges, _ = self._runtime_edges_and_lines()
         runtime_edges = base_runtime_edges
-        if added_runtime_import_sources:
+        if added_runtime_import_sources or retained_runtime_import_sources:
             runtime_edges = dict(base_runtime_edges)
+            for mod_name, import_sources in retained_runtime_import_sources:
+                runtime_edges[mod_name] = frozenset(self._edges_of_sources(mod_name, import_sources))
             for mod_name, import_sources in added_runtime_import_sources:
                 if not import_sources:
                     continue
@@ -892,6 +897,18 @@ class SourceModuleImportGraph:
             if path is not None:
                 return (importer_module, *path)
         return None
+
+    def _edges_of_sources(self, module_name: str, import_sources: tuple[str, ...]) -> set[str]:
+        """The runtime import edges `module_name` would have with these import statements."""
+
+        source_file = self.unique_source_file_for_module_name(module_name)
+        if source_file is None:
+            return set()
+        edges: set[str] = set()
+        for import_source in import_sources:
+            for statement in ast.parse(import_source).body:
+                edges.update(self.runtime_statement_edges(source_file, statement))
+        return edges
 
     def topological_subtree_order(
         self,

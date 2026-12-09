@@ -51,7 +51,26 @@ class ForeignFamily(DeclaredFamily, metaclass=ForeignFamilyMeta):
         return (node for node in nodes if isinstance(node, cls))
 
 
-class FunctionDefinition(ForeignFamily):
+class _LocatedFields:
+    """Where a statement starts."""
+
+    lineno: int
+    col_offset: int
+
+
+class _BlockFields(_LocatedFields):
+    """A statement holding a block of statements."""
+
+    body: list[ast.stmt]
+
+
+class _NamedBlockFields(_BlockFields):
+    """A statement that names what its block declares."""
+
+    name: str
+
+
+class FunctionDefinition(ForeignFamily, _NamedBlockFields):
     """A def or async def statement.
 
     Both members store these fields; the family declares the ones its sites read.
@@ -59,13 +78,66 @@ class FunctionDefinition(ForeignFamily):
 
     members = (ast.FunctionDef, ast.AsyncFunctionDef)
 
-    name: str
     args: ast.arguments
-    body: list[ast.stmt]
     decorator_list: list[ast.expr]
-    lineno: int
-    col_offset: int
 
+
+
+class ClassDefinition(ForeignFamily, _NamedBlockFields):
+    """A class statement."""
+
+    members = (ast.ClassDef,)
+
+
+class IfStatement(ForeignFamily, _BlockFields):
+    """An `if` statement: its test, its body and its else branch."""
+
+    members = (ast.If,)
+
+    test: ast.expr
+    orelse: list[ast.stmt]
+
+
+class StarredArgument(ForeignFamily):
+    """A `*args` splat among positional arguments."""
+
+    members = (ast.Starred,)
+
+
+class AttributeAccess(ForeignFamily):
+    """`owner.attribute`."""
+
+    members = (ast.Attribute,)
+
+    value: ast.expr
+    attr: str
+
+
+class ImportFromStatement(ForeignFamily):
+    """`from module import names`."""
+
+    members = (ast.ImportFrom,)
+
+    module: str | None
+    names: list[ast.alias]
+    level: int
+    lineno: int
+
+
+class Statement(ForeignFamily, _LocatedFields):
+    """Any statement node."""
+
+    members = (ast.stmt,)
+
+
+class AnnotatedAssignment(ForeignFamily, _LocatedFields):
+    """`target: annotation` with or without a value."""
+
+    members = (ast.AnnAssign,)
+
+    target: ast.expr
+    annotation: ast.expr
+    value: ast.expr | None
 
 class AssignmentStatement(ForeignAdapter):
     """An assignment statement: what it binds, to which value, under which annotation."""

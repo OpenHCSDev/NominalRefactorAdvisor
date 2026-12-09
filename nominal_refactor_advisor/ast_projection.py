@@ -243,6 +243,12 @@ class ExpressionReference(ForeignAdapter):
         return None
 
     @property
+    def referenced(self) -> ast.expr:
+        """The expression with any subscription removed: `Box[int]` reads `Box`."""
+
+        return cast(ast.expr, self.node)
+
+    @property
     def attribute_chain(self) -> tuple[str, ...] | None:
         """Every component of a name or attribute expression."""
 
@@ -308,6 +314,10 @@ class SubscriptReference(ExpressionReference):
     @property
     def subscripted(self) -> ExpressionReference:
         return ExpressionReference.decoded(self.node.value)
+
+    @property
+    def referenced(self) -> ast.expr:
+        return self.subscripted.referenced
 
     @property
     def terminal_name(self) -> str | None:

@@ -40,6 +40,7 @@ from nominal_refactor_advisor.refactors.module_move_registration_wiring import (
     DestinationRegistrationWiring,
     NoDestinationRegistrationWiring,
     _left_behind_registered_source_subclasses,
+    registration_anchor_edits,
     _moved_class_statements,
     _moved_selection_is_self_owned_registration_family,
     _source_runtime_imports_package,
@@ -501,16 +502,8 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         context: CodemodSelectorContext,
         operation: ModuleSymbolMoveOperation,
     ) -> SourceTopLevelSymbolClosureMovePlan:
-        source_table = ModuleSymbolTable(
-            file_path=request.source_path,
-            source=context.sources_by_file_path[request.source_path],
-            module=context.module_nodes_by_file_path[request.source_path],
-        )
-        destination_table = ModuleSymbolTable(
-            file_path=request.destination_path,
-            source=context.sources_by_file_path[request.destination_path],
-            module=context.module_nodes_by_file_path[request.destination_path],
-        )
+        source_table = ModuleSymbolTable.indexed(context, request.source_path)
+        destination_table = ModuleSymbolTable.indexed(context, request.destination_path)
         declarations = request.selection.declarations
         moved_symbol_names = tuple(
             dict.fromkeys(
@@ -621,15 +614,21 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             f"{source_module.module_name}.{stmt.name}": stmt
             for stmt in _moved_class_statements(request.selection)
         }
-        wire_source_for_left_behind_subclasses = bool(
-            _left_behind_registered_source_subclasses(
-                context,
-                source_table,
-                source_module,
-                destination_table,
-                moved_class_defs_by_symbol,
-            )
+        left_behind = _left_behind_registered_source_subclasses(
+            context,
+            source_table,
+            source_module,
+            destination_table,
+            moved_class_defs_by_symbol,
         )
+        anchor_edits = (
+            registration_anchor_edits(
+                context, operation.registration_anchors, source_table, rationale=request.rationale
+            )
+            if left_behind
+            else ()
+        )
+        wire_source_for_left_behind_subclasses = bool(left_behind) and not anchor_edits
         needs_registration_wiring = bool(
             _stranded_import_side_effect_declarations(
                 context,
@@ -661,10 +660,11 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             rationale=request.rationale,
             destination_runtime_import_sources=dest_runtime_import_sources,
             source_runtime_import_sources=source_binding_import_sources,
+            source_retained_import_sources=cls._retained_source_import_sources(source_table, report),
             needs_registration_wiring=needs_registration_wiring,
             self_owned_complete_registration_move=self_owned_complete,
             wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
-        )
+        ) + anchor_edits
         added_source_bound_names = cls._added_source_bound_names(
             source_path=request.source_path,
             source_binding_import_sources=source_binding_import_sources,
@@ -782,6 +782,22 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 for addition in edit.additions:
                     names.update(addition.bound_names)
         return frozenset(names)
+
+    @staticmethod
+    def _retained_source_import_sources(
+        source_table: ModuleSymbolTable, report: ModuleMoveDependencyReport
+    ) -> tuple[str, ...]:
+        """The runtime imports the source keeps: every one but those only the moved
+        declarations read, which the move deletes."""
+
+        removed = frozenset(dependency.name for dependency in report.source_removal_dependencies)
+        return tuple(
+            binding.request.one_name_source
+            for name, bindings in source_table.import_bindings_by_name.items()
+            if name not in removed
+            for binding in bindings
+            if binding.request.scope is ModuleImportScope.RUNTIME
+        )
 
     @staticmethod
     def _unused_source_import_removals(
@@ -1494,6 +1510,7 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                     for stmt in _moved_class_statements(selection)
                 },
                 registration_wiring=operation.registration_wiring,
+                registration_anchors=operation.registration_anchors,
             )
             if (source_table.declared_names - moved_names)
             else ()
@@ -1959,6 +1976,11 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
         default=NoDestinationRegistrationWiring,
     )
     """Runtime registration import wiring for the moved destination module."""
+    registration_anchors: tuple[str, ...] = codemod_payload_field(
+        StringArrayPayloadValueCodec(), default=()
+    )
+    """Modules every importer of the source's package loads (its `__init__.py`, an
+    entry point); each runtime-imports the source so subclasses left there register."""
 
     def extra_package_inits(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         return self.registration_wiring.extra_package_inits(
@@ -2682,11 +2704,7 @@ class RelocateModuleToNewModuleOperation(
     def _redirect_names_for(
         self, context: CodemodSelectorContext, source_path: str
     ) -> frozenset[str]:
-        return ModuleSymbolTable(
-            file_path=source_path,
-            source=context.sources_by_file_path[source_path],
-            module=context.module_nodes_by_file_path[source_path],
-        ).explicit_names
+        return ModuleSymbolTable.indexed(context, source_path).explicit_names
 
     def _carried_text_files(
         self, context: CodemodSelectorContext, source_path: str
@@ -2740,11 +2758,7 @@ class CutoverModuleToExistingModuleOperation(WholeModuleRelocationOperationABC):
         self, context: CodemodSelectorContext, source_path: str
     ) -> frozenset[str]:
         del source_path
-        return ModuleSymbolTable(
-            file_path=self.destination_path,
-            source=context.sources_by_file_path[self.destination_path],
-            module=context.module_nodes_by_file_path[self.destination_path],
-        ).explicit_names
+        return ModuleSymbolTable.indexed(context, self.destination_path).explicit_names
 
     def _destination_edits(
         self, context: CodemodSourceSnapshot
@@ -3162,11 +3176,7 @@ class ImportedNameOwner:
             frozenset[str],
             dict[str, tuple[ast.Import | ast.ImportFrom, ast.alias]],
         ]:
-            table = ModuleSymbolTable(
-                file_path=file_path,
-                source=context.sources_by_file_path[file_path],
-                module=context.module_nodes_by_file_path[file_path],
-            )
+            table = ModuleSymbolTable.indexed(context, file_path)
             imports_by_bound_name: dict[str, tuple[ast.Import | ast.ImportFrom, ast.alias]] = {}
             for scope in ModuleImportScope:
                 for node in scope.import_statements(table.module):

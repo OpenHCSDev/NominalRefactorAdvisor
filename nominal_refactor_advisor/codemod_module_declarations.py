@@ -10,7 +10,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import takewhile
-from typing import ClassVar, cast
+from typing import ClassVar, Protocol, Self, cast
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -396,6 +396,16 @@ class _ModuleStarImportProjection:
         ).dependency_resolution(name, binding, import_graph)
 
 
+class IndexedModuleSources(Protocol):
+    """A snapshot or selector context: every indexed module's text and parsed tree."""
+
+    @property
+    def sources_by_file_path(self) -> Mapping[str, str]: ...
+
+    @property
+    def module_nodes_by_file_path(self) -> Mapping[str, ast.Module]: ...
+
+
 @dataclass(frozen=True)
 class ModuleSymbolTable:
     """Top-level and import-bound names visible in one module."""
@@ -403,6 +413,16 @@ class ModuleSymbolTable:
     file_path: str
     source: str
     module: ast.Module
+
+    @classmethod
+    def indexed(cls, sources: IndexedModuleSources, file_path: str) -> Self:
+        """The table of one indexed module, read from the snapshot that parsed it."""
+
+        return cls(
+            file_path=file_path,
+            source=sources.sources_by_file_path[file_path],
+            module=sources.module_nodes_by_file_path[file_path],
+        )
 
     @cached_property
     def top_level_names(self) -> frozenset[str]:
