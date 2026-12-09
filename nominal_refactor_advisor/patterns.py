@@ -1664,6 +1664,21 @@ class PatternId(IntEnum):
             CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
         ),
     )
+    UNRESOLVED_NAME_WRITTEN = _pattern(
+        stable_id=126,
+        display_name="Diff Writes a Name Nothing Binds",
+        required_relation=(
+            "Every name a changed function loads must be bound where Python looks it up: a local, "
+            "parameter, enclosing function, module global, import or builtin (F821), and a name "
+            "assigned anywhere in a function is local throughout it, so a read before that "
+            "assignment cannot reach the module-level name it shadows (F823). Python resolves "
+            "both only when the line runs, so the module imports cleanly and every test that "
+            "skips the line passes; the first call raises `NameError` or `UnboundLocalError` "
+            "(personal-model `_HeldOutUnit.group` calling `ChoiceMenu` without importing it; a "
+            "local `row_source` shadowing the module function; Paper1 Cor 4.10; FAIL-LOUD)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
 
     def __new__(
         cls,
