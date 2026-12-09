@@ -17,6 +17,8 @@ missing record or family owner so zero `exact_key_set` findings stall in
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.models import SourceLineReference
+
 import ast
 import re
 from collections.abc import Iterable, Sequence
@@ -30,6 +32,7 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
+    SourceLinePayloadValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
@@ -499,23 +502,15 @@ class DeriveExactKeySetOperation(RepositorySourceReprovedOperation):
     target: SourceRewriteTarget = codemod_payload_field(
         PayloadRecordValueCodec(SourceRewriteTarget)
     )
-    site_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    site_line: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    site: SourceLineReference = codemod_payload_field(SourceLinePayloadValueCodec())
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
     ) -> tuple[NominalSourceEdit, ...]:
-        try:
-            parsed_line = int(self.site_line)
-        except ValueError as error:
-            raise NeedsInput(
-                f"invalid exact-key-set line {self.site_line!r}",
-                NeededInput.PROOF,
-            ) from error
         proof = ExactKeySetDerivationProof.proved(
             snapshot,
-            self.site_file_path,
-            parsed_line,
+            self.site.file_path,
+            self.site.line,
             self.target,
         )
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
@@ -600,8 +595,7 @@ class ExactKeySetFindingRecipeSynthesizer(
             )
             operation = DeriveExactKeySetOperation(
                 target=owner_target,
-                site_file_path=site_loc.file_path,
-                site_line=str(site_loc.line),
+                site=site_loc.line_reference,
             )
             recipe = RefactorRecipe(
                 recipe_id=f"{finding.stable_id}-{operation.operation_key()}",

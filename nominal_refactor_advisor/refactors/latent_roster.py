@@ -10,6 +10,8 @@ and prune any now-unused imports of the listed subclasses.
 
 from __future__ import annotations
 
+from nominal_refactor_advisor.models import SourceLineReference
+
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -30,6 +32,7 @@ from nominal_refactor_advisor.class_index import (
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
+    SourceLinePayloadValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
@@ -566,25 +569,17 @@ class DeriveLatentImplementationRosterOperation(RepositorySourceReprovedOperatio
     target: SourceRewriteTarget = codemod_payload_field(
         PayloadRecordValueCodec(SourceRewriteTarget)
     )
-    roster_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    roster: SourceLineReference = codemod_payload_field(SourceLinePayloadValueCodec())
     roster_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    roster_line: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
     ) -> tuple[NominalSourceEdit, ...]:
-        try:
-            parsed_line = int(self.roster_line)
-        except ValueError as error:
-            raise NeedsInput(
-                f"invalid roster line {self.roster_line!r}",
-                NeededInput.PROOF,
-            ) from error
         proof = LatentRosterDerivationProof.proved(
             snapshot,
-            self.roster_file_path,
+            self.roster.file_path,
             self.roster_name,
-            parsed_line,
+            self.roster.line,
             self.target,
         )
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
@@ -643,9 +638,8 @@ class LatentImplementationRosterFindingRecipeSynthesizer(
             )
             operation = DeriveLatentImplementationRosterOperation(
                 target=base_target,
-                roster_file_path=roster_loc.file_path,
+                roster=roster_loc.line_reference,
                 roster_name=roster_name,
-                roster_line=str(roster_loc.line),
             )
             recipe = RefactorRecipe(
                 recipe_id=f"{finding.stable_id}-{operation.operation_key()}",

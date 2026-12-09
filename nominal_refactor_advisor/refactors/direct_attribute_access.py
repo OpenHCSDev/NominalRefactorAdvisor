@@ -18,7 +18,7 @@ import itertools
 import keyword
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -30,6 +30,7 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
 )
 from nominal_refactor_advisor.codemod_payload import (
+    LineArrayPayloadValueCodec,
     PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
@@ -837,26 +838,13 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
 
 @dataclass(frozen=True, kw_only=True)
 class _AttributeProbeOperation(RepositorySourceReprovedOperation):
-    """Shared payload and line-parsing base for literal attribute-probe codemods."""
+    """Shared payload for literal attribute-probe codemods: the target, receiver and site lines."""
 
     target: SourceRewriteTarget = codemod_payload_field(
         PayloadRecordValueCodec(SourceRewriteTarget)
     )
     receiver_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    site_lines_csv: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-
-    def _parsed_site_lines(self) -> tuple[int, ...]:
-        try:
-            return tuple(
-                int(part.strip())
-                for part in self.site_lines_csv.split(",")
-                if part.strip()
-            )
-        except ValueError as error:
-            raise NeedsInput(
-                f"invalid site lines {self.site_lines_csv!r}",
-                NeededInput.PROOF,
-            ) from error
+    site_lines: tuple[int, ...] = codemod_payload_field(LineArrayPayloadValueCodec())
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -872,7 +860,7 @@ class DirectAttributeAccessOperation(_AttributeProbeOperation):
             snapshot,
             self.target,
             self.receiver_source,
-            self._parsed_site_lines(),
+            self.site_lines,
         )
         return proof.edits(snapshot, self.rationale_text(proof.rationale()))
 
@@ -919,7 +907,6 @@ class NamedAttributeFindingRecipeSynthesizer(
             target = SourceRewriteTarget(target_id=enclosing.target_id)
         else:
             target = SourceRewriteTarget(file_path=file_path)
-        site_lines_csv = ",".join(str(line) for line in site_lines)
         try:
             proof = DirectAttributeAccessProof.proved(
                 snapshot,
@@ -930,7 +917,7 @@ class NamedAttributeFindingRecipeSynthesizer(
             operation = DirectAttributeAccessOperation(
                 target=target,
                 receiver_source=receiver_source,
-                site_lines_csv=site_lines_csv,
+                site_lines=site_lines,
             )
             recipe = RefactorRecipe(
                 recipe_id=f"{finding.stable_id}-{operation.operation_key()}",

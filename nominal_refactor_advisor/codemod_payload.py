@@ -10,6 +10,7 @@ from dataclasses import fields as dataclass_fields
 from enum import StrEnum
 from functools import lru_cache
 from nominal_refactor_advisor.case_root import Case
+from nominal_refactor_advisor.models import SourceLineReference
 from typing import (
     ClassVar,
     Generic,
@@ -631,6 +632,51 @@ class ObjectPayloadValueCodec(PayloadValueCodec[Mapping[str, JsonValue]]):
         if not isinstance(value, Mapping):
             raise TypeError("object payload codec requires a mapping value")
         return JsonObject(value)
+
+
+@dataclass(frozen=True)
+class LineArrayPayloadValueCodec(PayloadValueCodec[tuple[int, ...]]):
+    """A non-empty array of source line numbers, each a positive integer."""
+
+    def read(
+        self,
+        payload: Mapping[str, JsonValue],
+        field_name: str,
+    ) -> tuple[int, ...]:
+        lines = tuple(
+            RequiredIntegerPayloadValueCodec().read({field_name: line}, field_name)
+            for line in cast(tuple[JsonValue, ...], payload.get(field_name) or ())
+        )
+        if not lines:
+            raise ValueError(f"Expected non-empty line array field {field_name!r}")
+        return lines
+
+    def serialize(self, value: object) -> JsonValue:
+        return tuple(
+            RequiredIntegerPayloadValueCodec().serialize(line)
+            for line in cast(tuple[int, ...], value)
+        )
+
+
+@dataclass(frozen=True)
+class SourceLinePayloadValueCodec(PayloadValueCodec[SourceLineReference]):
+    """One source file and line, carried as `{"file_path": ..., "line": ...}`."""
+
+    def read(
+        self,
+        payload: Mapping[str, JsonValue],
+        field_name: str,
+    ) -> SourceLineReference:
+        value = ObjectPayloadValueCodec().read(payload, field_name)
+        return SourceLineReference(
+            file_path=RequiredStringPayloadValueCodec().read(value, "file_path"),
+            line=RequiredIntegerPayloadValueCodec().read(value, "line"),
+        )
+
+    def serialize(self, value: object) -> JsonValue:
+        if not isinstance(value, SourceLineReference):
+            raise TypeError("source line payload codec requires a SourceLineReference")
+        return JsonObject({"file_path": value.file_path, "line": value.line})
 
 
 PayloadRecordT = TypeVar("PayloadRecordT", bound=CodemodPayloadRecord)
