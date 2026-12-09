@@ -12,6 +12,7 @@ import keyword
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
+from types import FrameType
 from dataclasses import (
     dataclass,
     field,
@@ -230,6 +231,11 @@ class SourceLineReference:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "file_path", source_path_text(self.file_path))
+
+    @classmethod
+    def of_frame(cls, frame: FrameType) -> Self:
+        """Where `frame` is executing: its code's file and its current line."""
+        return cls(frame.f_code.co_filename, frame.f_lineno)
 
 
 @dataclass(frozen=True)

@@ -2680,8 +2680,7 @@ class DetectorDeclaration(Generic[CandidateItemT]):
     finding_spec: FindingSpec
     finding_renderer: CandidateFindingRendererABC[CandidateItemT]
     module_name: str
-    source_file_path: str
-    source_line: int
+    declared_at: SourceLineReference
     options: DetectorDeclarationOptions[CandidateItemT] = (
         _DEFAULT_DETECTOR_DECLARATION_OPTIONS
     )
@@ -2694,11 +2693,7 @@ class DetectorDeclaration(Generic[CandidateItemT]):
 
     @property
     def source(self) -> SourceLocation:
-        return SourceLocation(
-            self.source_file_path,
-            self.source_line,
-            self.class_name,
-        )
+        return SourceLocation(self.declared_at.file_path, self.declared_at.line, self.class_name)
 
     @classmethod
     def required_class_shell_field_names(cls) -> tuple[str, ...]:
@@ -2732,7 +2727,7 @@ class DetectorDeclaration(Generic[CandidateItemT]):
     ) -> dict[str, DetectorNamespaceValue[CandidateItemT]]:
         return {
             "__module__": self.module_name,
-            "__firstlineno__": self.source_line,
+            "__firstlineno__": self.declared_at.line,
             "detector_declaration": self,
             **{
                 name: ClassAliasProperty(f"{source_path}.{name}")
@@ -2814,8 +2809,7 @@ def declare_module_detector(
             finding_spec,
             finding_renderer,
             module_namespace.module_name,
-            caller.f_code.co_filename,
-            caller.f_lineno,
+            SourceLineReference.of_frame(caller),
             DetectorDeclarationOptions[CandidateItemT].from_kwargs(detector_options),
         ),
     )
@@ -2862,8 +2856,7 @@ def declare_candidate_rule_detector(
                 finding_spec,
                 renderer,
                 module_namespace.module_name,
-                helper_frame.f_code.co_filename,
-                helper_frame.f_lineno,
+                SourceLineReference.of_frame(helper_frame),
                 DetectorDeclarationOptions[CandidateItemT].from_kwargs(
                     detector_options
                 ),

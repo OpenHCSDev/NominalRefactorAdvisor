@@ -15,7 +15,7 @@ from __future__ import annotations
 import ast
 import re
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +30,13 @@ from nominal_refactor_advisor.query_report_rows import QueryReportRow
 _CAMEL_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 _MIN_SHARED_WORDS = 2
 _MIN_ROLE_WORD = 3
+_MAX_VALUE_TYPE_FIELDS = 6
+"""Dataclasses up to this many fields count as value types a prefixed slot group can restate."""
+_GENERIC_FIELD_NAMES = frozenset(
+    {"data", "id", "key", "kind", "line", "location", "name", "node", "path", "source", "text", "type", "value"}
+)
+"""Field names too common to identify a value type alone: `(line, name)` or `(name, value)` matches
+prefixed pairs by coincidence; a type needs at least one specific field to own a role."""
 
 
 def _slot_words(name: str) -> tuple[str, ...]:
@@ -89,6 +96,11 @@ class _StateOwnerForm(ABC, metaclass=AutoRegisterMeta):
         """A group is a copy of the role unless its form already owns it."""
         buckets.copies.append(group)
 
+    @classmethod
+    def spelled_out_fields(cls, group: StateSlotGroup) -> tuple[StateSlotGroup, ...]:
+        """The group, when its slots are prefixed fields one value-typed field could replace."""
+        return (group,)
+
 
 class _RoleOwnerForm(_StateOwnerForm):
     """Forms that already own the role: the copies fold into them."""
@@ -100,6 +112,11 @@ class _RoleOwnerForm(_StateOwnerForm):
 
 class _DeclaredStateClass(_RoleOwnerForm):
     form_name = "declared class"
+
+    @classmethod
+    def spelled_out_fields(cls, group: StateSlotGroup) -> tuple[StateSlotGroup, ...]:
+        """A class named for the role holds its slots as its own fields, not prefixed ones."""
+        return ()
 
     @classmethod
     def describe(cls, group: StateSlotGroup) -> str:
@@ -167,6 +184,14 @@ class StateSlotGroup:
     @property
     def key(self) -> str:
         return f"{self.owner}:{self.token}:{','.join(self.slots)}"
+
+    @property
+    def suffixes(self) -> frozenset[str]:
+        """Slot names without their leading word: `owner_file_path` -> `file_path`."""
+        return frozenset(
+            "_".join(words[1:]) if words[:1] == (self.token,) else "_".join(words)
+            for words in map(_slot_words, self.slots)
+        )
 
     @property
     def owner_name(self) -> str:
@@ -417,6 +442,101 @@ def find_state_shape_clusters(
                 clusters.append(row)
     clusters.sort(key=lambda item: (-item[0].owner_count * max(len(item[0].shared_words), 1), item[0].token))
     return clusters
+
+
+@dataclass(frozen=True)
+class ValueTypeRestatement(QueryReportRow):
+    """Loose prefixed fields that together restate a value type the repository declares."""
+
+    value_type: str
+    uses: int
+    fields: tuple[str, ...]
+    restated_by: tuple[str, ...]
+
+    def lines(self) -> list[str]:
+        short = self.value_type.rsplit(".", 1)[-1]
+        return [
+            f"  {short}({', '.join(self.fields)}) [{self.location}], already used {self.uses}x, "
+            f"restated by {len(self.restated_by)} owner(s):",
+            *(f"    - {item}" for item in self.restated_by),
+            f"    Next: replace each prefixed group with one field typed `{short}`",
+        ]
+
+
+def find_value_type_restatements(
+    index: RepositoryQueryIndex,
+    subtrees: Sequence[str],
+    *,
+    target_filter: str,
+) -> list[ValueTypeRestatement]:
+    """Prefixed slot groups (`owner_file_path`, `owner_line`, `owner_symbol`) holding every field
+    of a small declared dataclass (`SourceLocation(file_path, line, symbol)`): the value type
+    exists, and each owner spells it out field by field instead of holding one.
+
+    A dataclass counts as a value type only when the repository already passes it around (a
+    field typed with it, or a subclass of it); two private records that happen to share field
+    names are a coincidence, not an owner. Among several with the same fields, the most used
+    one is the owner."""
+
+    uses: Counter[str] = Counter()
+    for record in index.classes_by_fqn.values():
+        for value_type, _elem in index.class_member_types(record.fqn).values():
+            uses[value_type] += 1
+        for ancestor in index.c3_mro(record.fqn)[1:]:
+            uses[ancestor] += 1
+    value_types: dict[str, frozenset[str]] = {}
+    for record in index.classes_by_fqn.values():
+        fields = frozenset(
+            field[0]
+            for ancestor in index.c3_mro(record.fqn)
+            if (anc := index.classes_by_fqn.get(ancestor)) is not None
+            for field in anc.dataclass_fields
+        )
+        if uses[record.fqn] and _identifies_a_role(fields):
+            value_types[record.fqn] = fields
+    collector = _SlotCollector(index, tuple(subtrees))
+    restated: dict[str, list[StateSlotGroup]] = defaultdict(list)
+    spelled_out = (
+        group
+        for slot_group in (*collector.class_groups(), *collector.closure_groups())
+        for group in slot_group.form.spelled_out_fields(slot_group)
+    )
+    for group in spelled_out:
+        matches = [
+            fqn for fqn, fields in value_types.items()
+            if fields <= group.suffixes
+            and 2 * len(fields) >= len(group.slots)
+            and group.owner not in (fqn, *index.c3_mro(group.owner)[1:])
+        ]
+        if matches:
+            best = max(matches, key=lambda fqn: (len(value_types[fqn]), uses[fqn], fqn))
+            restated[best].append(group)
+    rows = [
+        ValueTypeRestatement(
+            location=_class_location(index, fqn),
+            value_type=fqn,
+            uses=uses[fqn],
+            fields=tuple(sorted(value_types[fqn])),
+            restated_by=tuple(
+                f"{group.token}_* in {group.owner_name} ({group.location}): {', '.join(group.slots)}"
+                for group in sorted(groups, key=lambda group: group.owner)
+            ),
+        )
+        for fqn, groups in restated.items()
+        if not target_filter or target_filter in fqn or any(target_filter in g.owner for g in groups)
+    ]
+    rows.sort(key=lambda row: (-len(row.restated_by), row.value_type))
+    return rows
+
+
+def _identifies_a_role(fields: frozenset[str]) -> bool:
+    """Small enough to be a value type, with at least one field more specific than `name`."""
+    return _MIN_SHARED_WORDS <= len(fields) <= _MAX_VALUE_TYPE_FIELDS and not fields <= _GENERIC_FIELD_NAMES
+
+
+def _class_location(index: RepositoryQueryIndex, cls_fqn: str) -> str:
+    record = index.classes_by_fqn[cls_fqn]
+    return f"{index.relpath(index.module_source_path(record.owner_module))}:{record.start_line}"
 
 
 def _names_target(token: str, component: Sequence[StateSlotGroup], target_filter: str) -> bool:
