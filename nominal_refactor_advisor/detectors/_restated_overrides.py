@@ -23,6 +23,7 @@ from nominal_refactor_advisor.detectors._base import (
     DetectorConfig,
     finding_spec_template,
 )
+from nominal_refactor_advisor.detectors._restated_bases import RestatedBaseCandidate
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
@@ -51,15 +52,8 @@ def _base_restated_override_slot() -> list[
 
 
 @dataclass(frozen=True)
-class RestatedOverrideCandidate:
+class RestatedOverrideCandidate(RestatedBaseCandidate):
     """One class and the members it restates, each with the class it would inherit it from."""
-
-    indexed: CompactIndexedClass
-    restated: tuple[tuple[str, str], ...]
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),)
 
 
 @dataclass(frozen=True)

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from nominal_refactor_advisor.class_identity_observations import (
-    ClassLiteralSpelling,
     DeclaredIdentities,
     DeclaredIdentityFamily,
+    IdentityBaselineAccumulator,
     IdentitySpelling,
     IdentitySpellingFamily,
     ModuleDeclarations,
@@ -67,43 +66,26 @@ class _RestatedIdentityBaseline:
         resolved_by_name: dict[str, tuple[RestatingSite, ...]],
         identities: DeclaredIdentities,
     ) -> _RestatedIdentityBaseline:
-        by_class_lit: dict[str, set[str]] = defaultdict(set)
-        by_module_lit: dict[str, set[str]] = defaultdict(set)
-        by_member_attr: dict[str, set[str]] = defaultdict(set)
-        with_compared_word: set[str] = set()
-        by_lookup_method: dict[str, set[str]] = defaultdict(set)
-        by_enum_lit: dict[str, set[str]] = defaultdict(set)
-        with_enum_value: set[str] = set()
-        class_literal_tags = ClassLiteralSpelling.class_literal_tags()
+        acc = IdentityBaselineAccumulator()
+        positions = IdentitySpelling.positions()
         for sm in site_modules:
             mname = sm.module_name  # type: ignore[attr-defined]
             for site in sm.sites:  # type: ignore[attr-defined]
-                tag = site.detail[0]
-                if tag in class_literal_tags:
-                    by_class_lit[site.detail[-1]].add(mname)
-                    if tag == "compared word":
-                        with_compared_word.add(mname)
-                elif tag == "module":
-                    by_module_lit[site.detail[-1]].add(mname)
-                elif tag in ("member", "flattened"):
-                    by_member_attr[site.detail[1]].add(mname)
-                elif tag == "lookup":
-                    by_lookup_method[site.detail[2]].add(mname)
-                elif tag == "enum value":
-                    by_enum_lit[site.detail[-1]].add(mname)
-                    with_enum_value.add(mname)
+                position = positions.get(site.detail[0])
+                if position is not None:
+                    position.index_baseline_site(site, mname, acc)
         return cls(
             decl_by_path={dm.file_path: dm for dm in decl_modules},
             site_mod_by_name={sm.module_name: sm for sm in site_modules},  # type: ignore[attr-defined]
             resolved_by_name=resolved_by_name,
             identities=identities,
-            mods_by_class_lit={k: tuple(v) for k, v in by_class_lit.items()},
-            mods_by_module_lit={k: tuple(v) for k, v in by_module_lit.items()},
-            mods_by_member_attr={k: tuple(v) for k, v in by_member_attr.items()},
-            mods_with_compared_word=frozenset(with_compared_word),
-            mods_by_lookup_method={k: tuple(v) for k, v in by_lookup_method.items()},
-            mods_by_enum_lit={k: tuple(v) for k, v in by_enum_lit.items()},
-            mods_with_enum_value=frozenset(with_enum_value),
+            mods_by_class_lit={k: tuple(v) for k, v in acc.by_class_lit.items()},
+            mods_by_module_lit={k: tuple(v) for k, v in acc.by_module_lit.items()},
+            mods_by_member_attr={k: tuple(v) for k, v in acc.by_member_attr.items()},
+            mods_with_compared_word=frozenset(acc.with_compared_word),
+            mods_by_lookup_method={k: tuple(v) for k, v in acc.by_lookup_method.items()},
+            mods_by_enum_lit={k: tuple(v) for k, v in acc.by_enum_lit.items()},
+            mods_with_enum_value=frozenset(acc.with_enum_value),
         )
 
 

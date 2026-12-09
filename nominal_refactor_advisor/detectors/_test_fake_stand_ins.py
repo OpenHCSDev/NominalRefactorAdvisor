@@ -49,6 +49,7 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.observation_shapes import LineSymbolObservationMixin
 from nominal_refactor_advisor.refactor_concepts import TestContractInheritanceConcept
 from nominal_refactor_advisor.refactors.fake_stand_in import (
     InheritDeclaredContractOperation,
@@ -392,7 +393,7 @@ class FakeUse:
 
 
 @dataclass(frozen=True)
-class FakeStandInCandidate:
+class FakeStandInCandidate(LineSymbolObservationMixin):
     """A fake built in a test, with the production sites it reaches."""
 
     file_path: str

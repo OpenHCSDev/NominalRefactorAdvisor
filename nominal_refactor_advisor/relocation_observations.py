@@ -64,7 +64,10 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
 )
-from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.observation_shapes import (
+    LinenoSymbolObservationMixin,
+    RestatingSite,
+)
 
 def statements_of(scope: ast.AST) -> list[ast.stmt]:
     """The statement list of a module, class or def."""
@@ -876,7 +879,7 @@ class ClassShapeFamily(ShapeFamily[ClassShapesModule]):
 
 
 @dataclass(frozen=True)
-class MemberUse:
+class MemberUse(LinenoSymbolObservationMixin):
     """`x.member` used by a consumer: where, and what `x` is declared to be.
 
     `receiver` is `x` as its module declares it (`DeclaredPathProbeOwner`):

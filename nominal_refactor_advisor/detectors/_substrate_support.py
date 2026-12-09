@@ -16,7 +16,6 @@ from typing import Generic, TypeVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     BuiltinCall,
-    TypeQuery,
     ParsedModule,
     is_docstring_statement,
     statements_without_docstring,
@@ -45,9 +44,9 @@ class _SelectorAttributeProjection(_AstNodeProjection[str | None]):
             if isinstance(node.value, ast.Name) and node.value.id in {"self", "cls"}:
                 return node.attr
             if isinstance(node.value, ast.Call):
-                match BuiltinCall.decoded(node.value):
-                    case TypeQuery(queried=ast.Name(id="self")):
-                        return node.attr
+                queried = BuiltinCall.decoded(node.value).queried_type_subject
+                if isinstance(queried, ast.Name) and queried.id == "self":
+                    return node.attr
         return None
 
 

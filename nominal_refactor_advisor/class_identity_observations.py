@@ -43,7 +43,6 @@ from nominal_refactor_advisor.ast_tools import (
     ModuleSyntaxIndex,
     ParsedModule,
     ParsedModuleFact,
-    Setattr,
 )
 from nominal_refactor_advisor.class_index import module_import_aliases
 from nominal_refactor_advisor.declared_family import DeclaredFamily
@@ -672,12 +671,11 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
             ):
                 yield receiver
             case ast.Call():
-                match BuiltinCall.decoded(node):
-                    case Setattr(
-                        object_argument=receiver,
-                        name_argument=ast.Constant(value=written_name),
-                    ) if written_name == cls.NAME:
-                        yield receiver
+                receiver = BuiltinCall.decoded(node).setattr_receiver_for_constant_name(
+                    cls.NAME
+                )
+                if receiver is not None:
+                    yield receiver
 
     @classmethod
     def writes_name(cls, node: ast.ClassDef) -> bool:
@@ -1869,6 +1867,19 @@ class ClassNameOwners:
 _MISSING_CACHE_ENTRY: object = object()
 
 
+@dataclass(frozen=True)
+class IdentityBaselineAccumulator:
+    """Mutable per-spelling index populated polymorphically by `IdentitySpelling.index_baseline_site`."""
+
+    by_class_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    by_module_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    by_member_attr: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    with_compared_word: set[str] = field(default_factory=set)
+    by_lookup_method: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    by_enum_lit: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    with_enum_value: set[str] = field(default_factory=set)
+
+
 class IdentitySpelling(ABC):
     """How a literal in one kind of position spells an identity.
 
@@ -1877,12 +1888,12 @@ class IdentitySpelling(ABC):
     which declared identity its literal can spell.
     """
 
-    tag: ClassVar[str]
+    tag: ClassVar[str] = ""
     rewrite_kind: ClassVar[type[IdentitySpelling]]
     """The rewrite a rewritable site of this position belongs to, one recipe per scan."""
     respects_target_import_boundary: ClassVar[bool] = False
     """Whether an unimported target module is exempt when importing it adds a cycle or third-party deps."""
-    _positions_cache: ClassVar[dict[str, type[IdentitySpelling]] | None] = None
+    _positions_cache: ClassVar[tuple[int, dict[str, type[IdentitySpelling]]] | None] = None
 
     @classmethod
     def detail(cls, *values: str) -> tuple[str, ...]:
@@ -1912,13 +1923,40 @@ class IdentitySpelling(ABC):
         return repr(detail[-1])
 
     @classmethod
+    def _all_tagged_subclasses(cls) -> list[type[IdentitySpelling]]:
+        found: list[type[IdentitySpelling]] = []
+        seen: set[type[IdentitySpelling]] = set()
+        pending: list[type[IdentitySpelling]] = list(cls.__subclasses__())
+        while pending:
+            sub = pending.pop()
+            if sub in seen:
+                continue
+            seen.add(sub)
+            if sub.tag:
+                found.append(sub)
+            pending.extend(sub.__subclasses__())
+        return found
+
+    @classmethod
     def positions(cls) -> dict[str, type[IdentitySpelling]]:
+        tagged = cls._all_tagged_subclasses()
         cached = cls._positions_cache
-        subclasses = cls.__subclasses__()
-        if cached is None or len(cached) != len(subclasses):
-            cached = {position.tag: position for position in subclasses}
-            cls._positions_cache = cached
-        return cached
+        if cached is None or cached[0] != len(tagged):
+            mapping = {position.tag: position for position in tagged}
+            cls._positions_cache = (len(tagged), mapping)
+            return mapping
+        return cached[1]
+
+    @classmethod
+    def index_baseline_site(
+        cls,
+        site: RestatingSite,
+        module_name: str,
+        accumulator: IdentityBaselineAccumulator,
+    ) -> None:
+        """Record one collected site into its per-tag baseline invalidation buckets."""
+
+        del site, module_name, accumulator
 
     @classmethod
     @abstractmethod
@@ -1941,33 +1979,45 @@ class ResolvedIdentity:
         return replace(site, group=self.identity)
 
 
-class ClassLiteralSpelling:
-    """Capability for IdentitySpelling positions that resolve declared class names."""
+class DirectRewriteIdentitySpelling(IdentitySpelling):
+    """Position whose rewrite requirement is carried directly in `detail[1]`."""
 
-    tag: ClassVar[str]
+    @classmethod
+    def rewrite(cls, detail, identities, file_path):
+        del identities, file_path
+        return ReferenceRewrite(detail[1])
+
+
+class ClassLiteralSpelling(IdentitySpelling):
+    """Capability for IdentitySpelling positions that resolve declared class names."""
 
     @classmethod
     def class_literal_tags(cls) -> frozenset[str]:
         """Tags of every spelling position that can spell a declared class name."""
 
-        return frozenset(position.tag for position in cls.__subclasses__())
-
-
-class TypeSpelling(IdentitySpelling, ClassLiteralSpelling):
-    """A class name inside a quoted annotation, base, TypeVar bound or cast type."""
-
-    tag = "type"
-
-    @classmethod
-    def rewrite(cls, detail, identities, file_path):
-        return ReferenceRewrite(detail[1])
+        return frozenset(position.tag for position in cls._all_tagged_subclasses())
 
     @classmethod
     def resolve(cls, site, identities):
         return identities.class_named(site.detail[-1])
 
+    @classmethod
+    def index_baseline_site(
+        cls,
+        site: RestatingSite,
+        module_name: str,
+        accumulator: IdentityBaselineAccumulator,
+    ) -> None:
+        accumulator.by_class_lit[site.detail[-1]].add(module_name)
 
-class LazyAnnotationSpelling(IdentitySpelling, ClassLiteralSpelling):
+
+class TypeSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling):
+    """A class name inside a quoted annotation, base, TypeVar bound or cast type."""
+
+    tag = "type"
+
+
+class LazyAnnotationSpelling(DirectRewriteIdentitySpelling, ClassLiteralSpelling):
     """A class name quoted in an annotation that only an eager interpreter needs quoted.
 
     The name is not bound when the annotation would run eagerly (a later class,
@@ -1978,23 +2028,19 @@ class LazyAnnotationSpelling(IdentitySpelling, ClassLiteralSpelling):
     tag = "annotation"
 
     @classmethod
-    def rewrite(cls, detail, identities, file_path):
-        return ReferenceRewrite(detail[1])
-
-    @classmethod
     def resolve(cls, site, identities):
         if not ReferenceRewrite.LAZY_INTERPRETER.rewritable(
             DeclaredInterpreter.of(Path(site.file_path))
         ):
             return None
-        return identities.class_named(site.detail[-1])
+        return super().resolve(site, identities)
 
 
 TypeSpelling.rewrite_kind = TypeSpelling
 LazyAnnotationSpelling.rewrite_kind = TypeSpelling
 
 
-class WordSpelling(IdentitySpelling, ClassLiteralSpelling):
+class WordSpelling(ClassLiteralSpelling):
     """A multi-word string passed or returned: a class's name there.
 
     A one-word class name (Read, Open) is also an ordinary word, so only a
@@ -2009,12 +2055,8 @@ class WordSpelling(IdentitySpelling, ClassLiteralSpelling):
     def rewrite(cls, detail, identities, file_path):
         return ClassNameSpelling.rewrite(detail, identities, file_path)
 
-    @classmethod
-    def resolve(cls, site, identities):
-        return identities.class_named(site.detail[-1])
 
-
-class ComparedWordSpelling(IdentitySpelling, ClassLiteralSpelling):
+class ComparedWordSpelling(ClassLiteralSpelling):
     """A multi-word string compared or matched: a class's name or a family member's spelling.
 
     Comparing a value with the spelling asks which declaration it is; a
@@ -2023,6 +2065,16 @@ class ComparedWordSpelling(IdentitySpelling, ClassLiteralSpelling):
     """
 
     tag = "compared word"
+
+    @classmethod
+    def index_baseline_site(
+        cls,
+        site: RestatingSite,
+        module_name: str,
+        accumulator: IdentityBaselineAccumulator,
+    ) -> None:
+        super().index_baseline_site(site, module_name, accumulator)
+        accumulator.with_compared_word.add(module_name)
 
     @classmethod
     def rewrite(cls, detail, identities, file_path):
@@ -2047,7 +2099,7 @@ class ComparedWordSpelling(IdentitySpelling, ClassLiteralSpelling):
         return identities.class_named(literal) or identities.member_named(literal)
 
 
-class ClassNameSpelling(IdentitySpelling, ClassLiteralSpelling):
+class ClassNameSpelling(ClassLiteralSpelling):
     """A string compared with a `__name__` or `__qualname__`: a class name, one word or more.
 
     Every value position that can hold a class name (this one, a passed or
@@ -2085,10 +2137,6 @@ class ClassNameSpelling(IdentitySpelling, ClassLiteralSpelling):
                 return ReferenceRewrite.ANY_INTERPRETER
         return ReferenceRewrite.NONE
 
-    @classmethod
-    def resolve(cls, site, identities):
-        return identities.class_named(site.detail[-1])
-
 
 @dataclass(frozen=True)
 class Receiver:
@@ -2113,7 +2161,20 @@ class Receiver:
         return cls(text, name, class_object, instance)
 
 
-class MemberSpelling(IdentitySpelling):
+class MemberAttributeSpelling(IdentitySpelling):
+    """Spelling position indexed by the family member attribute in `detail[1]`."""
+
+    @classmethod
+    def index_baseline_site(
+        cls,
+        site: RestatingSite,
+        module_name: str,
+        accumulator: IdentityBaselineAccumulator,
+    ) -> None:
+        accumulator.by_member_attr[site.detail[1]].add(module_name)
+
+
+class MemberSpelling(MemberAttributeSpelling):
     """A string compared or matched with `x.attribute`, where the attribute is a family's member spelling."""
 
     tag = "member"
@@ -2133,7 +2194,7 @@ class MemberSpelling(IdentitySpelling):
         return None if found is None else found.spelled(literal)
 
 
-class FlattenedSpelling(IdentitySpelling):
+class FlattenedSpelling(MemberAttributeSpelling):
     """A family member's keyword spelling read off a class or object and passed or returned as text."""
 
     tag = "flattened"
@@ -2167,15 +2228,20 @@ class FlattenedSpelling(IdentitySpelling):
         )
 
 
-class ModuleSpelling(IdentitySpelling):
+class ModuleSpelling(DirectRewriteIdentitySpelling):
     """A dotted module name given to an importer, `sys.modules`, or an interpreter's `-m`."""
 
     tag = "module"
     respects_target_import_boundary = True
 
     @classmethod
-    def rewrite(cls, detail, identities, file_path):
-        return ReferenceRewrite(detail[1])
+    def index_baseline_site(
+        cls,
+        site: RestatingSite,
+        module_name: str,
+        accumulator: IdentityBaselineAccumulator,
+    ) -> None:
+        accumulator.by_module_lit[site.detail[-1]].add(module_name)
 
     @classmethod
     def resolve(cls, site, identities):
@@ -2205,6 +2271,15 @@ class LookupSpelling(IdentitySpelling):
 
     tag = "lookup"
     REGISTRY: ClassVar[str] = "__registry__"
+
+    @classmethod
+    def index_baseline_site(
+        cls,
+        site: RestatingSite,
+        module_name: str,
+        accumulator: IdentityBaselineAccumulator,
+    ) -> None:
+        accumulator.by_lookup_method[site.detail[2]].add(module_name)
 
     @classmethod
     def rewrite(cls, detail, identities, file_path):
@@ -2243,6 +2318,16 @@ class EnumValueSpelling(IdentitySpelling):
     """
 
     tag = "enum value"
+
+    @classmethod
+    def index_baseline_site(
+        cls,
+        site: RestatingSite,
+        module_name: str,
+        accumulator: IdentityBaselineAccumulator,
+    ) -> None:
+        accumulator.by_enum_lit[site.detail[-1]].add(module_name)
+        accumulator.with_enum_value.add(module_name)
 
     @classmethod
     def rewrite(cls, detail, identities, file_path):
