@@ -43,6 +43,7 @@ from nominal_refactor_advisor.ast_annotation_types import (
 )
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -2887,16 +2888,24 @@ class TypeErrors:
             result = build.build([source for _path, source in unique], options)
         return cls(cls._parse_error_lines(result.errors))
 
-    def new_since(self, before: TypeErrors) -> tuple[str, ...]:
-        """Each error this build reports that `before` does not, as `path:line: message`."""
+    def introduced_since(self, before: TypeErrors) -> tuple[CheckerSite, ...]:
+        """Each error this build reports that `before` does not. Errors match by file and message,
+        never by line, so an edit that moves an old error down the file does not report it."""
 
-        new: list[str] = []
+        new: list[CheckerSite] = []
         for path, messages in self.by_file.items():
             earlier = Counter(message.partition(": ")[2] for message in before.by_file.get(path, ()))
             for message in messages:
-                text = message.partition(": ")[2]
+                line, _sep, text = message.partition(": ")
                 if earlier[text]:
                     earlier[text] -= 1
                 else:
-                    new.append(f"{path}:{message}")
+                    new.append(CheckerSite(path, int(line), text))
         return tuple(new)
+
+    def new_since(self, before: TypeErrors) -> tuple[str, ...]:
+        """Each error this build reports that `before` does not, as `path:line: message`."""
+
+        return tuple(
+            f"{site.path}:{site.line}: {site.message}" for site in self.introduced_since(before)
+        )

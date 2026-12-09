@@ -298,7 +298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--settings", type=Path, default=SETTINGS)
     args = parser.parse_args(argv)
     if args.action == "install":
-        executable = shutil.which(HOOK_COMMAND) or str(Path(sys.argv[0]).resolve())
+        executable = shutil.which(HOOK_COMMAND) or str(Path(sys.argv[0]).absolute())
         print(install(args.settings, executable))
         return 0
     event = HookEvent.decode(json.loads(sys.stdin.read() or "{}"))

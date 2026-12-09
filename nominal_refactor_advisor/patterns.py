@@ -1727,6 +1727,18 @@ class PatternId(IntEnum):
         ),
         witness_capabilities=(CapabilityTag.SHARED_ALGORITHM_AUTHORITY,),
     )
+    NEW_TYPE_ERROR_WRITTEN = _pattern(
+        stable_id=131,
+        display_name="A Type Error the Diff Introduces",
+        required_relation=(
+            "A constructor that omits a field the diff made required, or a value of the wrong "
+            "type passed where a declared type is required, imports cleanly and passes every "
+            "test that never builds it. The whole-tree mypy build at head reports it and the "
+            "base build does not (personal-model #3015: four runtime crashes and mislabels from "
+            "one typing change) (Paper1 Cor 4.10)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
 
     def __new__(
         cls,

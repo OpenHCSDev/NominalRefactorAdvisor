@@ -1,0 +1,81 @@
+"""Type errors a diff introduces: the same mypy build the codemods trust, at head and at base.
+
+A constructor that omits a field the diff made required, or a value of the wrong type passed
+where a declared type is required, imports cleanly and passes every test that never builds it
+(personal-model #3015: three constructors omitting a now-required `source`, an f-string passed
+where a `RowSource` was required). The codemods already prove an edit type-safe with
+`TypeErrors`: a whole-tree build of the result reports no error the build of its source does
+not. The diff gate asks the same question of a diff: the head tree's build against the base
+tree's, the second built incrementally on the first. Errors match by file and message, never by
+line, so the repository's pre-existing errors and any error an edit only moved stay out.
+
+mypy is NRA's `types` extra; without it the gate raises, rather than passing.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar
+
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet
+from nominal_refactor_advisor.audit.checkers import CheckerSite
+from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.models import SourceLocation
+from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeErrors
+
+
+@dataclass(frozen=True)
+class TypeErrorsWritten(DiffGateFinding):
+    """The type errors a diff introduces on one line."""
+
+    path: str
+    line: int
+    errors: tuple[CheckerSite, ...]
+
+    pattern_id: ClassVar[PatternId] = PatternId.NEW_TYPE_ERROR_WRITTEN
+    detector_id = "new_type_error_written"
+    title = "Diff introduces a type error"
+    why = (
+        "A call that omits a required field or passes the wrong type imports cleanly and passes "
+        "every test that never builds it; the first run that does crashes or mislabels "
+        "(Paper1 Cor 4.10; FAIL-LOUD)."
+    )
+    capability_gap = "pass what the declaration requires, or change the declaration"
+    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
+    observation_tags = (ObservationTag.PARTIAL_VIEW,)
+
+    @property
+    def relation(self) -> str:
+        return "mypy errors in the head build that the base build lacks, matched by file and message"
+
+    @property
+    def summary(self) -> str:
+        return "; ".join(error.message for error in self.errors)
+
+    @property
+    def evidence(self) -> tuple[SourceLocation, ...]:
+        return (SourceLocation(self.path, self.line, self.errors[0].message),)
+
+
+def type_errors_written(
+    head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path
+) -> tuple[TypeErrorsWritten, ...]:
+    """The errors the head tree's build reports that the base tree's lacks, one finding per line.
+    Each build covers the whole scanned tree, so an unchanged file a diff breaks reports too."""
+
+    TypeErrors.require_available()
+    head = TypeErrors.of(SourceTexts(tuple(head_modules)))
+    base = TypeErrors.of(SourceTexts(tuple(base_modules)))
+    by_line: defaultdict[tuple[str, int], list[CheckerSite]] = defaultdict(list)
+    for error in head.introduced_since(base):
+        by_line[(Path(error.path).resolve().relative_to(repo_root).as_posix(), error.line)].append(
+            error
+        )
+    return tuple(
+        TypeErrorsWritten(path, line, tuple(errors))
+        for (path, line), errors in sorted(by_line.items())
+    )
