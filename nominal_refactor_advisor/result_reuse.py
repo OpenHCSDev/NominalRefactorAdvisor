@@ -86,12 +86,12 @@ class KeptResults(ResultMemo):
 
 class ResultReuse:
     """What this process keeps between heavy runs: nothing, until the heavy-run server declares
-    itself (`keep`) and keeps a few recent gate answers and base-side analyses."""
+    itself (`keep`) and keeps a few recent gate reports and base-side analyses."""
 
-    answers: ClassVar[ResultMemo] = ForgottenResults()
+    reports: ClassVar[ResultMemo] = ForgottenResults()
     base_analyses: ClassVar[ResultMemo] = ForgottenResults()
 
     @classmethod
-    def keep(cls, *, answers: int, base_analyses: int) -> None:
-        cls.answers = KeptResults(answers)
+    def keep(cls, *, reports: int, base_analyses: int) -> None:
+        cls.reports = KeptResults(reports)
         cls.base_analyses = KeptResults(base_analyses)
