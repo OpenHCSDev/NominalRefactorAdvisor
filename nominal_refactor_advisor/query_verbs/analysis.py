@@ -18,6 +18,7 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.query_callers import (
     DirectCallEdge,
     StaticCallers,
+    SuperCallEdge,
     TypedReceiverEdge,
 )
 from nominal_refactor_advisor.query_limit import ResultLimit
@@ -933,7 +934,7 @@ def _find_parallel_motif_clusters(
         for idx in m_indices
     )
     callers_by_scope = StaticCallers.build(
-        index, (DirectCallEdge, TypedReceiverEdge)
+        index, (DirectCallEdge, TypedReceiverEdge, SuperCallEdge)
     ).callers_by_scope(clustered_scopes)
     rows: list[_MotifClusterRow] = []
     for seed_score, member_indices in raw_clusters:

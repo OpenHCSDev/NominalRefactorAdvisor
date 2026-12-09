@@ -55,6 +55,7 @@ from nominal_refactor_advisor.query_records import (
     ClassDecl,
     ClassMemberTuple,
     DataclassFieldTuple,
+    DefaultFactoryTuple,
     FamilyKeySpecTuple,
     FieldAccessTuple,
     FunctionDecl,
@@ -242,9 +243,22 @@ def _extract_field_default(value: ast.expr) -> str:
     return rendered
 
 
+def _factory_name(value: ast.expr) -> str:
+    """A `default_factory=` value as the dotted name it calls, or '' for a lambda or any other
+    expression."""
+
+    match value:
+        case ast.Name() | ast.Attribute():
+            return ast.unparse(value)
+    return ""
+
+
 class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
-    def __init__(self, items: list[DataclassFieldTuple]) -> None:
+    def __init__(
+        self, items: list[DataclassFieldTuple], factories: list[DefaultFactoryTuple]
+    ) -> None:
         self._items = items
+        self._factories = factories
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         field_name = _bare_name_id(node.target)
@@ -257,14 +271,26 @@ class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
         vals = optional_values(node)
         default_src = _extract_field_default(vals[0]) if vals else ""
         self._items.append((field_name, ast.unparse(node.annotation), default_src))
+        match vals:
+            case (ast.Call(func=func, keywords=keywords),) if _name_or_attr_tail(func) == "field":
+                self._factories.extend(
+                    (field_name, keyword.value.lineno, _factory_name(keyword.value))
+                    for keyword in keywords
+                    if keyword.arg == "default_factory"
+                )
 
 
-def _extract_dataclass_fields(class_node: ast.ClassDef) -> tuple[DataclassFieldTuple, ...]:
+def _extract_dataclass_fields(
+    class_node: ast.ClassDef,
+) -> tuple[tuple[DataclassFieldTuple, ...], tuple[DefaultFactoryTuple, ...]]:
+    """A dataclass body's fields, and the `field(default_factory=...)` calls among them."""
+
     items: list[DataclassFieldTuple] = []
-    probe = _DataclassFieldStmtProbe(items)
+    factories: list[DefaultFactoryTuple] = []
+    probe = _DataclassFieldStmtProbe(items, factories)
     for stmt in class_node.body:
         probe.visit(stmt)
-    return tuple(items)
+    return tuple(items), tuple(factories)
 
 
 class _ClassMemberStmtProbe(ShallowAstNodeProbe):
@@ -1104,7 +1130,7 @@ def _summarize_module(
                     is_frozen = is_frozen or frz
                     kw_only = kw_only or kwo
             members = _extract_class_members(cls_node)
-            dc_fields = _extract_dataclass_fields(cls_node) if is_dc else ()
+            dc_fields, dc_factories = _extract_dataclass_fields(cls_node) if is_dc else ((), ())
             is_abs = any(m[4] for m in members) or any(
                 b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
             )
@@ -1128,6 +1154,7 @@ def _summarize_module(
                     is_abstract=is_abs,
                     members=members,
                     dataclass_fields=dc_fields,
+                    default_factories=dc_factories,
                     family_key_spec=_extract_family_key_spec(cls_node),
                     enum_member_values=_extract_enum_member_values(cls_node, raw_bases),
                     member_types=collector.class_member_type_rows(fqn),
@@ -1177,6 +1204,8 @@ def _summarize_module(
         signatures=tuple(collector.signatures),
         call_shapes=tuple(collector.call_shapes),
         constructions=tuple(collector.constructions),
+        receiver_constructions=tuple(collector.receiver_constructions),
+        super_calls=tuple(collector.super_calls),
         runtime_class_bases=tuple(
             _resolve_expr_to_symbol(base, top_bindings, module_name, local_top_level)
             for base in runtime_bases.bases
@@ -1227,7 +1256,7 @@ def parse_external_module_classes(
         )
         members = _extract_class_members(stmt)
         is_dc = any(_dataclass_decorator_flags(d)[0] for d in stmt.decorator_list)
-        dc_fields = _extract_dataclass_fields(stmt) if is_dc else ()
+        dc_fields, dc_factories = _extract_dataclass_fields(stmt) if is_dc else ((), ())
         is_abs = any(m[4] for m in members) or any(
             b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
         )
@@ -1256,6 +1285,7 @@ def parse_external_module_classes(
             is_abstract=is_abs,
             members=members,
             dataclass_fields=dc_fields,
+            default_factories=dc_factories,
             family_key_spec=_extract_family_key_spec(stmt),
             enum_member_values=_extract_enum_member_values(stmt, raw_bases),
             member_types=member_type_rows,
