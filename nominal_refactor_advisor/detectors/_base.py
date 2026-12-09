@@ -447,6 +447,10 @@ class DetectorConfig:
     min_builder_keywords: int = detector_config_option(
         2, "Minimum keyword count for repeated record-builder detection."
     )
+    min_shared_builder_keywords: int = detector_config_option(
+        3,
+        "Minimum identical `keyword=value` pairs two constructions of one callee must share to surface a repeated keyword bundle.",
+    )
     min_registration_sites: int = detector_config_option(
         2,
         "Minimum manual registration sites before surfacing a class-registration finding.",

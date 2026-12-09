@@ -26,6 +26,11 @@ from nominal_refactor_advisor.query_records import (
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
+from nominal_refactor_advisor.query_verbs.state_shapes import (
+    StateShapeCluster,
+    StateSlotGroup,
+    find_state_shape_clusters,
+)
 from nominal_refactor_advisor.query_verbs.structure import (
     MroQueryVerb,
     _OptionalTargetQueryVerb,
@@ -242,7 +247,15 @@ class _DisjointRelation(_ConvergenceRelation):
 
 
 @dataclass(frozen=True)
-class _ParallelMethodCluster(QueryReportRow):
+class _ClusterRow(QueryReportRow, ABC):
+    """A parallel-paths cluster whose members `--diff-base` compares across revisions."""
+
+    @abstractmethod
+    def member_keys(self) -> frozenset[str]: ...
+
+
+@dataclass(frozen=True)
+class _ParallelMethodCluster(_ClusterRow):
     """Track A: Unrooted parallel method contract repeated across disjoint MRO families."""
 
     method: str
@@ -253,6 +266,9 @@ class _ParallelMethodCluster(QueryReportRow):
     shared_consumers: tuple[str, ...]
     avg_body_similarity: float
     codemod_hint: str
+
+    def member_keys(self) -> frozenset[str]:
+        return frozenset(f"{cls_fqn}.{self.method}" for cls_fqn, _loc in self.members)
 
 
 @dataclass(frozen=True)
@@ -281,7 +297,7 @@ class _ScopeMotifProfile:
 
 
 @dataclass(frozen=True)
-class _MotifClusterRow(QueryReportRow):
+class _MotifClusterRow(_ClusterRow):
     """Track B: Phase-1 motif cluster disambiguated by Phase-2 caller/hierarchy convergence."""
 
     relation: str
@@ -294,6 +310,9 @@ class _MotifClusterRow(QueryReportRow):
     sole_loop_kernels: tuple[str, ...]
     members: tuple[tuple[str, str, tuple[str, ...]], ...]
     codemod_hint: str
+
+    def member_keys(self) -> frozenset[str]:
+        return frozenset(scope_fqn for scope_fqn, _loc, _callers in self.members)
 
 
 @dataclass(frozen=True)
@@ -1030,8 +1049,9 @@ def _find_parallel_motif_clusters(
 class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
     verb_name = "parallel-paths"
     help_text = (
-        "Generic two-phase graph clusterer finding (A) unrooted parallel method contracts "
-        "and (B) parallel call-op motif implementations disambiguated by caller hierarchy"
+        "Generic graph clusterer finding (A) unrooted parallel method contracts, "
+        "(B) parallel call-op motif implementations disambiguated by caller hierarchy, "
+        "and (C) one state role declared by several owners (classes, loose fields, closures)"
     )
 
     @classmethod
@@ -1099,6 +1119,46 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             default=20,
             help="Max clusters per section to print (default: 20; 0=all)",
         )
+        parser.add_argument(
+            "--diff-base",
+            dest="diff_base",
+            default="",
+            metavar="REF",
+            help=(
+                "Report only clusters that gained a member since git REF: a new function joining a "
+                "motif, or a new owner restating a state role (exit 1 when any appear)"
+            ),
+        )
+
+    @classmethod
+    def _findings(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        target_filter: str,
+        subtrees: tuple[str, ...],
+    ) -> tuple[
+        list[_ParallelMethodCluster],
+        list[_MotifClusterRow],
+        list[tuple[StateShapeCluster, tuple[StateSlotGroup, ...]]],
+    ]:
+        min_cluster = max(int(args.min_cluster), 2)
+        return (
+            _find_parallel_method_contracts(
+                index, subtrees, target_filter=target_filter, min_cluster=min_cluster
+            ),
+            _find_parallel_motif_clusters(
+                index,
+                subtrees,
+                target_filter=target_filter,
+                min_ops=max(int(args.min_ops), 2),
+                min_similarity=float(args.min_similarity),
+                min_cluster=min_cluster,
+                convergent_only=bool(args.convergent_only),
+                edge_scope=args.edge_scope,
+            ),
+            find_state_shape_clusters(index, subtrees, target_filter=target_filter),
+        )
 
     @classmethod
     def execute(
@@ -1110,36 +1170,48 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         min_ops = max(int(args.min_ops), 2)
         min_similarity = float(args.min_similarity)
-        min_cluster = max(int(args.min_cluster), 2)
-        convergent_only = bool(args.convergent_only)
         edge_scope: type[_MotifEdgeScope] = args.edge_scope
         limit = int(args.limit)
 
-        method_clusters = _find_parallel_method_contracts(
-            index,
-            subtrees,
-            target_filter=target_filter,
-            min_cluster=min_cluster,
+        method_clusters, motif_clusters, state_clusters = cls._findings(
+            index, args, target_filter, subtrees
         )
-        motif_clusters = _find_parallel_motif_clusters(
-            index,
-            subtrees,
-            target_filter=target_filter,
-            min_ops=min_ops,
-            min_similarity=min_similarity,
-            min_cluster=min_cluster,
-            convergent_only=convergent_only,
-            edge_scope=edge_scope,
-        )
+        new_keys: frozenset[str] = frozenset()
+        if args.diff_base:
+            with index.at_revision(args.diff_base) as base_index:
+                base_a, base_b, base_c = cls._findings(
+                    base_index, args, target_filter, subtrees
+                )
+            base_keys = frozenset(
+                key
+                for row in (*base_a, *base_b)
+                for key in row.member_keys()
+            ) | frozenset(group.key for _row, groups in base_c for group in groups)
+            head_keys = frozenset(
+                key for row in (*method_clusters, *motif_clusters) for key in row.member_keys()
+            ) | frozenset(group.key for _row, groups in state_clusters for group in groups)
+            new_keys = head_keys - base_keys
+            method_clusters = [row for row in method_clusters if row.member_keys() & new_keys]
+            motif_clusters = [row for row in motif_clusters if row.member_keys() & new_keys]
+            state_clusters = [
+                (row, groups)
+                for row, groups in state_clusters
+                if any(group.key in new_keys for group in groups)
+            ]
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
         target_note = f" filter={target_filter!r}" if target_filter else ""
+        if args.diff_base:
+            target_note += (
+                f" since={args.diff_base} (only clusters that gained a member; + marks new members)"
+            )
         convergent_count = sum(1 for row in motif_clusters if row.is_convergent)
         lines = [
             f"PARALLEL-PATHS root={index.root}{scope_note}{target_note}",
             (
                 f"  summary: unrooted_method_contracts={len(method_clusters)} | "
                 f"motif_clusters={len(motif_clusters)} (convergent={convergent_count}) | "
+                f"state_shapes={len(state_clusters)} | "
                 f"min_ops={min_ops} min_sim={min_similarity:.2f} edges={edge_scope.scope_name}"
             ),
         ]
@@ -1161,7 +1233,8 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 f"body_sim={row.avg_body_similarity:.2f}]{consumers_note}"
             )
             for cls_fqn, loc in row.members[:6]:
-                lines.append(f"    - {cls_fqn} ({loc})")
+                mark = "+" if f"{cls_fqn}.{row.method}" in new_keys else "-"
+                lines.append(f"    {mark} {cls_fqn} ({loc})")
             if len(row.members) > 6:
                 lines.append(f"    ... +{len(row.members) - 6} more classes")
             lines.append(f"    Next: {row.codemod_hint}")
@@ -1192,11 +1265,24 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 )
             for scope_fqn, loc, callers in mrow.members:
                 caller_str = f"  <- {', '.join(callers)}" if callers else ""
-                lines.append(f"    - {scope_fqn} ({loc}){caller_str}")
+                mark = "+" if scope_fqn in new_keys else "-"
+                lines.append(f"    {mark} {scope_fqn} ({loc}){caller_str}")
             lines.append(f"    Next: {mrow.codemod_hint}")
         if limit > 0 and len(motif_clusters) > limit:
             lines.append(
                 f"  ... +{len(motif_clusters) - limit} more (pass --limit 0 to expand)"
+            )
+
+        lines.append("")
+        lines.append(
+            f"[TRACK C] ONE STATE ROLE DECLARED BY SEVERAL OWNERS ({len(state_clusters)}):"
+        )
+        shown_c = state_clusters if limit <= 0 else state_clusters[:limit]
+        for state_row, groups in shown_c:
+            lines.extend(state_row.lines(groups, new_keys))
+        if limit > 0 and len(state_clusters) > limit:
+            lines.append(
+                f"  ... +{len(state_clusters) - limit} more (pass --limit 0 to expand)"
             )
 
         return QueryResult.from_lines(
@@ -1205,12 +1291,16 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
                 "root": str(index.root),
                 "in_subtrees": list(subtrees),
                 "target_filter": target_filter,
+                "diff_base": args.diff_base,
+                "new_members": sorted(new_keys),
                 "min_ops": min_ops,
                 "min_similarity": min_similarity,
                 "edge_scope": edge_scope.scope_name,
                 "unrooted_method_contracts": [r.to_payload() for r in method_clusters],
                 "motif_clusters": [r.to_payload() for r in motif_clusters],
+                "state_shape_clusters": [row.to_payload() for row, _groups in state_clusters],
             },
+            exit_code=int(bool(new_keys) and bool(args.diff_base)),
         )
 
 
