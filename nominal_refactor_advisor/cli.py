@@ -95,6 +95,7 @@ from nominal_refactor_advisor.calibration import (
 )
 from nominal_refactor_advisor.diff_base import (
     ClassCompleteAuditReport,
+    DiffBaseArgumentError,
     DiffBaseReport,
     run_class_zero_audit,
     run_diff_base_analysis,
@@ -2780,7 +2781,7 @@ class DiffBaseCliCommand(CliReportCommand):
                 class_complete_allow=tuple(self.args.class_complete_allow or ()),
                 target_class_tokens=tuple(self.args.target_classes or ()),
             )
-        except ValueError as error:
+        except DiffBaseArgumentError as error:
             self.parser.error(str(error))
 
     @property
@@ -2836,7 +2837,7 @@ class ClassZeroCliCommand(CliReportCommand):
                 use_parse_cache=self.args.use_parse_cache,
                 auto_context_root=self.args.auto_context_root,
             )
-        except ValueError as error:
+        except DiffBaseArgumentError as error:
             self.parser.error(str(error))
 
     @property
