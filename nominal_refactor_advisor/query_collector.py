@@ -20,6 +20,7 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.query_ast_probes import (
     _ARGPARSE_DECL_CALL_NAMES,
+    argparse_dest,
     _PASSTHROUGH_ITER_FUNCS,
     _AttrAccessProbe,
     _bare_name_id,
@@ -1023,6 +1024,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self.call_sites: list[CallSiteTuple] = []
         self.rosters: list[FamilyRosterTuple] = []
         self.argv_builders: list[ArgvBuilderTuple] = []
+        self.namespace_dests: list[str] = []
         self.module_func_types: dict[str, tuple[str, str]] = {}
         self.param_signatures: list[ParamSignatureTuple] = []
         self.call_args: list[CallArgTuple] = []
@@ -1940,7 +1942,10 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         _CallFuncDispatchProbe(self, node).visit(node.func)
         self._record_call_args(node)
-        is_argparse_decl = _name_or_attr_tail(node.func) in _ARGPARSE_DECL_CALL_NAMES
+        callee = _name_or_attr_tail(node.func)
+        is_argparse_decl = callee in _ARGPARSE_DECL_CALL_NAMES
+        if callee == "add_argument":
+            self.namespace_dests.append(argparse_dest(node))
         if is_argparse_decl:
             self._argparse_decl_depth += 1
         self.generic_visit(node)

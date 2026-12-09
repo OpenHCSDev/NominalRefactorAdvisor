@@ -614,6 +614,9 @@ class QueryModuleRecord:
     docstrings: tuple[tuple[str, str], ...] = ()
     """(function or method fqn, first docstring line) for every function the module defines,
     nested and in classes included; top-level declarations also carry theirs on the symbol."""
+    namespace_dests: tuple[str, ...] = ()
+    """The `argparse.Namespace` attributes the module's `add_argument(...)` calls declare: a
+    read `args.<dest>` is a declared attribute, not a member of some class."""
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:

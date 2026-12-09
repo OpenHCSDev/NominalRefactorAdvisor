@@ -124,6 +124,22 @@ def _name_or_attr_tail(node: ast.expr) -> str:
     return ExpressionReference.decoded(node).terminal_name or ""
 
 
+def argparse_dest(call: ast.Call) -> str:
+    """The `argparse.Namespace` attribute an `add_argument(...)` call declares, as argparse
+    derives it: `dest=`, else the first long option (`--a-b` is `a_b`), else the first short
+    option, else the positional name; "" when no option is a literal string."""
+
+    for keyword in call.keywords:
+        if keyword.arg == "dest":
+            return next(iter(_constant_str_values(keyword.value)), "")
+    options = [text for argument in call.args for text in _constant_str_values(argument)]
+    chosen = next(
+        (text for text in options if text.startswith("--")),
+        next(iter(options), ""),
+    )
+    return chosen.lstrip("-").replace("-", "_")
+
+
 class _DottedNameStepProbe(ShallowAstNodeProbe):
     def __init__(self, parts: list[str]) -> None:
         self._parts = parts
