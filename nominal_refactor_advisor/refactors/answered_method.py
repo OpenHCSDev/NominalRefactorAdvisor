@@ -212,11 +212,26 @@ class AnsweredMethod:
                 "receiver typed as the base to the base's answer"
             )
 
-    def named_class(self, file_path: str, name: str, scopes: tuple[ast.AST, ...]) -> ClassBinding | None:
+    def named_class(
+        self,
+        file_path: str,
+        name: str,
+        scopes: tuple[ast.AST, ...],
+        resolving: frozenset[tuple[str, str, tuple[ast.AST, ...]]] = frozenset(),
+    ) -> ClassBinding | None:
         """What a name binds where a call reads it, when that says whether it is the family: a
         family class, another class the scan declares, a module, or an import from outside the
         scan. The innermost of `scopes` (the call's enclosing functions, then its module) that
-        binds the name decides; a name it binds any other way is typed as an instance."""
+        binds the name decides; a name it binds any other way is typed as an instance.
+
+        `resolving` holds the lookups this one is answering for: an import chain that comes
+        back to one of them (`from . import x` in a package's own `__init__`, two modules
+        re-exporting a name from each other) binds no class along that chain."""
+
+        lookup = (file_path, name, scopes)
+        if lookup in resolving:
+            return None
+        resolving = resolving | {lookup}
 
         scope_cache: dict[ast.AST, dict[str, NameBinding]] = self.snapshot.retained_operation_derivation(
             ("answered_method_scope_bindings",), dict
@@ -229,7 +244,7 @@ class AnsweredMethod:
             binding = binding_map.get(name)
             if binding is None:
                 continue
-            return binding.class_binding(self, file_path, scope)
+            return binding.class_binding(self, file_path, scope, resolving)
         return None
 
     def class_symbol(
@@ -325,6 +340,21 @@ class AnsweredMethod:
         declarations or the checker."""
 
         return self.answered_uses(self.reaching(self.references()))
+
+    def answering_calls_by_keyword(self, keyword: str) -> tuple[AnsweredUse, ...]:
+        """The uses the member answers that can pass `keyword` by name. A call passing
+        neither it nor `**` is unchanged by renaming the parameter, so its receiver needs
+        no typing."""
+
+        return self.answered_uses(
+            self.reaching(
+                [
+                    receiver
+                    for receiver in self.references()
+                    if receiver.may_pass_keyword(keyword)
+                ]
+            )
+        )
 
     def answered_uses(
         self, reached: Sequence[tuple[TypedReceiver, ReceiverBinding]]
@@ -1011,8 +1041,9 @@ class _FieldNames(_LookupNames):
 
 @dataclass(frozen=True)
 class FieldWalk:
-    """A loop over `dataclasses.fields(x)` whose target is read only as `getattr(x, f.name)`
-    (or hasattr/setattr/delattr) on that same `x`. Every name it hands out is one `x`
+    """A loop over `dataclasses.fields(x)` whose target's name is read only as
+    `getattr(x, f.name)` (or hasattr/setattr/delattr) on that same `x`; its other
+    attributes (`f.metadata`, `f.type`) carry no name. Every name it hands out is one `x`
     declares and goes straight back to `x`: a rename moves the declaration and the lookup
     together, no name leaves the loop as a string, and a method is never a field."""
 
@@ -1043,10 +1074,19 @@ class FieldWalk:
             for node in ast.walk(root)
             if node is not loop.target and ExpressionReference.decoded(node).identifier == bound
         ]
-        lookups = tuple(cls._own_lookup(use, bound, ast.dump(receiver), parents) for use in uses)
-        if not uses or None in lookups:
+        named = [use for use in uses if not cls._nameless_read(use, parents)]
+        lookups = tuple(cls._own_lookup(use, bound, ast.dump(receiver), parents) for use in named)
+        if not named or None in lookups:
             return None
         return cls(tuple(lookup for lookup in lookups if lookup is not None))
+
+    @staticmethod
+    def _nameless_read(use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
+        """Whether this use of the target reads one of its attributes other than `.name`."""
+
+        attribute = parents.get(use)
+        chain = ExpressionReference.decoded(attribute).attribute_chain if attribute is not None else None
+        return chain is not None and len(chain) == 2 and chain[1] != "name"
 
     @staticmethod
     def _own_lookup(
@@ -1406,7 +1446,13 @@ class OtherModule(ForeignClass):
 class NameBinding:
     """How one scope binds a name: by default as a value, typed as an instance."""
 
-    def class_binding(self, moved: AnsweredMethod, file_path: str, scope: ast.AST) -> ClassBinding | None:
+    def class_binding(
+        self,
+        moved: AnsweredMethod,
+        file_path: str,
+        scope: ast.AST,
+        resolving: frozenset[tuple[str, str, tuple[ast.AST, ...]]],
+    ) -> ClassBinding | None:
         return None
 
 
@@ -1418,7 +1464,13 @@ class ImportedName(NameBinding):
     statement: ast.ImportFrom
     alias: ast.alias
 
-    def class_binding(self, moved: AnsweredMethod, file_path: str, scope: ast.AST) -> ClassBinding | None:
+    def class_binding(
+        self,
+        moved: AnsweredMethod,
+        file_path: str,
+        scope: ast.AST,
+        resolving: frozenset[tuple[str, str, tuple[ast.AST, ...]]],
+    ) -> ClassBinding | None:
         graph = moved.snapshot.module_import_graph
         source_file = graph.source_file_for_path(file_path)
         if source_file is None:
@@ -1430,7 +1482,10 @@ class ImportedName(NameBinding):
         if provider is None:
             return OutsideScan(str(module))
         declared = moved.named_class(
-            provider.file_path, self.alias.name, (moved.snapshot.module_nodes_by_file_path[provider.file_path],),
+            provider.file_path,
+            self.alias.name,
+            (moved.snapshot.module_nodes_by_file_path[provider.file_path],),
+            resolving,
         )
         submodule = f"{module}.{self.alias.name}"
         if declared is None and graph.unique_source_file_for_module_name(submodule) is not None:
@@ -1444,7 +1499,13 @@ class ImportedModule(NameBinding):
 
     alias: ast.alias
 
-    def class_binding(self, moved: AnsweredMethod, file_path: str, scope: ast.AST) -> ClassBinding | None:
+    def class_binding(
+        self,
+        moved: AnsweredMethod,
+        file_path: str,
+        scope: ast.AST,
+        resolving: frozenset[tuple[str, str, tuple[ast.AST, ...]]],
+    ) -> ClassBinding | None:
         return OtherModule(self.alias.name)
 
 
@@ -1454,7 +1515,13 @@ class DeclaredClass(NameBinding):
 
     node: ast.ClassDef
 
-    def class_binding(self, moved: AnsweredMethod, file_path: str, scope: ast.AST) -> ClassBinding | None:
+    def class_binding(
+        self,
+        moved: AnsweredMethod,
+        file_path: str,
+        scope: ast.AST,
+        resolving: frozenset[tuple[str, str, tuple[ast.AST, ...]]],
+    ) -> ClassBinding | None:
         return moved.declared_class(file_path, self.node.name) if isinstance(scope, ast.Module) else None
 
 
@@ -1464,8 +1531,14 @@ class AliasBinding(NameBinding):
 
     value: ast.Name
 
-    def class_binding(self, moved: AnsweredMethod, file_path: str, scope: ast.AST) -> ClassBinding | None:
-        return moved.named_class(file_path, self.value.id, (scope,))
+    def class_binding(
+        self,
+        moved: AnsweredMethod,
+        file_path: str,
+        scope: ast.AST,
+        resolving: frozenset[tuple[str, str, tuple[ast.AST, ...]]],
+    ) -> ClassBinding | None:
+        return moved.named_class(file_path, self.value.id, (scope,), resolving)
 
 
 _NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
@@ -1679,6 +1752,12 @@ class TypedReceiver:
 
         return default if self.site is None else self.site.attribute.attr
 
+    def may_pass_keyword(self, name: str) -> bool:
+        """Whether the read can bind `name` by keyword; a receiver with no reference
+        site (a `super()` read) is assumed to."""
+
+        return self.site is None or self.site.may_pass_keyword(name)
+
 
 @dataclass(frozen=True)
 class MethodReference:
@@ -1691,6 +1770,16 @@ class MethodReference:
     @property
     def where(self) -> str:
         return f"{self.file_path}:{self.attribute.lineno}"
+
+    def may_pass_keyword(self, name: str) -> bool:
+        """Whether this reference can bind `name` by keyword: a call naming it or
+        spreading `**`, or a reference not called here, whose later calls no proof sees.
+        A call passing only positional arguments and other keywords cannot."""
+
+        if self.call is None:
+            return True
+        keywords = CallKeywords.of(self.call.keywords)
+        return bool(keywords.splats) or name in keywords.names
 
     def answer(self, owner, binding):
         """The reference as a use the method answers: a method is answered by a call

@@ -505,7 +505,7 @@ class RenameFunctionParameterOperation(
         if self.new_name != self.parameter_name and not is_posonly:
             if answered is not None:
                 try:
-                    uses = answered.answering_calls()
+                    uses = answered.answering_calls_by_keyword(self.parameter_name)
                 except ValueError as error:
                     raise NeedsInput(
                         f"renaming parameter `{target.qualname}({self.parameter_name})` needs {error}",
