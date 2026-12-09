@@ -4,6 +4,9 @@ Two sibling codemod operations share one source-reproved AST proof (`MappingRead
 - `ExtractUnmodeledRecordOperation`: declares one `@dataclass(frozen=True)` with pure fields
   for an unmodeled 3+-key raw mapping shape, decodes the mapping once at the first safe
   statement before all reads, and replaces every key subscript/get with typed attribute access.
+  The record declares only its fields: it inherits its decode classmethod, missing-key sentinel
+  and required-key accessor from one `_MappingRecordBase` the scan declares, or from the package's
+  copy of `mapping_record.MappingRecord` written the first time no declared base is importable.
 - `DecodeMappingReadOperation` + `MappingReadDecodeRecipeBuilder`: decodes a raw mapping read
   that mirrors an already-declared concrete `@dataclass` (no `__post_init__`, no custom
   `__init__`, cycle-free import) directly into that authority at the boundary so NRA's
@@ -14,12 +17,14 @@ from __future__ import annotations
 
 import ast
 import copy
+import inspect
 import keyword
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import Path
 from typing import ClassVar, Self
 
 from nominal_refactor_advisor.ast_annotation_types import _parse_annotation_expr
@@ -44,7 +49,6 @@ from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipeEvaluation,
     RefactorRecipe,
 )
-from nominal_refactor_advisor.codemod_scope_validation import _has_future_annotations
 from nominal_refactor_advisor.codemod_selection_context import (
     CodemodSelectorContext,
     ResolvedClassTarget,
@@ -52,14 +56,21 @@ from nominal_refactor_advisor.codemod_selection_context import (
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
+    SourceFileCreation,
     SourceInsertion,
-    SourceInsertionLayer,
     SourceTargetEditor,
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
+from nominal_refactor_advisor.foreign_family import (
+    AssignmentStatement,
+    AttributeAccess,
+    CallExpression,
+    FunctionDefinition,
+    ReturnStatement,
+)
 from nominal_refactor_advisor.json_reports import JsonObject
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
@@ -69,6 +80,7 @@ from nominal_refactor_advisor.refactor_concepts import (
     MappingReadDecodeConcept,
     UnmodeledRecordShapeConcept,
 )
+from nominal_refactor_advisor.refactors import mapping_record
 from nominal_refactor_advisor.refactors.dataclass_projection import (
     DataclassPayloadAuthorityTarget,
 )
@@ -185,9 +197,9 @@ class _KeyDecodeSpec:
     def field_name(self) -> str:
         return _field_name_for_key(self.key)
 
-    def decode_value_expr(self, subject_expr: str, sentinel_name: str) -> str:
+    def decode_value_expr(self, subject_expr: str, sentinel_expr: str) -> str:
         if self.conditional_required:
-            return f"{subject_expr}.get({self.key!r}, {sentinel_name})"
+            return f"{subject_expr}.get({self.key!r}, {sentinel_expr})"
         if not self.is_get:
             return f"{subject_expr}[{self.key!r}]"
         if self.default_repr == "None":
@@ -201,26 +213,6 @@ class _KeyDecodeSpec:
             and not self.conditional_required
             and not self.is_expr_default
         )
-
-
-def _require_method_names(schema_specs: Sequence[_KeyDecodeSpec]) -> dict[str, str]:
-    """Map each conditional-required key to a collision-free `require_<field>` accessor name."""
-
-    used = {ks.field_name for ks in schema_specs}
-    methods: dict[str, str] = {}
-    for ks in schema_specs:
-        if not ks.conditional_required:
-            continue
-        stem = ks.field_name
-        candidate = require_fresh_declaration_name(
-            f"require_{stem}",
-            used,
-            kind="method",
-            alternatives=(f"_require_{stem}",),
-        )
-        used.add(candidate)
-        methods[ks.key] = candidate
-    return methods
 
 
 _NONE_CONST_AST = ast.Constant(value=None)
@@ -253,16 +245,16 @@ class _ReadAccessStrategy(ABC):
 def _lazy_get_source(
     decoded_var: str,
     field_name: str,
-    sentinel_name: str,
+    sentinel_expr: str,
     default_source: str,
 ) -> str:
-    return f"({decoded_var}.{field_name} if {decoded_var}.{field_name} is not {sentinel_name} else {default_source})"
+    return f"({decoded_var}.{field_name} if {decoded_var}.{field_name} is not {sentinel_expr} else {default_source})"
 
 
 def _lazy_get_ast(
     decoded_var: str,
     field_name: str,
-    sentinel_name: str,
+    sentinel_expr: str,
     default_ast: ast.expr,
 ) -> ast.expr:
     def _attr() -> ast.Attribute:
@@ -276,7 +268,7 @@ def _lazy_get_ast(
         test=ast.Compare(
             left=_attr(),
             ops=[ast.IsNot()],
-            comparators=[ast.Name(id=sentinel_name, ctx=ast.Load())],
+            comparators=[ast.parse(sentinel_expr, mode="eval").body],
         ),
         body=_attr(),
         orelse=copy.deepcopy(default_ast),
@@ -311,8 +303,12 @@ class _DirectReadAccess(_ReadAccessStrategy):
 
 @dataclass(frozen=True)
 class _MethodRequireReadAccess(_DirectReadAccess):
-    require_methods: dict[str, str]
-    sentinel_name: str
+    """Reads of keys only some paths require, through the record base's one accessor:
+    `decoded.required("field")`, or the field against the base's sentinel for a `.get`."""
+
+    required_keys: frozenset[str]
+    require_method: str
+    sentinel_expr: str
 
     def render_source(
         self,
@@ -321,15 +317,15 @@ class _MethodRequireReadAccess(_DirectReadAccess):
         *,
         default_source: str = "None",
     ) -> str:
-        if occ.key in self.require_methods:
+        if occ.key in self.required_keys:
             if occ.is_get:
                 return _lazy_get_source(
                     decoded_var,
-                    _field_name_for_key(occ.key),
-                    self.sentinel_name,
+                    occ.field_name,
+                    self.sentinel_expr,
                     default_source,
                 )
-            return f"{decoded_var}.{self.require_methods[occ.key]}()"
+            return f"{decoded_var}.{self.require_method}({occ.field_name!r})"
         return super().render_source(decoded_var, occ, default_source=default_source)
 
     def render_ast(
@@ -339,21 +335,21 @@ class _MethodRequireReadAccess(_DirectReadAccess):
         *,
         default_ast: ast.expr = _NONE_CONST_AST,
     ) -> ast.expr:
-        if occ.key in self.require_methods:
+        if occ.key in self.required_keys:
             if occ.is_get:
                 return _lazy_get_ast(
                     decoded_var,
-                    _field_name_for_key(occ.key),
-                    self.sentinel_name,
+                    occ.field_name,
+                    self.sentinel_expr,
                     default_ast,
                 )
             return ast.Call(
                 func=ast.Attribute(
                     value=ast.Name(id=decoded_var, ctx=ast.Load()),
-                    attr=self.require_methods[occ.key],
+                    attr=self.require_method,
                     ctx=ast.Load(),
                 ),
-                args=[],
+                args=[ast.Constant(value=occ.field_name)],
                 keywords=[],
             )
         return super().render_ast(decoded_var, occ, default_ast=default_ast)
@@ -401,7 +397,7 @@ class _InlineConstructorBoundaryDecode(_BoundaryDecodeCall):
 
     class_name: str
     ordered_decode_specs: tuple[_KeyDecodeSpec, ...]
-    sentinel_name: str
+    sentinel_expr: str
 
     def render_statement(
         self,
@@ -411,14 +407,14 @@ class _InlineConstructorBoundaryDecode(_BoundaryDecodeCall):
     ) -> str:
         inner_indent = f"{indent}    "
         arg_lines = "\n".join(
-            f"{inner_indent}{ks.field_name}={ks.decode_value_expr(subject_expr, self.sentinel_name)},"
+            f"{inner_indent}{ks.field_name}={ks.decode_value_expr(subject_expr, self.sentinel_expr)},"
             for ks in self.ordered_decode_specs
         )
         return f"{indent}{decoded_var} = {self.class_name}(\n{arg_lines}\n{indent})\n"
 
     def render_expression(self, subject_expr: str) -> str:
         decode_args = ", ".join(
-            f"{ks.field_name}={ks.decode_value_expr(subject_expr, self.sentinel_name)}"
+            f"{ks.field_name}={ks.decode_value_expr(subject_expr, self.sentinel_expr)}"
             for ks in self.ordered_decode_specs
         )
         return f"{self.class_name}({decode_args})"
@@ -2427,35 +2423,34 @@ def _module_top_level_bindings(
     return imported_from, imported_modules, top_defined
 
 
-def _dataclass_decorator_and_import(
+def _dataclasses_member_ref(
     snapshot: CodemodSourceSnapshot,
     file_path: str,
+    member: str,
     rationale: str,
 ) -> tuple[str, NominalSourceEdit | None]:
+    """How `file_path` names `dataclasses.<member>`, and the import it needs for that name."""
+
     module_node = snapshot.module_nodes_by_file_path[file_path]
     imported_from, imported_modules, top_defined = _module_top_level_bindings(module_node)
-    has_dataclass = ("dataclasses", "dataclass") in imported_from
-    has_dataclasses_mod = "dataclasses" in imported_modules
-
-    dataclass_shadowed = "dataclass" in top_defined
-    dataclasses_shadowed = "dataclasses" in top_defined
-
-    if has_dataclass and not dataclass_shadowed:
-        return "@dataclass(frozen=True)", None
-    if has_dataclasses_mod and not dataclasses_shadowed:
-        return "@dataclasses.dataclass(frozen=True)", None
-    if not dataclass_shadowed:
+    member_shadowed = member in top_defined
+    module_shadowed = "dataclasses" in top_defined
+    if ("dataclasses", member) in imported_from and not member_shadowed:
+        return member, None
+    if "dataclasses" in imported_modules and not module_shadowed:
+        return f"dataclasses.{member}", None
+    if not member_shadowed:
         return (
-            "@dataclass(frozen=True)",
+            member,
             ModuleImportMutation.from_source(
                 file_path=file_path,
-                import_source="from dataclasses import dataclass",
+                import_source=f"from dataclasses import {member}",
                 rationale=rationale,
             ),
         )
-    if not dataclasses_shadowed:
+    if not module_shadowed:
         return (
-            "@dataclasses.dataclass(frozen=True)",
+            f"dataclasses.{member}",
             ModuleImportMutation.from_source(
                 file_path=file_path,
                 import_source="import dataclasses",
@@ -2463,88 +2458,9 @@ def _dataclass_decorator_and_import(
             ),
         )
     raise NeedsInput(
-        f"both `dataclass` and `dataclasses` are shadowed in `{file_path}`",
+        f"both `{member}` and `dataclasses` are shadowed in `{file_path}`",
         NeededInput.SOURCE_CHANGE,
     )
-
-
-def _mapping_type_and_imports(
-    snapshot: CodemodSourceSnapshot,
-    file_path: str,
-    rationale: str,
-) -> tuple[str, tuple[NominalSourceEdit, ...]]:
-    module_node = snapshot.module_nodes_by_file_path[file_path]
-    imported_from, _imported_modules, top_defined = _module_top_level_bindings(module_node)
-    has_mapping = (
-        ("collections.abc", "Mapping") in imported_from
-        or ("typing", "Mapping") in imported_from
-    )
-    mapping_shadowed = "Mapping" in top_defined
-    if has_mapping and not mapping_shadowed:
-        return "Mapping[str, object]", ()
-    if not mapping_shadowed:
-        return (
-            "Mapping[str, object]",
-            (
-                ModuleImportMutation.from_source(
-                    file_path=file_path,
-                    import_source="from collections.abc import Mapping",
-                    rationale=rationale,
-                ),
-            ),
-        )
-    alias = require_fresh_declaration_name(
-        "_Mapping",
-        _module_top_level_names(module_node),
-        kind="import alias",
-        alternatives=("_RecordMapping",),
-    )
-    return (
-        f"{alias}[str, object]",
-        (
-            ModuleImportMutation.from_source(
-                file_path=file_path,
-                import_source=f"from collections.abc import Mapping as {alias}",
-                rationale=rationale,
-            ),
-        ),
-    )
-
-
-def _from_mapping_method_name(
-    schema_specs: Sequence[_KeyDecodeSpec],
-    require_methods: Mapping[str, str],
-) -> str:
-    used = {ks.field_name for ks in schema_specs} | set(require_methods.values())
-    return require_fresh_declaration_name(
-        "from_mapping",
-        used,
-        kind="classmethod",
-        alternatives=("decode_mapping", "_from_mapping"),
-    )
-
-
-def _render_from_mapping_lines(
-    method_name: str,
-    record_name: str,
-    schema_specs: Sequence[_KeyDecodeSpec],
-    sentinel_name: str,
-    mapping_type_expr: str,
-    future_annotations: bool,
-) -> list[str]:
-    return_type = record_name if future_annotations else f'"{record_name}"'
-    lines = [
-        "",
-        "    @classmethod",
-        f"    def {method_name}(cls, raw: {mapping_type_expr}) -> {return_type}:",
-        "        return cls(",
-    ]
-    for ks in schema_specs:
-        lines.append(
-            f"            {ks.field_name}={ks.decode_value_expr('raw', sentinel_name)},"
-        )
-    lines.append("        )")
-    return lines
 
 
 def _render_comp_decode_source(
@@ -3007,68 +2923,226 @@ def _unify_multi_site_schema(
     return (*no_default_specs, *defaulted_specs)
 
 
-def _render_dataclass_declaration(
-    decorator_line: str,
-    record_name: str,
-    schema_specs: Sequence[_KeyDecodeSpec],
-    require_methods: dict[str, str],
-    sentinel_name: str,
-    decoder_lines: Sequence[str],
-) -> str:
-    lines: list[str] = [decorator_line, f"class {record_name}:"]
-    for ks in schema_specs:
-        if ks.conditional_required:
-            lines.append(f"    {ks.field_name}: object = {sentinel_name}")
-        elif ks.has_immutable_field_default():
-            lines.append(f"    {ks.field_name}: object = {ks.default_repr}")
-        else:
-            lines.append(f"    {ks.field_name}: object")
-    lines.extend(decoder_lines)
-    for ks in schema_specs:
-        if not ks.conditional_required:
-            continue
-        method_name = require_methods[ks.key]
-        lines.extend(
-            (
-                "",
-                f"    def {method_name}(self) -> object:",
-                f"        if self.{ks.field_name} is {sentinel_name}:",
-                f"            raise KeyError({ks.key!r})",
-                f"        return self.{ks.field_name}",
-            )
-        )
-    return "\n".join(lines)
+def _object_sentinel_name(stmt: ast.stmt) -> str | None:
+    """The class attribute a `NAME = object()` class-body statement declares."""
+
+    assignment = AssignmentStatement.decoded(stmt)
+    if assignment is None or not any(
+        ExpressionReference.decoded(call).callee.identifier == "object"
+        and not ExpressionReference.decoded(call).arguments
+        for call in CallExpression.within(assignment.values)
+    ):
+        return None
+    return assignment.single_name
 
 
-def _module_sentinel_name(module_node: ast.Module) -> str:
-    """Return a deterministic module-level sentinel name free of top-level collisions."""
+_DECODE_PARAMETER_NAMES: frozenset[str | None] = frozenset({None, *_MAPPING_ANNOTATION_NAMES})
+"""What a decode classmethod's parameter may be annotated as: a mapping, or nothing it names."""
 
-    top_names = _module_top_level_names(module_node)
-    return require_fresh_declaration_name(
-        "_MISSING_KEY",
-        top_names,
-        kind="sentinel",
-        alternatives=("_UNSET_MAPPING_KEY", "_ABSENT_MAPPING_KEY"),
+
+def _body_nodes(function: FunctionDefinition) -> Iterator[ast.AST]:
+    return (node for stmt in function.body for node in ast.walk(stmt))
+
+
+def _takes_one_parameter(function: FunctionDefinition) -> bool:
+    """Whether the method takes one positional parameter after `self`/`cls`."""
+
+    return len(function.args.args) == 2
+
+
+def _decorator_names(function: FunctionDefinition) -> tuple[str, ...]:
+    return tuple(
+        ExpressionReference.decoded(decorator).terminal_name or ""
+        for decorator in function.decorator_list
     )
 
 
-def _first_non_import_top_level_line(
-    module_node: ast.Module,
-    geometry: SourceTextGeometry,
-) -> int:
-    """Return the first line after module docstring and leading import statements."""
+def _is_mapping_decode_classmethod(function: FunctionDefinition) -> bool:
+    """A classmethod taking one mapping and returning `cls(...)`: the record's one decode."""
 
-    body = module_node.body
-    idx = 0
-    if body:
-        match body[0]:
-            case ast.Expr(value=ast.Constant(value=str())):
-                idx = 1
-    while idx < len(body) and isinstance(body[idx], ast.Import | ast.ImportFrom):
-        idx += 1
-    if idx < len(body):
-        return _stmt_start_line(geometry, body[idx])
-    return len(geometry.lines) + 1
+    if _decorator_names(function) != ("classmethod",) or not _takes_one_parameter(function):
+        return False
+    owner, raw = function.args.args
+    if ExpressionReference.decoded(raw.annotation).terminal_name not in _DECODE_PARAMETER_NAMES:
+        return False
+    return any(
+        ExpressionReference.decoded(call).callee.identifier == owner.arg
+        for returned in ReturnStatement.within(_body_nodes(function))
+        for call in CallExpression.within((returned.value,))
+    )
+
+
+def _is_required_accessor(function: FunctionDefinition, sentinel_attr: str) -> bool:
+    """A method taking one field name that reads the sentinel and raises `KeyError`."""
+
+    if function.decorator_list or not _takes_one_parameter(function):
+        return False
+    nodes = tuple(_body_nodes(function))
+    return any(
+        ExpressionReference.decoded(call).called_name == "KeyError"
+        for call in CallExpression.within(nodes)
+    ) and any(attribute.attr == sentinel_attr for attribute in AttributeAccess.within(nodes))
+
+
+@dataclass(frozen=True)
+class _MappingRecordBase:
+    """The base every generated record inherits, found by what it declares: one missing-key
+    sentinel class attribute, one classmethod decoding a mapping into `cls`, and one method
+    returning a field or raising `KeyError` when it holds the sentinel."""
+
+    file_path: str
+    class_name: str
+    decode_method: str
+    sentinel_attr: str
+    require_method: str
+    member_names: frozenset[str]
+
+    generated_module_stem: ClassVar[str] = "mapping_record"
+
+    @classmethod
+    def declared_by(cls, indexed: IndexedClass) -> _MappingRecordBase | None:
+        node = indexed.node
+        if "." in indexed.qualname or DataclassPayloadAuthorityTarget.node_is_dataclass(node):
+            return None
+        sentinels = [name for stmt in node.body if (name := _object_sentinel_name(stmt))]
+        if len(sentinels) != 1:
+            return None
+        methods = tuple(FunctionDefinition.within(node.body))
+        decoders = [method.name for method in methods if _is_mapping_decode_classmethod(method)]
+        accessors = [
+            method.name for method in methods if _is_required_accessor(method, sentinels[0])
+        ]
+        if len(decoders) != 1 or len(accessors) != 1:
+            return None
+        return cls(
+            file_path=indexed.file_path,
+            class_name=indexed.simple_name,
+            decode_method=decoders[0],
+            sentinel_attr=sentinels[0],
+            require_method=accessors[0],
+            member_names=indexed.member_binding_names,
+        )
+
+    @classmethod
+    def declared_in(cls, snapshot: CodemodSourceSnapshot) -> tuple[_MappingRecordBase, ...]:
+        return snapshot.derived(
+            (cls, "declared_in"),
+            lambda: tuple(
+                base
+                for indexed in snapshot.required_class_family_index.classes_by_symbol.values()
+                if (base := cls.declared_by(indexed)) is not None
+            ),
+        )
+
+    @classmethod
+    def importable_into(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        declaring_file: str,
+        rationale: str,
+    ) -> tuple[_MappingRecordBase, NominalSourceEdit | None] | None:
+        """The declared base `declaring_file` can import without a cycle, a new external
+        dependency or a name clash, nearest first, with the import it needs."""
+
+        declaring_dir = Path(declaring_file).parent
+        for base in sorted(
+            cls.declared_in(snapshot),
+            key=lambda base: (Path(base.file_path).parent != declaring_dir, base.file_path),
+        ):
+            if _name_conflicts_in_module(snapshot, declaring_file, base.file_path, base.class_name):
+                continue
+            try:
+                import_edit = _import_edit_for_class(
+                    snapshot,
+                    declaring_file,
+                    base.file_path,
+                    base.class_name,
+                    rationale,
+                )
+            except NeedsInput:
+                continue
+            return base, import_edit
+        return None
+
+    @classmethod
+    def generated_path(cls, snapshot: CodemodSourceSnapshot, declaring_file: str) -> str:
+        """The new module beside `declaring_file` that holds the package's copy of the base."""
+
+        declaring_dir = Path(declaring_file).parent
+        taken = {
+            Path(path).stem
+            for path in snapshot.sources_by_file_path
+            if Path(path).parent == declaring_dir
+        }
+        stem = require_fresh_declaration_name(
+            cls.generated_module_stem,
+            taken,
+            kind="module",
+            alternatives=(f"_{cls.generated_module_stem}", f"boundary_{cls.generated_module_stem}"),
+        )
+        return str(declaring_dir / f"{stem}.py")
+
+    @staticmethod
+    def generated_source() -> str:
+        return inspect.getsource(mapping_record)
+
+    def sentinel_expr(self, owner_name: str) -> str:
+        return f"{owner_name}.{self.sentinel_attr}"
+
+    def record_declaration(
+        self,
+        decorator_line: str,
+        record_name: str,
+        schema_specs: Sequence[_KeyDecodeSpec],
+        field_ref: str,
+    ) -> str:
+        """A record inheriting this base: its fields only. A key only some reads require
+        defaults to the base's sentinel; an empty mutable default is declared by factory."""
+
+        required_lines: list[str] = []
+        defaulted_lines: list[str] = []
+        for ks in schema_specs:
+            if ks.conditional_required:
+                defaulted_lines.append(
+                    f"    {ks.field_name}: object = {self.sentinel_expr(self.class_name)}"
+                )
+            elif ks.has_immutable_field_default():
+                defaulted_lines.append(f"    {ks.field_name}: object = {ks.default_repr}")
+            elif ks.is_get and ks.mutable_empty_default:
+                factory = _MUTABLE_EMPTY_FACTORIES[ks.default_repr]
+                defaulted_lines.append(
+                    f"    {ks.field_name}: object = {field_ref}(default_factory={factory})"
+                )
+            else:
+                required_lines.append(f"    {ks.field_name}: object")
+        return "\n".join(
+            (
+                decorator_line,
+                f"class {record_name}({self.class_name}):",
+                *required_lines,
+                *defaulted_lines,
+            )
+        )
+
+
+_MUTABLE_EMPTY_FACTORIES = {"[]": "list", "{}": "dict"}
+
+
+def _render_plain_record_declaration(
+    decorator_line: str,
+    record_name: str,
+    schema_specs: Sequence[_KeyDecodeSpec],
+) -> str:
+    """A record no site decodes through a base: its fields, each decoded inline at its site."""
+
+    lines: list[str] = [decorator_line, f"class {record_name}:"]
+    lines.extend(
+        f"    {ks.field_name}: object = {ks.default_repr}"
+        if ks.has_immutable_field_default()
+        else f"    {ks.field_name}: object"
+        for ks in schema_specs
+    )
+    return "\n".join(lines)
 
 
 def _coalesce_replacements(
@@ -3100,10 +3174,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
         PayloadRecordArrayValueCodec(MappingReadSiteSpec)
     )
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def _declaring_file(self, snapshot: CodemodSourceSnapshot) -> str:
         if not self.sites:
             raise NeedsInput("extract_unmodeled_record requires at least one site", NeededInput.PROOF)
         declaring_file = self.target.file_path
@@ -3112,40 +3183,74 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                 f"declaring module `{declaring_file}` is unavailable",
                 NeededInput.PROOF,
             )
+        return declaring_file
 
-        site_proofs = tuple(
+    def _site_proofs(self, snapshot: CodemodSourceSnapshot) -> tuple[_MappingReadSiteProof, ...]:
+        return tuple(
             _prove_mapping_read_site(snapshot, site, allow_conditional_required=True)
             for site in self.sites
         )
-        schema_specs = _unify_multi_site_schema(site_proofs)
-        schema_order = tuple(ks.key for ks in schema_specs)
-        require_methods = _require_method_names(schema_specs)
-        declaring_module = snapshot.module_nodes_by_file_path[declaring_file]
-        sentinel_name = _module_sentinel_name(declaring_module)
 
-        use_from_mapping = not any(
+    @staticmethod
+    def _decodes_through_base(
+        site_proofs: Sequence[_MappingReadSiteProof],
+    ) -> bool:
+        """Whether every site decodes through the base's classmethod: a site-local expression
+        default is decoded inline at its site instead."""
+
+        return not any(
             ks.is_expr_default
             for sp in site_proofs
             for scope_plan in sp.scopes
             for ks in scope_plan.key_specs
         )
-        sentinel_required_files: set[str] = set()
-        if require_methods:
-            sentinel_required_files.add(declaring_file)
-            for sp in site_proofs:
-                if not use_from_mapping:
-                    if any(
-                        ks.conditional_required
-                        for scope_plan in sp.scopes
-                        for ks in scope_plan.key_specs
-                    ):
-                        sentinel_required_files.add(sp.spec.file_path)
-                elif any(
-                    occ.key in require_methods and occ.is_get
-                    for scope_plan in sp.scopes
-                    for occ in scope_plan.occurrences
-                ):
-                    sentinel_required_files.add(sp.spec.file_path)
+
+    def _needs_record_base(
+        self,
+        site_proofs: Sequence[_MappingReadSiteProof],
+        schema_specs: Sequence[_KeyDecodeSpec],
+    ) -> bool:
+        return self._decodes_through_base(site_proofs) or any(
+            ks.conditional_required for ks in schema_specs
+        )
+
+    def source_file_creations(
+        self,
+        context: CodemodSelectorContext,
+    ) -> tuple[SourceFileCreation, ...]:
+        """The package's copy of the record base, the first time a record needs one that no
+        declared base can supply."""
+
+        snapshot = context.execution_snapshot()
+        return self.required_reproof(lambda: tuple(self._record_base_creations(snapshot)))
+
+    def _record_base_creations(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> Iterator[SourceFileCreation]:
+        declaring_file = self._declaring_file(snapshot)
+        site_proofs = self._site_proofs(snapshot)
+        if self._needs_record_base(
+            site_proofs, _unify_multi_site_schema(site_proofs)
+        ) and not _MappingRecordBase.importable_into(snapshot, declaring_file, ""):
+            yield SourceFileCreation.from_operation(
+                self,
+                requested_path=_MappingRecordBase.generated_path(snapshot, declaring_file),
+                source_index=snapshot.source_index,
+                source=_MappingRecordBase.generated_source(),
+            )
+
+    def source_edits_from_snapshot(
+        self,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[NominalSourceEdit, ...]:
+        declaring_file = self._declaring_file(snapshot)
+        site_proofs = self._site_proofs(snapshot)
+        schema_specs = _unify_multi_site_schema(site_proofs)
+        schema_order = tuple(ks.key for ks in schema_specs)
+        required_keys = frozenset(ks.key for ks in schema_specs if ks.conditional_required)
+        declaring_module = snapshot.module_nodes_by_file_path[declaring_file]
+        use_from_mapping = self._decodes_through_base(site_proofs)
 
         if self.record_name in _module_top_level_names(declaring_module):
             raise NeedsInput(
@@ -3163,52 +3268,64 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                     f"record name `{self.record_name}` conflicts with an existing binding in `{sp.spec.file_path}`",
                     NeededInput.SOURCE_CHANGE,
                 )
-            if sp.spec.file_path in sentinel_required_files and (
-                sentinel_name in sp.local_names
-                or _name_conflicts_in_module(snapshot, sp.spec.file_path, declaring_file, sentinel_name)
-            ):
-                raise NeedsInput(
-                    f"sentinel `{sentinel_name}` conflicts in `{sp.spec.file_path}:{sp.spec.function_name}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
 
         rationale = self.rationale_text(
             f"Declare frozen dataclass `{self.record_name}` for raw keys "
             f"{', '.join(schema_order)} and decode at the boundary."
         )
-        decorator_line, dc_import_edit = _dataclass_decorator_and_import(
+        import_edits: list[NominalSourceEdit] = []
+        record_base: _MappingRecordBase | None = None
+        if self._needs_record_base(site_proofs, schema_specs):
+            chosen = _MappingRecordBase.importable_into(snapshot, declaring_file, rationale)
+            if chosen is None:
+                raise NeedsInput(
+                    f"`{declaring_file}` can import no declared mapping-record base",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            record_base, base_import_edit = chosen
+            if base_import_edit is not None:
+                import_edits.append(base_import_edit)
+            shadowed = sorted(
+                {ks.field_name for ks in schema_specs} & record_base.member_names
+            )
+            if shadowed:
+                raise NeedsInput(
+                    f"record field(s) {shadowed} would shadow `{record_base.class_name}` members",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        decorator_ref, dc_import_edit = _dataclasses_member_ref(
             snapshot,
             declaring_file,
+            "dataclass",
             rationale,
         )
-        import_edits: list[NominalSourceEdit] = []
         if dc_import_edit is not None:
             import_edits.append(dc_import_edit)
-        decoder_lines: list[str] = []
-        from_mapping_name = ""
-        if use_from_mapping:
-            mapping_type_expr, mapping_import_edits = _mapping_type_and_imports(
+        field_ref = ""
+        if record_base is not None and any(
+            ks.is_get and ks.mutable_empty_default for ks in schema_specs
+        ):
+            field_ref, field_import_edit = _dataclasses_member_ref(
                 snapshot,
                 declaring_file,
+                "field",
                 rationale,
             )
-            import_edits.extend(mapping_import_edits)
-            from_mapping_name = _from_mapping_method_name(schema_specs, require_methods)
-            decoder_lines = _render_from_mapping_lines(
-                method_name=from_mapping_name,
-                record_name=self.record_name,
-                schema_specs=schema_specs,
-                sentinel_name=sentinel_name,
-                mapping_type_expr=mapping_type_expr,
-                future_annotations=_has_future_annotations(declaring_module),
+            if field_import_edit is not None:
+                import_edits.append(field_import_edit)
+        decorator_line = f"@{decorator_ref}(frozen=True)"
+        class_source = (
+            _render_plain_record_declaration(decorator_line, self.record_name, schema_specs)
+            if record_base is None
+            else record_base.record_declaration(
+                decorator_line,
+                self.record_name,
+                schema_specs,
+                field_ref,
             )
-        class_source = _render_dataclass_declaration(
-            decorator_line,
-            self.record_name,
-            schema_specs,
-            require_methods,
-            sentinel_name,
-            decoder_lines,
+        )
+        sentinel_expr = (
+            "" if record_base is None else record_base.sentinel_expr(self.record_name)
         )
 
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
@@ -3222,18 +3339,6 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                 NeededInput.PROOF,
             )
         declaring_geometry = SourceTextGeometry(snapshot.sources_by_file_path[declaring_file])
-        if require_methods:
-            sentinel_line = _first_non_import_top_level_line(declaring_module, declaring_geometry)
-            insertions.append(
-                SourceInsertion(
-                    file_path=declaring_file,
-                    insertion_line=sentinel_line,
-                    inserted_lines=SourceTargetEditor.source_lines(f"{sentinel_name} = object()\n\n"),
-                    layer=SourceInsertionLayer.MODULE_CONSTANT,
-                    declared_member_names=(sentinel_name,),
-                    rationale=rationale,
-                )
-            )
         earliest_top_stmt = min(
             (sp.top_level_stmt for sp in declaring_sites),
             key=lambda stmt: _stmt_start_line(declaring_geometry, stmt),
@@ -3261,16 +3366,6 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                 )
                 if imp_edit is not None:
                     import_edits.append(imp_edit)
-                if site_file in sentinel_required_files:
-                    sent_edit = _import_edit_for_class(
-                        snapshot,
-                        site_file,
-                        declaring_file,
-                        sentinel_name,
-                        rationale,
-                    )
-                    if sent_edit is not None:
-                        import_edits.append(sent_edit)
                 imported_files.add(site_file)
             site_geometry = SourceTextGeometry(snapshot.sources_by_file_path[site_file])
             for scope_plan in sp.scopes:
@@ -3278,24 +3373,28 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
                 ordered_scope_specs = tuple(
                     scope_spec_by_key[k] for k in schema_order if k in scope_spec_by_key
                 )
-                scope_require_methods = {
-                    k: require_methods[k]
-                    for k in require_methods
+                scope_required_keys = frozenset(
+                    k
+                    for k in required_keys
                     if k in scope_spec_by_key
                     and (use_from_mapping or scope_spec_by_key[k].conditional_required)
-                }
+                )
                 read_access: _ReadAccessStrategy = (
-                    _MethodRequireReadAccess(scope_require_methods, sentinel_name)
-                    if scope_require_methods
+                    _MethodRequireReadAccess(
+                        scope_required_keys,
+                        record_base.require_method,
+                        sentinel_expr,
+                    )
+                    if record_base is not None and scope_required_keys
                     else _DirectReadAccess()
                 )
                 decode_call: _BoundaryDecodeCall = (
-                    _ClassmethodBoundaryDecode(self.record_name, from_mapping_name)
-                    if use_from_mapping
+                    _ClassmethodBoundaryDecode(self.record_name, record_base.decode_method)
+                    if record_base is not None and use_from_mapping
                     else _InlineConstructorBoundaryDecode(
                         self.record_name,
                         ordered_scope_specs,
-                        sentinel_name,
+                        sentinel_expr,
                     )
                 )
                 site_insertions, site_reps = _build_site_edits(
