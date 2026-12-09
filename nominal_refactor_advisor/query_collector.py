@@ -55,11 +55,11 @@ from nominal_refactor_advisor.query_records import (
     _TYPE_WRAPPER_NAMES,
     ArgvBuilderTuple,
     CallArgTuple,
-    CallKeywordTuple,
+    CallShapeTuple,
     CallSiteTuple,
     FamilyRosterTuple,
     FieldAccessTuple,
-    KeywordSignatureTuple,
+    SignatureTuple,
     MemberTypeTuple,
     ParamSignatureTuple,
     ReferenceSiteTuple,
@@ -976,8 +976,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self.module_func_types: dict[str, tuple[str, str]] = {}
         self.param_signatures: list[ParamSignatureTuple] = []
         self.call_args: list[CallArgTuple] = []
-        self.keyword_signatures: list[KeywordSignatureTuple] = []
-        self.call_keywords: list[CallKeywordTuple] = []
+        self.signatures: list[SignatureTuple] = []
+        self.call_shapes: list[CallShapeTuple] = []
 
     def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
         if body:
@@ -1746,15 +1746,19 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         return chains
 
     def _record_keyword_signature(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if all(
-            _name_or_attr_tail(decorator) in _SIGNATURE_KEEPING_DECORATORS
-            for decorator in node.decorator_list
-        ):
-            self.keyword_signatures.append(
+        decorators = {_name_or_attr_tail(decorator) for decorator in node.decorator_list}
+        if decorators <= _SIGNATURE_KEEPING_DECORATORS:
+            in_class = bool(self._class_stack) and self._scope_stack[-1:] == self._class_stack[-1:]
+            implicit = int(in_class and "staticmethod" not in decorators)
+            explicit = (*node.args.posonlyargs, *node.args.args)[implicit:]
+            leading = explicit[0] if explicit else None
+            self.signatures.append(
                 (
                     f"{self._scope()}.{node.name}",
                     tuple(arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)),
                     bool(node.args.kwarg),
+                    leading.arg if leading else "",
+                    ast.unparse(leading.annotation) if leading and leading.annotation else "",
                 )
             )
 
@@ -1763,8 +1767,18 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         if not owner_key:
             return
         keywords = tuple(keyword.arg for keyword in node.keywords if keyword.arg)
-        if keywords:
-            self.call_keywords.append((owner_key, member, keywords, node.lineno, self._scope()))
+        positional = _leading_positional_args(node)
+        if keywords or positional:
+            self.call_shapes.append(
+                (
+                    owner_key,
+                    member,
+                    keywords,
+                    node.lineno,
+                    self._scope(),
+                    ast.unparse(positional[0]) if positional else "",
+                )
+            )
         slots = [
             (str(position), arg) for position, arg in enumerate(_leading_positional_args(node))
         ] + [(f"kw={keyword.arg}", keyword.value) for keyword in node.keywords if keyword.arg]

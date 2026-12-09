@@ -16,7 +16,7 @@ from __future__ import annotations
 import argparse
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
@@ -31,7 +31,7 @@ from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs.structure import QueryVerb
+from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _DYNAMIC_ATTRIBUTE_HOOKS = frozenset({"__getattr__", "__getattribute__", "__setattr__"})
@@ -302,7 +302,7 @@ class StaleReferences:
         ]
         accepted: set[str] = set()
         for function in reachable:
-            signature = index.keyword_signatures.get(function)
+            signature = index.signatures.get(function)
             if signature is None or signature[1]:
                 return None
             accepted |= signature[0]
@@ -317,7 +317,7 @@ class StaleReferences:
         for module in index.modules:
             if files and module.source_path not in files:
                 continue
-            for owner_key, member, keywords, line, scope in module.call_keywords:
+            for owner_key, member, keywords, line, scope, _leading in module.call_shapes:
                 func_fqn, receiver, _bound = index.callee(owner_key, member)
                 accepted = self._accepted_keywords(func_fqn, receiver) if func_fqn else None
                 if accepted is None:
@@ -335,7 +335,7 @@ class StaleReferences:
         return tuple(sorted(found, key=lambda stale: stale.location))
 
 
-class StaleMembersQueryVerb(QueryVerb):
+class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "stale-members"
     help_text = (
         "Whole-repo reads of members no class of their receiver's family declares "
@@ -343,34 +343,14 @@ class StaleMembersQueryVerb(QueryVerb):
     )
 
     @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("root", nargs="?", default=".", help="Repository root (default: .)")
-        parser.add_argument(
-            "--in",
-            dest="subtrees",
-            action="append",
-            default=[],
-            help="Only report reads under this repository-relative path (repeatable)",
-        )
-
-    @classmethod
-    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
-        return [cls.verb_name, root, *(arg for target in targets for arg in ("--in", target))]
-
-    @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        subtrees = tuple(args.subtrees)
         stale = StaleReferences(index)
-        reads = [
-            read for read in stale.reads() if not subtrees or read.location.startswith(subtrees)
-        ]
+        reads = [read for read in stale.reads() if cls.in_scope(args, read.location)]
         keywords = [
-            keyword
-            for keyword in stale.keywords()
-            if not subtrees or keyword.location.startswith(subtrees)
+            keyword for keyword in stale.keywords() if cls.in_scope(args, keyword.location)
         ]
         lines = [
-            f"STALE-MEMBERS {index.root}" + (f" in {', '.join(subtrees)}" if subtrees else ""),
+            cls.heading(index, args),
             f"  summary: stale_reads={len(reads)} | stale_keywords={len(keywords)}",
             "",
             f"[READS OF UNDECLARED MEMBERS] ({len(reads)}):",
@@ -383,7 +363,7 @@ class StaleMembersQueryVerb(QueryVerb):
             lines,
             {
                 "root": str(index.root),
-                "in_subtrees": list(subtrees),
+                "in_subtrees": list(args.subtrees),
                 "stale_reads": [read.to_payload() for read in reads],
                 "stale_keywords": [keyword.to_payload() for keyword in keywords],
             },

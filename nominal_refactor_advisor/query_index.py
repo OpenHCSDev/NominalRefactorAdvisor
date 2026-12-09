@@ -1035,12 +1035,22 @@ class RepositoryQueryIndex:
         return f"{found[0].fqn}.{member}" if found else ""
 
     @cached_property
-    def keyword_signatures(self) -> dict[str, tuple[frozenset[str], bool]]:
+    def signatures(self) -> dict[str, tuple[frozenset[str], bool]]:
         """Function fqn -> (names a call may pass by keyword, whether `**kwargs` takes any)."""
         return {
             func_fqn: (frozenset(names), accepts_any)
             for mod in self.modules
-            for func_fqn, names, accepts_any in mod.keyword_signatures
+            for func_fqn, names, accepts_any, _leading, _annotation in mod.signatures
+        }
+
+    @cached_property
+    def leading_params(self) -> dict[str, tuple[str, str]]:
+        """Function fqn -> (its first explicitly passed parameter, that parameter's annotation)."""
+        return {
+            func_fqn: (leading, annotation)
+            for mod in self.modules
+            for func_fqn, _names, _accepts_any, leading, annotation in mod.signatures
+            if leading
         }
 
     def callee(
