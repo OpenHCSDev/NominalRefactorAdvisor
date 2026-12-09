@@ -69,6 +69,12 @@ class SourceRewriteTarget(
 
         return cls(file_path=target.file_path, qualname=target.qualname)
 
+    @classmethod
+    def for_symbol(cls, file_path: str, qualname: str) -> Self:
+        """Address a declaration by resolved source path and qualified name."""
+
+        return cls(file_path=file_path, qualname=qualname)
+
     def optional_file_path(self, source_index: SourceIndex) -> str | None:
         if self.file_path is None:
             return None

@@ -17,6 +17,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     optional_values,
 )
+from nominal_refactor_advisor.ast_projection import LOOP_STATEMENT_NODES
 from nominal_refactor_advisor.codemod_payload import (
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
@@ -67,7 +68,7 @@ def _collect_returns(
             _collect_returns(stmt.body, into)
             if hasattr(stmt, "orelse"):
                 _collect_returns(stmt.orelse, into)
-        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+        elif isinstance(stmt, LOOP_STATEMENT_NODES):
             _collect_returns(stmt.body, into)
             _collect_returns(stmt.orelse, into)
         elif isinstance(stmt, (ast.Try, ast.TryStar)):

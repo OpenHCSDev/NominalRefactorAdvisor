@@ -6,12 +6,37 @@ import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Generic, Self, TypeVar, cast
+from typing import Final, Generic, Self, TypeVar, cast
 
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.value_expression import (
     CompactValueExpression,
     UnassignedValueExpression,
+)
+
+
+EXIT_STATEMENT_NODES: Final = (ast.Return, ast.Raise)
+YIELD_EXPRESSION_NODES: Final = (ast.Yield, ast.YieldFrom)
+SCOPE_DECLARATION_NODES: Final = (ast.Global, ast.Nonlocal)
+CONDITIONAL_BRANCH_NODES: Final = (ast.If, ast.IfExp)
+ATOM_EXPRESSION_NODES: Final = (
+    ast.Name,
+    ast.Attribute,
+    ast.Subscript,
+    ast.Call,
+    ast.Constant,
+)
+RECEIVER_EXPRESSION_NODES: Final = (ast.Name, ast.Attribute, ast.Call, ast.Subscript)
+EFFECTFUL_EXPRESSION_NODES: Final = (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await)
+LOOP_STATEMENT_NODES: Final = (ast.For, ast.AsyncFor, ast.While)
+LOOP_CONTROL_NODES: Final = (ast.Break, ast.Continue)
+LOOP_CONTROL_BOUNDARY_NODES: Final = (
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
 )
 
 

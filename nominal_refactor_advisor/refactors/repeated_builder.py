@@ -35,6 +35,8 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import (
+    EFFECTFUL_EXPRESSION_NODES,
+    YIELD_EXPRESSION_NODES,
     CallKeywords,
     ExpressionReference,
 )
@@ -2725,7 +2727,7 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
         stmts = tuple(statements_without_docstring(method.body))
         if not stmts:
             return None
-        if _contains_node_type(stmts, (ast.Yield, ast.YieldFrom)):
+        if _contains_node_type(stmts, YIELD_EXPRESSION_NODES):
             return None
         if not _always_terminates(stmts):
             return None
@@ -2806,7 +2808,7 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
             is_invariant = True
             if reads_class_cell_or_private_name(first_expr) or _contains_node_type(
                 (ast.Expr(value=first_expr),),
-                (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await),
+                EFFECTFUL_EXPRESSION_NODES,
             ):
                 is_invariant = False
             if is_invariant:

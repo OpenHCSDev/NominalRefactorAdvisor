@@ -22,6 +22,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.class_index import (
     ClassMemberAnswersABC,
@@ -73,13 +74,6 @@ _DICT_SLOT = "__dict__"
 _INIT_METHOD = "__init__"
 _VARS_BUILTIN = "vars"
 _GETATTR_BUILTIN = "getattr"
-_ATOMIC_RECEIVER_TYPES = (
-    ast.Name,
-    ast.Attribute,
-    ast.Call,
-    ast.Subscript,
-    ast.Constant,
-)
 _NONE_WORD_RE = re.compile(r"\bNone\b")
 _SUMMARY_GROUP_RE = re.compile(r"^`([^`]+)` is reached by attribute name")
 
@@ -474,7 +468,7 @@ def name_is_shadowed_in_scope(
 
 
 def _format_direct_attribute(receiver_node: ast.expr, receiver_source: str, attr_name: str) -> str:
-    if isinstance(receiver_node, _ATOMIC_RECEIVER_TYPES):
+    if isinstance(receiver_node, ATOM_EXPRESSION_NODES):
         return f"{receiver_source}.{attr_name}"
     return f"({receiver_source}).{attr_name}"
 

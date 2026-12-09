@@ -147,7 +147,7 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         module = snapshot.module_nodes_by_file_path[source_path]
         owner = (
             ResolvedClassTarget.from_rewrite_target(
-                snapshot, SourceRewriteTarget(file_path=source_path, qualname=class_name)
+                snapshot, SourceRewriteTarget.for_symbol(source_path, class_name)
             )
             if class_name
             else None

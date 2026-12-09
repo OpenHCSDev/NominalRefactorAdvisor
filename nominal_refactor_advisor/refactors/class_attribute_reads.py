@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from functools import cache
 
 from nominal_refactor_advisor.ast_projection import (
+    EXIT_STATEMENT_NODES,
+    SCOPE_DECLARATION_NODES,
     LoadContextProbe,
     ShallowAstNodeProbe,
 )
@@ -1600,7 +1602,7 @@ class ClassAttributeReaders:
                 *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
             )
         ) or any(
-            isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
+            isinstance(node, SCOPE_DECLARATION_NODES) and name in node.names
             for node in ast.walk(scope)
         ):
             return None
@@ -1704,7 +1706,7 @@ class ClassAttributeReaders:
                 *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
             )
         ) or any(
-            isinstance(node, (ast.Global, ast.Nonlocal)) and var_name in node.names
+            isinstance(node, SCOPE_DECLARATION_NODES) and var_name in node.names
             for node in ast.walk(scope)
         ):
             return None
@@ -1842,7 +1844,7 @@ class ClassAttributeReaders:
     @staticmethod
     def _stmts_always_exit(body: list[ast.stmt]) -> bool:
         for stmt in body:
-            if isinstance(stmt, (ast.Return, ast.Raise)):
+            if isinstance(stmt, EXIT_STATEMENT_NODES):
                 return True
             if isinstance(stmt, ast.If) and stmt.orelse:
                 if ClassAttributeReaders._stmts_always_exit(

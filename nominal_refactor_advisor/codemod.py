@@ -221,6 +221,9 @@ from nominal_refactor_advisor.refactors.member_rename import (
     AnnotatedRenamePayloadMixin as AnnotatedRenamePayloadMixin,
     RenameClassMemberOperation as RenameClassMemberOperation,
 )
+from nominal_refactor_advisor.refactors.parameter_object import (
+    IntroduceParameterObjectOperation as IntroduceParameterObjectOperation,
+)
 from nominal_refactor_advisor.refactors.parameter_rename import (
     RenameFunctionParameterOperation as RenameFunctionParameterOperation,
 )
@@ -242,6 +245,8 @@ from nominal_refactor_advisor.codemod_cli import (
     extract_symbol_closure_operation as extract_symbol_closure_operation,
     hoist_shared_base as hoist_shared_base,
     hoist_shared_base_operation as hoist_shared_base_operation,
+    introduce_parameter_object as introduce_parameter_object,
+    introduce_parameter_object_operation as introduce_parameter_object_operation,
     relocate_module as relocate_module,
     relocate_module_operation as relocate_module_operation,
     rename_class_member as rename_class_member,

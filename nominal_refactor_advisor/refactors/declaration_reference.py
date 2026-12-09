@@ -20,6 +20,7 @@ from nominal_refactor_advisor.class_identity_observations import (
     NameImport,
     TypeSpelling,
 )
+from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -294,13 +295,6 @@ class UnquoteResolvedTypeNamesOperation(DeclarationReferenceOperation):
         ast.Await,
         ast.Starred,
     )
-    ATOMS: ClassVar[tuple[type[ast.expr], ...]] = (
-        ast.Name,
-        ast.Attribute,
-        ast.Subscript,
-        ast.Call,
-        ast.Constant,
-    )
 
     def rewrites(self, context, parsed, path):
         parents = parsed.syntax_index.parent_by_node
@@ -328,7 +322,7 @@ class UnquoteResolvedTypeNamesOperation(DeclarationReferenceOperation):
         text = quoted.node.value.strip()
         if "\n" in text:
             text = ast.unparse(quoted.expression)
-        if isinstance(quoted.expression, cls.ATOMS):
+        if isinstance(quoted.expression, ATOM_EXPRESSION_NODES):
             return text
         operand = isinstance(parent, cls.OPERAND_PARENTS) and not (
             isinstance(parent, ast.Subscript) and parent.slice is quoted.node

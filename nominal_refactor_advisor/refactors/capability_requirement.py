@@ -124,7 +124,7 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
         if not class_name:
             raise ValueError("declared_capability_requirement requires a Class.method target_qualname")
         base = ResolvedClassTarget.from_rewrite_target(
-            snapshot, SourceRewriteTarget(file_path=source_path, qualname=class_name)
+            snapshot, SourceRewriteTarget.for_symbol(source_path, class_name)
         )
         index = snapshot.required_class_family_index
         base_symbol = base.required_symbol(snapshot)

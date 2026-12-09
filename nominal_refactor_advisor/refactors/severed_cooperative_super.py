@@ -642,7 +642,7 @@ class SeveredCooperativeSuperFindingRecipeSynthesizer(
             )
         sub_path = next(iter(sub_resolved))
         mixin_path = next(iter(mixin_resolved))
-        mixin_target = SourceRewriteTarget(file_path=mixin_path, qualname=mixin_qualname)
+        mixin_target = SourceRewriteTarget.for_symbol(mixin_path, mixin_qualname)
         site_spec = SeveredCooperativeSuperSpec(
             file_path=sub_path,
             line=sub_loc.line,

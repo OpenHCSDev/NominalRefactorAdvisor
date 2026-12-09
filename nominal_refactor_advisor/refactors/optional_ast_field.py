@@ -28,6 +28,7 @@ from metaclass_registry import (
     extract_key_from_class_name,
 )
 
+from nominal_refactor_advisor.ast_projection import LOOP_STATEMENT_NODES
 from nominal_refactor_advisor.refactors.cases_family import handback
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingEvidenceActionKeysMixin,
@@ -1117,7 +1118,7 @@ class EarlyExitAbsentProbeSite(SingleNodeProbeSite):
         if not tail or not _reads_same_attribute(tail, subject, field):
             return None
         is_loop_continue = (
-            isinstance(enclosing, (ast.For, ast.AsyncFor, ast.While))
+            isinstance(enclosing, LOOP_STATEMENT_NODES)
             and len(body) == 1
             and isinstance(body[0], ast.Continue)
         )

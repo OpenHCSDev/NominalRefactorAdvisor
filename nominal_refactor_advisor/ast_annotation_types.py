@@ -22,7 +22,11 @@ from nominal_refactor_advisor.ast_field_decoders import (
     end_column_offsets,
     end_line_numbers,
 )
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import (
+    EXIT_STATEMENT_NODES,
+    YIELD_EXPRESSION_NODES,
+    ExpressionReference,
+)
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
@@ -808,7 +812,7 @@ class AstAnnotationResolver:
     @classmethod
     def _body_always_exits(cls, body: list[ast.stmt]) -> bool:
         for stmt in body:
-            if isinstance(stmt, (ast.Return, ast.Raise)):
+            if isinstance(stmt, EXIT_STATEMENT_NODES):
                 return True
             if isinstance(stmt, ast.If):
                 if stmt.orelse and cls._body_always_exits(stmt.body) and cls._body_always_exits(stmt.orelse):
@@ -842,7 +846,7 @@ class AstAnnotationResolver:
                 (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
             ):
                 continue
-            if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            if isinstance(node, YIELD_EXPRESSION_NODES):
                 return None
             if isinstance(node, ast.Return):
                 returns.append(node)

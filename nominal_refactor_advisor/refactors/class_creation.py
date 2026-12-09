@@ -35,7 +35,10 @@ from importlib import import_module
 from metaclass_registry.core import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import ast_line_span
+from nominal_refactor_advisor.ast_projection import (
+    SCOPE_DECLARATION_NODES,
+    ast_line_span,
+)
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
@@ -2132,7 +2135,7 @@ class CreationReads:
                 *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
             )
         ) or any(
-            isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
+            isinstance(node, SCOPE_DECLARATION_NODES) and name in node.names
             for node in ast.walk(self.code.node)
         ):
             return None

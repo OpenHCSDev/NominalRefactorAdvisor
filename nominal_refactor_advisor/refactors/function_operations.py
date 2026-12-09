@@ -969,7 +969,7 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             )
         class_name, method_name = qualname.rsplit(".", 1)
         source_class = ResolvedClassTarget.from_rewrite_target(
-            snapshot, SourceRewriteTarget(file_path=source_path, qualname=class_name),
+            snapshot, SourceRewriteTarget.for_symbol(source_path, class_name),
         )
         method = next(
             (

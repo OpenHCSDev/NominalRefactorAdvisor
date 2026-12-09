@@ -23,7 +23,12 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import CallKeywords, ast_node_covers_line
+from nominal_refactor_advisor.ast_projection import (
+    SCOPE_DECLARATION_NODES,
+    YIELD_EXPRESSION_NODES,
+    CallKeywords,
+    ast_node_covers_line,
+)
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -758,7 +763,7 @@ def _extract_threaded_if_site(
                     and _always_terminates(stmt.body)
                     and not _has_break_or_continue((stmt, *tail))
                     and not any(
-                        isinstance(node, (ast.Yield, ast.YieldFrom))
+                        isinstance(node, YIELD_EXPRESSION_NODES)
                         for body_stmt in stmt.body
                         for node in ast.walk(body_stmt)
                     )
@@ -1390,7 +1395,7 @@ def _upgrade_threaded_to_assigning(
     target_names = tuple(escaping)
     target_set = frozenset(target_names)
     if any(
-        isinstance(node, (ast.Global, ast.Nonlocal))
+        isinstance(node, SCOPE_DECLARATION_NODES)
         and any(name in target_set for name in node.names)
         for node in ast.walk(function)
     ):
@@ -2493,7 +2498,7 @@ def _resolve_forwarded_probing_callee(
     try:
         _, callee_enclosure, callee_fn = TypeTestDispatchProof.locate_function(
             snapshot,
-            SourceRewriteTarget(file_path=source_path, qualname=callee_qualname),
+            SourceRewriteTarget.for_symbol(source_path, callee_qualname),
         )
     except ValueError:
         return None

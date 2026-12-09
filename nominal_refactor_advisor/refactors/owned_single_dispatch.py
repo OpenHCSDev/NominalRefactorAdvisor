@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from nominal_refactor_advisor.ast_projection import RECEIVER_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import (
@@ -574,7 +575,7 @@ class OwnedSingleDispatchProof:
         for call in self.calls:
             c_start, c_end = geometry.required_node_offsets(call.call_node)
             recv_src = ast.unparse(call.call_node.args[0])
-            if not isinstance(call.call_node.args[0], (ast.Name, ast.Attribute, ast.Call, ast.Subscript)):
+            if not isinstance(call.call_node.args[0], RECEIVER_EXPRESSION_NODES):
                 recv_src = f"({recv_src})"
             rest_parts = [ast.unparse(arg) for arg in call.call_node.args[1:]]
             rest_parts.extend(ast.unparse(kw) for kw in call.call_node.keywords)
