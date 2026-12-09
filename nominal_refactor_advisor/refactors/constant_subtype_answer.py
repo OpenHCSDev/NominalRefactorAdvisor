@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 
+from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_projection import (
     CONDITIONAL_BRANCH_NODES,
     ast_node_covers_line,
@@ -2072,7 +2073,7 @@ def _iter_direct_returns(statements: Sequence[ast.stmt]) -> Iterator[ast.Return]
     stack: list[ast.AST] = list(reversed(statements))
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        if isinstance(node, NestedScope.members):
             continue
         if isinstance(node, ast.Return):
             yield node

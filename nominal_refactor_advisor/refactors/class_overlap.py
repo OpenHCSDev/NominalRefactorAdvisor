@@ -36,6 +36,7 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.foreign_family import (
     AssignmentStatement,
     FunctionDefinition,
+    NestedScope,
 )
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
 from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
@@ -977,7 +978,7 @@ class RestatedDeclarations:
         pending: list[ast.AST] = list(function.body)
         while pending:
             current = pending.pop()
-            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if isinstance(current, NestedScope.members):
                 continue
             if isinstance(current, ast.Return):
                 returns.append(current)

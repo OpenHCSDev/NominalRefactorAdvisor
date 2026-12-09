@@ -17,6 +17,7 @@ from nominal_refactor_advisor.foreign_family import (
     ClassDefinition,
     FunctionDefinition,
     LoopIteration,
+    NestedScope,
     StarredArgument,
 )
 from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
@@ -1539,7 +1540,7 @@ class AliasBinding(NameBinding):
         return moved.named_class(file_path, self.value.id, (scope,), resolving)
 
 
-_NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+_NESTED_SCOPES = NestedScope.members
 
 
 @dataclass(frozen=True)

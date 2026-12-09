@@ -34,6 +34,7 @@ from importlib import import_module
 
 from metaclass_registry.core import AutoRegisterMeta
 
+from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import (
     SCOPE_DECLARATION_NODES,
@@ -498,7 +499,7 @@ def constant_loop_key_avoids(
                     for other in ast.walk(current)
                 )
                 return not rebound and _literal_avoided_strings(current.iter)
-        elif isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        elif isinstance(current, NestedScope.members):
             return False
         current = parents.get(current)
     return False
@@ -2116,7 +2117,7 @@ class CreationReads:
 
         current = self.parents.get(node)
         while current is not None and current is not self.code.node:
-            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if isinstance(current, NestedScope.members):
                 return False
             if isinstance(current, ast.comprehension) and any(
                 bound is node for bound in ast.walk(current.target)

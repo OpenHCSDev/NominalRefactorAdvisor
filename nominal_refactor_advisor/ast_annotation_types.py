@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.ast_field_decoders import (
     end_column_offsets,
@@ -865,7 +866,7 @@ class AstAnnotationResolver:
             node = stack.pop()
             if isinstance(
                 node,
-                (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                NestedScope.members,
             ):
                 continue
             if isinstance(node, YIELD_EXPRESSION_NODES):

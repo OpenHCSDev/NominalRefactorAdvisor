@@ -11,6 +11,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
 
+from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.audit.family import Family
 
 from nominal_refactor_advisor.ast_projection import (
@@ -1551,7 +1552,7 @@ class ClassAttributeReaders:
         current = parents.get(node)
         while current is not None and current is not scope:
             if isinstance(
-                current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+                current, NestedScope.members
             ):
                 return False
             if isinstance(current, ast.comprehension) and any(

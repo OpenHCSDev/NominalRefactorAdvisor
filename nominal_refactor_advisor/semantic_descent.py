@@ -46,7 +46,7 @@ from nominal_refactor_advisor.class_families.parsed_index import (
     ModuleClassReferenceResolver,
 )
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
-from nominal_refactor_advisor.foreign_family import FunctionDefinition
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.assignment_projection import (
     SingleAssignmentAndValueNameProjection,
@@ -6058,7 +6058,7 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
     ) -> None:
         """Propagate constructor argument targets through single-assignment locals and `cls(**subject)`."""
 
-        nested_scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        nested_scopes = NestedScope.members
         store_counts: dict[str, int] = {}
         rhs_by_var: dict[str, ast.expr] = {}
         starstar_calls: dict[str, set[tuple[str, ...]]] = {}

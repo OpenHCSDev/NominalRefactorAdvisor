@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import ClassVar
 
+from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_field_decoders import (
     TYPE_PARAMETERS,
     declared_annotations,
@@ -1517,7 +1518,7 @@ class NamespaceReaders(ClassAttributeReaders):
                 node = stack.pop()
                 if isinstance(
                     node,
-                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                    NestedScope.members,
                 ):
                     nested_scopes.append(node)
                     continue

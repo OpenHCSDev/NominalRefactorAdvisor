@@ -16,7 +16,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
-from nominal_refactor_advisor.foreign_family import ClassDefinition, Expression, ForeignFamily, FunctionDefinition, NameExpression
+from nominal_refactor_advisor.foreign_family import ClassDefinition, Expression, ForeignFamily, FunctionDefinition, NameExpression, ReturnStatement
 from nominal_refactor_advisor.lexical_bindings import (
     ImportBoundNameProjection,
     ImportSeparatingScopeBindingCollector,
@@ -39,14 +39,6 @@ class _ComputedValue(ForeignFamily):
     """An expression whose value depends on running it."""
 
     members = (ast.Call, ast.Lambda, ast.NamedExpr, ast.Await, ast.Yield, ast.GeneratorExp)
-
-
-class _ReturnStatement(ForeignFamily):
-    """`return value`."""
-
-    members = (ast.Return,)
-
-    value: ast.expr | None
 
 
 @dataclass(frozen=True)
@@ -91,7 +83,7 @@ class _ConstantMethod:
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         returns = cast(
             list[ast.expr],
-            list(Expression.within(statement.value for statement in _ReturnStatement.within(body))),
+            list(Expression.within(statement.value for statement in ReturnStatement.within(body))),
         )
         if len(body) == 1 and len(returns) == 1:
             definition = cls(file_path, class_node, method, frozenset(kinds), returns[0])

@@ -18,6 +18,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     optional_values,
@@ -1366,7 +1367,7 @@ def find_threaded_absence_site(
     while stack:
         cur = stack.pop()
         if isinstance(
-            cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            cur, NestedScope.members
         ):
             continue
         if isinstance(cur, ast.Compare) and ast_node_covers_line(cur, probe_line):
@@ -1986,7 +1987,7 @@ def _collect_param_probe_lines(
 
     def _visit(node: ast.AST) -> None:
         if isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            node, NestedScope.members
         ):
             return
         if _parse_param_probe(node, param_name) is not None and isinstance(
@@ -2343,7 +2344,7 @@ def _function_body_param_refs_and_parents(
     while stack:
         node = stack.pop()
         if isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            node, NestedScope.members
         ):
             continue
         if isinstance(node, ast.Name) and node.id == param_name:
