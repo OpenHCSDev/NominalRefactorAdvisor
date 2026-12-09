@@ -35,11 +35,17 @@ from nominal_refactor_advisor.query_ast_probes import (
     _name_or_attr_tail,
 )
 from nominal_refactor_advisor.query_collector import (
+    first_docstring_line,
     _ClassBodyPrecollectProbe,
     _ReferenceAndFieldCollector,
 )
 from nominal_refactor_advisor.query_records import (
+    AssignmentDecl,
+    AsyncFunctionDecl,
     CallSiteTuple,
+    ClassDecl,
+    FunctionDecl,
+    TypeAliasDecl,
     ClassMemberTuple,
     DataclassFieldTuple,
     FamilyKeySpecTuple,
@@ -79,24 +85,15 @@ def _expr_label(expr: ast.expr) -> str:
     return ast.unparse(expr)
 
 
-def _first_docstring_line(
-    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-) -> str:
-    doc = ast.get_docstring(node, clean=True)
-    if not doc:
-        return ""
-    return doc.splitlines()[0].strip()
-
-
 class _AsyncFnPrefixProbe(ShallowAstNodeProbe):
     def __init__(self) -> None:
         self.prefix = "def "
-        self.decl_kind = "function"
+        self.decl_kind = FunctionDecl.label
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
         self.prefix = "async def "
-        self.decl_kind = "async_function"
+        self.decl_kind = AsyncFunctionDecl.label
 
 
 def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
@@ -841,12 +838,12 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
                     owner_module=self._module_name,
                     local_qualname=qual,
                     line_span=(cls_stmt.lineno, _node_end_line(cls_stmt)),
-                    doc_summary=_first_docstring_line(cls_stmt),
+                    doc_summary=first_docstring_line(cls_stmt),
                     decorator_names=tuple(
                         _decorator_label(d) for d in cls_stmt.decorator_list
                     ),
                     free_names=cls_free,
-                    decl_kind="class",
+                    decl_kind=ClassDecl.label,
                     call_sig=sig,
                     registered_owner="",
                 )
@@ -882,7 +879,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
                 owner_module=self._module_name,
                 local_qualname=qual,
                 line_span=(stmt.lineno, _node_end_line(stmt)),
-                doc_summary=_first_docstring_line(stmt),
+                doc_summary=first_docstring_line(stmt),
                 decorator_names=tuple(
                     _decorator_label(d) for d in stmt.decorator_list
                 ),
@@ -910,7 +907,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
                 name=name,
                 line_span=(node.lineno, _node_end_line(node)),
                 free_names=self._free_names,
-                decl_kind="assignment",
+                decl_kind=AssignmentDecl.label,
                 call_sig=f"{name}: {ast.unparse(node.annotation)}",
             )
         )
@@ -927,7 +924,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
                 name=name,
                 line_span=(node.lineno, _node_end_line(node)),
                 free_names=self._free_names,
-                decl_kind="type_alias",
+                decl_kind=TypeAliasDecl.label,
                 call_sig=f"type {name} = {val_src}" if val_src else f"type {name}",
             )
         )
@@ -945,7 +942,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
                     name=name,
                     line_span=(node.lineno, _node_end_line(node)),
                     free_names=self._free_names,
-                    decl_kind="assignment",
+                    decl_kind=AssignmentDecl.label,
                     call_sig=f"{name} = {val_src}" if val_src else name,
                 )
             )
@@ -1072,7 +1069,7 @@ def _summarize_module(
                     owner_module=module_name,
                     local_qualname=qual,
                     line_span=(cls_node.lineno, _node_end_line(cls_node)),
-                    doc_summary=_first_docstring_line(cls_node),
+                    doc_summary=first_docstring_line(cls_node),
                     decorator_names=tuple(
                         _decorator_label(d) for d in cls_node.decorator_list
                     ),
@@ -1129,6 +1126,7 @@ def _summarize_module(
         signatures=tuple(collector.signatures),
         call_shapes=tuple(collector.call_shapes),
         constructions=tuple(collector.constructions),
+        docstrings=tuple(collector.docstrings),
     )
     return (
         record,
@@ -1192,7 +1190,7 @@ def parse_external_module_classes(
             owner_module=module_name,
             local_qualname=stmt.name,
             line_span=(stmt.lineno, _node_end_line(stmt)),
-            doc_summary=_first_docstring_line(stmt),
+            doc_summary=first_docstring_line(stmt),
             decorator_names=tuple(_decorator_label(d) for d in stmt.decorator_list),
             free_names=(),
             short_name=stmt.name,

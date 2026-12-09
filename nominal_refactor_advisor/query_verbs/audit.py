@@ -25,6 +25,8 @@ from nominal_refactor_advisor.adoption_reach import (
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
+    CallableDecl,
+    ClassDecl,
     DeclareAccess,
     ReadAccess,
     WriteAccess,
@@ -892,7 +894,7 @@ class ProducersQueryVerb(QueryVerb):
             if subtrees and not _matches_subtrees(rel_path, subtrees):
                 continue
             for sym in mod.symbols:
-                if sym.decl_kind not in {"function", "async_function"}:
+                if not sym.declares(CallableDecl):
                     continue
                 if _return_annotation_names_type(sym.call_sig, target.short_name):
                     scope_key = (mod.source_path, f"{mod.import_name}.{sym.local_qualname}")
@@ -1589,7 +1591,7 @@ class FileContextQueryVerb(_BatchTargetQueryVerb):
                 }
             )
         top_symbols = sorted(
-            (sym for sym in mod.symbols if sym.decl_kind != "class"),
+            (sym for sym in mod.symbols if not sym.declares(ClassDecl)),
             key=lambda s: (s.start_line, s.local_qualname),
         )
         if top_symbols:

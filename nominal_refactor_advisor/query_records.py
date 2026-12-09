@@ -13,7 +13,7 @@ from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
-_QUERY_CACHE_SCHEMA_VERSION = 26
+_QUERY_CACHE_SCHEMA_VERSION = 27
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
@@ -404,6 +404,54 @@ class QueryClassRecord(QueryDeclaration):
         return self.dataclass_flags[2]
 
 
+class LabelledKind(ABC):
+    """A family whose members index records carry by `label`. Each family root adds
+    `AutoRegisterMeta` and gets its own registry; a consumer asks `admits` for the kinds it
+    wants (a kind may be a capability) instead of comparing labels."""
+
+    __registry__: ClassVar[dict[str, type[LabelledKind]]]
+    __registry_key__ = "label"
+    __skip_if_no_key__ = True
+    label: ClassVar[str]
+
+    @classmethod
+    def admits(cls, label: str, kinds: tuple[type[LabelledKind], ...]) -> bool:
+        """Whether a record labelled `label` is one of `kinds`."""
+        return issubclass(cls.__registry__[label], kinds)
+
+
+class DeclKind(LabelledKind, metaclass=AutoRegisterMeta):
+    """What a top-level declaration binds; symbol records carry the member's `label`."""
+
+
+class CallableDecl(DeclKind):
+    """A `def` or `async def`: something a call runs."""
+
+
+class FunctionDecl(CallableDecl):
+    label = "function"
+
+
+class AsyncFunctionDecl(CallableDecl):
+    label = "async_function"
+
+
+class ClassDecl(DeclKind):
+    label = "class"
+
+
+class ValueDecl(DeclKind):
+    """A name bound to a value rather than declared by `def` or `class`."""
+
+
+class AssignmentDecl(ValueDecl):
+    label = "assignment"
+
+
+class TypeAliasDecl(ValueDecl):
+    label = "type_alias"
+
+
 @dataclass(frozen=True, slots=True)
 class QuerySymbolRecord(QueryDeclaration):
     """Top-level declaration record indexed for `symbol` and `slice` queries."""
@@ -411,6 +459,10 @@ class QuerySymbolRecord(QueryDeclaration):
     decl_kind: str
     call_sig: str
     registered_owner: str
+
+    def declares(self, *kinds: type[LabelledKind]) -> bool:
+        """Whether this declaration is one of `kinds` (a kind may be a capability)."""
+        return DeclKind.admits(self.decl_kind, kinds)
 
     @classmethod
     def binding(
@@ -439,19 +491,8 @@ class QuerySymbolRecord(QueryDeclaration):
         )
 
 
-class AccessMode(ABC, metaclass=AutoRegisterMeta):
-    """How one recorded field access touches its member. Records carry the member's `label`;
-    a consumer asks the index for the kinds it wants instead of comparing labels."""
-
-    __registry__: ClassVar[dict[str, type[AccessMode]]]
-    __registry_key__ = "label"
-    __skip_if_no_key__ = True
-    label: ClassVar[str]
-
-    @classmethod
-    def admits(cls, label: str, kinds: tuple[type[AccessMode], ...]) -> bool:
-        """Whether a record labelled `label` is one of `kinds` (a kind may be a capability)."""
-        return issubclass(cls.__registry__[label], kinds)
+class AccessMode(LabelledKind, metaclass=AutoRegisterMeta):
+    """How one recorded field access touches its member; access records carry its `label`."""
 
 
 class DeclareAccess(AccessMode):
@@ -518,6 +559,9 @@ class QueryModuleRecord:
     signatures: tuple[SignatureTuple, ...] = ()
     call_shapes: tuple[CallShapeTuple, ...] = ()
     constructions: tuple[ConstructionTuple, ...] = ()
+    docstrings: tuple[tuple[str, str], ...] = ()
+    """(function or method fqn, first docstring line) for every function the module defines,
+    nested and in classes included; top-level declarations also carry theirs on the symbol."""
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:
