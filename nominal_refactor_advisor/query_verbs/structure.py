@@ -55,6 +55,12 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
         return Path(args.root)
 
     @classmethod
+    def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]:
+        """The declarations this query names, for `--with ROOT` sibling-use lookup."""
+        del args
+        return ()
+
+    @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
         return [cls.verb_name, *targets, root]
 
@@ -116,6 +122,11 @@ class _BatchTargetQueryVerb(QueryVerb):
     def resolve_root(cls, args: argparse.Namespace) -> Path:
         _targets, root_path = cls._split_targets_and_root(args)
         return root_path
+
+    @classmethod
+    def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]:
+        targets, _root_path = cls._split_targets_and_root(args)
+        return targets
 
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:

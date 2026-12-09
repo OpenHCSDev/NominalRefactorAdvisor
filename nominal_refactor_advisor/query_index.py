@@ -77,6 +77,15 @@ class QueryResult:
             exit_code=1,
         )
 
+    def extended(self, lines: Sequence[str], **payload: object) -> QueryResult:
+        """This result with `lines` appended to its text and `payload` merged into its JSON."""
+
+        return QueryResult(
+            text="\n".join((self.text, *lines)),
+            json_payload={**self.json_payload, **payload},
+            exit_code=self.exit_code,
+        )
+
     @classmethod
     def from_lines(
         cls,

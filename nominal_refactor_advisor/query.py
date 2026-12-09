@@ -12,6 +12,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Never
 
+from nominal_refactor_advisor.query_cross_repo import (
+    load_sibling_indexes,
+    with_sibling_uses,
+)
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
@@ -94,6 +98,14 @@ def _build_query_parser(
         help="Emit machine-readable JSON instead of compact text",
     )
     parser.add_argument(
+        "--with",
+        dest="with_roots",
+        action="append",
+        default=[],
+        metavar="ROOT",
+        help="Also report uses of the named declarations inside this sibling repository (repeatable)",
+    )
+    parser.add_argument(
         "--timing",
         action="store_true",
         help="Print cache hit/miss counts and load timing to stderr",
@@ -113,6 +125,14 @@ def _build_query_parser(
         sub.add_argument("--cache-dir", default=argparse.SUPPRESS)
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
         sub.add_argument("--timing", action="store_true", default=argparse.SUPPRESS)
+        sub.add_argument(
+            "--with",
+            dest="with_roots",
+            action="append",
+            default=argparse.SUPPRESS,
+            metavar="ROOT",
+            help="Also report uses of the named declarations inside this sibling repository (repeatable)",
+        )
         verb_cls.configure_parser(sub)
     return parser
 
@@ -135,10 +155,14 @@ def execute_query_with_index(
     index: RepositoryQueryIndex,
     verb_cls: type[QueryVerb],
     args: argparse.Namespace,
+    siblings: Sequence[RepositoryQueryIndex] = (),
 ) -> QueryResult:
-    """Execute one parsed `QueryVerb` against a preloaded `RepositoryQueryIndex`."""
+    """Execute one parsed `QueryVerb` against a preloaded `RepositoryQueryIndex`,
+    then report the named declarations' uses inside each sibling index."""
 
-    return verb_cls.execute(index, args)
+    return with_sibling_uses(
+        verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
+    )
 
 
 def run_query_argv(argv: Sequence[str]) -> int:
@@ -164,7 +188,13 @@ def run_query_argv(argv: Sequence[str]) -> int:
         use_cache=not bool(args.no_cache),
         cache_dir=cache_dir_override,
     )
-    result = execute_query_with_index(index, verb_cls, args)
+    siblings = load_sibling_indexes(
+        args.with_roots,
+        include_tests=bool(args.include_tests),
+        use_cache=not bool(args.no_cache),
+        cache_dir=cache_dir_override,
+    )
+    result = execute_query_with_index(index, verb_cls, args, siblings)
 
     if args.timing:
         print(

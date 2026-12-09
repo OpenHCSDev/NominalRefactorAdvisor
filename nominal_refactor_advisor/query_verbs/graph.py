@@ -450,6 +450,10 @@ class CallsQueryVerb(QueryVerb):
             raise ValueError("Verb 'calls' requires at least one call target")
         return [cls.verb_name, ",".join(targets), root]
 
+    @classmethod
+    def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]:
+        return tuple(part.strip() for part in args.target.split(",") if part.strip())
+
     @staticmethod
     def _matches_dotted(full_chain: str, token: str) -> bool:
         return full_chain == token or full_chain.endswith(f".{token}")

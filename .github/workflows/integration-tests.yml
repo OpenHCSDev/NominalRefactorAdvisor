@@ -37,6 +37,25 @@ jobs:
       - name: Query NRA's own class graph
         run: nra query mro RefactorRecipeOperation .
 
+      - name: Round-trip the nra-mcp stdio server agents call
+        run: |
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nra_query","arguments":{"verb":"mro","targets":["QueryVerb"],"root":"."}}}' \
+            | nra-mcp > mcp.out
+          python - mcp.out <<'PY'
+          import json, sys
+          replies = {r["id"]: r for r in map(json.loads, open(sys.argv[1])) if "id" in r}
+          tools = {t["name"] for t in replies[2]["result"]["tools"]}
+          assert {"nra_query", "nra_query_batch", "nra_check", "nra_codemod"} <= tools, tools
+          call = replies[3]["result"]
+          text = call["content"][0]["text"]
+          assert not call.get("isError") and "SinksQueryVerb" in text, text[:600]
+          print(f"nra-mcp round trip: {len(tools)} tools, mro QueryVerb {len(text)} chars")
+          PY
+
       - name: Plan a whole-module move on NRA itself
         run: >-
           nra codemod --root . move
