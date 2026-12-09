@@ -324,7 +324,7 @@ class DiskCacheSafetyProjectionFamily(RestatingSiteFamily[DiskCacheSafetyModule]
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassCacheFactSite]:
-        if is_test_module_path(parsed_module.file_path):
+        if is_test_module_path(parsed_module.file_path) or "class " not in parsed_module.source:
             return
         collector = _ModuleDiskCacheCollector(parsed_module)
         for stmt in parsed_module.module.body:

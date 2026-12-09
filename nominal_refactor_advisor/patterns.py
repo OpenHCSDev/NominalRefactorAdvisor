@@ -1432,6 +1432,63 @@ class PatternId(IntEnum):
         ),
     )
 
+    SIBLING_METHOD_DUPLICATION = _pattern(
+        stable_id=111,
+        display_name="Sibling Subclasses Independently Repeat Unhooked Method",
+        required_relation=(
+            "Three or more concrete subclasses of a shared base each define the same "
+            "non-dunder method name that neither the base nor any ancestor declares, "
+            "restating a shared template or contract across every sibling leaf instead "
+            "of lifting it onto the base class (Paper1 Thm 4.6, Thm 4.7; IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    PARALLEL_UNROOTED_FAMILY = _pattern(
+        stable_id=112,
+        display_name="Parallel Unrooted Classes Repeating Role Suffix or Cache State",
+        required_relation=(
+            "Two or more concrete MRO-1 classes across separate modules share a domain "
+            "role suffix with overlapping methods or a bounded-byte cache state shape "
+            "without inheriting a shared base, duplicating lifecycle and policy across "
+            "parallel standalone owners (Paper1 Thm 4.6; IMPL-12)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.NOMINAL_IDENTITY,
+        ),
+    )
+
+    REPEATED_OOM_RETRY_LOOP = _pattern(
+        stable_id=113,
+        display_name="Repeated Hand-Rolled OOM Backoff / Retry Handler",
+        required_relation=(
+            "Multiple modules each hand-write `except` OOM backoff loops (`empty_cache`, "
+            "halving batch/chunk size, or recursive split) instead of inheriting or "
+            "calling one shared OOM-backoff batcher or stage capability (IMPL-12 / IMPL-13)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+        ),
+    )
+
+    MANUAL_TENSOR_NBYTES = _pattern(
+        stable_id=114,
+        display_name="Manual `numel() * element_size()` Restating `Tensor.nbytes`",
+        required_relation=(
+            "Multiplying `<tensor>.numel() * <tensor>.element_size()` restates "
+            "PyTorch's built-in `<tensor>.nbytes` property by hand (IMPL-12 / BOUND-2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.PROVENANCE,
+            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,

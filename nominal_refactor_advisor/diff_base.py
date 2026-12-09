@@ -8,6 +8,7 @@ from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 import subprocess
 import time
 from typing import ClassVar
@@ -51,8 +52,15 @@ from nominal_refactor_advisor.taxonomy import (
     ObservationTag,
 )
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
+from nominal_refactor_advisor.class_index import (
+    CompactClassFamilyIndex,
+    CompactIndexedClass,
+)
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.detectors._sibling_family_duplication import (
+    find_parallel_unrooted_peers,
+    repeated_sibling_methods_for_base,
+)
 
 
 def _run_git(repo_root: Path, args: Sequence[str]) -> str:
@@ -96,7 +104,11 @@ def _diff_normalized_findings(
     base_findings: Sequence[RefactorFinding],
     *,
     changed_files: frozenset[str] = frozenset(),
-) -> tuple[tuple[RefactorFinding, ...], tuple[RefactorFinding, ...], int]:
+) -> tuple[
+    tuple[RefactorFinding, ...],
+    tuple[RefactorFinding, ...],
+    tuple[RefactorFinding, ...],
+]:
     base_by_key: dict[tuple[str, ...], deque[tuple[int, RefactorFinding]]] = defaultdict(
         deque
     )
@@ -106,7 +118,7 @@ def _diff_normalized_findings(
     new_findings: list[RefactorFinding] = []
     unmatched_head: list[RefactorFinding] = []
     consumed_base_indices: set[int] = set()
-    unchanged_count = 0
+    unchanged_findings: list[RefactorFinding] = []
     for finding in head_findings:
         bucket = base_by_key.get(_finding_delta_key(finding))
         if bucket:
@@ -121,7 +133,7 @@ def _diff_normalized_findings(
                     )
                 )
             else:
-                unchanged_count += 1
+                unchanged_findings.append(finding)
         else:
             unmatched_head.append(finding)
 
@@ -152,7 +164,7 @@ def _diff_normalized_findings(
                     )
                 )
             else:
-                unchanged_count += 1
+                unchanged_findings.append(finding)
         else:
             new_findings.append(
                 finding.metrics.focus_diff_addition(
@@ -166,7 +178,7 @@ def _diff_normalized_findings(
         for index, finding in enumerate(base_findings)
         if index not in consumed_base_indices
     )
-    return tuple(new_findings), gone_findings, unchanged_count
+    return tuple(new_findings), gone_findings, tuple(unchanged_findings)
 
 
 def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
@@ -692,6 +704,270 @@ class StructuralCouplingDelta(DataclassJsonReport):
         return tuple(out)
 
 
+_DIFF_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def _git_changed_lines_by_file(
+    repo_root: Path,
+    base_commit: str,
+    changed_files: Sequence[str],
+    untracked_paths: Sequence[str],
+) -> tuple[dict[str, frozenset[int]], frozenset[str]]:
+    """Collect modified line numbers in head per changed file plus whole-file additions."""
+
+    whole_files = frozenset(untracked_paths)
+    tracked = tuple(path for path in changed_files if path not in whole_files)
+    if not tracked:
+        return {}, whole_files
+    output = _run_git(
+        repo_root,
+        ("diff", "--no-renames", "-U0", base_commit, "--", *tracked),
+    )
+    lines_by_file: dict[str, set[int]] = defaultdict(set)
+    current_file = ""
+    for raw_line in output.splitlines():
+        if raw_line.startswith("+++ b/"):
+            current_file = raw_line[6:].strip()
+            continue
+        if not current_file or not raw_line.startswith("@@ "):
+            continue
+        match = _DIFF_HUNK_RE.match(raw_line)
+        if match is None:
+            continue
+        start = int(match.group(1))
+        count_text = match.group(2)
+        count = 1 if count_text is None else int(count_text)
+        if count == 0:
+            if start > 0:
+                lines_by_file[current_file].add(start)
+        else:
+            lines_by_file[current_file].update(range(start, start + count))
+    return (
+        {path: frozenset(nums) for path, nums in lines_by_file.items()},
+        whole_files,
+    )
+
+
+class _DeclarationSpanCollector(ast.NodeVisitor):
+    """Collect `(start_line, end_line)` spans for classes and functions in one module."""
+
+    def __init__(self) -> None:
+        self.spans: list[tuple[int, int]] = []
+
+    def _record(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        stop = node.end_lineno if node.end_lineno else node.lineno
+        self.spans.append((node.lineno, stop))
+        self.generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._record(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._record(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._record(node)
+
+
+def _line_overlaps_changed(
+    start: int,
+    stop: int,
+    changed_lines: frozenset[int],
+    whole_file: bool,
+) -> bool:
+    if whole_file:
+        return True
+    return any(start <= line <= stop for line in changed_lines)
+
+
+def _touched_symbol_existing_findings(
+    unchanged_findings: Sequence[RefactorFinding],
+    head_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_lines_by_file: dict[str, frozenset[int]],
+    whole_files: frozenset[str],
+) -> tuple[RefactorFinding, ...]:
+    """Select UNCHANGED findings sitting inside a class or function touched by the diff."""
+
+    if not unchanged_findings:
+        return ()
+    touched_spans_by_file: dict[str, tuple[tuple[int, int], ...]] = {}
+    for parsed in head_modules:
+        rel_path = _relative_posix(parsed.file_path, repo_root)
+        is_whole = rel_path in whole_files
+        changed_lines = changed_lines_by_file.get(rel_path, frozenset())
+        if not is_whole and not changed_lines:
+            continue
+        collector = _DeclarationSpanCollector()
+        collector.visit(parsed.module)
+        touched_spans_by_file[rel_path] = tuple(
+            (start, stop)
+            for start, stop in collector.spans
+            if _line_overlaps_changed(start, stop, changed_lines, is_whole)
+        )
+
+    matched: list[RefactorFinding] = []
+    for finding in unchanged_findings:
+        loc = finding.primary_evidence
+        if loc is None:
+            continue
+        rel_path = loc.file_path
+        spans = touched_spans_by_file.get(rel_path)
+        if spans is None:
+            continue
+        changed_lines = changed_lines_by_file.get(rel_path, frozenset())
+        if rel_path in whole_files:
+            matched.append(finding)
+            continue
+        if loc.line in changed_lines or any(
+            start <= loc.line <= stop for start, stop in spans
+        ):
+            matched.append(finding)
+    return tuple(matched)
+
+
+@dataclass(frozen=True)
+class TouchedClassFamilyContext(DataclassJsonReport):
+    """Family-context summary emitted inline by `--diff-base` for each touched class."""
+
+    location: SourceLocation
+    mro_length: int
+    direct_bases: tuple[str, ...]
+    primary_base: str
+    sibling_count: int
+    repeated_sibling_methods: tuple[str, ...] = ()
+    unrooted_peers: tuple[str, ...] = ()
+
+    def format_line(self) -> str:
+        bases_text = ", ".join(self.direct_bases) if self.direct_bases else "object"
+        parts = [
+            f"`{self.location.symbol}` (`{self.location.file_path}:{self.location.line}`): "
+            f"mro_len={self.mro_length} | bases=[{bases_text}]"
+        ]
+        if self.primary_base:
+            parts.append(
+                f"siblings={self.sibling_count} under `{self.primary_base}`"
+            )
+        if self.repeated_sibling_methods:
+            parts.append(
+                "repeated_sibling_methods=["
+                + ", ".join(self.repeated_sibling_methods[:6])
+                + "]"
+            )
+        if self.unrooted_peers:
+            parts.append("unrooted_peers=[" + ", ".join(self.unrooted_peers[:4]) + "]")
+        return "- " + " | ".join(parts)
+
+
+def _concrete_descendant_count(
+    base_symbol: str,
+    class_index: CompactClassFamilyIndex,
+) -> int:
+    return sum(
+        1
+        for desc in class_index.descendant_symbols(base_symbol)
+        if desc in class_index.classes_by_symbol
+        and not class_index.classes_by_symbol[desc].is_abstract
+        and not PythonSourcePathPolicy.is_test_path(
+            Path(class_index.classes_by_symbol[desc].file_path)
+        )
+    )
+
+
+def _primary_repo_base(
+    decl: CompactIndexedClass,
+    class_index: CompactClassFamilyIndex,
+) -> CompactIndexedClass | None:
+    candidates: list[CompactIndexedClass] = []
+    seen: set[str] = set()
+    for base_sym in (*decl.resolved_base_symbols, *class_index.ancestor_symbols(decl.symbol)):
+        if base_sym in seen:
+            continue
+        seen.add(base_sym)
+        base_cls = class_index.classes_by_symbol.get(base_sym)
+        if base_cls is not None:
+            candidates.append(base_cls)
+    for candidate in candidates:
+        if _concrete_descendant_count(candidate.symbol, class_index) >= 2:
+            return candidate
+    return candidates[0] if candidates else None
+
+
+def _build_touched_family_contexts(
+    head_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_lines_by_file: dict[str, frozenset[int]],
+    whole_files: frozenset[str],
+) -> tuple[TouchedClassFamilyContext, ...]:
+    """Compute inline family context for every non-test class touched by the diff."""
+
+    if not head_modules:
+        return ()
+    class_index = CompactClassFamilyIndex.from_modules(head_modules.modules)
+    contexts: list[TouchedClassFamilyContext] = []
+    for sym, decl in sorted(
+        class_index.classes_by_symbol.items(),
+        key=lambda item: (item[1].file_path, item[1].line, item[0]),
+    ):
+        rel_path = _relative_posix(decl.file_path, repo_root)
+        is_whole = rel_path in whole_files
+        changed_lines = changed_lines_by_file.get(rel_path, frozenset())
+        if not is_whole and not changed_lines:
+            continue
+        if PythonSourcePathPolicy.is_test_path(Path(decl.file_path)):
+            continue
+        stop = decl.end_line if decl.end_line else decl.line
+        if not _line_overlaps_changed(decl.line, stop, changed_lines, is_whole):
+            continue
+        repo_ancs = tuple(
+            anc
+            for anc in class_index.ancestor_symbols(sym)
+            if anc in class_index.classes_by_symbol
+        )
+        mro_length = 1 + len(repo_ancs)
+        primary_base_cls = _primary_repo_base(decl, class_index)
+        primary_base_name = ""
+        sibling_count = 0
+        repeated_methods: tuple[str, ...] = ()
+        if primary_base_cls is not None:
+            primary_base_name = primary_base_cls.qualname
+            sibling_count = sum(
+                1
+                for desc in class_index.descendant_symbols(primary_base_cls.symbol)
+                if desc in class_index.classes_by_symbol
+                and not class_index.classes_by_symbol[desc].is_abstract
+                and not PythonSourcePathPolicy.is_test_path(
+                    Path(class_index.classes_by_symbol[desc].file_path)
+                )
+            )
+            repeated_methods = tuple(
+                f"{name} ({count}, {status})"
+                for name, count, status in repeated_sibling_methods_for_base(
+                    primary_base_cls.symbol,
+                    class_index,
+                    min_siblings=2,
+                )[:8]
+            )
+        unrooted_peers = tuple(
+            f"{peer.qualname} ({', '.join(shared[:3])})"
+            for peer, shared in find_parallel_unrooted_peers(decl, class_index)[:4]
+        )
+        contexts.append(
+            TouchedClassFamilyContext(
+                location=SourceLocation(rel_path, decl.line, decl.qualname),
+                mro_length=mro_length,
+                direct_bases=decl.declared_base_names,
+                primary_base=primary_base_name,
+                sibling_count=sibling_count,
+                repeated_sibling_methods=repeated_methods,
+                unrooted_peers=unrooted_peers,
+            )
+        )
+    return tuple(contexts)
+
+
 @dataclass(frozen=True)
 class DiffBaseReport(DataclassJsonReport):
     """Delta of NRA findings between working tree and a git base revision."""
@@ -711,8 +987,15 @@ class DiffBaseReport(DataclassJsonReport):
     structural_delta: StructuralCouplingDelta = field(
         default_factory=StructuralCouplingDelta
     )
+    touched_symbol_existing: tuple[RefactorFinding, ...] = ()
+    touched_family_contexts: tuple[TouchedClassFamilyContext, ...] = ()
 
     def format_markdown(self) -> str:
+        touched_note = (
+            f" | TOUCHED-EXISTING: {len(self.touched_symbol_existing)}"
+            if self.touched_symbol_existing
+            else ""
+        )
         lines = [
             f"# Diff against `{self.base_ref}` (`{self.base_commit[:8]}`)",
             "",
@@ -720,7 +1003,7 @@ class DiffBaseReport(DataclassJsonReport):
                 f"Changed Python files: {len(self.changed_files)} | "
                 f"NEW: {len(self.new_findings)} | "
                 f"GONE: {len(self.gone_findings)} | "
-                f"UNCHANGED: {self.unchanged_count} | "
+                f"UNCHANGED: {self.unchanged_count}{touched_note} | "
                 f"Wall: {self.total_seconds:.2f}s "
                 f"(head {self.head_seconds:.2f}s, base {self.base_seconds:.2f}s)"
             ),
@@ -732,10 +1015,28 @@ class DiffBaseReport(DataclassJsonReport):
         lines.extend(
             self.structural_delta.format_lines(gone_count=len(self.gone_findings))
         )
+        if self.touched_family_contexts:
+            lines.append("")
+            lines.append(
+                f"## FAMILY CONTEXT ({len(self.touched_family_contexts)} touched classes)"
+            )
+            for ctx in self.touched_family_contexts:
+                lines.append(ctx.format_line())
         if self.new_findings:
             lines.append("")
             lines.append(f"## NEW ({len(self.new_findings)})")
             for finding in self.new_findings:
+                loc = finding.primary_evidence
+                where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
+                lines.append(
+                    f"- [{finding.detector_id}] `{where}` {finding.title} — {finding.summary}"
+                )
+        if self.touched_symbol_existing:
+            lines.append("")
+            lines.append(
+                f"## TOUCHED-SYMBOL EXISTING ({len(self.touched_symbol_existing)})"
+            )
+            for finding in self.touched_symbol_existing:
                 loc = finding.primary_evidence
                 where = f"{loc.file_path}:{loc.line}" if loc is not None else ""
                 lines.append(
@@ -1468,7 +1769,7 @@ def run_diff_base_analysis(
             base_seconds = round(time.perf_counter() - t_base, 3)
 
             changed_file_set = frozenset(changed_files)
-            new_findings, gone_findings, unchanged_count = _diff_normalized_findings(
+            new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
                 head_findings,
                 base_findings,
                 changed_files=changed_file_set,
@@ -1482,8 +1783,27 @@ def run_diff_base_analysis(
                     changed_files=changed_file_set,
                 )
             )
-            unchanged_count += surviving_unchanged
+            unchanged_count = len(unchanged_findings) + surviving_unchanged
 
+    changed_lines_by_file, whole_files = _git_changed_lines_by_file(
+        repo_root,
+        base_commit,
+        changed_files,
+        untracked_paths,
+    )
+    touched_symbol_existing = _touched_symbol_existing_findings(
+        unchanged_findings,
+        head_modules,
+        repo_root=repo_root,
+        changed_lines_by_file=changed_lines_by_file,
+        whole_files=whole_files,
+    )
+    touched_family_contexts = _build_touched_family_contexts(
+        head_modules,
+        repo_root=repo_root,
+        changed_lines_by_file=changed_lines_by_file,
+        whole_files=whole_files,
+    )
     structural_delta = StructuralCouplingDelta.from_module_sets(
         head_modules,
         base_modules,
@@ -1520,4 +1840,6 @@ def run_diff_base_analysis(
         base_seconds=base_seconds,
         total_seconds=round(time.perf_counter() - t_start, 3),
         structural_delta=structural_delta,
+        touched_symbol_existing=touched_symbol_existing,
+        touched_family_contexts=touched_family_contexts,
     )
