@@ -108,7 +108,7 @@ _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES = frozenset(
 )
 
 
-def _external_base_qualified_names(
+def external_base_qualified_names(
     decl: CompactIndexedClass,
     class_index: CompactClassFamilyIndex,
 ) -> frozenset[str]:
@@ -204,7 +204,7 @@ def _method_owned_by_external_ancestor(
 
     for sym in sub_symbols:
         sub_cls = class_index.classes_by_symbol[sym]
-        for ext_name in _external_base_qualified_names(sub_cls, class_index):
+        for ext_name in external_base_qualified_names(sub_cls, class_index):
             ancestry = installed_external_ancestry(ext_name, unscanned, ext_members_cache)
             if ancestry is None:
                 return True
@@ -1196,6 +1196,7 @@ __all__ = [
     "RepeatedOomRetryLoopDetector",
     "SiblingMethodDuplicationCandidate",
     "SiblingMethodDuplicationDetector",
+    "external_base_qualified_names",
     "find_parallel_unrooted_peers",
     "repeated_sibling_methods_for_base",
 ]

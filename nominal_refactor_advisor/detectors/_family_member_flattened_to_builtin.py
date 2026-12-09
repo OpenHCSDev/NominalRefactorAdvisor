@@ -26,7 +26,7 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
+    ModuleBuiltSiteFamily,
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.patterns import PatternId
@@ -252,7 +252,7 @@ class _ModuleProjection:
                         coerced("bool", operand)
 
 
-class FlatteningProjectionFamily(RestatingSiteFamily[FlatteningModule]):
+class FlatteningProjectionFamily(ModuleBuiltSiteFamily[FlatteningModule]):
     """Per-module projection of family literals, typed attributes and builtin coercions."""
 
     item_type = FlatteningModule
@@ -264,9 +264,6 @@ class FlatteningProjectionFamily(RestatingSiteFamily[FlatteningModule]):
         del sites
         return _ModuleProjection(parsed_module).module()
 
-    @classmethod
-    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        return iter(())
 
 
 @dataclass(frozen=True)

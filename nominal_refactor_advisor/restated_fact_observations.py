@@ -133,6 +133,24 @@ class RestatingSiteFamily(
         return [cls.build_module(parsed_module, tuple(cls.sites(parsed_module)))]
 
 
+class ModuleBuiltSiteFamily(RestatingSiteFamily[RestatingSiteModuleT]):
+    """A site family that builds each module's record whole in `build_module`, because one
+    walk fills several kinds of site; it yields no sites one at a time."""
+
+    _registry_skip = True
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        return iter(())
+
+    @classmethod
+    @abstractmethod
+    def build_module(
+        cls, parsed_module: ParsedModule, sites: tuple[RestatingSite, ...]
+    ) -> RestatingSiteModuleT:
+        raise NotImplementedError
+
+
 class NestedClassSiteFamily(RestatingSiteFamily[RestatingSiteModuleT]):
     """A site family that reads every class body of a module, nested classes included;
     each member says only what one class body yields."""
