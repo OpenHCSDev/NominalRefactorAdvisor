@@ -83,6 +83,28 @@ class FunctionDefinition(ForeignFamily, _NamedBlockFields):
 
 
 
+class StatementBlock(ForeignFamily, _BlockFields):
+    """A module, class or function: a block whose first string statement is its
+    docstring."""
+
+    members = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+class CallExpression(ForeignFamily):
+    """A call."""
+
+    members = (ast.Call,)
+
+
+class ElementComprehension(ForeignFamily):
+    """A comprehension yielding one element per item: list, set or generator."""
+
+    members = (ast.ListComp, ast.SetComp, ast.GeneratorExp)
+
+    elt: ast.expr
+    generators: list[ast.comprehension]
+
+
 class ClassDefinition(ForeignFamily, _NamedBlockFields):
     """A class statement."""
 
@@ -193,6 +215,12 @@ class AssignmentStatement(ForeignAdapter):
         """The assigned expression, absent for a bare annotation."""
 
         return self.node.value
+
+    @property
+    def values(self) -> tuple[ast.expr, ...]:
+        """The assigned expression, or none for a bare annotation."""
+
+        return tuple(child for child in (self.value,) if child is not None)
 
     @property
     def annotation(self) -> ast.expr | None:

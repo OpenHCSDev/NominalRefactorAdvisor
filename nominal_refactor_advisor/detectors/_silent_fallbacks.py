@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import ast
+
+from nominal_refactor_advisor.foreign_family import StatementBlock
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -145,14 +147,7 @@ _EAFP_ATTRIBUTE_COMPANIONS = frozenset(
 def _docstring_node_ids(tree: ast.Module) -> frozenset[int]:
     ids: set[int] = set()
     for node in ast.walk(tree):
-        if (
-            isinstance(
-                node,
-                (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
-            )
-            and node.body
-        ):
-            first = node.body[0]
+        for first in (statement for block in StatementBlock.within((node,)) for statement in block.body[:1]):
             if (
                 isinstance(first, ast.Expr)
                 and isinstance(first.value, ast.Constant)

@@ -10,6 +10,8 @@ file the parser cannot read is reported as Unparsed and contributes nothing.
 from __future__ import annotations
 
 import ast
+
+from nominal_refactor_advisor.foreign_family import CallExpression
 import collections
 import sys
 from abc import ABC, abstractmethod
@@ -154,7 +156,7 @@ def _is_self(node: ast.expr) -> bool:
 
 class LiteralKeyGet(PatternMeasure):
     weight = 1
-    node_types = (ast.Call,)
+    node_types = CallExpression.members
 
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
@@ -179,7 +181,7 @@ class StringEquality(NodeCount):
 
 class IsinstanceCall(PatternMeasure):
     weight = 1
-    node_types = (ast.Call,)
+    node_types = CallExpression.members
 
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
@@ -191,7 +193,7 @@ class IsinstanceCall(PatternMeasure):
 
 class AttributeByName(PatternMeasure):
     weight = 3
-    node_types = (ast.Call,)
+    node_types = CallExpression.members
 
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
@@ -203,7 +205,7 @@ class AttributeByName(PatternMeasure):
 
 class GetattrDefault(PatternMeasure):
     weight = 3
-    node_types = (ast.Call,)
+    node_types = CallExpression.members
 
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
@@ -214,7 +216,7 @@ class GetattrDefault(PatternMeasure):
 
 
 class JsonLoads(PatternMeasure):
-    node_types = (ast.Call,)
+    node_types = CallExpression.members
 
     @classmethod
     def matches(cls, node: ast.AST) -> bool:

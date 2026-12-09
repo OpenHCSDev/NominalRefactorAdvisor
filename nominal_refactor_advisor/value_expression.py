@@ -143,6 +143,12 @@ class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
         return None
 
     @property
+    def constant_strings(self) -> tuple[str, ...]:
+        """The string this expression is, or none."""
+
+        return tuple(string for string in (self.constant_string,) if string is not None)
+
+    @property
     def value_is_none_literal(self) -> bool:
         return False
 
