@@ -21,6 +21,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import io
+import logging
 import os
 import subprocess
 import sys
@@ -180,12 +181,15 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
 
 @dataclass(frozen=True)
 class HeavyRunConfig(ZMQConfig):
-    """The server's address: its sockets live under NRA's cache home, apart from OpenHCS's."""
+    """The server's address: its sockets and log live under NRA's cache home, apart from
+    OpenHCS's, in a hidden directory. The cache sweep evicts every other directory there beyond
+    its newest few, and it evicted this one under a live server, so the next run started a second
+    server instead of finding the first."""
 
     app_name: str = "nra"
 
     def socket_root(self) -> Path:
-        return advisor_cache_layout.persistent_cache_home() / "heavy-run-server"
+        return advisor_cache_layout.persistent_cache_home() / ".heavy-run-server"
 
 
 class HeavyRunServer(ExecutionServer):
@@ -236,12 +240,20 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         """Heavy runs travel on the control channel only."""
 
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
-        log = HeavyRun.lock_path().with_name("heavy-run-server.log")
+        log = self.config.socket_root() / "server.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
         package_parent = str(Path(__file__).resolve().parent.parent)
         environment = {**os.environ, "PYTHONPATH": package_parent}
         with log.open("ab") as output:
             return subprocess.Popen(
-                [sys.executable, "-P", "-m", __name__, "--launch", self.launch().to_argument()],
+                [
+                    sys.executable,
+                    "-P",
+                    "-c",
+                    f"from {main.__module__} import {main.__name__}; {main.__name__}()",
+                    "--launch",
+                    self.launch().to_argument(),
+                ],
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
@@ -295,11 +307,11 @@ def heavy_run[**Params](
 
 
 def main() -> None:
-    """`python -m nominal_refactor_advisor.heavy_run_server --launch LAUNCH`: the server process."""
+    """The server process. It is started as `-c "from ... import main; main()"`, never as
+    `-m`: under `-m` this module would run as `__main__` beside its imported copy, with a second
+    `HeavyRun` whose lock the requests it runs cannot see, and it would hand them to itself."""
 
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     launch = EndpointLaunch.from_argument(sys.argv[sys.argv.index("--launch") + 1])
     serve_forever(HeavyRunServer().launched_by(launch))
 
-
-if __name__ == "__main__":
-    main()
