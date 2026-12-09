@@ -50,7 +50,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     CodemodPlanSequenceSimulation,
     CodemodSourceSnapshot,
 )
-from nominal_refactor_advisor.json_reports import json_report_object
+from nominal_refactor_advisor.json_reports import JsonObject, json_report_object
 from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
@@ -2019,6 +2019,54 @@ class MergeTwinsCodemodVerb(CodemodCliVerb):
         return (
             merge,
             rename_top_level_operation(resolved, merge.kept, args.rename, snapshot=snapshot),
+        )
+
+
+class MigrateRecordsCodemodVerb(CodemodCliVerb):
+    verb_name = "migrate-records"
+    help_text = (
+        "Move boundary records NRA generated with their own `_MISSING_KEY`, decode classmethod "
+        "and `require_*()` accessors onto the record base (the declared one, or --base): inherit "
+        "it, decode with its classmethod, read `rec.x` for `rec.require_x()`; a field some decode "
+        "does not require before an effect refuses its record (or, with --optional-unproved, "
+        "becomes optional)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("path", help="File or directory whose generated records migrate")
+        parser.add_argument(
+            "--base",
+            default="",
+            help="The record base as module:Class; by default the mapping-record base the scan declares",
+        )
+        parser.add_argument(
+            "--optional-unproved",
+            action="store_true",
+            help="Make a field not proved required at every decode optional (None when absent) instead of refusing",
+        )
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        """The operation by its registry key: its module imports the mapping-read decode,
+        which imports `nominal_refactor_advisor.codemod`, the package importing this one."""
+
+        del snapshot
+        return (
+            RefactorRecipeOperation.from_json_value(
+                JsonObject(
+                    {
+                        "operation": "migrate_generated_records",
+                        "file_path": _resolved_posix(args.path),
+                        "base": str(args.base),
+                        "optional_unproved": bool(args.optional_unproved),
+                    }
+                )
+            ),
         )
 
 

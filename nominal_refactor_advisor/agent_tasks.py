@@ -76,6 +76,7 @@ CHANGE = AgentTaskSection(
         AgentTask("Overrides that only return a constant", "nra codemod method-to-classvar FILE Base method"),
         AgentTask("A strict getter beside its lenient twin", "nra codemod merge-fact-pair FILE Class strict lenient new"),
         AgentTask("Two classes that are one class written twice", "nra codemod merge-twins FILE A B [--keep A] [--rename New]"),
+        AgentTask("Generated records with their own sentinel and require_*()", "nra codemod migrate-records PATH [--base mod:Class] [--optional-unproved]"),
         AgentTask("A method that only forwards one call", "nra codemod inline-forwarder FILE Class method"),
         AgentTask("Constructions copying source.field=...", "nra codemod fold-kwargs FILE Class --from source"),
         AgentTask("A free function with a parameter pile", "nra codemod introduce-param-object FILE func NewClass"),

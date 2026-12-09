@@ -2985,17 +2985,24 @@ def _is_required_accessor(function: FunctionDefinition, sentinel_attr: str) -> b
 
 
 @dataclass(frozen=True)
-class _MappingRecordBase:
-    """The base every generated record inherits, found by what it declares: one missing-key
-    sentinel class attribute, one classmethod decoding a mapping into `cls`, and one method
-    returning a field or raising `KeyError` when it holds the sentinel."""
+class DeclaredRecordBase:
+    """A class the scan declares that decodes one mapping into a record by the record's
+    declared fields, through one classmethod: where it is, and what it binds."""
 
     file_path: str
     class_name: str
     decode_method: str
+    member_names: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _MappingRecordBase(DeclaredRecordBase):
+    """The base every generated record inherits, found by what it declares: one missing-key
+    sentinel class attribute, one classmethod decoding a mapping into `cls`, and one method
+    returning a field or raising `KeyError` when it holds the sentinel."""
+
     sentinel_attr: str
     require_method: str
-    member_names: frozenset[str]
 
     generated_module_stem: ClassVar[str] = "mapping_record"
 

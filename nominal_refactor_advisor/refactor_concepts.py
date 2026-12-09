@@ -309,6 +309,10 @@ class ErasedDecodeRecordConcept(NominalBoundaryConcept):
     """Type an erased private decode record from proved behaviour-preserving consumer coercions."""
 
 
+class GeneratedRecordMigrationConcept(NominalBoundaryConcept):
+    """Move a generated boundary record carrying its own decoder onto the project's record base."""
+
+
 class RepeatedLiteralRosterConcept(NominalBoundaryConcept):
     """Derive or hoist an immutable repeated string literal roster into one declaration."""
 

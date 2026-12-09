@@ -321,6 +321,37 @@ class NameRead(ForeignFamily):
     members = (ast.Load,)
 
 
+class WriteContext(ForeignFamily):
+    """The context of a target that is bound or deleted, rather than read."""
+
+    members = (ast.Store, ast.Del)
+
+
+class StoredLocation(ForeignFamily):
+    """An attribute or subscript: a place inside another object a target can write."""
+
+    members = (ast.Attribute, ast.Subscript)
+
+    ctx: ast.expr_context
+
+
+class ObservableStep(ForeignFamily):
+    """A step another observer can see run: a call, an await or a yield, a delete, a
+    `global`/`nonlocal` declaration, or an import."""
+
+    members = (
+        ast.Call,
+        ast.Await,
+        ast.Yield,
+        ast.YieldFrom,
+        ast.Delete,
+        ast.Global,
+        ast.Nonlocal,
+        ast.Import,
+        ast.ImportFrom,
+    )
+
+
 class AnnotatedAssignment(ForeignFamily, _LocatedFields):
     """`target: annotation` with or without a value."""
 

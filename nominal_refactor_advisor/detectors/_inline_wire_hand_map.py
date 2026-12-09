@@ -3,7 +3,9 @@
 Catches non-decoder functions that construct a local wire record from raw mapping
 `.get(...)` / `['key']` reads or `_MISSING_KEY` / `_require_mapping_key` sentinels
 solely to unpack its attributes locally, evading Pattern 1 (`raw_shape`) while
-retaining hand-mapped `BOUND-1` / `BOUND-2` / `MEMB-5` boilerplate.
+retaining hand-mapped `BOUND-1` / `BOUND-2` / `MEMB-5` boilerplate; and records NRA
+generated with their own `_MISSING_KEY` sentinel, decode classmethod and `require_*()`
+accessors, a copy of the decoder the project's record base owns.
 """
 
 from __future__ import annotations
@@ -21,6 +23,11 @@ from nominal_refactor_advisor.detectors._restated_facts import (
 )
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.refactors.record_migration import (
+    GeneratedRecordMigrationRecipeSynthesizer,
+    GeneratedRecordShape,
+    MigrateGeneratedRecordsOperation,
+)
 from nominal_refactor_advisor.relocation_escape_observations import (
     FunctionNode,
     is_load_context,
@@ -310,7 +317,65 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
         )
 
 
+class GeneratedRecordCopySiteFamily(RestatingSiteFamily[RestatingSiteModule]):
+    """Per-module collector for records carrying a generated copy of the boundary decoder."""
+
+    item_type = RestatingSiteModule
+    focused_report_local_only = True
+
+    @classmethod
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
+        for shape in GeneratedRecordShape.declared_in(parsed_module.module):
+            yield cls.site(
+                parsed_module,
+                shape.node,
+                shape.node.name,
+                shape.node.name,
+                (
+                    shape.sentinel_name,
+                    shape.decoder.name,
+                    str(len(shape.accessors)),
+                ),
+            )
+
+
+class GeneratedRecordCopyDetector(
+    SingleFamilyRestatedFactDetector,
+    GeneratedRecordMigrationRecipeSynthesizer,
+):
+    """A record still carrying the sentinel, decode classmethod and `require_*()` accessors
+    NRA generated before records inherited one base."""
+
+    module_projection_family = GeneratedRecordCopySiteFamily
+    restated = RestatedFact(
+        fact="The record carries its own copy of the boundary decoder: a module missing-key sentinel its fields default to, a classmethod decoding a raw mapping with that sentinel for every absent key, and one `require_<field>()` per lazily required key, so every such record restates the decoder one base owns.",
+        owner="The owner is the project's record base (the mapping-record base the scan declares, or the wire-record base the project names), which decodes by the record's declared fields.",
+        factoring="Inherit the base, decode with its classmethod at every call, read `rec.x` where `rec.require_x()` was, and delete the sentinel default, classmethod and accessors; a field some decode does not require before an effect stays lazy through the base or is refused (`nra codemod migrate-records PATH [--base module:Class]`).",
+        operations=(MigrateGeneratedRecordsOperation,),
+    )
+    finding_spec = restated.spec(
+        PatternId.INLINE_WIRE_HAND_MAP,
+        "Generated record restates its boundary decoder",
+        "the project's record base, decoding by declared fields",
+        "a class whose `require_*()` accessors (or decode classmethod) read a module `object()` sentinel its fields default to",
+        (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE),
+        (ObservationTag.PARTIAL_VIEW,),
+    )
+
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
+        del context
+        site = sites[0]
+        sentinel, decoder, accessors = site.detail
+        decoded = f", decode classmethod `{decoder}`" if decoder else ""
+        return (
+            f"`{site.group}` (line {site.lineno}) declares its own missing-key sentinel "
+            f"`{sentinel}`{decoded} and {accessors} `require_*()` accessor(s)."
+        )
+
+
 __all__ = (
+    "GeneratedRecordCopyDetector",
+    "GeneratedRecordCopySiteFamily",
     "InlineWireHandMapDetector",
     "InlineWireHandMapSiteFamily",
 )
