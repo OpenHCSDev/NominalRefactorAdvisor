@@ -42,6 +42,7 @@ from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.new_type_errors import type_errors_written
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
@@ -1512,17 +1513,14 @@ def _fix_line(finding: RefactorFinding) -> str:
     """The command that fixes `finding`, ready to paste, or a plain note that no
     codemod covers it yet."""
 
-    loc = finding.primary_evidence
-    if finding.detector_id not in _codemod_detector_ids() or loc is None:
+    anchor = FixAnchor.of_finding(finding)
+    if finding.detector_id not in codemod_detector_ids() or anchor is None:
         return f"  fix: no codemod covers `{finding.detector_id}` yet; fix it at its owner"
-    return (
-        f"  fix: `nra {loc.file_path} --codemod-goal-detector {finding.detector_id} "
-        "--codemod-synthesize-plan` (read the plan, then add `--codemod-apply`)"
-    )
+    return f"  fix: `{anchor.command()}` (read the plan, then add `--apply`)"
 
 
 @cache
-def _codemod_detector_ids() -> frozenset[str]:
+def codemod_detector_ids() -> frozenset[str]:
     """The detectors that synthesize a codemod for their own findings. Listing the
     detectors imports their modules, so it comes before walking the synthesizers."""
 

@@ -61,6 +61,7 @@ UNDERSTAND = AgentTaskSection(
 CHANGE = AgentTaskSection(
     "Change every site at once, proved first (dry run by default; add --apply):",
     (
+        AgentTask("Fix this finding (any `fix:` line points here)", "nra fix FILE:LINE"),
         AgentTask("Rename a member: family, typed callers, getattr", "nra codemod rename-member FILE Class old new"),
         AgentTask("Delete a member nothing reads, kwargs too", "nra codemod delete-member FILE Class member"),
         AgentTask("Rename a module-level class/function/name", "nra codemod rename FILE old new"),
