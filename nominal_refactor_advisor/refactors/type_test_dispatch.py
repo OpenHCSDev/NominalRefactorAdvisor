@@ -24,7 +24,7 @@ import tokenize
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import ClassVar, Generic, Self, TypeVar, cast
+from typing import ClassVar, Generic, Protocol, Self, TypeVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import (
     TYPE_PARAMETERS,
@@ -8236,16 +8236,24 @@ class ConsumerBranchProofBase(EnclosedFunctionMixin, PushedBranchCallCaptureMixi
     test_line: int
 
 
-@dataclass(frozen=True, kw_only=True)
-class MethodTargetProofABC(ConsumerBranchProofBase, SourceEditProofABC):
-    """Consumer branch proof whose rationale is owned by its declared `method_target`."""
+class TargetedProof(Protocol):
+    """What `MethodTargetProofABC.rationale` reads from its receiver: a method target
+    that explains proofs of the receiver's own class."""
 
     @property
-    @abstractmethod
-    def method_target(self) -> ProofMethodTargetABC[Self]:
-        raise NotImplementedError
+    def method_target(self) -> ProofMethodTargetABC[Self]: ...
 
-    def rationale(self) -> str:
+
+@dataclass(frozen=True, kw_only=True)
+class MethodTargetProofABC(ConsumerBranchProofBase, SourceEditProofABC):
+    """Consumer branch proof whose rationale is owned by its declared `method_target`.
+
+    Each member declares `method_target` as its own field, so the base declares nothing
+    under that name: an abstract property here survived each member's field, whose class
+    attribute `@dataclass` deletes, and left every member abstract and uninstantiable.
+    `rationale` states what it reads through its receiver's type instead."""
+
+    def rationale(self: TargetedProof) -> str:
         return self.method_target.rationale(self)
 
 

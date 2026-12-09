@@ -1537,6 +1537,23 @@ class PatternId(IntEnum):
         ),
     )
 
+    DATACLASS_FIELD_SHADOWED_BY_DESCRIPTOR = _pattern(
+        stable_id=119,
+        display_name="Dataclass Field Hidden by an Inherited Property or Abstract Member",
+        required_relation=(
+            "A dataclass member that declares a field with no default must not inherit a "
+            "property or abstract member of the same name: `@dataclass` deletes the field's "
+            "class attribute, so the ancestor's descriptor is what the class carries, and "
+            "construction fails on a setter-less property or the class stays abstract. The "
+            "base declares the shared fact as what its members are, a field, or types its "
+            "consumer by the receiver (FAIL-LOUD / IDEN-2)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.MRO_ORDERING,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,

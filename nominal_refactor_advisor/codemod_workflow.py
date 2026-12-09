@@ -1844,15 +1844,27 @@ class CodemodWorkflowScan:
 
 @dataclass(frozen=True)
 class ProvedWorkflowScanABC(CodemodWorkflowScan):
-    """Shared proved-snapshot scan state and warm class-index forwarding."""
+    """Shared proved-snapshot scan state and warm class-index forwarding.
 
+    ``proved`` is declared here as a field every member has; each member supplies it its
+    own way, a constructor argument or a lazily built projection. An abstract property in
+    its place shadowed the member's dataclass field, whose class attribute ``@dataclass``
+    deletes, so the frozen ``__init__`` assigned through a setter-less property."""
+
+    proved: CodemodSourceSnapshot = field(init=False, repr=False, compare=False)
     modules: ParsedModuleSet = field(init=False, repr=False)
     text_files: Mapping[str, FileText] = field(init=False, repr=False)
 
-    @property
-    @abstractmethod
-    def proved(self) -> CodemodSourceSnapshot:
-        raise NotImplementedError
+    def __getattr__(self, name: str) -> object:
+        """Parses and text files are the proved snapshot's, taken on first read."""
+        if name == "modules":
+            value: object = self.proved.module_set
+        elif name == "text_files":
+            value = self.proved.text_files
+        else:
+            raise AttributeError(name)
+        object.__setattr__(self, name, value)
+        return value
 
     @cached_property
     def source_snapshot(self) -> CodemodSourceSnapshot:
@@ -1877,10 +1889,6 @@ class ProvedWorkflowScan(ProvedWorkflowScanABC):
 
     proved: CodemodSourceSnapshot = field(kw_only=True, repr=False)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "modules", self.proved.module_set)
-        object.__setattr__(self, "text_files", self.proved.text_files)
-
 
 @dataclass(frozen=True)
 class LazyProvedWorkflowScan(ProvedWorkflowScanABC):
@@ -1893,18 +1901,13 @@ class LazyProvedWorkflowScan(ProvedWorkflowScanABC):
     )
 
     def __getattr__(self, name: str) -> object:
-        if name == "modules":
-            value = self.proved.module_set
-            object.__setattr__(self, "modules", value)
-            return value
-        if name == "text_files":
-            value = self.proved.text_files
-            object.__setattr__(self, "text_files", value)
-            return value
-        raise AttributeError(name)
+        if name != "proved":
+            return super().__getattr__(name)
+        value = self.materialized_snapshot()
+        object.__setattr__(self, "proved", value)
+        return value
 
-    @cached_property
-    def proved(self) -> CodemodSourceSnapshot:
+    def materialized_snapshot(self) -> CodemodSourceSnapshot:
         after_snapshot = self.projection.snapshot
         if self.changed_projections:
             for file_path, (items, sig) in self.changed_projections.items():
