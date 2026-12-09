@@ -42,6 +42,7 @@ from zmqruntime.messages import EndpointLaunch, EndpointLaunchMismatchError, Exe
 from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.result_reuse import ResultReuse
 
 
 class HeavyRun:
@@ -200,13 +201,18 @@ class HeavyRunConfig(ZMQConfig):
 
 class HeavyRunServer(ExecutionServer):
     """Runs queued heavy requests one at a time, and lingers `idle_seconds` after the last so a
-    burst of gates shares one warm process."""
+    burst of gates shares one warm process. It keeps the newest `kept_reports` gate reports and
+    `kept_base_analyses` base-side analyses (`result_reuse`): an identical gate is answered again,
+    and gates sharing a fork point analyze its base side once."""
 
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 30.0
+    kept_reports: ClassVar[int] = 8
+    kept_base_analyses: ClassVar[int] = 4
 
     def __init__(self) -> None:
         super().__init__(config=HeavyRunConfig())
+        ResultReuse.keep(reports=self.kept_reports, base_analyses=self.kept_base_analyses)
         self._last_finished = time.monotonic()
 
     def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:

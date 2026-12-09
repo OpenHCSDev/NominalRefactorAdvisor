@@ -8,14 +8,16 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from functools import cache
 from dataclasses import dataclass, field
+import hashlib
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -43,6 +45,8 @@ from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.heavy_run_server import code_identity
+from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.new_type_errors import type_errors_written
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
@@ -222,6 +226,19 @@ def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
     )
     return tuple(sorted({line.strip() for line in output.splitlines() if line.strip()}))
 
+
+def _repo_root_containing(requested_paths: Sequence[Path]) -> Path:
+    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
+    anchor_dir = anchor if anchor.is_dir() else anchor.parent
+    return Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
+
+
+def _fork_point(repo_root: Path, base_ref: str) -> str:
+    """The fork point, as `git diff BASE...HEAD` uses: a branch merely behind BASE would
+    otherwise read BASE's newer work as its own deletions and additions."""
+
+    base_tip = _run_git(repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")).strip()
+    return _run_git(repo_root, ("merge-base", base_tip, "HEAD")).strip()
 
 
 class DiffBaseArgumentError(ValueError):
@@ -2447,6 +2464,133 @@ def _newly_orphaned_attribute_read_findings(
     return tuple(findings)
 
 
+_DECLARATION_FILE_NAMES = ("pyproject.toml", "setup.cfg", "setup.py", ".gitmodules")
+"""The project declarations NRA reads beside the modules it parses (`DeclaredRoot`,
+`python_module_identity`, the entry-point and installed-owner detectors): in each module's
+directory and every directory above it, up to the filesystem root, as the nearest-`pyproject`
+walk goes."""
+
+
+def _module_sources_digest(modules: ParsedModuleSet) -> str:
+    """Which modules a scan read and what each said: their paths and the source signatures the
+    parse cache computes for them."""
+
+    digest = hashlib.blake2s(digest_size=16)
+    for path, signature in sorted(
+        (module.resolved_file_path, module.source_signature) for module in modules
+    ):
+        digest.update(f"{path}\0{signature}\n".encode())
+    return digest.hexdigest()
+
+
+def _declaration_files_digest(modules: ParsedModuleSet) -> str:
+    """The content of every project declaration file in a directory holding one of `modules`,
+    or above one."""
+
+    directories = {
+        directory
+        for module in modules
+        for directory in Path(module.resolved_file_path).parents
+    }
+    digest = hashlib.blake2s(digest_size=16)
+    for directory in sorted(directories):
+        for name in _DECLARATION_FILE_NAMES:
+            declaration = directory / name
+            if declaration.is_file():
+                digest.update(f"{declaration}\0".encode())
+                digest.update(hashlib.blake2s(declaration.read_bytes(), digest_size=16).digest())
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class DiffReportKey(ReuseKey[DiffBaseReport]):
+    """What a `--diff-base` report reads, so an identical gate in the heavy-run server is
+    answered again instead of run again: the checkout, the ref as written (the report prints
+    it) and the fork point it resolves to now, what git says changed since then, the requested
+    paths, the content of every module the head side parsed and of every project declaration
+    beside them, the arguments that shape the report, and the NRA code making it. HEAD itself
+    is not part of it: the report reads HEAD only through the files it parsed and what git says
+    changed, both of which the key holds."""
+
+    repo_root: str
+    base_ref: str
+    fork_point: str
+    requested_paths: tuple[str, ...]
+    git_changes: tuple[tuple[str, ...], ...]
+    untracked_paths: tuple[str, ...]
+    head_files: tuple[str, ...]
+    base_files: tuple[str, ...]
+    module_sources: str
+    declarations: str
+    config: DetectorConfig
+    source_policy: PythonSourcePathPolicy
+    auto_context_root: bool
+    class_complete: bool
+    class_complete_allow: tuple[str, ...]
+    target_class_tokens: tuple[str, ...]
+    code: str
+
+    def reused(self, value: DiffBaseReport) -> DiffBaseReport:
+        print(
+            f"nra: answered from an identical --diff-base run in this server (fork point "
+            f"{self.fork_point[:8]}); its Wall line shows that run's timings",
+            file=sys.stderr,
+            flush=True,
+        )
+        return value
+
+
+@dataclass(frozen=True)
+class BaseAnalysisKey(ReuseKey[tuple[RefactorFinding, ...]]):
+    """What decides the base side's findings: the checkout, the fork point, the content of
+    every module the base side reads (the fork point's for each file git saw change, the
+    working tree's for the rest) and of every project declaration beside them (read from the
+    working tree), the scope and policy it scans with, and the NRA code scanning. Heads forked
+    at one point with the same changed files share it, whatever else they changed."""
+
+    repo_root: str
+    fork_point: str
+    module_sources: str
+    declarations: str
+    analysis_roots: tuple[str, ...]
+    report_roots: tuple[str, ...]
+    source_policy: PythonSourcePathPolicy
+    config: DetectorConfig
+    code: str
+
+    @classmethod
+    def of(
+        cls,
+        repo_root: Path,
+        fork_point: str,
+        base_modules: ParsedModuleSet,
+        scope: AnalysisPathScope,
+        *,
+        source_policy: PythonSourcePathPolicy,
+        config: DetectorConfig,
+    ) -> Self:
+        return cls(
+            str(repo_root),
+            fork_point,
+            _module_sources_digest(base_modules),
+            _declaration_files_digest(base_modules),
+            tuple(str(root.resolve()) for root in scope.analysis_roots),
+            tuple(str(root) for root in scope.resolved_report_roots),
+            source_policy,
+            config,
+            code_identity(),
+        )
+
+    def reused(self, value: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]:
+        print(
+            f"nra: base side at fork point {self.fork_point[:8]} reused from an earlier "
+            "--diff-base run in this server",
+            file=sys.stderr,
+            flush=True,
+        )
+        return value
+
+
 def run_diff_base_analysis(
     requested_paths: Sequence[Path],
     *,
@@ -2470,15 +2614,8 @@ def run_diff_base_analysis(
     allow_specs = tuple(
         ClassCompleteAllowSpec.parse(raw) for raw in class_complete_allow
     )
-    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
-    anchor_dir = anchor if anchor.is_dir() else anchor.parent
-    repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
-    # The fork point, as `git diff BASE...HEAD` uses: a branch merely behind BASE would
-    # otherwise read BASE's newer work as its own deletions and additions.
-    base_commit = _run_git(
-        repo_root,
-        ("merge-base", _run_git(repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")).strip(), "HEAD"),
-    ).strip()
+    repo_root = _repo_root_containing(requested_paths)
+    base_commit = _fork_point(repo_root, base_ref)
 
     git_changes = _GitPythonDiffChanges.from_repo(repo_root, base_commit)
     untracked_paths = _git_untracked_python_paths(repo_root)
@@ -2576,7 +2713,6 @@ def run_diff_base_analysis(
                     if base_scope is not None and base_scope.has_report_filter
                     else ParsedModuleSet.of(())
                 )
-                head_findings: tuple[RefactorFinding, ...] = ()
             else:
                 head_modules = parse_python_module_roots(
                     head_scope.analysis_roots,
@@ -2584,212 +2720,261 @@ def run_diff_base_analysis(
                     use_parse_cache=use_parse_cache,
                     source_policy=source_policy,
                 )
-                head_result = analyze_modules_with_cache(
-                    head_scope.analysis_roots,
-                    head_modules,
-                    config,
-                    analysis_cache_dir=ParseCacheDirectory(
-                        parse_cache_dir=cache_dir,
-                        use_parse_cache=use_parse_cache,
-                    ).analysis_cache_dir,
-                    analysis_workers=analysis_workers,
-                    source_policy=source_policy,
-                    report_scope=head_scope,
-                )
-                head_findings = tuple(
-                    _normalize_finding_paths(finding, repo_root)
-                    for finding in head_result.findings
-                )
-            head_seconds = round(time.perf_counter() - t_head, 3)
-
-            t_base = time.perf_counter()
-            if base_scope is None:
-                base_modules = ParsedModuleSet.of(())
-                base_findings: tuple[RefactorFinding, ...] = ()
-            else:
-                base_modules = _project_base_modules(
-                    repo_root,
-                    base_commit,
-                    head_modules,
-                    base_scope.analysis_roots,
-                    source_policy,
-                    git_changes=git_changes,
-                    untracked_paths=untracked_paths,
-                )
-                base_result = analyze_modules_with_cache(
-                    base_scope.analysis_roots,
-                    base_modules,
-                    config,
-                    analysis_cache_dir=ParseCacheDirectory(
-                        parse_cache_dir=cache_dir,
-                        use_parse_cache=use_parse_cache,
-                    ).analysis_cache_dir,
-                    analysis_workers=analysis_workers,
-                    source_policy=source_policy,
-                    report_scope=base_scope,
-                    cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
-                )
-                base_findings = tuple(
-                    _normalize_finding_paths(finding, repo_root).with_normalized_paths(
-                        git_changes.head_path
-                    )
-                    for finding in base_result.findings
-                )
-            base_seconds = round(time.perf_counter() - t_base, 3)
-
-            changed_file_set = frozenset(changed_files)
-            new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
-                head_findings,
-                base_findings,
-                changed_files=changed_file_set,
+            report_key = DiffReportKey(
+                repo_root=str(repo_root),
+                base_ref=base_ref,
+                fork_point=base_commit,
+                requested_paths=tuple(str(path.resolve()) for path in requested_paths),
+                git_changes=(
+                    git_changes.present_in_head,
+                    git_changes.restore_from_base,
+                    git_changes.added_since_base,
+                    tuple(f"{old}\0{new}" for old, new in sorted(git_changes.renamed.items())),
+                ),
+                untracked_paths=untracked_paths,
+                head_files=diff_scope.head_files,
+                base_files=diff_scope.base_files,
+                module_sources=_module_sources_digest(head_modules),
+                declarations=_declaration_files_digest(head_modules),
+                config=config,
+                source_policy=source_policy,
+                auto_context_root=auto_context_root,
+                class_complete=class_complete,
+                class_complete_allow=tuple(class_complete_allow),
+                target_class_tokens=tuple(target_class_tokens),
+                code=code_identity(),
             )
-            gone_findings, surviving_unchanged = (
-                _filter_surviving_cross_file_gone_findings(
-                    gone_findings,
-                    head_modules,
-                    config=config,
-                    repo_root=repo_root,
+
+            def report() -> DiffBaseReport:
+                """The report over the parsed head: both sides' findings and every
+                diff-only gate."""
+
+                if head_scope is None:
+                    head_findings: tuple[RefactorFinding, ...] = ()
+                else:
+                    head_result = analyze_modules_with_cache(
+                        head_scope.analysis_roots,
+                        head_modules,
+                        config,
+                        analysis_cache_dir=ParseCacheDirectory(
+                            parse_cache_dir=cache_dir,
+                            use_parse_cache=use_parse_cache,
+                        ).analysis_cache_dir,
+                        analysis_workers=analysis_workers,
+                        source_policy=source_policy,
+                        report_scope=head_scope,
+                    )
+                    head_findings = tuple(
+                        _normalize_finding_paths(finding, repo_root)
+                        for finding in head_result.findings
+                    )
+                head_seconds = round(time.perf_counter() - t_head, 3)
+
+                t_base = time.perf_counter()
+                if base_scope is None:
+                    base_modules = ParsedModuleSet.of(())
+                    base_findings: tuple[RefactorFinding, ...] = ()
+                else:
+                    base_modules = _project_base_modules(
+                        repo_root,
+                        base_commit,
+                        head_modules,
+                        base_scope.analysis_roots,
+                        source_policy,
+                        git_changes=git_changes,
+                        untracked_paths=untracked_paths,
+                    )
+
+                    def analyze_base_side() -> tuple[RefactorFinding, ...]:
+                        base_result = analyze_modules_with_cache(
+                            base_scope.analysis_roots,
+                            base_modules,
+                            config,
+                            analysis_cache_dir=ParseCacheDirectory(
+                                parse_cache_dir=cache_dir,
+                                use_parse_cache=use_parse_cache,
+                            ).analysis_cache_dir,
+                            analysis_workers=analysis_workers,
+                            source_policy=source_policy,
+                            report_scope=base_scope,
+                            cache_identity_policy=ModuleSnapshotAnalysisCacheIdentity,
+                        )
+                        return tuple(
+                            _normalize_finding_paths(finding, repo_root)
+                            for finding in base_result.findings
+                        )
+
+                    base_findings = tuple(
+                        finding.with_normalized_paths(git_changes.head_path)
+                        for finding in ResultReuse.base_analyses.recall(
+                            BaseAnalysisKey.of(
+                                repo_root,
+                                base_commit,
+                                base_modules,
+                                base_scope,
+                                source_policy=source_policy,
+                                config=config,
+                            ),
+                            analyze_base_side,
+                        )
+                    )
+                base_seconds = round(time.perf_counter() - t_base, 3)
+
+                changed_file_set = frozenset(changed_files)
+                new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
+                    head_findings,
+                    base_findings,
                     changed_files=changed_file_set,
                 )
-            )
-            unchanged_count = len(unchanged_findings) + surviving_unchanged
-            class_complete_report: ClassCompleteAuditReport | None = None
-            if class_complete or explicit_class_detector_ids:
-                audit_detector_ids = tuple(
-                    sorted(
-                        {
-                            *(
-                                finding.detector_id
-                                for finding in gone_findings
-                                if class_complete
-                            ),
-                            *explicit_class_detector_ids,
-                        }
+                gone_findings, surviving_unchanged = (
+                    _filter_surviving_cross_file_gone_findings(
+                        gone_findings,
+                        head_modules,
+                        config=config,
+                        repo_root=repo_root,
+                        changed_files=changed_file_set,
                     )
                 )
-                class_complete_report = _run_class_complete_audit_on_modules(
+                unchanged_count = len(unchanged_findings) + surviving_unchanged
+                class_complete_report: ClassCompleteAuditReport | None = None
+                if class_complete or explicit_class_detector_ids:
+                    audit_detector_ids = tuple(
+                        sorted(
+                            {
+                                *(
+                                    finding.detector_id
+                                    for finding in gone_findings
+                                    if class_complete
+                                ),
+                                *explicit_class_detector_ids,
+                            }
+                        )
+                    )
+                    class_complete_report = _run_class_complete_audit_on_modules(
+                        head_modules,
+                        detector_ids=audit_detector_ids,
+                        config=config,
+                        repo_root=repo_root,
+                        allow_specs=allow_specs,
+                    )
+
+                changed_lines_by_file, whole_files = _git_changed_lines_by_file(
+                    repo_root,
+                    base_commit,
+                    changed_files,
+                    untracked_paths,
+                )
+                head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
+                touched_symbol_existing = _touched_symbol_existing_findings(
+                    unchanged_findings,
                     head_modules,
-                    detector_ids=audit_detector_ids,
-                    config=config,
                     repo_root=repo_root,
-                    allow_specs=allow_specs,
+                    changed_lines_by_file=changed_lines_by_file,
+                    whole_files=whole_files,
+                )
+                touched_family_contexts = _build_touched_family_contexts(
+                    head_modules,
+                    repo_root=repo_root,
+                    changed_lines_by_file=changed_lines_by_file,
+                    whole_files=whole_files,
+                    class_index_holder=head_class_index_holder,
+                )
+                structural_delta = StructuralCouplingDelta.from_module_sets(
+                    head_modules,
+                    base_modules,
+                    repo_root=repo_root,
+                    changed_files=changed_files,
+                )
+                cycle_findings = _newly_introduced_top_level_cycle_findings(
+                    head_modules,
+                    base_modules,
+                    repo_root=repo_root,
+                    changed_files=changed_files,
+                )
+                orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
+                    head_modules,
+                    base_modules,
+                    repo_root=repo_root,
+                    changed_files=changed_files,
+                )
+                stale_read_findings = _newly_written_index_findings(
+                    base_modules,
+                    repo_root=repo_root,
+                    changed_files=changed_files,
+                    renamed=git_changes.renamed,
+                )
+                existed_at_base = frozenset(git_changes.restore_from_base)
+                moved_from = git_changes.base_path_of
+                base_sources_by_path = {
+                    path: _run_git(repo_root, ("show", f"{base_commit}:{moved_from.get(path, path)}"))
+                    for path in changed_files
+                    if moved_from.get(path, path) in existed_at_base
+                }
+                head_by_path = tuple(
+                    (_relative_posix(str(module.path), repo_root), module) for module in head_modules
+                )
+                written_text_findings = tuple(
+                    written.finding()
+                    for written in (
+                        *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
+                        *string_identity_written(
+                            head_by_path, frozenset(changed_files), base_sources_by_path
+                        ),
+                        *repeated_measurements_written(
+                            head_by_path, frozenset(changed_files), base_sources_by_path
+                        ),
+                        *remembered_facts_written(
+                            head_by_path, frozenset(changed_files), base_sources_by_path
+                        ),
+                        *spelled_locations_written(
+                            head_by_path,
+                            frozenset(changed_files),
+                            base_sources_by_path,
+                            DeclaredRoot.project_name(repo_root),
+                        ),
+                        *type_errors_written(
+                            head_modules, base_modules, repo_root, git_changes.renamed
+                        ),
+                    )
+                )
+                adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
+                    head_modules,
+                    base_modules,
+                    repo_root=repo_root,
+                    changed_files=changed_files,
+                    class_index_holder=head_class_index_holder,
+                    base_relocation_files=git_changes.restore_from_base,
                 )
 
-            changed_lines_by_file, whole_files = _git_changed_lines_by_file(
-                repo_root,
-                base_commit,
-                changed_files,
-                untracked_paths,
-            )
-            head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
-            touched_symbol_existing = _touched_symbol_existing_findings(
-                unchanged_findings,
-                head_modules,
-                repo_root=repo_root,
-                changed_lines_by_file=changed_lines_by_file,
-                whole_files=whole_files,
-            )
-            touched_family_contexts = _build_touched_family_contexts(
-                head_modules,
-                repo_root=repo_root,
-                changed_lines_by_file=changed_lines_by_file,
-                whole_files=whole_files,
-                class_index_holder=head_class_index_holder,
-            )
-            structural_delta = StructuralCouplingDelta.from_module_sets(
-                head_modules,
-                base_modules,
-                repo_root=repo_root,
-                changed_files=changed_files,
-            )
-            cycle_findings = _newly_introduced_top_level_cycle_findings(
-                head_modules,
-                base_modules,
-                repo_root=repo_root,
-                changed_files=changed_files,
-            )
-            orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
-                head_modules,
-                base_modules,
-                repo_root=repo_root,
-                changed_files=changed_files,
-            )
-            stale_read_findings = _newly_written_index_findings(
-                base_modules,
-                repo_root=repo_root,
-                changed_files=changed_files,
-                renamed=git_changes.renamed,
-            )
-            existed_at_base = frozenset(git_changes.restore_from_base)
-            moved_from = git_changes.base_path_of
-            base_sources_by_path = {
-                path: _run_git(repo_root, ("show", f"{base_commit}:{moved_from.get(path, path)}"))
-                for path in changed_files
-                if moved_from.get(path, path) in existed_at_base
-            }
-            head_by_path = tuple(
-                (_relative_posix(str(module.path), repo_root), module) for module in head_modules
-            )
-            written_text_findings = tuple(
-                written.finding()
-                for written in (
-                    *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
-                    *string_identity_written(
-                        head_by_path, frozenset(changed_files), base_sources_by_path
-                    ),
-                    *repeated_measurements_written(
-                        head_by_path, frozenset(changed_files), base_sources_by_path
-                    ),
-                    *remembered_facts_written(
-                        head_by_path, frozenset(changed_files), base_sources_by_path
-                    ),
-                    *spelled_locations_written(
-                        head_by_path,
-                        frozenset(changed_files),
-                        base_sources_by_path,
-                        DeclaredRoot.project_name(repo_root),
-                    ),
-                    *type_errors_written(
-                        head_modules, base_modules, repo_root, git_changes.renamed
-                    ),
+                extra_diff_findings = (
+                    *cycle_findings,
+                    *adoption_gate_findings,
+                    *orphaned_reader_findings,
+                    *stale_read_findings,
+                    *written_text_findings,
                 )
-            )
-            adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
-                head_modules,
-                base_modules,
-                repo_root=repo_root,
-                changed_files=changed_files,
-                class_index_holder=head_class_index_holder,
-                base_relocation_files=git_changes.restore_from_base,
-            )
+                if extra_diff_findings:
+                    new_findings = (*new_findings, *extra_diff_findings)
+                return DiffBaseReport(
+                    base_ref=base_ref,
+                    base_commit=base_commit,
+                    repo_root=str(repo_root),
+                    changed_files=changed_files,
+                    head_finding_count=len(head_findings) + len(extra_diff_findings) + surviving_unchanged,
+                    base_finding_count=len(base_findings),
+                    unchanged_count=unchanged_count,
+                    new_findings=new_findings,
+                    gone_findings=gone_findings,
+                    head_seconds=head_seconds,
+                    base_seconds=base_seconds,
+                    total_seconds=round(time.perf_counter() - t_start, 3),
+                    structural_delta=structural_delta,
+                    touched_symbol_existing=touched_symbol_existing,
+                    touched_family_contexts=touched_family_contexts,
+                    class_complete=class_complete_report,
+                )
 
-    extra_diff_findings = (
-        *cycle_findings,
-        *adoption_gate_findings,
-        *orphaned_reader_findings,
-        *stale_read_findings,
-        *written_text_findings,
-    )
-    if extra_diff_findings:
-        new_findings = (*new_findings, *extra_diff_findings)
-    return DiffBaseReport(
-        base_ref=base_ref,
-        base_commit=base_commit,
-        repo_root=str(repo_root),
-        changed_files=changed_files,
-        head_finding_count=len(head_findings) + len(extra_diff_findings) + surviving_unchanged,
-        base_finding_count=len(base_findings),
-        unchanged_count=unchanged_count,
-        new_findings=new_findings,
-        gone_findings=gone_findings,
-        head_seconds=head_seconds,
-        base_seconds=base_seconds,
-        total_seconds=round(time.perf_counter() - t_start, 3),
-        structural_delta=structural_delta,
-        touched_symbol_existing=touched_symbol_existing,
-        touched_family_contexts=touched_family_contexts,
-        class_complete=class_complete_report,
-    )
+            return ResultReuse.reports.recall(report_key, report)
 
 
 def _installed_nra_version() -> str:
