@@ -57,7 +57,9 @@ class CheckedCommit:
         remote = _run("git", "rev-parse", f"origin/{branch}")
         if remote.returncode != 0 or remote.stdout.strip() != sha:
             raise SystemExit(f"push {branch} first: a status only counts on the commit the PR shows")
-        repository = _out("gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+        # owner/name from the remote URL: `gh repo view` goes through GraphQL, which
+        # Claude Code cloud sessions are refused.
+        repository = "/".join(_out("git", "remote", "get-url", "origin").removesuffix(".git").split("/")[-2:])
         return cls(sha, base, repository)
 
     def changed_python(self) -> tuple[str, ...]:
