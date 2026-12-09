@@ -10,7 +10,7 @@ its type map, keyed by the receiver's exact source span.
 from __future__ import annotations
 
 import ast
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 import fcntl
 import gc
 import importlib
@@ -27,7 +27,7 @@ import sys
 import traceback
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -44,9 +44,10 @@ from nominal_refactor_advisor.ast_annotation_types import (
     is_unresolved_any_type,
 )
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
+from nominal_refactor_advisor.module_node_index import ModuleImportStatements
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -151,9 +152,10 @@ class TypeCheckerSources(ABC):
         finally:
             session.stop()
 
-    def started(self) -> TypeCheckerSession:
+    def started(self, roots: frozenset[str] | None = None) -> TypeCheckerSession:
         """Build these sources once with exported types, or name why that failed:
     a session for receivers asked about later, so it keeps every file's types."""
+        del roots
         return TypeCheckerSession._built(self, AllBuiltExpressions())
 
 
@@ -236,7 +238,7 @@ class SourceTexts(SourceState):
                 _incremental_type_checker_slot()[0] = None
         return super().resolve_answers(asked)
 
-    def started(self) -> TypeCheckerSession:
+    def started(self, roots: frozenset[str] | None = None) -> TypeCheckerSession:
         existing = TypeCheckerSession._active_incremental()
         if existing is not None:
             synced = existing.sync_corpus(self)
@@ -245,7 +247,7 @@ class SourceTexts(SourceState):
             if existing._failed:
                 _incremental_type_checker_slot()[0] = None
         if ScanCache.active() is not None and len(self.modules) >= 16:
-            seeded = FineGrainedTypeChecker.seeded(self)
+            seeded = FineGrainedTypeChecker.seeded(self, roots)
             if isinstance(seeded, FineGrainedTypeChecker):
                 _incremental_type_checker_slot()[0] = seeded
                 return seeded
@@ -711,11 +713,14 @@ class TypeCheckerSession(ABC):
         return built
 
     @staticmethod
-    def started(sources: TypeCheckerSources) -> TypeCheckerSession:
+    def started(
+        sources: TypeCheckerSources, roots: frozenset[str] | None = None
+    ) -> TypeCheckerSession:
         """Build these sources once with exported types, or name why that failed:
-        a session for receivers asked about later, so it keeps every file's types."""
+        a session for receivers asked about later, so it keeps every file's types
+        (an in-memory build given `roots` types each file as it is first asked about)."""
 
-        return sources.started()
+        return sources.started(roots)
 
     @staticmethod
     def answers(
@@ -898,15 +903,18 @@ class DeferredTypeChecker(TypeCheckerSession):
     sources: TypeCheckerSources
     _started: TypeCheckerSession | None = None
 
-    def prewarm(self) -> None:
-        """Start and bind this session once so forked workers share it copy-on-write."""
+    def prewarm(self, roots: frozenset[str] | None = None) -> None:
+        """Start and bind this session once so forked workers share it copy-on-write;
+        given the files `roots` asked about first, an in-memory build may hold only
+        their import closure, grown as more is asked."""
         if self._started is None:
-            self._started = TypeCheckerSession.started(self.sources)
+            self._started = TypeCheckerSession.started(self.sources, roots)
 
     def receiver_types(
         self, spans: Iterable[ReceiverSpan]
     ) -> Mapping[ReceiverSpan, ReceiverType]:
-        self.prewarm()
+        spans = tuple(spans)
+        self.prewarm(frozenset(span.file_path for span in spans) or None)
         return self._started.receiver_types(spans)
 
     def stop(self) -> None:
@@ -1121,6 +1129,138 @@ class BuiltTypeChecker(TypeCheckerSession):
 
 
 @ScanCache.cached
+def _ancestor_modules(module_name: str) -> tuple[str, ...]:
+    parts = module_name.split(".")
+    return tuple(".".join(parts[:end]) for end in range(1, len(parts)))
+
+
+@dataclass(frozen=True)
+class MypyImportReach(ParsedModuleFact):
+    """The other modules a mypy build of one module reads.
+
+    Under ``follow_imports = "skip"`` a module the build leaves out types as ``Any``
+    wherever it is read, so a build of some scanned modules types them exactly as a
+    build of the whole scan does when it holds every scanned module they read,
+    transitively. A module reads its ancestor packages; each module an import names,
+    with that module's ancestors; each name a ``from`` import takes, when it is a
+    submodule; and every submodule under a module object an import binds, since mypy
+    resolves ``pkg.sub`` to any ``pkg.sub`` its build holds, imported here or not.
+    Every import statement counts, reachable or not: holding a module nothing reads
+    changes no type."""
+
+    modules: frozenset[str]
+    packages: frozenset[str]
+    """The module objects an import binds: every scanned module under one is read too."""
+
+    @classmethod
+    def derive(cls, parsed_module: ParsedModule) -> MypyImportReach:
+        modules = set(_ancestor_modules(parsed_module.module_name))
+        packages: set[str] = set()
+        identity = parsed_module.module_path_identity
+        for statement in parsed_module.fact(ModuleImportStatements).imports:
+            match statement:
+                case ast.Import(names=aliases):
+                    for alias in aliases:
+                        modules.add(alias.name)
+                        modules.update(_ancestor_modules(alias.name))
+                        packages.add(
+                            alias.name if alias.asname else alias.name.partition(".")[0]
+                        )
+                case ast.ImportFrom(module=imported, level=level, names=aliases):
+                    base = identity.resolve_import_from_module(
+                        imported_module=imported, level=level
+                    )
+                    if base is None:
+                        continue
+                    modules.add(base)
+                    modules.update(_ancestor_modules(base))
+                    for alias in aliases:
+                        modules.add(f"{base}.{alias.name}")
+                        packages.add(f"{base}.{alias.name}")
+        return cls(frozenset(modules), frozenset(packages))
+
+
+@dataclass
+class ScannedImportClosure:
+    """The scanned modules a mypy build must hold to type some of them as a build of
+    the whole scan would: their ``MypyImportReach`` within the scan, transitively."""
+
+    parsed_by_module: dict[str, ParsedModule]
+
+    def _reach(self, module_name: str, path: str, text: str) -> MypyImportReach:
+        parsed = self.parsed_by_module.get(module_name)
+        if parsed is None or parsed.source != text or parsed.file_path != path:
+            try:
+                tree = ast.parse(text)
+            except SyntaxError:
+                # mypy reports the file's syntax error once it builds it; it reads nothing.
+                return MypyImportReach(frozenset(), frozenset())
+            parsed = ParsedModule(
+                path=Path(path), module_name=module_name, module=tree, source=text
+            )
+            self.parsed_by_module[module_name] = parsed
+        return parsed.fact(MypyImportReach)
+
+    def unbuilt(
+        self,
+        roots: Iterable[str],
+        built: Container[str],
+        path_by_module: Mapping[str, str],
+        text_by_module: Mapping[str, str],
+    ) -> list[str]:
+        """The scanned modules `roots` read, `roots` among them, that `built` lacks.
+        `built` is closed already, so the walk stops at each built module but a root."""
+
+        names = sorted(path_by_module)
+        pending = [root for root in roots if root in path_by_module]
+        seen = set(pending)
+        unbuilt = [root for root in pending if root not in built]
+        while pending:
+            module_name = pending.pop()
+            reach = self._reach(
+                module_name, path_by_module[module_name], text_by_module[module_name]
+            )
+            reads = {name for name in reach.modules if name in path_by_module}
+            for package in reach.packages:
+                prefix = package + "."
+                for name in names[bisect_left(names, prefix) :]:
+                    if not name.startswith(prefix):
+                        break
+                    reads.add(name)
+            for name in reads:
+                if name not in seen and name not in built:
+                    seen.add(name)
+                    unbuilt.append(name)
+                    pending.append(name)
+        return sorted(unbuilt)
+
+    def read_by(
+        self,
+        names: Iterable[str],
+        built: Iterable[str],
+        path_by_module: Mapping[str, str],
+        text_by_module: Mapping[str, str],
+    ) -> list[str]:
+        """Those of `names`, modules new to the scan, that a `built` module reads."""
+
+        new = set(names)
+        if not new:
+            return []
+        read: set[str] = set()
+        for module_name in built:
+            reach = self._reach(
+                module_name, path_by_module[module_name], text_by_module[module_name]
+            )
+            read.update(new & reach.modules)
+            read.update(
+                name
+                for name in new
+                for package in reach.packages
+                if name.startswith(package + ".")
+            )
+        return sorted(read)
+
+
 def _incremental_type_checker_slot() -> list[FineGrainedTypeChecker | None]:
     """The active fine-grained mypy engine for this ``ScanCache.scope()``, if seeded."""
 
@@ -1149,6 +1289,8 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         path_by_module: dict[str, str],
         shared: dict[str, str],
         mtime: int,
+        closure: ScannedImportClosure | None = None,
+        built: Iterable[str] = (),
     ) -> None:
         self._manager = manager
         self._fscache = fscache
@@ -1191,6 +1333,10 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             path_by_module=self._path_by_module,
             text_by_module=self._text_by_module,
         )
+        self._closure = closure
+        """None when every scanned module is built; else what the build grows by, so
+        it holds the import closure of each module asked about or edited."""
+        self._built: set[str] = set(built)
 
     def shared_type_errors(self) -> FineGrainedTypeErrors | None:
         """The lockstep ``FineGrainedTypeErrors`` view backed by this engine, if active."""
@@ -1288,10 +1434,13 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._remove_memory_file(self._fscache, self._manager, module_name, path)
 
     @classmethod
-    def seeded(cls, sources: SourceTexts) -> TypeCheckerSession:
-        """Seed one live ``FineGrainedBuildManager`` over ``sources`` in memory."""
+    def seeded(
+        cls, sources: SourceTexts, roots: frozenset[str] | None = None
+    ) -> TypeCheckerSession:
+        """Seed one live ``FineGrainedBuildManager`` over ``sources`` in memory: over
+        every one, or, given the files `roots` whose receivers are asked about first,
+        over their import closure only, grown as later questions and edits reach more."""
 
-        CodemodProgress.phase(f"typing receivers: mypy over {len(sources.modules)} files")
         if importlib.util.find_spec("mypy") is None:
             return AstAnnotationTypeChecker(
                 sources.ast_resolver(),
@@ -1341,7 +1490,29 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             )
             text_by_module[source.module] = text
             path_by_module[source.module] = path
-            build_sources.append(build_source(path, source.module, None))
+        closure: ScannedImportClosure | None = None
+        built = frozenset(path_by_module)
+        if roots is not None:
+            module_by_path = {path: module for module, path in path_by_module.items()}
+            closure = ScannedImportClosure(
+                {module.module_name: module for module in sources.modules}
+            )
+            asked = closure.unbuilt(
+                (module_by_path[path] for path in roots if path in module_by_path),
+                (),
+                path_by_module,
+                text_by_module,
+            )
+            if asked and len(asked) < len(path_by_module):
+                built = frozenset(asked)
+            else:
+                closure = None
+        for path, source in unique:
+            if source.module in built:
+                build_sources.append(build_source(path, source.module, None))
+        CodemodProgress.phase(
+            f"typing receivers: mypy over {len(build_sources)} of {len(sources.modules)} files"
+        )
 
         started = perf_counter()
         try:
@@ -1374,8 +1545,15 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             path_by_module=path_by_module,
             shared=shared,
             mtime=mtime,
+            closure=closure,
+            built=built,
         )
-        if sys.platform.startswith("linux") and len(path_by_module) >= 16:
+        if (
+            closure is None
+            and sys.platform.startswith("linux")
+            and len(path_by_module) >= 16
+        ):
+            # Whole-tree errors need every scanned module built.
             checker._type_errors = FineGrainedTypeErrors(
                 manager=manager,
                 fscache=fscache,
@@ -1405,12 +1583,22 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         changed: list[tuple[str, str, str]],
         removed: list[tuple[str, str]],
         shared: dict[str, str],
+        asked: Iterable[str] = (),
     ) -> set[str] | None:
-        if not changed and not removed:
+        """Apply one source delta; a closure build also grows by the scanned modules
+        the changed built modules and the `asked` modules newly read."""
+
+        asked = tuple(asked)
+        if not changed and not removed and not asked:
             self._shared = shared
             return set()
         started = perf_counter()
         shared_errors = self._type_errors
+        entered = [
+            module_name
+            for module_name, _path, _text in changed
+            if module_name not in self._path_by_module
+        ]
         for module_name, path in removed:
             self._delete_memory_file(module_name, path)
             self._text_by_module.pop(module_name, None)
@@ -1461,30 +1649,66 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._ast_fallback._module_by_path.update(
             {path: module_name for module_name, path, _text in changed}
         )
+        built_changed: list[tuple[str, str]] = [
+            (module_name, path) for module_name, path, _text in changed
+        ]
+        built_removed = removed
+        grown: list[str] = []
+        if self._closure is not None:
+            built_removed = [
+                (module_name, path)
+                for module_name, path in removed
+                if module_name in self._built
+            ]
+            self._built.difference_update(module_name for module_name, _path in removed)
+            built_changed = [
+                (module_name, path)
+                for module_name, path in built_changed
+                if module_name in self._built
+            ]
+            grown = self._closure.unbuilt(
+                (
+                    *(module_name for module_name, _path in built_changed),
+                    *asked,
+                    *self._closure.read_by(
+                        entered, self._built, self._path_by_module, self._text_by_module
+                    ),
+                ),
+                self._built,
+                self._path_by_module,
+                self._text_by_module,
+            )
+            self._built.update(grown)
+            built_changed += [
+                (module_name, self._path_by_module[module_name]) for module_name in grown
+            ]
         self._manager.previous_targets_with_errors = set()
-        try:
-            with _quiet_mypy():
-                self._manager.update(
-                    [(module_name, path) for module_name, path, _text in changed],
-                    removed,
-                )
-        except (Exception, SystemExit):  # noqa: BLE001 - mypy fine-grained ICE
-            self._failed = True
-            self._invalidate_shared_type_errors()
-            return None
-        if self._manager.blocking_error is not None or self._manager.stale:
-            self._failed = True
-            self._invalidate_shared_type_errors()
-            return None
+        updated_modules: list[str] = []
+        processed_targets: Iterable[str] = ()
+        if built_changed or built_removed:
+            try:
+                with _quiet_mypy():
+                    self._manager.update(built_changed, built_removed)
+            except (Exception, SystemExit):  # noqa: BLE001 - mypy fine-grained ICE
+                self._failed = True
+                self._invalidate_shared_type_errors()
+                return None
+            if self._manager.blocking_error is not None or self._manager.stale:
+                self._failed = True
+                self._invalidate_shared_type_errors()
+                return None
+            updated_modules = self._manager.updated_modules
+            processed_targets = self._manager.processed_targets
         if shared_errors is not None:
             shared_errors._mtime = self._mtime
             shared_errors._record_updated_errors(changed)
         touched_modules: set[str] = (
             {module_name for module_name, _path, _text in changed}
             | {module_name for module_name, _path in removed}
-            | set(self._manager.updated_modules)
+            | set(grown)
+            | set(updated_modules)
         )
-        for target in self._manager.processed_targets:
+        for target in processed_targets:
             prefix = self._module_prefix(self._manager.graph, target)
             if prefix is not None:
                 touched_modules.add(prefix)
@@ -2441,9 +2665,31 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             return refined
         return FailedReceiverType(f"the build exported no type at {span.location}")
 
+    def _build_asked(self, paths: Iterable[str]) -> None:
+        """Grow a closure build by the import closure of each scanned file asked about."""
+
+        if self._closure is None or self._failed:
+            return
+        unbuilt = set(paths).difference(self._state_by_path)
+        if not unbuilt:
+            return
+        module_by_path = {path: module for module, path in self._path_by_module.items()}
+        asked = [
+            module_by_path[path]
+            for path in sorted(unbuilt)
+            if path in module_by_path and module_by_path[path] not in self._built
+        ]
+        if not asked:
+            return
+        if self._deferred_split_delta and not self._flush_deferred_split_delta():
+            return
+        self._apply_delta_and_touched([], [], self._shared, asked)
+
     def receiver_types(
         self, spans: Iterable[ReceiverSpan]
     ) -> Mapping[ReceiverSpan, ReceiverType]:
+        spans = tuple(spans)
+        self._build_asked(span.file_path for span in spans)
         started = perf_counter()
         answers = {span: self.answer(span) for span in spans}
         TypeCheckerTimingLedger.active().record(
@@ -2456,8 +2702,13 @@ class FineGrainedTypeChecker(TypeCheckerSession):
 
     @property
     def status(self) -> str:
+        built = (
+            ""
+            if self._closure is None
+            else f"{len(self._built)} built, the import closure of those asked about, of "
+        )
         return (
-            f"mypy fine-grained ({len(self._path_by_module)} module(s); "
+            f"mypy fine-grained ({built}{len(self._path_by_module)} module(s); "
             f"{len(self._shared)} file(s) left out for a module name another file shares)"
         )
 
