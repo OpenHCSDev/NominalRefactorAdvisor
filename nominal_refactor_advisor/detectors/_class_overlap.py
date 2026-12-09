@@ -50,7 +50,11 @@ def _focused_class_overlap_verdicts(
         for module in modules
     )
     context = CompactClassRepositoryContext.from_projections(projections, config)
-    return context, ClassOverlapVerdicts(tuple(context.projections), context.class_index)
+    verdicts = context.cached(
+        ClassOverlapVerdicts,
+        lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
+    )
+    return context, verdicts
 
 
 _OverlapCandidateT = TypeVar("_OverlapCandidateT")
@@ -96,6 +100,22 @@ class FocusedClassOverlapDetectorBase(
             ),
         )
 
+    @staticmethod
+    def _focused_target_symbols(
+        modules: ParsedModuleSet,
+        includes_path: Callable[[Path], bool],
+    ) -> frozenset[str]:
+        return frozenset(
+            cls_info.symbol
+            for module in modules
+            if includes_path(module.path)
+            for cls_info in (
+                CompactModuleClassProjectionFamily._required_module_projection(module)
+                if module.has_family_batch(CompactModuleClassProjectionFamily)
+                else module.fact(ModuleClassOverlapProjection).projection
+            ).classes
+        )
+
 
 class ClassOverlapDetectorABC(
     FocusedClassOverlapDetectorBase[ClassOverlapCandidate],
@@ -111,15 +131,10 @@ class ClassOverlapDetectorABC(
         config: DetectorConfig,
         includes_path: Callable[[Path], bool],
     ) -> list[RefactorFinding]:
-        context, verdicts = _focused_class_overlap_verdicts(modules, config)
-        target_symbols = frozenset(
-            cls_info.symbol
-            for projection in context.projections
-            if includes_path(Path(projection.file_path))
-            for cls_info in projection.classes
-        )
+        target_symbols = self._focused_target_symbols(modules, includes_path)
         if not target_symbols:
             return []
+        _context, verdicts = _focused_class_overlap_verdicts(modules, config)
         candidates = tuple(
             candidate
             for candidate in verdicts.reportable_candidates_touching(target_symbols)

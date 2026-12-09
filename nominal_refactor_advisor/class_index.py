@@ -6128,6 +6128,16 @@ def reexport_resolved_projections(
     return tuple(result) if changed_any else projections
 
 
+@ScanCache.cached
+def _settled_projections_by_raw_ids() -> dict[
+    tuple[int, ...],
+    tuple[tuple[CompactModuleClassHeader, ...], tuple[CompactModuleClassHeader, ...]],
+]:
+    """Share repository-settled projections across detectors inside a ``ScanCache``."""
+
+    return {}
+
+
 def repository_settled_projections(
     projections: tuple[ClassProjectionT, ...],
 ) -> tuple[ClassProjectionT, ...]:
@@ -6135,6 +6145,17 @@ def repository_settled_projections(
     may rebind, explicit re-exports of scanned bases, then the role of each
     field whose value calls a function."""
 
+    if ScanCache.active() is not None:
+        cache = _settled_projections_by_raw_ids()
+        key = tuple(id(projection) for projection in projections)
+        cached = cache.get(key)
+        if cached is not None:
+            return cast(tuple[ClassProjectionT, ...], cached[1])
+        settled = field_declaration_settled_projections(
+            reexport_resolved_projections(star_resolved_projections(projections))
+        )
+        cache[key] = (projections, settled)
+        return settled
     return field_declaration_settled_projections(
         reexport_resolved_projections(star_resolved_projections(projections))
     )

@@ -98,6 +98,7 @@ from nominal_refactor_advisor.diff_base import (
     DiffBaseReport,
     run_class_zero_audit,
     run_diff_base_analysis,
+    write_clean_diff_base_receipt,
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeClassPlanReport,
@@ -2793,6 +2794,12 @@ class DiffBaseCliCommand(CliReportCommand):
         if self.report.class_complete is not None and self.report.class_complete.survivors:
             return 1
         return 0
+
+    def run(self) -> int:
+        code = super().run()
+        if code == 0 and self.args.fail_on_new:
+            write_clean_diff_base_receipt(self.report, self.requested_paths)
+        return code
 
 
 class ClassZeroCliCommand(CliReportCommand):

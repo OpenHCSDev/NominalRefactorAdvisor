@@ -872,11 +872,13 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
     def aliased_attribute(
         cls, method: FunctionNode, owner: ast.ClassDef
     ) -> str | None:
-        if any(
-            ast.unparse(decorator).rsplit(".", 1)[-1] == staticmethod.__name__
-            for decorator in method.decorator_list
-        ):
-            return None
+        for decorator in method.decorator_list:
+            decorator_text = ast.unparse(decorator)
+            if (
+                "(" in decorator_text
+                or decorator_text.rsplit(".", 1)[-1] == staticmethod.__name__
+            ):
+                return None
         match method.args.args, statements_after_docstring(method.body):
             case [ast.arg(arg=receiver), *_], [ast.Return(value=ast.expr() as value)]:
                 probe = _CoercedReceiverAttrProbe(receiver, cls.TEXT_COERCION)

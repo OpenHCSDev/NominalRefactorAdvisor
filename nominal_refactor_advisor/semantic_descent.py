@@ -80,6 +80,7 @@ from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.class_index import (
     NotStandardDataclass,
     ClassDeclaration,
+    ClassDeclarationIndex,
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
     CompactIndexedClass,
@@ -4479,10 +4480,17 @@ class SemanticAuthorityProviderResult:
     facts: tuple[SemanticFact, ...]
 
 
+@dataclass(frozen=True)
 class SemanticAuthorityBuildContext(ABC, Generic[IndexedClassDeclarationT]):
     """Project one indexed source form into shared authority declarations."""
 
-    class_index: SemanticClassFamilyIndex
+    class_index: ClassDeclarationIndex[IndexedClassDeclarationT]
+    _aliases_by_symbol: dict[str, tuple[str, ...]] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     def declaration_for(
         self,
@@ -4493,6 +4501,19 @@ class SemanticAuthorityBuildContext(ABC, Generic[IndexedClassDeclarationT]):
             supplement=self.supplement_for(indexed_class),
             class_facts=self.class_facts_for(indexed_class.symbol),
         )
+
+    def _cached_aliases_for(
+        self,
+        indexed_class: IndexedClassDeclarationT,
+    ) -> tuple[str, ...]:
+        cache = self._aliases_by_symbol
+        symbol = indexed_class.symbol
+        cached = cache.get(symbol)
+        if cached is not None:
+            return cached
+        computed = self.aliases_for(indexed_class)
+        cache[symbol] = computed
+        return computed
 
     def class_facts_for(
         self,
@@ -4505,7 +4526,7 @@ class SemanticAuthorityBuildContext(ABC, Generic[IndexedClassDeclarationT]):
             SemanticFact.class_member(
                 authority_symbol,
                 descendant,
-                self.aliases_for(descendant),
+                self._cached_aliases_for(descendant),
             )
             for descendant_symbol in descendant_symbols
             if (descendant := self.class_index.class_for(descendant_symbol)) is not None

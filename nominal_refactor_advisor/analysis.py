@@ -4383,6 +4383,84 @@ def analyze_module_detector_types_with_cache(
     return IncrementalAnalysisResult(findings, cache_lookup.status)
 
 
+def _include_all_report_paths(_path: Path) -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class _MissingContextualGlobalDetector:
+    """One uncached contextual-global detector ready for serial or forked evaluation."""
+
+    detector_type: type[IssueDetector]
+    identity: GlobalDetectorAnalysisCacheIdentity
+    semantic_detector: bool
+    focused_semantic_detector: bool
+    focused_scope_detector: bool
+    includes_report_path: Callable[[Path], bool] = _include_all_report_paths
+
+    @property
+    def prefers_serial_execution(self) -> bool:
+        return (
+            self.semantic_detector
+            or self.detector_type.prefers_in_process_execution()
+        )
+
+
+def _cached_detector_identity_findings(
+    analysis_cache: AnalysisFindingCache,
+    identity: GlobalDetectorAnalysisCacheIdentity,
+    detector_identity: GlobalDetectorAnalysisCacheIdentity,
+) -> list[RefactorFinding] | None:
+    if detector_identity == identity:
+        return None
+    detector_cache_lookup = analysis_cache.load(detector_identity)
+    return detector_cache_lookup.status.cached_findings(detector_cache_lookup.findings)
+
+
+def _evaluate_contextual_global_entry_readonly(
+    entry: _MissingContextualGlobalDetector,
+    modules: ParsedModuleSet,
+    config: DetectorConfig,
+    analysis_cache: AnalysisFindingCache,
+    presentation_roots: tuple[str, ...],
+) -> tuple[
+    GlobalDetectorAnalysisCacheIdentity,
+    GlobalDetectorAnalysisCacheIdentity,
+    list[RefactorFinding],
+    bool,
+]:
+    """Compute one non-semantic contextual-global detector without writing to disk."""
+
+    detector_type = entry.detector_type
+    detector = detector_type()
+    if entry.focused_scope_detector:
+        scan_deadline_checkpoint(detector_type.scan_stage("contextual_global_detection"))
+        detector_findings = detector.detect_focused_report_scope(
+            modules,
+            config,
+            entry.includes_report_path,
+        )
+        return (entry.identity, entry.identity, detector_findings, False)
+    scan_deadline_checkpoint(detector_type.scan_stage("contextual_global_prepare"))
+    contract = cast(ContextualGlobalCacheContract, detector)
+    prepared_analysis = contract.prepare_analysis(modules, config)
+    detector_identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(
+        config,
+        detector_type,
+        prepared_analysis.context_signature,
+        presentation_roots,
+    )
+    cached_findings = _cached_detector_identity_findings(
+        analysis_cache,
+        entry.identity,
+        detector_identity,
+    )
+    if cached_findings is not None:
+        return (entry.identity, detector_identity, cached_findings, True)
+    scan_deadline_checkpoint(detector_type.scan_stage("contextual_global_detection"))
+    return (entry.identity, detector_identity, prepared_analysis.findings(), False)
+
+
 class IncrementalAnalysisCacheResolver:
     """Reuse per-module detector shards while rerunning global detectors exactly."""
 
@@ -4709,6 +4787,129 @@ class IncrementalAnalysisCacheResolver:
             report_scope=self._report_scope,
         ).findings_by_detector()
 
+    def _prewarm_missing_contextual_global_detectors(
+        self,
+        missing_entries: Sequence[_MissingContextualGlobalDetector],
+    ) -> None:
+        module_context = self._modules
+        if self._analysis_workers != 1:
+            non_focused_families = tuple(
+                dict.fromkeys(
+                    family
+                    for entry in missing_entries
+                    if not entry.focused_scope_detector
+                    for family in entry.detector_type.compact_projection_families()
+                    if not family.focused_report_local_only
+                )
+            )
+            if non_focused_families:
+                _prewarm_compact_families(
+                    module_context,
+                    non_focused_families,
+                    self._analysis_workers,
+                )
+            if self._report_scope is not None:
+                grouped_plans: dict[
+                    int, tuple[ParsedModuleSet, list[type[CollectedFamily]]]
+                ] = {}
+                for entry in missing_entries:
+                    if not entry.focused_scope_detector:
+                        continue
+                    prewarm_plan = entry.detector_type.focused_prewarm_plan(
+                        module_context,
+                        self._report_scope.includes_report_path,
+                    )
+                    if prewarm_plan is None:
+                        continue
+                    plan_modules, plan_families = prewarm_plan
+                    bucket = grouped_plans.setdefault(
+                        id(plan_modules), (plan_modules, [])
+                    )
+                    bucket[1].extend(plan_families)
+                for plan_modules, grouped_families in grouped_plans.values():
+                    unique_families = tuple(dict.fromkeys(grouped_families))
+                    if unique_families:
+                        _prewarm_compact_families(
+                            plan_modules,
+                            unique_families,
+                            self._analysis_workers,
+                        )
+        needs_class_context = any(
+            CompactModuleClassProjectionFamily
+            in entry.detector_type.compact_projection_families()
+            for entry in missing_entries
+        )
+        if needs_class_context and ScanCache.active() is not None:
+            class_projections = tuple(
+                cast(CompactModuleClassProjection, projection)
+                for module in module_context
+                for projection in collect_family_items(
+                    module, CompactModuleClassProjectionFamily
+                )
+            )
+            CompactClassRepositoryContext.from_projections(
+                class_projections,
+                self._config,
+            )
+
+    def _run_serial_contextual_global_entry(
+        self,
+        entry: _MissingContextualGlobalDetector,
+    ) -> tuple[
+        GlobalDetectorAnalysisCacheIdentity,
+        GlobalDetectorAnalysisCacheIdentity,
+        list[RefactorFinding],
+        bool,
+    ]:
+        if not entry.semantic_detector:
+            return _evaluate_contextual_global_entry_readonly(
+                entry,
+                self._modules,
+                self._config,
+                self._analysis_cache,
+                self._cache_identity.presentation_roots,
+            )
+        detector_type = entry.detector_type
+        contract_type = cast(type[ContextualGlobalCacheContract], detector_type)
+        detector = cast(SemanticDescentGraphIssueDetector, detector_type())
+        scan_deadline_checkpoint(detector_type.scan_stage("contextual_global_prepare"))
+        detector_context_signature = contract_type.context_signature(
+            self._modules, self._config
+        )
+        if entry.focused_semantic_detector:
+            assert self._report_scope is not None
+            detector_context_signature = self._report_scope.focused_context_signature(
+                detector_context_signature
+            )
+        detector_identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(
+            self._config,
+            detector_type,
+            detector_context_signature,
+            self._cache_identity.presentation_roots,
+        )
+        cached_findings = _cached_detector_identity_findings(
+            self._analysis_cache,
+            entry.identity,
+            detector_identity,
+        )
+        if cached_findings is not None:
+            return (entry.identity, detector_identity, cached_findings, True)
+        scan_deadline_checkpoint(detector_type.scan_stage("contextual_global_detection"))
+        if entry.focused_semantic_detector:
+            detector_findings = detector._collect_focused_findings_from_graph(
+                self.semantic_descent_context_graph,
+                self._modules,
+                self._config,
+                includes_path=entry.includes_report_path,
+            )
+        else:
+            detector_findings = detector._collect_findings_from_graph(
+                self.semantic_descent_context_graph,
+                self._modules,
+                self._config,
+            )
+        return (entry.identity, detector_identity, detector_findings, False)
+
     def _contextual_global_findings(self) -> IncrementalAnalysisResult:
         detector_types = self._detector_partition.detector_types_for(
             DetectorCacheGranularity.CONTEXTUAL_GLOBAL
@@ -4718,8 +4919,10 @@ class IncrementalAnalysisCacheResolver:
 
         findings: list[RefactorFinding] = []
         hit_count = 0
-        module_context = self._modules
-        class_family_prewarmed = False
+        has_report_filter = (
+            self._report_scope is not None and self._report_scope.has_report_filter
+        )
+        missing_entries: list[_MissingContextualGlobalDetector] = []
         for detector_type in detector_types:
             scan_deadline_checkpoint(
                 detector_type.scan_stage("contextual_global_cache_lookup")
@@ -4729,26 +4932,21 @@ class IncrementalAnalysisCacheResolver:
                     f"{detector_type.__name__} declares contextual-global caching "
                     "without inheriting ContextualGlobalCacheContract"
                 )
-            detector = detector_type()
-            semantic_detector = detector.uses_semantic_descent_graph()
+            semantic_detector = detector_type().uses_semantic_descent_graph()
             # A repository semantic-source token is an exact, conservative
             # identity for every contextual-global detector.  Resolve the cache
             # with it before constructing a detector-specific whole-repository
             # projection: those projections can take seconds each and are only
             # useful when the detector shard is actually missing.
             context_signature = self.global_detector_context_signature
-            focused_semantic_detector = (
-                self._report_scope is not None
-                and self._report_scope.has_report_filter
-                and semantic_detector
-            )
+            focused_semantic_detector = has_report_filter and semantic_detector
             focused_scope_detector = (
-                self._report_scope is not None
-                and self._report_scope.has_report_filter
+                has_report_filter
                 and detector_type.supports_focused_report_scope
                 and not semantic_detector
             )
             if focused_semantic_detector or focused_scope_detector:
+                assert self._report_scope is not None
                 context_signature = self._report_scope.focused_context_signature(
                     context_signature
                 )
@@ -4763,119 +4961,91 @@ class IncrementalAnalysisCacheResolver:
                 hit_count += 1
                 findings.extend(cache_lookup.findings)
                 continue
-            if not class_family_prewarmed and self._analysis_workers != 1:
-                has_filter = (
-                    self._report_scope is not None
-                    and self._report_scope.has_report_filter
+            missing_entries.append(
+                _MissingContextualGlobalDetector(
+                    detector_type=detector_type,
+                    identity=identity,
+                    semantic_detector=semantic_detector,
+                    focused_semantic_detector=focused_semantic_detector,
+                    focused_scope_detector=focused_scope_detector,
+                    includes_report_path=(
+                        self._report_scope.includes_report_path
+                        if self._report_scope is not None
+                        else _include_all_report_paths
+                    ),
                 )
-                families_to_prewarm = tuple(
-                    dict.fromkeys(
-                        family
-                        for pending_type in detector_types
-                        if issubclass(
-                            pending_type, CompactModuleProjectionDetectorMixin
-                        )
-                        and not (
-                            has_filter and pending_type.supports_focused_report_scope
-                        )
-                        for family in pending_type.compact_projection_families()
-                        if not family.focused_report_local_only
-                    )
-                )
-                if families_to_prewarm:
-                    _prewarm_compact_families(
-                        module_context,
-                        families_to_prewarm,
-                        self._analysis_workers,
-                    )
-                class_family_prewarmed = True
-            if focused_scope_detector:
-                scan_deadline_checkpoint(
-                    detector_type.scan_stage("contextual_global_detection")
-                )
-                assert self._report_scope is not None
-                if self._analysis_workers != 1:
-                    prewarm_plan = detector_type.focused_prewarm_plan(
-                        module_context,
-                        self._report_scope.includes_report_path,
-                    )
-                    if prewarm_plan is not None:
-                        _prewarm_compact_families(
-                            prewarm_plan[0],
-                            prewarm_plan[1],
-                            self._analysis_workers,
-                        )
-                detector_findings = detector.detect_focused_report_scope(
-                    module_context,
-                    self._config,
-                    self._report_scope.includes_report_path,
-                )
-                self._analysis_cache.store(identity, detector_findings)
-                findings.extend(detector_findings)
-                continue
-            scan_deadline_checkpoint(detector_type.scan_stage("contextual_global_prepare"))
-            prepared_analysis = (
-                None
-                if semantic_detector
-                else detector.prepare_analysis(module_context, self._config)
             )
-            detector_context_signature = (
-                detector_type.context_signature(module_context, self._config)
-                if prepared_analysis is None
-                else prepared_analysis.context_signature
+
+        if not missing_entries:
+            cache_status = AnalysisCacheStatus.from_reused_item_count(hit_count)
+            return IncrementalAnalysisResult(findings, cache_status)
+
+        self._prewarm_missing_contextual_global_detectors(missing_entries)
+
+        parallel_entries = [
+            entry for entry in missing_entries if not entry.prefers_serial_execution
+        ]
+        serial_entries = [
+            entry for entry in missing_entries if entry.prefers_serial_execution
+        ]
+        evaluated: list[
+            tuple[
+                GlobalDetectorAnalysisCacheIdentity,
+                GlobalDetectorAnalysisCacheIdentity,
+                list[RefactorFinding],
+                bool,
+            ]
+        ] = []
+        worker_plan = DetectorAnalysisWorkerPlan(
+            requested_worker_count=self._analysis_workers,
+            work_item_count=len(parallel_entries),
+            minimum_auto_work_items=2,
+        )
+        can_fork = (
+            len(parallel_entries) >= 2
+            and worker_plan.uses_process_pool
+            and _analysis_process_pool_mp_context() is not None
+        )
+        if can_fork:
+            # Place focused-scope detectors first so round-robin batching puts
+            # the heaviest overlap/conveyor/descent detectors on separate cores.
+            ordered_parallel = sorted(
+                parallel_entries,
+                key=lambda item: (not item.focused_scope_detector,),
             )
-            if focused_semantic_detector:
-                detector_context_signature = (
-                    self._report_scope.focused_context_signature(
-                        detector_context_signature
-                    )
+            module_context = self._modules
+            config = self._config
+            analysis_cache = self._analysis_cache
+            presentation_roots = self._cache_identity.presentation_roots
+            evaluated.extend(
+                _fork_map_batches(
+                    ordered_parallel,
+                    worker_plan.effective_worker_count,
+                    lambda batch: [
+                        _evaluate_contextual_global_entry_readonly(
+                            entry,
+                            module_context,
+                            config,
+                            analysis_cache,
+                            presentation_roots,
+                        )
+                        for entry in batch
+                    ],
                 )
-            detector_identity = GlobalDetectorAnalysisCacheIdentity.from_global_context(
-                self._config,
-                detector_type,
-                detector_context_signature,
-                self._cache_identity.presentation_roots,
             )
-            if detector_identity != identity:
-                detector_cache_lookup = self._analysis_cache.load(detector_identity)
-                if detector_cache_lookup.status.is_hit:
-                    hit_count += 1
-                    detector_findings = list(detector_cache_lookup.findings)
-                    self._analysis_cache.store(identity, detector_findings)
-                    findings.extend(detector_findings)
-                    continue
-            if semantic_detector:
-                scan_deadline_checkpoint(
-                    detector_type.scan_stage("contextual_global_detection")
-                )
-                if focused_semantic_detector:
-                    detector_findings = detector._collect_focused_findings_from_graph(
-                        self.semantic_descent_context_graph,
-                        self._modules,
-                        self._config,
-                        includes_path=(self._report_scope.includes_report_path),
-                    )
-                else:
-                    detector_findings = detector._collect_findings_from_graph(
-                        self.semantic_descent_context_graph,
-                        self._modules,
-                        self._config,
-                    )
-            else:
-                scan_deadline_checkpoint(
-                    detector_type.scan_stage("contextual_global_detection")
-                )
-                if prepared_analysis is None:
-                    raise RuntimeError(
-                        "contextual-global detector preparation disappeared"
-                    )
-                detector_findings = prepared_analysis.findings()
+        else:
+            for entry in parallel_entries:
+                evaluated.append(self._run_serial_contextual_global_entry(entry))
+
+        for entry in serial_entries:
+            evaluated.append(self._run_serial_contextual_global_entry(entry))
+
+        for identity, detector_identity, detector_findings, was_hit in evaluated:
+            if was_hit:
+                hit_count += 1
             self._analysis_cache.store(identity, detector_findings)
-            if detector_identity != identity:
-                self._analysis_cache.store(
-                    detector_identity,
-                    detector_findings,
-                )
+            if detector_identity != identity and not was_hit:
+                self._analysis_cache.store(detector_identity, detector_findings)
             findings.extend(detector_findings)
 
         cache_status = AnalysisCacheStatus.from_reused_item_count(hit_count)
