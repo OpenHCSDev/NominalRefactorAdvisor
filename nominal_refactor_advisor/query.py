@@ -28,7 +28,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Never
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -42,6 +42,7 @@ from nominal_refactor_advisor.adoption_reach import (
 )
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
+    optional_values,
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
@@ -52,6 +53,7 @@ from nominal_refactor_advisor.import_cycle_cuts import (
     collect_module_lightweight_declarations,
     rank_scc_cut_edges,
 )
+from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
@@ -70,12 +72,121 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
 )
 
-_QUERY_CACHE_SCHEMA_VERSION = 10
+_QUERY_CACHE_SCHEMA_VERSION = 11
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names
 )
 _TOKEN_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+")
+_WORDS_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_WORDS_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_NON_CLASS_TYPE_NAMES: frozenset[str] = frozenset(
+    {
+        "Any",
+        "Callable",
+        "ClassVar",
+        "Final",
+        "Generic",
+        "Iterable",
+        "Iterator",
+        "Literal",
+        "Mapping",
+        "MutableMapping",
+        "MutableSequence",
+        "MutableSet",
+        "None",
+        "Optional",
+        "Protocol",
+        "Self",
+        "Sequence",
+        "Type",
+        "TypeVar",
+        "Union",
+        "bool",
+        "bytes",
+        "dict",
+        "float",
+        "frozenset",
+        "int",
+        "list",
+        "object",
+        "set",
+        "str",
+        "tuple",
+        "type",
+    }
+)
+_TYPE_WRAPPER_NAMES: frozenset[str] = frozenset(
+    {"Annotated", "ClassVar", "Final", "Optional", "Type", "type"}
+)
+_CONTAINER_ELEMENT_WRAPPERS: frozenset[str] = frozenset(
+    {
+        "AbstractSet",
+        "Collection",
+        "FrozenSet",
+        "Iterable",
+        "Iterator",
+        "List",
+        "MutableSequence",
+        "Sequence",
+        "Set",
+        "Tuple",
+        "deque",
+        "frozenset",
+        "list",
+        "set",
+        "tuple",
+    }
+)
+_ENUM_BASE_NAMES: frozenset[str] = frozenset(
+    {"Enum", "Flag", "IntEnum", "IntFlag", "StrEnum"}
+)
+_EXTERNAL_BASE_SKIP_NAMES: frozenset[str] = frozenset(
+    {
+        "ABC",
+        "BaseException",
+        "Enum",
+        "Exception",
+        "Flag",
+        "Generic",
+        "IntEnum",
+        "IntFlag",
+        "NamedTuple",
+        "Protocol",
+        "StrEnum",
+        "TypedDict",
+        "dict",
+        "frozenset",
+        "int",
+        "list",
+        "object",
+        "set",
+        "str",
+        "tuple",
+    }
+)
+_CLASS_FACTORY_METHOD_PREFIXES: tuple[str, ...] = (
+    "from_",
+    "for_",
+    "of",
+    "decode",
+    "parse",
+    "load",
+    "build",
+    "create",
+    "member_named",
+    "member_or_default",
+    "recorded_member",
+)
+_FAMILY_ITER_METHOD_NAMES: frozenset[str] = frozenset(
+    {"members", "members_with", "all_members", "concrete_members", "subclasses"}
+)
+_MEMBER_ROSTER_ATTR_NAMES: frozenset[str] = frozenset({"declared_name", "value"})
+
+
+def _is_receiver_param_name(name: str) -> bool:
+    return name == "self" or name == "cls"
+_MAX_ROSTER_LITERAL_ITEMS = 64
 
 # Compact tuple aliases stored inside the incremental pickle cache so warm
 # loads deserialize in tens of milliseconds instead of constructing tens of
@@ -84,8 +195,10 @@ ImportEdgeTuple = tuple[str, tuple[str, ...], int, bool]
 ClassMemberTuple = tuple[str, str, int, str, bool, bool]
 DataclassFieldTuple = tuple[str, str, str]
 ReferenceSiteTuple = tuple[str, int, str, str, str]
-FieldAccessTuple = tuple[str, int, str, str, str, int]
+FieldAccessTuple = tuple[str, int, str, str, str, int, str]
 CallSiteTuple = tuple[str, str, int, str, int, str]
+FamilyRosterTuple = tuple[int, str, str, tuple[str, ...]]
+FamilyKeySpecTuple = tuple[str, str, bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +234,8 @@ class QueryClassRecord(QueryDeclaration):
     is_abstract: bool
     members: tuple[ClassMemberTuple, ...]
     dataclass_fields: tuple[DataclassFieldTuple, ...]
+    family_key_spec: FamilyKeySpecTuple = ("", "", False)
+    enum_member_values: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_dataclass_class(self) -> bool:
@@ -161,6 +276,7 @@ class QueryModuleRecord:
     symbols: tuple[QuerySymbolRecord, ...]
     type_aliases: tuple[str, ...] = ()
     marker_classes: tuple[str, ...] = ()
+    rosters: tuple[FamilyRosterTuple, ...] = ()
 
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:
@@ -201,6 +317,301 @@ class QueryResult:
             json_payload=payload,
             exit_code=1,
         )
+
+    @classmethod
+    def from_lines(
+        cls,
+        lines: Sequence[str],
+        payload: Mapping[str, object],
+        *,
+        exit_code: int = 0,
+    ) -> QueryResult:
+        return cls(
+            text="\n".join(lines),
+            json_payload=payload,
+            exit_code=exit_code,
+        )
+
+    @classmethod
+    def ambiguous_classes(
+        cls,
+        index: RepositoryQueryIndex,
+        target_name: str,
+        matches: Sequence[QueryClassRecord],
+        *,
+        exit_code: int = 2,
+    ) -> QueryResult:
+        lines = [f"Multiple classes match {target_name!r}; qualify with module:"]
+        for m in matches:
+            loc = f"{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}"
+            lines.append(f"  {m.fqn}  ({loc})")
+        return cls.from_lines(
+            lines,
+            {
+                "ambiguous": [
+                    {
+                        "fqn": m.fqn,
+                        "file": index.relpath(index.module_source_path(m.owner_module)),
+                        "line": m.start_line,
+                    }
+                    for m in matches
+                ]
+            },
+            exit_code=exit_code,
+        )
+
+    @classmethod
+    def ambiguous_symbols(
+        cls,
+        index: RepositoryQueryIndex,
+        target_name: str,
+        matches: Sequence[QuerySymbolRecord],
+        *,
+        exit_code: int = 2,
+    ) -> QueryResult:
+        lines = [f"Multiple symbols match {target_name!r}; qualify with module:"]
+        for m in matches:
+            loc = f"{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}"
+            lines.append(f"  {m.fqn}  [{m.decl_kind}]  ({loc})")
+        return cls.from_lines(
+            lines,
+            {
+                "ambiguous": [
+                    {
+                        "fqn": m.fqn,
+                        "kind": m.decl_kind,
+                        "file": index.relpath(index.module_source_path(m.owner_module)),
+                        "line": m.start_line,
+                    }
+                    for m in matches
+                ]
+            },
+            exit_code=exit_code,
+        )
+
+    @classmethod
+    def from_batch(
+        cls,
+        root: Path,
+        targets: Sequence[str],
+        results: Sequence[QueryResult],
+    ) -> QueryResult:
+        exit_code = max((res.exit_code for res in results), default=0)
+        return cls(
+            text="\n\n".join(res.text for res in results),
+            json_payload={
+                "root": str(root),
+                "targets": list(targets),
+                "results": [
+                    {
+                        "target": target,
+                        "exit_code": res.exit_code,
+                        "result": res.json_payload,
+                    }
+                    for target, res in zip(targets, results, strict=True)
+                ],
+            },
+            exit_code=exit_code,
+        )
+
+
+class _ReceiverClassification(ABC):
+    """Nominal classification of a static attribute/field receiver against a target family."""
+
+    match_label: ClassVar[str]
+
+    @classmethod
+    @abstractmethod
+    def record_member_ref(
+        cls,
+        item: tuple[str, int, str, str, str, str],
+        *,
+        typed_refs: list[tuple[str, int, str, str, str, str]],
+        untyped_refs: list[tuple[str, int, str, str, str, str]],
+        other_typed_refs: list[tuple[str, int, str, str, str, str]],
+        other_receiver_counts: Counter[str],
+    ) -> None: ...
+
+    @classmethod
+    @abstractmethod
+    def record_field_site(
+        cls,
+        *,
+        src_path: str,
+        lineno: int,
+        scope: str,
+        mode: str,
+        owner_hint: str,
+        loop_depth: int,
+        receiver_type: str,
+        recv_short: str,
+        by_mode: dict[str, list[tuple[str, int, str, str, int, str]]],
+        untyped_sites: list[tuple[str, int, str, str, str, int]],
+        other_receiver_counts: Counter[str],
+    ) -> None: ...
+
+    @classmethod
+    def record_external_site(
+        cls,
+        *,
+        src_path: str,
+        lineno: int,
+        scope: str,
+        mode: str,
+        owner_hint: str,
+        receiver_type: str,
+        m_name: str,
+        ext_base_short: str,
+        index: RepositoryQueryIndex,
+        seen_sites: set[tuple[str, int, str]],
+        call_expr_by_site: Mapping[tuple[str, int], str],
+        sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]],
+        excluded_counter: list[int],
+    ) -> None:
+        del excluded_counter
+        site_key = (src_path, lineno, owner_hint)
+        if site_key in seen_sites:
+            return
+        seen_sites.add(site_key)
+        expr = call_expr_by_site.get((src_path, lineno), f"{owner_hint}.{m_name}")
+        family_key = index.root_family_for_receiver(
+            receiver_type, ext_base_short=ext_base_short
+        )
+        sites_by_family[family_key].append(
+            (src_path, lineno, scope, mode, expr, receiver_type)
+        )
+
+
+class _TypedMatchReceiver(_ReceiverClassification):
+    match_label = "typed_match"
+
+    @classmethod
+    def record_member_ref(
+        cls,
+        item: tuple[str, int, str, str, str, str],
+        *,
+        typed_refs: list[tuple[str, int, str, str, str, str]],
+        untyped_refs: list[tuple[str, int, str, str, str, str]],
+        other_typed_refs: list[tuple[str, int, str, str, str, str]],
+        other_receiver_counts: Counter[str],
+    ) -> None:
+        del untyped_refs, other_typed_refs, other_receiver_counts
+        typed_refs.append(item)
+
+    @classmethod
+    def record_field_site(
+        cls,
+        *,
+        src_path: str,
+        lineno: int,
+        scope: str,
+        mode: str,
+        owner_hint: str,
+        loop_depth: int,
+        receiver_type: str,
+        recv_short: str,
+        by_mode: dict[str, list[tuple[str, int, str, str, int, str]]],
+        untyped_sites: list[tuple[str, int, str, str, str, int]],
+        other_receiver_counts: Counter[str],
+    ) -> None:
+        del recv_short, untyped_sites, other_receiver_counts
+        by_mode[mode].append(
+            (src_path, lineno, scope, owner_hint, loop_depth, receiver_type)
+        )
+
+
+class _UntypedReceiver(_ReceiverClassification):
+    match_label = "untyped"
+
+    @classmethod
+    def record_member_ref(
+        cls,
+        item: tuple[str, int, str, str, str, str],
+        *,
+        typed_refs: list[tuple[str, int, str, str, str, str]],
+        untyped_refs: list[tuple[str, int, str, str, str, str]],
+        other_typed_refs: list[tuple[str, int, str, str, str, str]],
+        other_receiver_counts: Counter[str],
+    ) -> None:
+        del typed_refs, other_typed_refs, other_receiver_counts
+        untyped_refs.append(item)
+
+    @classmethod
+    def record_field_site(
+        cls,
+        *,
+        src_path: str,
+        lineno: int,
+        scope: str,
+        mode: str,
+        owner_hint: str,
+        loop_depth: int,
+        receiver_type: str,
+        recv_short: str,
+        by_mode: dict[str, list[tuple[str, int, str, str, int, str]]],
+        untyped_sites: list[tuple[str, int, str, str, str, int]],
+        other_receiver_counts: Counter[str],
+    ) -> None:
+        del receiver_type, recv_short, by_mode, other_receiver_counts
+        untyped_sites.append((src_path, lineno, scope, mode, owner_hint, loop_depth))
+
+
+class _OtherTypedReceiver(_ReceiverClassification):
+    match_label = "other_typed"
+
+    @classmethod
+    def record_member_ref(
+        cls,
+        item: tuple[str, int, str, str, str, str],
+        *,
+        typed_refs: list[tuple[str, int, str, str, str, str]],
+        untyped_refs: list[tuple[str, int, str, str, str, str]],
+        other_typed_refs: list[tuple[str, int, str, str, str, str]],
+        other_receiver_counts: Counter[str],
+    ) -> None:
+        del typed_refs, untyped_refs
+        other_typed_refs.append(item)
+        other_receiver_counts[item[5].rsplit(".", 1)[-1]] += 1
+
+    @classmethod
+    def record_field_site(
+        cls,
+        *,
+        src_path: str,
+        lineno: int,
+        scope: str,
+        mode: str,
+        owner_hint: str,
+        loop_depth: int,
+        receiver_type: str,
+        recv_short: str,
+        by_mode: dict[str, list[tuple[str, int, str, str, int, str]]],
+        untyped_sites: list[tuple[str, int, str, str, str, int]],
+        other_receiver_counts: Counter[str],
+    ) -> None:
+        del src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type, by_mode, untyped_sites
+        other_receiver_counts[recv_short] += 1
+
+    @classmethod
+    def record_external_site(
+        cls,
+        *,
+        src_path: str,
+        lineno: int,
+        scope: str,
+        mode: str,
+        owner_hint: str,
+        receiver_type: str,
+        m_name: str,
+        ext_base_short: str,
+        index: RepositoryQueryIndex,
+        seen_sites: set[tuple[str, int, str]],
+        call_expr_by_site: Mapping[tuple[str, int], str],
+        sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]],
+        excluded_counter: list[int],
+    ) -> None:
+        del src_path, lineno, scope, mode, owner_hint, receiver_type, m_name, ext_base_short, index, seen_sites, call_expr_by_site, sites_by_family
+        excluded_counter[0] += 1
 
 
 def _constant_str(node: ast.expr) -> str | None:
@@ -533,6 +944,114 @@ def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, 
     return tuple(members)
 
 
+def _declared_words(stem: str) -> str:
+    """Derive `DeclaredFamily` snake_case wire name from a class stem."""
+
+    return _WORDS_BOUNDARY_RE.sub(
+        r"\1_\2", _WORDS_ACRONYM_RE.sub(r"\1_\2", stem)
+    ).lower()
+
+
+def _looks_like_class_identifier(name: str) -> bool:
+    stripped = name.lstrip("_")
+    return bool(stripped) and stripped[0].isupper() and not stripped.isupper()
+
+
+class _DeclaredNameKwProbe(ShallowAstNodeProbe):
+    """Extract `declared_name=None` vs `declared_name='...'` without AST `match`."""
+
+    def __init__(self) -> None:
+        self.explicit_name = ""
+        self.is_unnamed = False
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if node.value is None:
+            self.is_unnamed = True
+            return
+        raw = _constant_str(node)
+        if raw is not None:
+            self.explicit_name = raw
+
+
+class _FamilyBodyNameProbe(ShallowAstNodeProbe):
+    """Extract `declared_name = '...'` or `value = '...'` from a class body statement."""
+
+    def __init__(self) -> None:
+        self.explicit_name = ""
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) == 1 and _BareNameIdProbe.name_of(node.targets[0]) in _MEMBER_ROSTER_ATTR_NAMES:
+            raw = _constant_str(node.value)
+            if raw is not None:
+                self.explicit_name = raw
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if _BareNameIdProbe.name_of(node.target) in _MEMBER_ROSTER_ATTR_NAMES:
+            for val in optional_values(node):
+                raw = _constant_str(val)
+                if raw is not None:
+                    self.explicit_name = raw
+
+
+class _EnumMemberAssignProbe(ShallowAstNodeProbe):
+    """Extract `MEMBER = 'value'` from an Enum class body statement."""
+
+    def __init__(self) -> None:
+        self.entries: list[tuple[str, str]] = []
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if len(node.targets) != 1:
+            return
+        member_name = _BareNameIdProbe.name_of(node.targets[0])
+        if not member_name or member_name.startswith("_"):
+            return
+        raw = _constant_str(node.value)
+        if raw is not None:
+            self.entries.append((member_name, raw))
+
+
+def _extract_family_key_spec(class_node: ast.ClassDef) -> FamilyKeySpecTuple:
+    """Extract `(affix, explicit_declared_name, is_unnamed_intermediate)` from a class declaration."""
+
+    kw_map = {kw.arg: kw.value for kw in class_node.keywords if kw.arg}
+    affix = ""
+    affix_node = kw_map.get("affix")
+    if affix_node is not None:
+        raw_affix = _constant_str(affix_node)
+        if raw_affix is not None:
+            affix = raw_affix
+    explicit_name = ""
+    is_unnamed = False
+    decl_node = kw_map.get("declared_name")
+    if decl_node is not None:
+        kw_probe = _DeclaredNameKwProbe()
+        kw_probe.visit(decl_node)
+        explicit_name = kw_probe.explicit_name
+        is_unnamed = kw_probe.is_unnamed
+    if not explicit_name and not is_unnamed:
+        for stmt in class_node.body:
+            body_probe = _FamilyBodyNameProbe()
+            body_probe.visit(stmt)
+            if body_probe.explicit_name:
+                explicit_name = body_probe.explicit_name
+                break
+    return (affix, explicit_name, is_unnamed)
+
+
+def _extract_enum_member_values(
+    class_node: ast.ClassDef,
+    raw_bases: tuple[str, ...],
+) -> tuple[tuple[str, str], ...]:
+    if not any(b.rsplit(".", 1)[-1] in _ENUM_BASE_NAMES for b in raw_bases):
+        return ()
+    entries: list[tuple[str, str]] = []
+    for stmt in class_node.body:
+        probe = _EnumMemberAssignProbe()
+        probe.visit(stmt)
+        entries.extend(probe.entries)
+    return tuple(entries)
+
+
 def _is_nominal_family_class(
     class_node: ast.ClassDef,
     raw_bases: tuple[str, ...],
@@ -704,8 +1223,330 @@ def _collect_imports(
     return tuple(edges), top_bindings
 
 
+class _SequenceEltsProbe(ShallowAstNodeProbe):
+    """Read `.elts` of `Tuple`/`List`/`Set` literals without AST `match`."""
+
+    def __init__(self) -> None:
+        self.elts: tuple[ast.expr, ...] = ()
+        self.is_sequence = False
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self.elts = tuple(node.elts)
+        self.is_sequence = True
+
+    def visit_List(self, node: ast.List) -> None:
+        self.elts = tuple(node.elts)
+        self.is_sequence = True
+
+    def visit_Set(self, node: ast.Set) -> None:
+        self.elts = tuple(node.elts)
+        self.is_sequence = True
+
+
+class _BitOrOpProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_bitor = False
+
+    def visit_BitOr(self, node: ast.BitOr) -> None:
+        self.is_bitor = True
+
+
+class _AnnotationTypeProbe(ShallowAstNodeProbe):
+    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
+        self._collector = collector
+        self.result = ""
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        raw = _constant_str(node)
+        if raw is not None:
+            parsed = self._collector._parse_string_annotation(raw)
+            if parsed is not None:
+                self.result = self._collector._type_from_annotation(parsed)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == "Self":
+            self.result = self._collector._current_class_fqn()
+        else:
+            self.result = self._collector._resolve_type_symbol(node.id)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.result = self._collector._resolve_type_symbol(_dotted_name(node))
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        op_probe = _BitOrOpProbe()
+        op_probe.visit(node.op)
+        if not op_probe.is_bitor:
+            return
+        left_t = self._collector._type_from_annotation(node.left)
+        right_t = self._collector._type_from_annotation(node.right)
+        if left_t and not right_t:
+            self.result = left_t
+        elif right_t and not left_t:
+            self.result = right_t
+        elif left_t == right_t:
+            self.result = left_t
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        base_tail = _dotted_name(node.value).rsplit(".", 1)[-1]
+        if base_tail in _TYPE_WRAPPER_NAMES:
+            if base_tail == "Annotated":
+                seq = _SequenceEltsProbe()
+                seq.visit(node.slice)
+                if seq.elts:
+                    self.result = self._collector._type_from_annotation(seq.elts[0])
+                    return
+            self.result = self._collector._type_from_annotation(node.slice)
+            return
+        if base_tail == "Union":
+            seq = _SequenceEltsProbe()
+            seq.visit(node.slice)
+            if seq.elts:
+                found = [
+                    t
+                    for elt in seq.elts
+                    if (t := self._collector._type_from_annotation(elt))
+                ]
+                if len(set(found)) == 1:
+                    self.result = found[0]
+            return
+        if base_tail in _CONTAINER_ELEMENT_WRAPPERS:
+            return
+        self.result = self._collector._type_from_annotation(node.value)
+
+
+class _AnnotationElemTypeProbe(ShallowAstNodeProbe):
+    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
+        self._collector = collector
+        self.result = ""
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        raw = _constant_str(node)
+        if raw is not None:
+            parsed = self._collector._parse_string_annotation(raw)
+            if parsed is not None:
+                self.result = self._collector._elem_type_from_annotation(parsed)
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        op_probe = _BitOrOpProbe()
+        op_probe.visit(node.op)
+        if op_probe.is_bitor:
+            self.result = self._collector._elem_type_from_annotation(
+                node.left
+            ) or self._collector._elem_type_from_annotation(node.right)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        base_tail = _dotted_name(node.value).rsplit(".", 1)[-1]
+        if base_tail in _TYPE_WRAPPER_NAMES:
+            self.result = self._collector._elem_type_from_annotation(node.slice)
+            return
+        if base_tail in _CONTAINER_ELEMENT_WRAPPERS:
+            seq = _SequenceEltsProbe()
+            seq.visit(node.slice)
+            inner = seq.elts[0] if seq.elts else node.slice
+            self.result = self._collector._type_from_annotation(inner)
+
+
+class _ExprTypeProbe(ShallowAstNodeProbe):
+    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
+        self._collector = collector
+        self.result = ""
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if _is_receiver_param_name(node.id):
+            self.result = self._collector._current_class_fqn()
+            return
+        bound = self._collector._lookup_var_type(node.id)
+        if bound:
+            self.result = bound
+            return
+        resolved = self._collector._resolve_head(node.id)
+        if resolved and (
+            node.id in self._collector._local_class_names
+            or _looks_like_class_identifier(node.id)
+        ):
+            self.result = resolved
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if _BareNameIdProbe.name_of(node.value) == "self":
+            cur_cls = self._collector._current_class_fqn()
+            if cur_cls:
+                self.result = self._collector._class_field_types.get(cur_cls, {}).get(
+                    node.attr, ""
+                )
+            return
+        dotted = _dotted_name(node)
+        if dotted and _looks_like_class_identifier(node.attr):
+            resolved = self._collector._resolve_type_symbol(dotted)
+            if resolved:
+                self.result = resolved
+                return
+        inner_type = self._collector._infer_expr_type(node.value)
+        if inner_type:
+            self.result = self._collector._class_field_types.get(inner_type, {}).get(
+                node.attr, ""
+            )
+
+    def visit_Call(self, node: ast.Call) -> None:
+        fn_probe = _CallCalleeTypeProbe(self._collector, node.func)
+        fn_probe.visit(node.func)
+        self.result = fn_probe.result
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        ident = _BareNameIdProbe.name_of(node.value)
+        if ident:
+            self.result = self._collector._lookup_var_elem_type(ident)
+
+
+class _CallCalleeTypeProbe(ShallowAstNodeProbe):
+    def __init__(
+        self,
+        collector: _ReferenceAndFieldCollector,
+        func_node: ast.expr,
+    ) -> None:
+        self._collector = collector
+        self._func_node = func_node
+        self.result = ""
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if node.id == "cls":
+            self.result = self._collector._current_class_fqn()
+        elif node.id in self._collector._local_class_names or _looks_like_class_identifier(
+            node.id
+        ):
+            self.result = self._collector._resolve_type_symbol(node.id)
+        else:
+            self.result = self._collector._local_return_types.get(node.id, "")
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr.startswith(_CLASS_FACTORY_METHOD_PREFIXES):
+            owner_type = self._collector._infer_expr_type(node.value)
+            if owner_type:
+                self.result = owner_type
+                return
+        if node.attr in self._collector._local_return_types:
+            self.result = self._collector._local_return_types[node.attr]
+            return
+        if _looks_like_class_identifier(node.attr):
+            dotted = _dotted_name(self._func_node)
+            if dotted:
+                self.result = self._collector._resolve_type_symbol(dotted)
+
+
+class _IterElemTypeProbe(ShallowAstNodeProbe):
+    _PASSTHROUGH_ITER_FUNCS: ClassVar[frozenset[str]] = frozenset(
+        {"enumerate", "reversed", "sorted", "iter"}
+    )
+
+    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
+        self._collector = collector
+        self.result = ""
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.result = self._collector._lookup_var_elem_type(node.id)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        callee_name = _BareNameIdProbe.name_of(node.func)
+        if callee_name in self._PASSTHROUGH_ITER_FUNCS and node.args:
+            self.result = self._collector._infer_iter_elem_type(node.args[0])
+            return
+        attr_probe = _AttrAccessProbe()
+        attr_probe.visit(node.func)
+        for owner, attr in attr_probe.matches:
+            if attr in _FAMILY_ITER_METHOD_NAMES:
+                self.result = self._collector._infer_expr_type(owner)
+            elif attr == "values":
+                self.result = self._collector._infer_iter_elem_type(owner)
+
+
+class _AttrAccessProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.matches: list[tuple[ast.expr, str]] = []
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        self.matches.append((node.value, node.attr))
+
+
+class _RosterKeyProbe(ShallowAstNodeProbe):
+    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
+        self._collector = collector
+        self.key: str | None = None
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        raw = _constant_str(node)
+        if raw is not None:
+            self.key = raw
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in _MEMBER_ROSTER_ATTR_NAMES:
+            dotted = _dotted_name(node.value)
+            if dotted:
+                resolved = self._collector._resolve_type_symbol(dotted) or dotted
+                self.key = f"@member:{resolved}"
+
+
+class _IsinstanceNarrowProbe(ShallowAstNodeProbe):
+    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
+        self._collector = collector
+        self.var_name = ""
+        self.narrow_type = ""
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if _BareNameIdProbe.name_of(node.func) != "isinstance" or len(node.args) != 2:
+            return
+        var_name = _BareNameIdProbe.name_of(node.args[0])
+        if not var_name:
+            return
+        narrow_type = self._collector._type_from_annotation(node.args[1])
+        if narrow_type:
+            self.var_name = var_name
+            self.narrow_type = narrow_type
+
+
+class _ClassDefListProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.class_defs: list[ast.ClassDef] = []
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.class_defs.append(node)
+
+
+def _bind_target_var_or_self_field(
+    collector: _ReferenceAndFieldCollector,
+    target: ast.expr,
+    inferred_type: str,
+    elem_type: str = "",
+) -> None:
+    ident = _BareNameIdProbe.name_of(target)
+    if ident:
+        collector._bind_var_type(ident, inferred_type, elem_type)
+        return
+    if not inferred_type:
+        return
+    attr_probe = _AttrAccessProbe()
+    attr_probe.visit(target)
+    for owner, attr in attr_probe.matches:
+        if _BareNameIdProbe.name_of(owner) == "self":
+            cur_cls = collector._current_class_fqn()
+            if cur_cls:
+                collector._class_field_types.setdefault(cur_cls, {})[attr] = inferred_type
+
+
+def _is_enumerate_call(node: ast.expr) -> bool:
+    probe = _EnumerateCallProbe()
+    probe.visit(node)
+    return probe.is_enumerate
+
+
+class _EnumerateCallProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.is_enumerate = False
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.is_enumerate = _BareNameIdProbe.name_of(node.func) == "enumerate"
+
+
 class _ReferenceAndFieldCollector(ast.NodeVisitor):
-    """Single-pass AST collector for cross-module symbol references, field accesses, and call sites."""
+    """Single-pass AST collector for cross-module symbol references, typed field accesses, call sites, and key rosters."""
 
     def __init__(
         self,
@@ -713,23 +1554,37 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         module_name: str,
         top_bindings: Mapping[str, str],
         local_top_level: frozenset[str],
+        local_class_names: frozenset[str] = frozenset(),
     ) -> None:
         self._module_name = module_name
         self._top_bindings = top_bindings
         self._local_top_level = local_top_level
+        self._local_class_names = local_class_names
         self._scope_stack: list[str] = []
+        self._class_stack: list[str] = []
         self._local_imports: dict[str, str] = {}
         self._local_bound_stack: list[frozenset[str]] = []
+        self._var_type_stack: list[dict[str, str]] = [{}]
+        self._var_elem_type_stack: list[dict[str, str]] = [{}]
+        self._class_field_types: dict[str, dict[str, str]] = {}
+        self._local_return_types: dict[str, str] = {}
         self._covered_ref_node_ids: set[int] = set()
+        self._covered_roster_ids: set[int] = set()
         self._loop_depth: int = 0
         self.references: list[ReferenceSiteTuple] = []
         self.field_accesses: list[FieldAccessTuple] = []
         self.call_sites: list[CallSiteTuple] = []
+        self.rosters: list[FamilyRosterTuple] = []
 
     def _scope(self) -> str:
         if not self._scope_stack:
             return self._module_name
         return f"{self._module_name}.{'.'.join(self._scope_stack)}"
+
+    def _current_class_fqn(self) -> str:
+        if not self._class_stack:
+            return ""
+        return f"{self._module_name}.{'.'.join(self._class_stack)}"
 
     def _resolve_head(self, name: str) -> str | None:
         if name in self._local_imports:
@@ -741,6 +1596,107 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         if name in self._local_top_level:
             return f"{self._module_name}.{name}"
         return None
+
+    def _resolve_type_symbol(self, dotted: str) -> str:
+        if not dotted:
+            return ""
+        tail = dotted.rsplit(".", 1)[-1]
+        if tail in _NON_CLASS_TYPE_NAMES:
+            return ""
+        head, sep, rest = dotted.partition(".")
+        if head in self._local_imports:
+            bound = self._local_imports[head]
+            return f"{bound}.{rest}" if sep else bound
+        if head in self._top_bindings:
+            bound = self._top_bindings[head]
+            return f"{bound}.{rest}" if sep else bound
+        if head in self._local_top_level:
+            return f"{self._module_name}.{dotted}"
+        return dotted if _looks_like_class_identifier(tail) else ""
+
+    def _parse_string_annotation(self, text: str) -> ast.expr | None:
+        stripped = text.strip()
+        if not stripped or len(stripped) > 160:
+            return None
+        try:
+            parsed = ast.parse(stripped, mode="eval")
+        except SyntaxError:
+            return None
+        return parsed.body
+
+    def _type_from_annotation(self, ann: ast.expr) -> str:
+        probe = _AnnotationTypeProbe(self)
+        probe.visit(ann)
+        return probe.result
+
+    def _elem_type_from_annotation(self, ann: ast.expr) -> str:
+        probe = _AnnotationElemTypeProbe(self)
+        probe.visit(ann)
+        return probe.result
+
+    def _lookup_var_type(self, name: str) -> str:
+        for frame in reversed(self._var_type_stack):
+            found = frame.get(name)
+            if found:
+                return found
+        return ""
+
+    def _lookup_var_elem_type(self, name: str) -> str:
+        for frame in reversed(self._var_elem_type_stack):
+            found = frame.get(name)
+            if found:
+                return found
+        return ""
+
+    def _bind_var_type(self, name: str, resolved_type: str, elem_type: str = "") -> None:
+        if resolved_type:
+            self._var_type_stack[-1][name] = resolved_type
+        if elem_type:
+            self._var_elem_type_stack[-1][name] = elem_type
+
+    def _infer_expr_type(self, expr: ast.expr) -> str:
+        probe = _ExprTypeProbe(self)
+        probe.visit(expr)
+        return probe.result
+
+    def _infer_iter_elem_type(self, iter_expr: ast.expr) -> str:
+        probe = _IterElemTypeProbe(self)
+        probe.visit(iter_expr)
+        return probe.result
+
+    def _extract_roster_key(self, node: ast.expr) -> str | None:
+        probe = _RosterKeyProbe(self)
+        probe.visit(node)
+        return probe.key
+
+    def _record_roster(
+        self,
+        node: ast.AST,
+        *,
+        lineno: int,
+        container_kind: str,
+        key_nodes: Sequence[ast.expr | None],
+    ) -> None:
+        if id(node) in self._covered_roster_ids:
+            return
+        if len(key_nodes) < 2 or len(key_nodes) > _MAX_ROSTER_LITERAL_ITEMS:
+            return
+        keys: list[str] = []
+        seen: set[str] = set()
+        for item in key_nodes:
+            if item is None:
+                return
+            extracted = self._extract_roster_key(item)
+            if extracted is None:
+                if container_kind != "dict":
+                    return
+                continue
+            if extracted not in seen:
+                seen.add(extracted)
+                keys.append(extracted)
+        if len(keys) >= 2:
+            self._covered_roster_ids.add(id(node))
+            self.rosters.append((lineno, self._scope(), container_kind, tuple(keys)))
 
     def _mark_covered_dotted(self, node: ast.expr) -> None:
         for descendant in ast.walk(node):
@@ -756,9 +1712,18 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         line: int,
         mode: str,
         owner_hint: str,
+        receiver_type: str = "",
     ) -> None:
         self.field_accesses.append(
-            (field_name, line, self._scope(), mode, owner_hint, self._loop_depth)
+            (
+                field_name,
+                line,
+                self._scope(),
+                mode,
+                owner_hint,
+                self._loop_depth,
+                receiver_type,
+            )
         )
 
     def _add_call(
@@ -773,6 +1738,22 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             (callee_leaf, callee_dotted, line, self._scope(), self._loop_depth, expr)
         )
 
+    def _bind_loop_target(self, target: ast.expr, iter_expr: ast.expr) -> None:
+        elem_type = self._infer_iter_elem_type(iter_expr)
+        if not elem_type:
+            return
+        ident = _BareNameIdProbe.name_of(target)
+        if ident:
+            self._bind_var_type(ident, elem_type)
+            return
+        if _is_enumerate_call(iter_expr):
+            seq = _SequenceEltsProbe()
+            seq.visit(target)
+            if len(seq.elts) == 2:
+                val_ident = _BareNameIdProbe.name_of(seq.elts[1])
+                if val_ident:
+                    self._bind_var_type(val_ident, elem_type)
+
     def _visit_comprehension(
         self,
         generators: Sequence[ast.comprehension],
@@ -785,6 +1766,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             comp_bound: set[str] = set()
             _collect_bound_targets(gen.target, comp_bound)
             self._local_bound_stack.append(frozenset(comp_bound))
+            self._var_type_stack.append({})
+            self._var_elem_type_stack.append({})
+            self._bind_loop_target(gen.target, gen.iter)
             pushed += 1
             self.visit(gen.target)
             for cond in gen.ifs:
@@ -793,14 +1777,21 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             self.visit(value_node)
         for _ in range(pushed):
             self._local_bound_stack.pop()
+            self._var_type_stack.pop()
+            self._var_elem_type_stack.pop()
         self._loop_depth -= len(generators)
 
     def visit_For(self, node: ast.For) -> None:
         self.visit(node.iter)
         self._loop_depth += 1
+        self._var_type_stack.append({})
+        self._var_elem_type_stack.append({})
+        self._bind_loop_target(node.target, node.iter)
         self.visit(node.target)
         for stmt in node.body:
             self.visit(stmt)
+        self._var_type_stack.pop()
+        self._var_elem_type_stack.pop()
         for stmt in node.orelse:
             self.visit(stmt)
         self._loop_depth -= 1
@@ -808,9 +1799,14 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
         self.visit(node.iter)
         self._loop_depth += 1
+        self._var_type_stack.append({})
+        self._var_elem_type_stack.append({})
+        self._bind_loop_target(node.target, node.iter)
         self.visit(node.target)
         for stmt in node.body:
             self.visit(stmt)
+        self._var_type_stack.pop()
+        self._var_elem_type_stack.pop()
         for stmt in node.orelse:
             self.visit(stmt)
         self._loop_depth -= 1
@@ -823,6 +1819,71 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         for stmt in node.orelse:
             self.visit(stmt)
         self._loop_depth -= 1
+
+    def visit_If(self, node: ast.If) -> None:
+        self.visit(node.test)
+        narrow_probe = _IsinstanceNarrowProbe(self)
+        narrow_probe.visit(node.test)
+        if narrow_probe.var_name:
+            self._var_type_stack.append({narrow_probe.var_name: narrow_probe.narrow_type})
+            for stmt in node.body:
+                self.visit(stmt)
+            self._var_type_stack.pop()
+        else:
+            for stmt in node.body:
+                self.visit(stmt)
+        for stmt in node.orelse:
+            self.visit(stmt)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        inferred = self._infer_expr_type(node.value)
+        for target in node.targets:
+            if inferred:
+                _bind_target_var_or_self_field(self, target, inferred)
+            self.visit(target)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        ann_type = self._type_from_annotation(node.annotation)
+        elem_type = self._elem_type_from_annotation(node.annotation)
+        for val_expr in optional_values(node):
+            self.visit(val_expr)
+            if not ann_type:
+                ann_type = self._infer_expr_type(val_expr)
+        _bind_target_var_or_self_field(self, node.target, ann_type, elem_type)
+        self.visit(node.annotation)
+        self.visit(node.target)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        self.visit(node.value)
+        inferred = self._infer_expr_type(node.value)
+        if inferred:
+            self._bind_var_type(node.target.id, inferred)
+        self.visit(node.target)
+
+    def visit_Dict(self, node: ast.Dict) -> None:
+        self._record_roster(
+            node, lineno=node.lineno, container_kind="dict", key_nodes=node.keys
+        )
+        self.generic_visit(node)
+
+    def visit_Set(self, node: ast.Set) -> None:
+        self._record_roster(
+            node, lineno=node.lineno, container_kind="set", key_nodes=node.elts
+        )
+        self.generic_visit(node)
+
+    def visit_Tuple(self, node: ast.Tuple) -> None:
+        self._record_roster(
+            node, lineno=node.lineno, container_kind="tuple", key_nodes=node.elts
+        )
+        self.generic_visit(node)
+
+    def visit_List(self, node: ast.List) -> None:
+        self._record_roster(
+            node, lineno=node.lineno, container_kind="list", key_nodes=node.elts
+        )
+        self.generic_visit(node)
 
     def visit_ListComp(self, node: ast.ListComp) -> None:
         self._visit_comprehension(node.generators, (node.elt,))
@@ -871,14 +1932,22 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         saved_local_imports = dict(self._local_imports)
         self._loop_depth = 0
         self._scope_stack.append(node.name)
+        self._class_stack.append(node.name)
+        cur_cls_fqn = self._current_class_fqn()
+        field_types = self._class_field_types.setdefault(cur_cls_fqn, {})
         for stmt in node.body:
             match stmt:
                 case ast.AnnAssign(target=ast.Name(id=field_name)):
+                    if stmt.annotation is not None:
+                        ft = self._type_from_annotation(stmt.annotation)
+                        if ft:
+                            field_types[field_name] = ft
                     self._add_field(
                         field_name,
                         line=stmt.lineno,
                         mode="declare",
                         owner_hint=node.name,
+                        receiver_type=cur_cls_fqn,
                     )
                     if stmt.annotation:
                         self.visit(stmt.annotation)
@@ -887,15 +1956,21 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                 case ast.FunctionDef() | ast.AsyncFunctionDef() if any(
                     _is_property_decorator(d) for d in stmt.decorator_list
                 ):
+                    for ret_ann in declared_annotations(stmt):
+                        pt = self._type_from_annotation(ret_ann)
+                        if pt:
+                            field_types[stmt.name] = pt
                     self._add_field(
                         stmt.name,
                         line=stmt.lineno,
                         mode="declare",
                         owner_hint=node.name,
+                        receiver_type=cur_cls_fqn,
                     )
                     self.visit(stmt)
                 case _:
                     self.visit(stmt)
+        self._class_stack.pop()
         self._scope_stack.pop()
         self._local_imports = saved_local_imports
         self._loop_depth = saved_depth
@@ -911,6 +1986,8 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         for kw_default in node.args.kw_defaults:
             if kw_default is not None:
                 self.visit(kw_default)
+        param_types: dict[str, str] = {}
+        param_elem_types: dict[str, str] = {}
         for arg in (
             *node.args.posonlyargs,
             *node.args.args,
@@ -919,8 +1996,17 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         ):
             for annotation in declared_annotations(arg):
                 self.visit(annotation)
+                t_name = self._type_from_annotation(annotation)
+                if t_name:
+                    param_types[arg.arg] = t_name
+                e_name = self._elem_type_from_annotation(annotation)
+                if e_name:
+                    param_elem_types[arg.arg] = e_name
         for annotation in declared_annotations(node):
             self.visit(annotation)
+            ret_type = self._type_from_annotation(annotation)
+            if ret_type:
+                self._local_return_types[node.name] = ret_type
         saved_depth = self._loop_depth
         saved_local_imports = dict(self._local_imports)
         local_names = ScopeBindingProjection.from_nodes(
@@ -931,8 +2017,12 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._loop_depth = 0
         self._scope_stack.append(node.name)
         self._local_bound_stack.append(local_names)
+        self._var_type_stack.append(param_types)
+        self._var_elem_type_stack.append(param_elem_types)
         for stmt in node.body:
             self.visit(stmt)
+        self._var_elem_type_stack.pop()
+        self._var_type_stack.pop()
         self._local_bound_stack.pop()
         self._scope_stack.pop()
         self._local_imports = saved_local_imports
@@ -953,7 +2043,11 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._local_bound_stack.append(
             LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node)
         )
+        self._var_type_stack.append({})
+        self._var_elem_type_stack.append({})
         self.visit(node.body)
+        self._var_elem_type_stack.pop()
+        self._var_type_stack.pop()
         self._local_bound_stack.pop()
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -970,6 +2064,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                         line=node.lineno,
                         mode="read",
                         owner_hint=_compact_expr_label(node.args[0]),
+                        receiver_type=self._infer_expr_type(node.args[0]),
                     )
             case ast.Name(id="setattr") if len(node.args) >= 2:
                 self._add_call("setattr", "setattr", line=node.lineno, expr="setattr(...)")
@@ -980,15 +2075,28 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                         line=node.lineno,
                         mode="write",
                         owner_hint=_compact_expr_label(node.args[0]),
+                        receiver_type=self._infer_expr_type(node.args[0]),
                     )
             case ast.Name(id=fn_name):
                 self._add_call(fn_name, fn_name, line=node.lineno, expr=f"{fn_name}(...)")
-                resolved = self._resolve_head(fn_name)
-                if resolved:
-                    self._add_ref(
-                        resolved, line=node.lineno, role="call", expr=f"{fn_name}(...)"
-                    )
-                    self._mark_covered_dotted(node.func)
+                if fn_name in ("frozenset", "set") and len(node.args) == 1:
+                    seq = _SequenceEltsProbe()
+                    seq.visit(node.args[0])
+                    if seq.is_sequence:
+                        self._record_roster(
+                            node,
+                            lineno=node.lineno,
+                            container_kind=fn_name,
+                            key_nodes=seq.elts,
+                        )
+                        self._covered_roster_ids.add(id(node.args[0]))
+                else:
+                    resolved = self._resolve_head(fn_name)
+                    if resolved:
+                        self._add_ref(
+                            resolved, line=node.lineno, role="call", expr=f"{fn_name}(...)"
+                        )
+                        self._mark_covered_dotted(node.func)
             case ast.Attribute(value=owner_expr, attr=attr_name):
                 owner_label = _compact_expr_label(owner_expr)
                 callee_dotted = f"{owner_label}.{attr_name}"
@@ -1042,11 +2150,13 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             case ast.Store() | ast.Del():
                 mode = "write"
         owner_hint = _compact_expr_label(node.value)
+        receiver_type = self._infer_expr_type(node.value)
         self._add_field(
             node.attr,
             line=node.lineno,
             mode=mode,
             owner_hint=owner_hint,
+            receiver_type=receiver_type,
         )
         if id(node) not in self._covered_ref_node_ids:
             match node.value:
@@ -1055,7 +2165,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                     if dotted_owner:
                         head, sep, rest = dotted_owner.partition(".")
                         resolved = self._resolve_head(head)
-                        if resolved and head not in ("self", "cls"):
+                        if resolved and not _is_receiver_param_name(head):
                             target = (
                                 f"{resolved}.{rest}.{node.attr}"
                                 if sep
@@ -1075,7 +2185,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
             return
         match node.ctx:
             case ast.Load():
-                if node.id in ("self", "cls"):
+                if _is_receiver_param_name(node.id):
                     return
                 resolved = self._resolve_head(node.id)
                 if resolved:
@@ -1338,6 +2448,8 @@ def _summarize_module(
                             is_abstract=is_abs,
                             members=members,
                             dataclass_fields=dc_fields,
+                            family_key_spec=_extract_family_key_spec(stmt),
+                            enum_member_values=_extract_enum_member_values(stmt, raw_bases),
                         )
                     )
                     _collect_classes(stmt.body, qual)
@@ -1493,6 +2605,7 @@ def _summarize_module(
         module_name=module_name,
         top_bindings=top_bindings,
         local_top_level=local_top_level,
+        local_class_names=frozenset(c.short_name for c in classes),
     )
     collector.visit(tree)
 
@@ -1511,6 +2624,7 @@ def _summarize_module(
         symbols=tuple(symbols),
         type_aliases=lightweight.type_aliases,
         marker_classes=lightweight.marker_classes,
+        rosters=tuple(collector.rosters),
     )
     return (
         record,
@@ -1925,6 +3039,30 @@ class RepositoryQueryIndex:
         )
 
     @cached_property
+    def field_accesses_by_name(
+        self,
+    ) -> dict[str, tuple[tuple[str, int, str, str, str, int, str], ...]]:
+        grouped: dict[str, list[tuple[str, int, str, str, str, int, str]]] = defaultdict(
+            list
+        )
+        fields_by_path = self.field_accesses_by_path
+        for mod in self.modules:
+            src_path = mod.source_path
+            for (
+                fname,
+                lineno,
+                scope,
+                mode,
+                owner_hint,
+                loop_depth,
+                receiver_type,
+            ) in fields_by_path.get(src_path, ()):
+                grouped[fname].append(
+                    (src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type)
+                )
+        return {k: tuple(v) for k, v in grouped.items()}
+
+    @cached_property
     def call_sites_by_path(self) -> Mapping[str, tuple[CallSiteTuple, ...]]:
         if self._inline_calls is not None:
             return self._inline_calls
@@ -2083,10 +3221,21 @@ class RepositoryQueryIndex:
             normalized or query, self.modules_by_name.keys(), limit=limit
         )
 
+    @cached_property
+    def _mro_memo(self) -> dict[str, tuple[str, ...]]:
+        return {}
+
+    @cached_property
+    def _all_subclasses_memo(self) -> dict[str, tuple[QueryClassRecord, ...]]:
+        return {}
+
     def c3_mro(self, fqn: str) -> tuple[str, ...]:
         """Compute static C3 MRO for one indexed class."""
 
-        memo: dict[str, tuple[str, ...]] = {}
+        memo = self._mro_memo
+        cached = memo.get(fqn)
+        if cached is not None:
+            return cached
         visiting: set[str] = set()
 
         def _linearize(cur: str) -> tuple[str, ...]:
@@ -2102,6 +3251,7 @@ class RepositoryQueryIndex:
             for raw, resolved in zip(cls_rec.raw_bases, cls_rec.resolved_bases):
                 resolved_target = self._resolve_class_fqn(resolved)
                 base_keys.append(resolved_target if resolved_target else raw)
+            out: tuple[str, ...]
             if not base_keys:
                 out = (cur,)
             else:
@@ -2125,6 +3275,10 @@ class RepositoryQueryIndex:
         return _linearize(fqn)
 
     def all_subclasses(self, fqn: str) -> tuple[QueryClassRecord, ...]:
+        memo = self._all_subclasses_memo
+        cached = memo.get(fqn)
+        if cached is not None:
+            return cached
         seen: set[str] = set()
         queue: deque[str] = deque([fqn])
         result: list[QueryClassRecord] = []
@@ -2135,7 +3289,9 @@ class RepositoryQueryIndex:
                     seen.add(sub.fqn)
                     result.append(sub)
                     queue.append(sub.fqn)
-        return tuple(sorted(result, key=lambda c: c.fqn))
+        out = tuple(sorted(result, key=lambda c: c.fqn))
+        memo[fqn] = out
+        return out
 
     def internal_graph(
         self,
@@ -2228,6 +3384,23 @@ class RepositoryQueryIndex:
                 all_fqns.add(f"{outer_alias}.{nested_tail}")
         return tuple(sorted(all_fqns))
 
+    @cached_property
+    def _references_by_key(
+        self,
+    ) -> dict[str, tuple[tuple[str, int, str, str, str], ...]]:
+        grouped: dict[str, list[tuple[str, int, str, str, str]]] = defaultdict(list)
+        refs_by_path = self.references_by_path
+        for mod in self.modules:
+            src_path = mod.source_path
+            for target, lineno, scope, role, expr in refs_by_path.get(src_path, ()):
+                entry = (src_path, lineno, scope, role, expr)
+                grouped[target].append(entry)
+                prefix = target
+                while "." in prefix:
+                    prefix = prefix.rsplit(".", 1)[0]
+                    grouped[prefix].append(entry)
+        return {k: tuple(v) for k, v in grouped.items()}
+
     def references_to(
         self,
         symbol_fqn: str,
@@ -2238,31 +3411,434 @@ class RepositoryQueryIndex:
         directly or via any top-level module re-export."""
 
         target_fqns = self._reexport_fqns_for(symbol_fqn)
-        target_fqn_set = frozenset(target_fqns)
-        target_prefixes = tuple(f"{fqn}." for fqn in target_fqns)
-        refs_by_path = self.references_by_path
+        by_key = self._references_by_key
         seen: set[tuple[str, int, str, str, str]] = set()
         out: list[tuple[str, int, str, str, str]] = []
-        for mod in self.modules:
-            for target, lineno, scope, role, expr in refs_by_path.get(
-                mod.source_path, ()
-            ):
-                if (
-                    target in target_fqn_set
-                    or target.startswith(target_prefixes)
-                    or (short_name and target == short_name)
-                ):
-                    entry = (mod.source_path, lineno, scope, role, expr)
-                    if entry not in seen:
-                        seen.add(entry)
-                        out.append(entry)
+        lookup_keys = (*target_fqns, short_name) if short_name else target_fqns
+        for key in lookup_keys:
+            for entry in by_key.get(key, ()):
+                if entry not in seen:
+                    seen.add(entry)
+                    out.append(entry)
         out.sort(key=lambda item: (item[0], item[1], item[3]))
         return tuple(out)
+
+    @cached_property
+    def _dir_mtimes(self) -> dict[str, int]:
+        dirs: set[str] = {str(self.root)}
+        for mod in self.modules:
+            dirs.add(str(Path(mod.source_path).parent))
+        out: dict[str, int] = {}
+        for d in dirs:
+            try:
+                out[d] = os.stat(d).st_mtime_ns
+            except OSError:
+                out[d] = -1
+        return out
+
+    def is_stale(self) -> bool:
+        """Fast stat check across indexed files and directories for warm in-memory reuse."""
+
+        for mod in self.modules:
+            try:
+                st = os.stat(mod.source_path)
+            except OSError:
+                return True
+            if not mod.matches_stat(st.st_mtime_ns, st.st_size):
+                return True
+        for dir_path, prev_mtime in self._dir_mtimes.items():
+            try:
+                if os.stat(dir_path).st_mtime_ns != prev_mtime:
+                    return True
+            except OSError:
+                return True
+        return False
+
+    def _parse_external_module_classes(
+        self,
+        module_name: str,
+        parsed_cache: dict[str, tuple[str, dict[str, QueryClassRecord], dict[str, str]]],
+    ) -> tuple[str, dict[str, QueryClassRecord], dict[str, str]] | None:
+        cached = parsed_cache.get(module_name)
+        if cached is not None:
+            return cached
+        src_path = InstalledModule.source_path(module_name, repo_root=self.root)
+        if src_path is None:
+            return None
+        try:
+            text = src_path.read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(text, filename=str(src_path))
+        except (OSError, SyntaxError):
+            return None
+        identity = PythonModulePathIdentity(
+            path=src_path,
+            import_name=module_name,
+        )
+        _edges, top_bindings = _collect_imports(tree, identity)
+        cls_probe = _ClassDefListProbe()
+        for stmt in tree.body:
+            cls_probe.visit(stmt)
+        class_defs = cls_probe.class_defs
+        local_names = frozenset(cls_node.name for cls_node in class_defs)
+        cls_map: dict[str, QueryClassRecord] = {}
+        for stmt in class_defs:
+            raw_bases = tuple(_expr_label(b) for b in stmt.bases)
+            resolved_bases = tuple(
+                _resolve_expr_to_symbol(b, top_bindings, module_name, local_names)
+                for b in stmt.bases
+            )
+            members = _extract_class_members(stmt)
+            is_dc = any(_dataclass_decorator_flags(d)[0] for d in stmt.decorator_list)
+            dc_fields = _extract_dataclass_fields(stmt) if is_dc else ()
+            is_abs = any(m[4] for m in members) or any(
+                b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
+            )
+            cls_map[stmt.name] = QueryClassRecord(
+                fqn=f"{module_name}.{stmt.name}",
+                owner_module=module_name,
+                local_qualname=stmt.name,
+                line_span=(stmt.lineno, stmt.end_lineno or stmt.lineno),
+                doc_summary=_first_docstring_line(stmt),
+                decorator_names=tuple(_decorator_label(d) for d in stmt.decorator_list),
+                free_names=(),
+                short_name=stmt.name,
+                raw_bases=raw_bases,
+                resolved_bases=resolved_bases,
+                dataclass_flags=(is_dc, False, False),
+                is_nominal_family=_is_nominal_family_class(stmt, raw_bases),
+                is_abstract=is_abs,
+                members=members,
+                dataclass_fields=dc_fields,
+                family_key_spec=_extract_family_key_spec(stmt),
+                enum_member_values=_extract_enum_member_values(stmt, raw_bases),
+            )
+        entry = (src_path.as_posix(), cls_map, top_bindings)
+        parsed_cache[module_name] = entry
+        return entry
+
+    @cached_property
+    def external_base_classes(self) -> dict[str, tuple[QueryClassRecord, str]]:
+        """Installed external base classes referenced by repo classes, loaded purely via AST."""
+
+        seed_refs: set[str] = set()
+        for cls_rec in self.classes_by_fqn.values():
+            for base_ref in cls_rec.resolved_bases:
+                if base_ref in self.classes_by_fqn or "." not in base_ref:
+                    continue
+                tail = base_ref.rsplit(".", 1)[-1]
+                if tail in _EXTERNAL_BASE_SKIP_NAMES:
+                    continue
+                if self._resolve_class_fqn(base_ref) is not None:
+                    continue
+                seed_refs.add(base_ref)
+
+        parsed_cache: dict[str, tuple[str, dict[str, QueryClassRecord], dict[str, str]]] = {}
+        loaded: dict[str, tuple[QueryClassRecord, str]] = {}
+        queue: deque[str] = deque(sorted(seed_refs))
+        visited: set[str] = set()
+
+        while queue:
+            ref = queue.popleft()
+            if ref in visited or "." not in ref:
+                continue
+            visited.add(ref)
+            mod_name, cls_name = ref.rsplit(".", 1)
+            if cls_name in _EXTERNAL_BASE_SKIP_NAMES:
+                continue
+            parsed = self._parse_external_module_classes(mod_name, parsed_cache)
+            if parsed is None:
+                continue
+            src_path, cls_map, top_bindings = parsed
+            ext_cls = cls_map.get(cls_name)
+            if ext_cls is None:
+                reexported = top_bindings.get(cls_name, "")
+                if reexported and reexported not in visited:
+                    if "." in reexported:
+                        queue.append(reexported)
+                continue
+            loaded[ext_cls.fqn] = (ext_cls, src_path)
+            if ref != ext_cls.fqn:
+                loaded[ref] = (ext_cls, src_path)
+            for parent_ref in ext_cls.resolved_bases:
+                if "." in parent_ref and parent_ref not in visited:
+                    parent_tail = parent_ref.rsplit(".", 1)[-1]
+                    if parent_tail not in _EXTERNAL_BASE_SKIP_NAMES:
+                        queue.append(parent_ref)
+        return loaded
+
+    @cached_property
+    def external_classes_by_short_name(self) -> dict[str, tuple[tuple[QueryClassRecord, str], ...]]:
+        grouped: dict[str, list[tuple[QueryClassRecord, str]]] = defaultdict(list)
+        seen_fqns: set[str] = set()
+        for cls_rec, src_path in self.external_base_classes.values():
+            if cls_rec.fqn in seen_fqns:
+                continue
+            seen_fqns.add(cls_rec.fqn)
+            grouped[cls_rec.short_name].append((cls_rec, src_path))
+        return {
+            k: tuple(sorted(v, key=lambda item: item[0].fqn))
+            for k, v in grouped.items()
+        }
+
+    def find_external_classes(self, query: str) -> tuple[tuple[QueryClassRecord, str], ...]:
+        exact = self.external_base_classes.get(query)
+        if exact is not None:
+            return (exact,)
+        by_short = self.external_classes_by_short_name.get(query)
+        if by_short:
+            return by_short
+        suffix = f".{query}"
+        seen: set[str] = set()
+        matches: list[tuple[QueryClassRecord, str]] = []
+        for fqn, entry in self.external_base_classes.items():
+            if fqn.endswith(suffix) and entry[0].fqn not in seen:
+                seen.add(entry[0].fqn)
+                matches.append(entry)
+        matches.sort(key=lambda item: item[0].fqn)
+        return tuple(matches)
+
+    def external_mro(self, ext_fqn: str) -> tuple[tuple[QueryClassRecord, str], ...]:
+        """Walk an installed external class and its installed external bases."""
+
+        out: list[tuple[QueryClassRecord, str]] = []
+        visited: set[str] = set()
+        queue: deque[str] = deque([ext_fqn])
+        while queue:
+            cur = queue.popleft()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            entry = self.external_base_classes.get(cur)
+            if entry is None:
+                continue
+            cls_rec, _src = entry
+            out.append(entry)
+            for base_ref in cls_rec.resolved_bases:
+                if base_ref in self.external_base_classes and base_ref not in visited:
+                    queue.append(base_ref)
+                else:
+                    by_short = self.external_classes_by_short_name.get(
+                        base_ref.rsplit(".", 1)[-1], ()
+                    )
+                    if len(by_short) == 1 and by_short[0][0].fqn not in visited:
+                        queue.append(by_short[0][0].fqn)
+        return tuple(out)
+
+    def resolve_external_mro_member(
+        self,
+        requested_cls: QueryClassRecord,
+        member_name: str,
+    ) -> tuple[QueryClassRecord, ClassMemberTuple, str] | None:
+        """Resolve a member inherited from an installed external base of `requested_cls`."""
+
+        for anc_fqn in self.c3_mro(requested_cls.fqn):
+            anc_cls = self.classes_by_fqn.get(anc_fqn)
+            if anc_cls is None:
+                continue
+            for base_ref in anc_cls.resolved_bases:
+                if base_ref in self.classes_by_fqn:
+                    continue
+                ext_entries = self.find_external_classes(base_ref)
+                if not ext_entries:
+                    ext_entries = self.find_external_classes(base_ref.rsplit(".", 1)[-1])
+                for ext_cls, _src in ext_entries:
+                    for ext_anc, ext_src in self.external_mro(ext_cls.fqn):
+                        for member in ext_anc.members:
+                            if member[0] == member_name:
+                                return ext_anc, member, ext_src
+        return None
+
+    def repo_subclasses_of_external_base(
+        self,
+        ext_cls: QueryClassRecord,
+    ) -> tuple[QueryClassRecord, ...]:
+        """All repo-local classes inheriting an external base class (directly or transitively)."""
+
+        roots: list[QueryClassRecord] = []
+        for cls_rec in self.classes_by_fqn.values():
+            if any(
+                base_ref == ext_cls.fqn
+                or base_ref.rsplit(".", 1)[-1] == ext_cls.short_name
+                for base_ref in (*cls_rec.resolved_bases, *cls_rec.raw_bases)
+            ):
+                roots.append(cls_rec)
+        all_subs: dict[str, QueryClassRecord] = {}
+        for root_cls in roots:
+            all_subs[root_cls.fqn] = root_cls
+            for sub in self.all_subclasses(root_cls.fqn):
+                all_subs[sub.fqn] = sub
+        return tuple(sorted(all_subs.values(), key=lambda c: c.fqn))
+
+    def receiver_family_set(
+        self,
+        target_query: str,
+    ) -> tuple[str, frozenset[str], frozenset[str]]:
+        """Return `(label, matching_fqns, matching_short_names)` for a repo-local or external class."""
+
+        local_hits = self.find_classes(target_query)
+        if local_hits:
+            fqns: set[str] = set()
+            shorts: set[str] = set()
+            for cls_rec in local_hits:
+                fqns.add(cls_rec.fqn)
+                shorts.add(cls_rec.short_name)
+                for sub in self.all_subclasses(cls_rec.fqn):
+                    fqns.add(sub.fqn)
+                    shorts.add(sub.short_name)
+            label = local_hits[0].fqn if len(local_hits) == 1 else target_query
+            return label, frozenset(fqns), frozenset(shorts)
+        ext_hits = self.find_external_classes(target_query)
+        if ext_hits:
+            fqns = set()
+            shorts = set()
+            for ext_cls, _src in ext_hits:
+                fqns.add(ext_cls.fqn)
+                shorts.add(ext_cls.short_name)
+                for sub in self.repo_subclasses_of_external_base(ext_cls):
+                    fqns.add(sub.fqn)
+                    shorts.add(sub.short_name)
+            label = ext_hits[0][0].fqn if len(ext_hits) == 1 else target_query
+            return label, frozenset(fqns), frozenset(shorts)
+        tail = target_query.rsplit(".", 1)[-1]
+        return target_query, frozenset({target_query}), frozenset({tail})
+
+    def classify_receiver(
+        self,
+        receiver_type: str,
+        target_fqns: frozenset[str],
+        target_shorts: frozenset[str],
+    ) -> type[_ReceiverClassification]:
+        """Classify a static `receiver_type` into `_ReceiverClassification`."""
+
+        if not receiver_type:
+            return _UntypedReceiver
+        if receiver_type in target_fqns:
+            return _TypedMatchReceiver
+        resolved_cls = self.classes_by_fqn.get(receiver_type)
+        if resolved_cls is None:
+            by_short = self.classes_by_short_name.get(
+                receiver_type.rsplit(".", 1)[-1], ()
+            )
+            if len(by_short) == 1:
+                resolved_cls = by_short[0]
+        if resolved_cls is not None:
+            for anc_fqn in self.c3_mro(resolved_cls.fqn):
+                if anc_fqn in target_fqns or anc_fqn.rsplit(".", 1)[-1] in target_shorts:
+                    return _TypedMatchReceiver
+            return _OtherTypedReceiver
+        if receiver_type.rsplit(".", 1)[-1] in target_shorts:
+            return _TypedMatchReceiver
+        return _OtherTypedReceiver
+
+    def root_family_for_receiver(
+        self,
+        receiver_type: str,
+        ext_base_short: str = "",
+    ) -> str:
+        """Map a receiver type to its enclosing nominal family root (or class short name)."""
+
+        if not receiver_type:
+            return "<untyped>"
+        cls_rec = self.classes_by_fqn.get(receiver_type)
+        if cls_rec is None:
+            by_short = self.classes_by_short_name.get(
+                receiver_type.rsplit(".", 1)[-1], ()
+            )
+            if len(by_short) == 1:
+                cls_rec = by_short[0]
+        if cls_rec is None:
+            return receiver_type.rsplit(".", 1)[-1]
+        mro = self.c3_mro(cls_rec.fqn)
+        repo_chain = [
+            self.classes_by_fqn[anc]
+            for anc in mro
+            if anc in self.classes_by_fqn
+        ]
+        if ext_base_short:
+            for cand in reversed(repo_chain):
+                if any(
+                    b.rsplit(".", 1)[-1] == ext_base_short
+                    for b in (*cand.resolved_bases, *cand.raw_bases)
+                ):
+                    return cand.fqn
+        return cls_rec.fqn
+
+    @cached_property
+    def family_roots_member_names(self) -> dict[str, dict[str, str]]:
+        """Derived member-name maps for every top-level Enum / DeclaredFamily / Case root."""
+
+        direct_subs = self.direct_subclasses
+        candidate_names: dict[str, dict[str, str]] = {}
+        for cand in self.classes_by_fqn.values():
+            if not (cand.enum_member_values or cand.fqn in direct_subs):
+                continue
+            cand_names = self.family_member_names(cand)
+            if cand_names:
+                candidate_names[cand.fqn] = cand_names
+        return {
+            cand_fqn: cand_names
+            for cand_fqn, cand_names in candidate_names.items()
+            if not any(anc in candidate_names for anc in self.c3_mro(cand_fqn)[1:])
+        }
+
+    def family_member_names(
+        self,
+        family_cls: QueryClassRecord,
+    ) -> dict[str, str]:
+        """Derive `{wire_name: member_fqn}` for a `DeclaredFamily`, `Enum`, or `Case` root."""
+
+        names: dict[str, str] = {}
+        if family_cls.enum_member_values:
+            for member_attr, raw_val in family_cls.enum_member_values:
+                names[raw_val] = f"{family_cls.fqn}.{member_attr}"
+            return names
+
+        affix = family_cls.family_key_spec[0]
+        if not affix:
+            for anc_fqn in self.c3_mro(family_cls.fqn)[1:]:
+                anc = self.classes_by_fqn.get(anc_fqn)
+                if anc is not None and anc.family_key_spec[0]:
+                    affix = anc.family_key_spec[0]
+                    break
+
+        is_declared_family = family_cls.is_nominal_family or any(
+            b.rsplit(".", 1)[-1].endswith("Family")
+            for b in (*family_cls.resolved_bases, *family_cls.raw_bases)
+        )
+        for sub in self.all_subclasses(family_cls.fqn):
+            if sub.enum_member_values:
+                for member_attr, raw_val in sub.enum_member_values:
+                    names[raw_val] = f"{sub.fqn}.{member_attr}"
+                continue
+            _sub_affix, explicit_name, is_unnamed = sub.family_key_spec
+            if is_unnamed or sub.is_abstract:
+                continue
+            if explicit_name:
+                names[explicit_name] = sub.fqn
+                continue
+            if is_declared_family:
+                sub_affix = affix
+                if not sub_affix:
+                    for anc_fqn in self.c3_mro(sub.fqn)[1:]:
+                        anc = self.classes_by_fqn.get(anc_fqn)
+                        if anc is not None and anc.family_key_spec[0]:
+                            sub_affix = anc.family_key_spec[0]
+                            break
+                stem = (
+                    sub.short_name.removesuffix(sub_affix)
+                    if sub_affix and sub.short_name.endswith(sub_affix)
+                    else sub.short_name
+                )
+                derived = _declared_words(stem)
+                if derived:
+                    names[derived] = sub.fqn
+        return names
 
 
 class QueryVerb(ABC, metaclass=AutoRegisterMeta):
     """Nominal family of interactive `nra query` subcommands."""
 
+    __registry__: ClassVar[dict[str, type[QueryVerb]]]
     __registry_key__: ClassVar[str] = "verb_name"
     verb_name: ClassVar[str]
     help_text: ClassVar[str]
@@ -2276,6 +3852,10 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
         return Path(args.root)
 
     @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
+        return [cls.verb_name, *targets, root]
+
+    @classmethod
     @abstractmethod
     def execute(
         cls,
@@ -2284,24 +3864,62 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
     ) -> QueryResult: ...
 
 
-class MroQueryVerb(QueryVerb):
-    verb_name = "mro"
-    help_text = "C3 MRO, method override table, MRO dataclass fields, and subclasses"
+class _BatchTargetQueryVerb(QueryVerb):
+    """Shared batch-target CLI parsing (`target [target ...] [ROOT]`) for multi-target verbs."""
+
+    target_help: ClassVar[str]
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target", help="Class name or dotted qualname")
         parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
+            "targets",
+            nargs="+",
+            help=f"{cls.target_help} (pass multiple targets in one batch; optional trailing ROOT dir)",
         )
         parser.add_argument(
-            "--method",
+            "--root",
+            dest="root_override",
             default="",
-            help="Filter override table to one method/attribute name",
+            help="Repository root to query (default: trailing directory arg or .)",
         )
+        cls.configure_verb_arguments(parser)
+
+    @classmethod
+    def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
+        """Override in subclasses that accept verb-specific flags."""
+
+    @classmethod
+    def _split_targets_and_root(
+        cls,
+        args: argparse.Namespace,
+    ) -> tuple[tuple[str, ...], Path]:
+        raw_targets = tuple(str(item) for item in args.targets)
+        root_override = str(args.root_override or "")
+        if root_override:
+            return raw_targets, Path(root_override)
+        if len(raw_targets) >= 2 and Path(raw_targets[-1]).is_dir():
+            return raw_targets[:-1], Path(raw_targets[-1])
+        return raw_targets, Path(".")
+
+    @classmethod
+    def resolve_root(cls, args: argparse.Namespace) -> Path:
+        _targets, root_path = cls._split_targets_and_root(args)
+        return root_path
+
+    @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
+        if not targets:
+            raise ValueError(f"Verb {cls.verb_name!r} requires at least one target")
+        return [cls.verb_name, *targets, "--root", root]
+
+    @classmethod
+    @abstractmethod
+    def execute_one(
+        cls,
+        index: RepositoryQueryIndex,
+        target: str,
+        args: argparse.Namespace,
+    ) -> QueryResult: ...
 
     @classmethod
     def execute(
@@ -2309,35 +3927,43 @@ class MroQueryVerb(QueryVerb):
         index: RepositoryQueryIndex,
         args: argparse.Namespace,
     ) -> QueryResult:
-        matches = index.find_classes(args.target)
+        targets, _root_path = cls._split_targets_and_root(args)
+        if len(targets) == 1:
+            return cls.execute_one(index, targets[0], args)
+        results = [cls.execute_one(index, target, args) for target in targets]
+        return QueryResult.from_batch(index.root, targets, results)
+
+
+class MroQueryVerb(_BatchTargetQueryVerb):
+    verb_name = "mro"
+    help_text = "C3 MRO, method override table, MRO dataclass fields, and subclasses"
+    target_help = "Class name or dotted qualname"
+
+    @classmethod
+    def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--method",
+            default="",
+            help="Filter override table to one method/attribute name",
+        )
+
+    @classmethod
+    def execute_one(
+        cls,
+        index: RepositoryQueryIndex,
+        target_name: str,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        matches = index.find_classes(target_name)
         if not matches:
             return QueryResult.not_found(
                 "class",
-                args.target,
+                target_name,
                 index.root,
-                suggestions=index.suggest_classes(args.target),
+                suggestions=index.suggest_classes(target_name),
             )
         if len(matches) > 1:
-            lines = [f"Multiple classes match {args.target!r}; qualify with module:"]
-            for m in matches:
-                loc = f"{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}"
-                lines.append(f"  {m.fqn}  ({loc})")
-            return QueryResult(
-                text="\n".join(lines),
-                json_payload={
-                    "ambiguous": [
-                        {
-                            "fqn": m.fqn,
-                            "file": index.relpath(
-                                index.module_source_path(m.owner_module)
-                            ),
-                            "line": m.start_line,
-                        }
-                        for m in matches
-                    ]
-                },
-                exit_code=2,
-            )
+            return QueryResult.ambiguous_classes(index, target_name, matches)
 
         target = matches[0]
         mro = index.c3_mro(target.fqn)
@@ -2473,29 +4099,25 @@ class MroQueryVerb(QueryVerb):
                 for s in subclasses
             ],
         }
-        return QueryResult(text="\n".join(lines), json_payload=payload)
+        return QueryResult.from_lines(lines, payload)
 
 
-class SymbolQueryVerb(QueryVerb):
+class SymbolQueryVerb(_BatchTargetQueryVerb):
     verb_name = "symbol"
     help_text = "Declaration location, signature, lexical deps, callers, and optional source"
+    target_help = "Symbol name, bare method/member name, Module.Symbol, or Class.method"
 
     @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "target",
-            help="Symbol name, bare method/member name, Module.Symbol, or Class.method",
-        )
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+    def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "--source",
             action="store_true",
             help="Print the declaration's exact source lines",
+        )
+        parser.add_argument(
+            "--receiver",
+            default="",
+            help="Filter/classify attribute references by receiver class or family",
         )
         parser.add_argument(
             "--limit",
@@ -2505,36 +4127,17 @@ class SymbolQueryVerb(QueryVerb):
         )
 
     @classmethod
-    def execute(
+    def execute_one(
         cls,
         index: RepositoryQueryIndex,
+        target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        matches = index.find_symbols(args.target)
+        matches = index.find_symbols(target_name)
         if not matches:
-            return cls._execute_method_fallback(index, args)
+            return cls._execute_method_fallback(index, target_name, args)
         if len(matches) > 1:
-            lines = [f"Multiple symbols match {args.target!r}; qualify with module:"]
-            for m in matches:
-                loc = f"{index.relpath(index.module_source_path(m.owner_module))}:{m.start_line}"
-                lines.append(f"  {m.fqn}  [{m.decl_kind}]  ({loc})")
-            return QueryResult(
-                text="\n".join(lines),
-                json_payload={
-                    "ambiguous": [
-                        {
-                            "fqn": m.fqn,
-                            "kind": m.decl_kind,
-                            "file": index.relpath(
-                                index.module_source_path(m.owner_module)
-                            ),
-                            "line": m.start_line,
-                        }
-                        for m in matches
-                    ]
-                },
-                exit_code=2,
-            )
+            return QueryResult.ambiguous_symbols(index, target_name, matches)
 
         sym = matches[0]
         mod_path = index.module_source_path(sym.owner_module)
@@ -2620,7 +4223,7 @@ class SymbolQueryVerb(QueryVerb):
         }
         if args.source:
             payload["source"] = source_snippet
-        return QueryResult(text="\n".join(lines), json_payload=payload)
+        return QueryResult.from_lines(lines, payload)
 
     @staticmethod
     def _member_source_span(
@@ -2643,56 +4246,18 @@ class SymbolQueryVerb(QueryVerb):
                     return lineno, end_lineno or lineno
         return member_line, member_line
 
-    @classmethod
-    def _render_member_result(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-        requested_cls: QueryClassRecord,
-        owner_cls: QueryClassRecord,
-        member_row: ClassMemberTuple,
-    ) -> QueryResult:
-        m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
-        mod_path = index.module_source_path(owner_cls.owner_module)
-        cls_file = index.relpath(mod_path)
-        refs = index.references_to(
-            f"{owner_cls.fqn}.{m_name}",
-            short_name="",
-        )
-        if requested_cls.fqn != owner_cls.fqn:
-            req_refs = index.references_to(
-                f"{requested_cls.fqn}.{m_name}",
-                short_name="",
-            )
-            seen_refs = set(refs)
-            refs = tuple((*refs, *(r for r in req_refs if r not in seen_refs)))
-        direct_keys = {(r[0], r[1]) for r in refs}
-        attr_refs: list[tuple[str, int, str, str, str]] = []
-        fields_by_path = index.field_accesses_by_path
-        for mod in index.modules:
-            for fname, lineno, scope, mode, owner_hint, _loop_depth in fields_by_path.get(
-                mod.source_path, ()
-            ):
-                if (
-                    fname == m_name
-                    and mode != "declare"
-                    and (mod.source_path, lineno) not in direct_keys
-                ):
-                    attr_refs.append(
-                        (mod.source_path, lineno, scope, mode, owner_hint)
-                    )
-        attr_refs.sort(key=lambda item: (item[0], item[1]))
-
-        header = f"MEMBER {owner_cls.fqn}.{m_name} [{m_kind}]"
-        if requested_cls.fqn != owner_cls.fqn:
-            header = f"{header} (inherited by {requested_cls.fqn})"
-        end_line = m_line
-        source_snippet = ""
-        if args.source and mod_path:
+    @staticmethod
+    def _format_member_source(
+        mod_path: str,
+        cls_file: str,
+        m_line: int,
+        include_source: bool,
+    ) -> tuple[str, int, str]:
+        if include_source and mod_path:
             raw_text = Path(mod_path).read_text(
                 encoding="utf-8", errors="replace"
             )
-            start_line, end_line = cls._member_source_span(raw_text, m_line)
+            start_line, end_line = SymbolQueryVerb._member_source_span(raw_text, m_line)
             raw_lines = raw_text.splitlines()
             start = max(start_line - 1, 0)
             stop = min(end_line, len(raw_lines))
@@ -2705,44 +4270,192 @@ class SymbolQueryVerb(QueryVerb):
                 f"{cls_file}:{start_line}-{end_line} "
                 f"({end_line - start_line + 1} lines)"
             )
-        else:
-            loc_str = f"{cls_file}:{m_line}"
+            return loc_str, end_line, source_snippet
+        return f"{cls_file}:{m_line}", m_line, ""
 
+    @classmethod
+    def _render_member_result(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        requested_cls: QueryClassRecord,
+        owner_cls: QueryClassRecord,
+        member_row: ClassMemberTuple,
+        *,
+        owner_source_path: str = "",
+        is_external_owner: bool = False,
+    ) -> QueryResult:
+        m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
+        mod_path = owner_source_path or index.module_source_path(owner_cls.owner_module)
+        cls_file = mod_path if is_external_owner else index.relpath(mod_path)
+        refs = index.references_to(
+            f"{owner_cls.fqn}.{m_name}",
+            short_name="",
+        )
+        if requested_cls.fqn != owner_cls.fqn:
+            req_refs = index.references_to(
+                f"{requested_cls.fqn}.{m_name}",
+                short_name="",
+            )
+            seen_refs = set(refs)
+            refs = tuple((*refs, *(r for r in req_refs if r not in seen_refs)))
+        direct_keys = {(r[0], r[1]) for r in refs}
+
+        receiver_query = str(args.receiver or "") or requested_cls.fqn
+        receiver_label, target_fqns, target_shorts = index.receiver_family_set(
+            receiver_query
+        )
+        receiver_short = receiver_label.rsplit(".", 1)[-1]
+
+        attr_refs: list[tuple[str, int, str, str, str, str, str]] = []
+        typed_refs: list[tuple[str, int, str, str, str, str]] = []
+        untyped_refs: list[tuple[str, int, str, str, str, str]] = []
+        other_typed_refs: list[tuple[str, int, str, str, str, str]] = []
+        other_receiver_counts: Counter[str] = Counter()
+
+        for (
+            src_path,
+            lineno,
+            scope,
+            mode,
+            owner_hint,
+            _loop_depth,
+            receiver_type,
+        ) in index.field_accesses_by_name.get(m_name, ()):
+            if mode != "declare" and (src_path, lineno) not in direct_keys:
+                bucket = index.classify_receiver(
+                    receiver_type, target_fqns, target_shorts
+                )
+                item = (
+                    src_path,
+                    lineno,
+                    scope,
+                    mode,
+                    owner_hint,
+                    receiver_type,
+                )
+                attr_refs.append((*item, bucket.match_label))
+                bucket.record_member_ref(
+                    item,
+                    typed_refs=typed_refs,
+                    untyped_refs=untyped_refs,
+                    other_typed_refs=other_typed_refs,
+                    other_receiver_counts=other_receiver_counts,
+                )
+        attr_refs.sort(key=lambda item: (item[0], item[1]))
+        typed_refs.sort(key=lambda item: (item[0], item[1]))
+        untyped_refs.sort(key=lambda item: (item[0], item[1]))
+        other_typed_refs.sort(key=lambda item: (item[0], item[1]))
+
+        prefix = "EXTERNAL MEMBER" if is_external_owner else "MEMBER"
+        header = f"{prefix} {owner_cls.fqn}.{m_name} [{m_kind}]"
+        if requested_cls.fqn != owner_cls.fqn:
+            header = f"{header} (inherited by {requested_cls.fqn})"
+        loc_str, end_line, source_snippet = cls._format_member_source(
+            mod_path, cls_file, m_line, bool(args.source)
+        )
+
+        limit = int(args.limit)
         lines = [
             header,
             f"  loc: {loc_str}",
             f"  sig: {m_sig}",
             f"  direct qualified refs ({len(refs)}):",
         ]
-        for r in refs[: args.limit]:
+        shown_direct = refs if limit <= 0 else refs[:limit]
+        for r in shown_direct:
             lines.append(
                 f"    {index.relpath(r[0])}:{r[1]}  in {r[2]}  :: {r[4]}"
             )
-        if len(refs) > args.limit:
+        if limit > 0 and len(refs) > limit:
             lines.append(
-                f"    ... +{len(refs) - args.limit} more (pass --limit N to expand)"
+                f"    ... +{len(refs) - limit} more (pass --limit N to expand)"
             )
-        lines.append(f"  attribute refs across repo ({len(attr_refs)}):")
-        for a_path, a_line, a_scope, a_mode, a_owner in attr_refs[: args.limit]:
+        lines.append(
+            f"  attribute refs across repo ({len(attr_refs)} total: "
+            f"{len(typed_refs)} typed match [{receiver_short}], "
+            f"{len(untyped_refs)} untyped / name-only, "
+            f"{len(other_typed_refs)} other typed receivers):"
+        )
+        if typed_refs:
+            lines.append(f"    [typed matches: {receiver_short}] ({len(typed_refs)}):")
+            shown_typed = typed_refs if limit <= 0 else typed_refs[:limit]
+            for a_path, a_line, a_scope, a_mode, a_owner, a_recv in shown_typed:
+                recv_short = a_recv.rsplit(".", 1)[-1]
+                lines.append(
+                    f"      {index.relpath(a_path)}:{a_line}  in {a_scope}  "
+                    f"({a_owner}.{m_name} : {recv_short}) [{a_mode}]"
+                )
+            if limit > 0 and len(typed_refs) > limit:
+                lines.append(
+                    f"      ... +{len(typed_refs) - limit} more (pass --limit 0 to expand)"
+                )
+        if untyped_refs:
+            lines.append(f"    [untyped / name-only] ({len(untyped_refs)}):")
+            shown_untyped = untyped_refs if limit <= 0 else untyped_refs[:limit]
+            for a_path, a_line, a_scope, a_mode, a_owner, _a_recv in shown_untyped:
+                lines.append(
+                    f"      {index.relpath(a_path)}:{a_line}  in {a_scope}  "
+                    f"({a_owner}.{m_name}) [{a_mode}]"
+                )
+            if limit > 0 and len(untyped_refs) > limit:
+                lines.append(
+                    f"      ... +{len(untyped_refs) - limit} more (pass --limit 0 to expand)"
+                )
+        if other_typed_refs:
+            top_other = ", ".join(
+                f"{name} ({count})"
+                for name, count in sorted(
+                    other_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0])
+                )[:8]
+            )
+            extra_other = (
+                f" (+{len(other_receiver_counts) - 8} types)"
+                if len(other_receiver_counts) > 8
+                else ""
+            )
             lines.append(
-                f"    {index.relpath(a_path)}:{a_line}  in {a_scope}  "
-                f"({a_owner}.{m_name}) [{a_mode}]"
+                f"    [other typed receivers] ({len(other_typed_refs)}): {top_other}{extra_other}"
             )
-        if len(attr_refs) > args.limit:
-            lines.append(
-                f"    ... +{len(attr_refs) - args.limit} more (pass --limit N to expand)"
-            )
+            other_cap = len(other_typed_refs) if limit <= 0 else min(limit, 10)
+            for a_path, a_line, a_scope, a_mode, a_owner, a_recv in other_typed_refs[:other_cap]:
+                recv_short = a_recv.rsplit(".", 1)[-1]
+                lines.append(
+                    f"      {index.relpath(a_path)}:{a_line}  in {a_scope}  "
+                    f"({a_owner}.{m_name} : {recv_short}) [{a_mode}]"
+                )
+            if len(other_typed_refs) > other_cap:
+                lines.append(
+                    f"      ... +{len(other_typed_refs) - other_cap} more (pass --limit 0 to expand)"
+                )
         if args.source and source_snippet:
             lines.append("  source:")
             lines.extend(f"  {line}" for line in source_snippet.splitlines())
 
+        def _attr_json(
+            rows: Sequence[tuple[str, int, str, str, str, str]],
+        ) -> list[dict[str, object]]:
+            return [
+                {
+                    "file": index.relpath(a[0]),
+                    "line": a[1],
+                    "scope": a[2],
+                    "mode": a[3],
+                    "owner_hint": a[4],
+                    "receiver_type": a[5],
+                }
+                for a in rows
+            ]
+
         payload: dict[str, object] = {
             "fqn": f"{owner_cls.fqn}.{m_name}",
             "kind": m_kind,
+            "external_owner": is_external_owner,
             "file": cls_file,
             "line": m_line,
             "end_line": end_line,
             "signature": m_sig,
+            "receiver_filter": receiver_label,
             "references": [
                 {
                     "file": index.relpath(r[0]),
@@ -2760,15 +4473,175 @@ class SymbolQueryVerb(QueryVerb):
                     "scope": a[2],
                     "mode": a[3],
                     "owner_hint": a[4],
+                    "receiver_type": a[5],
+                    "receiver_match": a[6],
                 }
                 for a in attr_refs
             ],
+            "typed_attribute_references": _attr_json(typed_refs),
+            "untyped_attribute_references": _attr_json(untyped_refs),
+            "other_typed_attribute_references": _attr_json(other_typed_refs),
+            "other_receiver_counts": dict(
+                sorted(other_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            ),
         }
         if requested_cls.fqn != owner_cls.fqn:
             payload["inherited_by"] = requested_cls.fqn
         if args.source:
             payload["source"] = source_snippet
-        return QueryResult(text="\n".join(lines), json_payload=payload)
+        return QueryResult.from_lines(lines, payload)
+
+    @classmethod
+    def _render_external_member_result(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+        requested_ext_cls: QueryClassRecord,
+        owner_ext_cls: QueryClassRecord,
+        member_row: ClassMemberTuple,
+        owner_source_path: str,
+    ) -> QueryResult:
+        m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
+        repo_subs = index.repo_subclasses_of_external_base(requested_ext_cls)
+        receiver_query = str(args.receiver or "")
+        receiver_filter_data = (
+            index.receiver_family_set(receiver_query) if receiver_query else None
+        )
+
+        # Build lookup of call expressions by (source_path, lineno) for this member name.
+        call_expr_by_site: dict[tuple[str, int], str] = {}
+        calls_by_path = index.call_sites_by_path
+        for mod in index.modules:
+            for callee_leaf, _dotted, lineno, _scope, _depth, expr in calls_by_path.get(
+                mod.source_path, ()
+            ):
+                if callee_leaf == m_name:
+                    call_expr_by_site[(mod.source_path, lineno)] = expr
+
+        sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]] = defaultdict(
+            list
+        )
+        excluded_counter = [0]
+        seen_sites: set[tuple[str, int, str]] = set()
+        for (
+            src_path,
+            lineno,
+            scope,
+            mode,
+            owner_hint,
+            _loop_depth,
+            receiver_type,
+        ) in index.field_accesses_by_name.get(m_name, ()):
+            if mode == "declare":
+                continue
+            bucket: type[_ReceiverClassification] = _TypedMatchReceiver
+            if receiver_filter_data is not None:
+                _label, target_fqns, target_shorts = receiver_filter_data
+                bucket = index.classify_receiver(
+                    receiver_type, target_fqns, target_shorts
+                )
+            bucket.record_external_site(
+                src_path=src_path,
+                lineno=lineno,
+                scope=scope,
+                mode=mode,
+                owner_hint=owner_hint,
+                receiver_type=receiver_type,
+                m_name=m_name,
+                ext_base_short=requested_ext_cls.short_name,
+                index=index,
+                seen_sites=seen_sites,
+                call_expr_by_site=call_expr_by_site,
+                sites_by_family=sites_by_family,
+                excluded_counter=excluded_counter,
+            )
+        excluded_other = excluded_counter[0]
+
+        ordered_families = sorted(
+            sites_by_family.items(),
+            key=lambda kv: (kv[0] == "<untyped>", -len(kv[1]), kv[0]),
+        )
+        total_sites = sum(len(rows) for _fam, rows in ordered_families)
+        untyped_sites = len(sites_by_family.get("<untyped>", ()))
+        typed_family_count = sum(1 for fam, _rows in ordered_families if fam != "<untyped>")
+
+        header = f"EXTERNAL MEMBER {owner_ext_cls.fqn}.{m_name} [{m_kind}]"
+        if requested_ext_cls.fqn != owner_ext_cls.fqn:
+            header = f"{header} (inherited by {requested_ext_cls.fqn})"
+        loc_str, end_line, source_snippet = cls._format_member_source(
+            owner_source_path, owner_source_path, m_line, bool(args.source)
+        )
+
+        lines = [
+            header,
+            f"  loc: {loc_str}",
+            f"  sig: {m_sig}",
+            f"  repo subclasses of {requested_ext_cls.short_name}: {len(repo_subs)}",
+        ]
+        filter_note = (
+            f", filtered receiver={receiver_query!r}, excluded_other_typed={excluded_other}"
+            if receiver_query
+            else ""
+        )
+        lines.append(
+            f"  sites by receiver family ({total_sites} total across "
+            f"{typed_family_count} typed families, {untyped_sites} untyped{filter_note}):"
+        )
+        limit = int(args.limit)
+        shown = 0
+        for fam_key, fam_rows in ordered_families:
+            fam_rows.sort(key=lambda item: (item[0], item[1]))
+            fam_label = fam_key if fam_key == "<untyped>" else fam_key.rsplit(".", 1)[-1]
+            lines.append(f"    {fam_label} ({len(fam_rows)})  [{fam_key}]:")
+            for s_path, s_line, s_scope, s_mode, s_expr, _s_recv in fam_rows:
+                if limit > 0 and shown >= limit:
+                    break
+                lines.append(
+                    f"      {index.relpath(s_path)}:{s_line}  in {s_scope}  "
+                    f":: {s_expr} [{s_mode}]"
+                )
+                shown += 1
+            if limit > 0 and shown >= limit:
+                break
+        if limit > 0 and total_sites > shown:
+            lines.append(
+                f"    ... +{total_sites - shown} more (pass --limit 0 to expand)"
+            )
+        if args.source and source_snippet:
+            lines.append("  source:")
+            lines.extend(f"  {line}" for line in source_snippet.splitlines())
+
+        payload: dict[str, object] = {
+            "fqn": f"{owner_ext_cls.fqn}.{m_name}",
+            "kind": m_kind,
+            "external_owner": True,
+            "file": owner_source_path,
+            "line": m_line,
+            "end_line": end_line,
+            "signature": m_sig,
+            "repo_subclass_count": len(repo_subs),
+            "total_sites": total_sites,
+            "untyped_site_count": untyped_sites,
+            "sites_by_receiver_family": {
+                fam_key: [
+                    {
+                        "file": index.relpath(r[0]),
+                        "line": r[1],
+                        "scope": r[2],
+                        "mode": r[3],
+                        "expr": r[4],
+                        "receiver_type": r[5],
+                    }
+                    for r in fam_rows
+                ]
+                for fam_key, fam_rows in ordered_families
+            },
+        }
+        if requested_ext_cls.fqn != owner_ext_cls.fqn:
+            payload["inherited_by"] = requested_ext_cls.fqn
+        if args.source:
+            payload["source"] = source_snippet
+        return QueryResult.from_lines(lines, payload)
 
     @staticmethod
     def _resolve_mro_member(
@@ -2789,13 +4662,17 @@ class SymbolQueryVerb(QueryVerb):
     def _ambiguous_members_result(
         index: RepositoryQueryIndex,
         target: str,
-        matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple]],
+        matches: Sequence[tuple[QueryClassRecord, ClassMemberTuple, str]],
     ) -> QueryResult:
         lines = [f"Multiple class members match {target!r}; qualify with Class.member:"]
         ambiguous_items: list[dict[str, object]] = []
-        for owner_cls, member_row in matches:
+        for owner_cls, member_row, src_override in matches:
             m_name, m_kind, m_line, _m_sig, _m_abs, _m_call = member_row
-            rel_file = index.relpath(index.module_source_path(owner_cls.owner_module))
+            rel_file = (
+                src_override
+                if src_override
+                else index.relpath(index.module_source_path(owner_cls.owner_module))
+            )
             fqn = f"{owner_cls.fqn}.{m_name}"
             lines.append(f"  {fqn}  [{m_kind}]  ({rel_file}:{m_line})")
             ambiguous_items.append(
@@ -2806,71 +4683,145 @@ class SymbolQueryVerb(QueryVerb):
                     "line": m_line,
                 }
             )
-        return QueryResult(
-            text="\n".join(lines),
-            json_payload={"ambiguous": ambiguous_items},
-            exit_code=2,
-        )
+        return QueryResult.from_lines(lines, {"ambiguous": ambiguous_items}, exit_code=2)
 
     @classmethod
     def _execute_method_fallback(
         cls,
         index: RepositoryQueryIndex,
+        target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        if "." in args.target:
-            cls_query, method_name = args.target.rsplit(".", 1)
+        if "." in target_name:
+            cls_query, method_name = target_name.rsplit(".", 1)
             cls_matches = index.find_classes(cls_query)
-            resolved: list[tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple]] = []
+            resolved: list[
+                tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str, bool]
+            ] = []
             seen_owners: set[tuple[str, str]] = set()
             for requested_cls in cls_matches:
                 hit = cls._resolve_mro_member(index, requested_cls, method_name)
-                if hit is None:
+                if hit is not None:
+                    owner_cls, member_row = hit
+                    key = (owner_cls.fqn, member_row[0])
+                    if key not in seen_owners:
+                        seen_owners.add(key)
+                        resolved.append(
+                            (requested_cls, owner_cls, member_row, "", False)
+                        )
                     continue
-                owner_cls, member_row = hit
-                key = (owner_cls.fqn, member_row[0])
-                if key not in seen_owners:
-                    seen_owners.add(key)
-                    resolved.append((requested_cls, owner_cls, member_row))
+                ext_hit = index.resolve_external_mro_member(requested_cls, method_name)
+                if ext_hit is not None:
+                    ext_owner, member_row, ext_src = ext_hit
+                    key = (ext_owner.fqn, member_row[0])
+                    if key not in seen_owners:
+                        seen_owners.add(key)
+                        resolved.append(
+                            (requested_cls, ext_owner, member_row, ext_src, True)
+                        )
             if len(resolved) == 1:
-                requested_cls, owner_cls, member_row = resolved[0]
+                requested_cls, owner_cls, member_row, ext_src, is_ext = resolved[0]
                 return cls._render_member_result(
-                    index, args, requested_cls, owner_cls, member_row
+                    index,
+                    args,
+                    requested_cls,
+                    owner_cls,
+                    member_row,
+                    owner_source_path=ext_src,
+                    is_external_owner=is_ext,
                 )
             if len(resolved) > 1:
                 return cls._ambiguous_members_result(
                     index,
-                    args.target,
-                    [(owner_cls, member_row) for _req, owner_cls, member_row in resolved],
+                    target_name,
+                    [
+                        (owner_cls, member_row, ext_src)
+                        for _req, owner_cls, member_row, ext_src, _is_ext in resolved
+                    ],
                 )
+
+            ext_cls_matches = index.find_external_classes(cls_query)
+            ext_resolved: list[
+                tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str]
+            ] = []
+            seen_ext: set[tuple[str, str]] = set()
+            for req_ext, _req_src in ext_cls_matches:
+                for anc_ext, anc_src in index.external_mro(req_ext.fqn):
+                    for member_row in anc_ext.members:
+                        if member_row[0] == method_name:
+                            key = (anc_ext.fqn, member_row[0])
+                            if key not in seen_ext:
+                                seen_ext.add(key)
+                                ext_resolved.append(
+                                    (req_ext, anc_ext, member_row, anc_src)
+                                )
+                            break
+                    if ext_resolved and ext_resolved[-1][0].fqn == req_ext.fqn:
+                        break
+            if len(ext_resolved) == 1:
+                req_ext, owner_ext, member_row, ext_src = ext_resolved[0]
+                return cls._render_external_member_result(
+                    index, args, req_ext, owner_ext, member_row, ext_src
+                )
+            if len(ext_resolved) > 1:
+                return cls._ambiguous_members_result(
+                    index,
+                    target_name,
+                    [
+                        (owner_ext, member_row, ext_src)
+                        for _req, owner_ext, member_row, ext_src in ext_resolved
+                    ],
+                )
+
             return QueryResult.not_found(
                 "symbol",
-                args.target,
+                target_name,
                 index.root,
-                suggestions=index.suggest_symbols(args.target),
+                suggestions=index.suggest_symbols(target_name),
             )
 
-        member_name = args.target
-        direct_matches: list[tuple[QueryClassRecord, ClassMemberTuple]] = []
+        member_name = target_name
+        direct_matches: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
         for owner_cls in sorted(
             index.classes_by_fqn.values(), key=lambda c: c.fqn
         ):
             for entry in owner_cls.members:
                 if entry[0] == member_name:
-                    direct_matches.append((owner_cls, entry))
+                    direct_matches.append((owner_cls, entry, ""))
                     break
-        if len(direct_matches) == 1:
-            owner_cls, member_row = direct_matches[0]
+
+        ext_matches: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
+        seen_ext_fqns: set[str] = set()
+        for ext_cls, ext_src in sorted(
+            index.external_base_classes.values(), key=lambda item: item[0].fqn
+        ):
+            if ext_cls.fqn in seen_ext_fqns:
+                continue
+            seen_ext_fqns.add(ext_cls.fqn)
+            for entry in ext_cls.members:
+                if entry[0] == member_name:
+                    ext_matches.append((ext_cls, entry, ext_src))
+                    break
+
+        if len(direct_matches) == 1 and not ext_matches:
+            owner_cls, member_row, _src = direct_matches[0]
             return cls._render_member_result(
                 index, args, owner_cls, owner_cls, member_row
             )
-        if len(direct_matches) > 1:
-            return cls._ambiguous_members_result(index, args.target, direct_matches)
+        if len(ext_matches) == 1 and not direct_matches:
+            ext_cls, member_row, ext_src = ext_matches[0]
+            return cls._render_external_member_result(
+                index, args, ext_cls, ext_cls, member_row, ext_src
+            )
+        combined = [*direct_matches, *ext_matches]
+        if combined:
+            return cls._ambiguous_members_result(index, target_name, combined)
+
         return QueryResult.not_found(
             "symbol",
-            args.target,
+            target_name,
             index.root,
-            suggestions=index.suggest_symbols(args.target),
+            suggestions=index.suggest_symbols(target_name),
         )
 
 
@@ -3001,7 +4952,7 @@ class DepsQueryVerb(QueryVerb):
             "cycle_scc": list(cycle_scc),
             "cheapest_cut_edges": [edge.to_json_dict() for edge in cut_edges],
         }
-        return QueryResult(text="\n".join(lines), json_payload=payload)
+        return QueryResult.from_lines(lines, payload)
 
 
 class ExternalDepsQueryVerb(QueryVerb):
@@ -3165,18 +5116,17 @@ class ExternalDepsQueryVerb(QueryVerb):
         )
 
 
-class FieldQueryVerb(QueryVerb):
+class FieldQueryVerb(_BatchTargetQueryVerb):
     verb_name = "field"
     help_text = "Cross-repo declarations, writes, and reads for one attribute/field name"
+    target_help = "Attribute or field name"
 
     @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target", help="Attribute or field name")
+    def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
+            "--receiver",
+            default="",
+            help="Filter accesses to receivers matching this class or family",
         )
         parser.add_argument(
             "--in",
@@ -3199,40 +5149,98 @@ class FieldQueryVerb(QueryVerb):
         )
 
     @classmethod
-    def execute(
+    def execute_one(
         cls,
         index: RepositoryQueryIndex,
+        field_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        field_name = args.target
         subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         in_loop_only = bool(args.in_loop)
-        by_mode: dict[str, list[tuple[str, int, str, str, int]]] = defaultdict(list)
+        receiver_query = str(args.receiver or "")
+        receiver_filter = (
+            index.receiver_family_set(receiver_query) if receiver_query else None
+        )
+        by_mode: dict[str, list[tuple[str, int, str, str, int, str]]] = defaultdict(list)
+        untyped_sites: list[tuple[str, int, str, str, str, int]] = []
+        other_receiver_counts: Counter[str] = Counter()
+        all_receiver_counts: Counter[str] = Counter()
 
-        fields_by_path = index.field_accesses_by_path
-        for mod in index.modules:
-            rel_path = index.relpath(mod.source_path)
-            if not _matches_subtrees(rel_path, subtrees):
+        for (
+            src_path,
+            lineno,
+            scope,
+            mode,
+            owner_hint,
+            loop_depth,
+            receiver_type,
+        ) in index.field_accesses_by_name.get(field_name, ()):
+            if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
                 continue
-            for fname, lineno, scope, mode, owner_hint, loop_depth in fields_by_path.get(
-                mod.source_path, ()
-            ):
-                if fname != field_name:
-                    continue
-                if in_loop_only and loop_depth <= 0:
-                    continue
-                by_mode[mode].append((mod.source_path, lineno, scope, owner_hint, loop_depth))
+            if in_loop_only and loop_depth <= 0:
+                continue
+            recv_short = (
+                receiver_type.rsplit(".", 1)[-1] if receiver_type else "<untyped>"
+            )
+            all_receiver_counts[recv_short] += 1
+            if receiver_filter is not None:
+                _label, target_fqns, target_shorts = receiver_filter
+                bucket = index.classify_receiver(
+                    receiver_type, target_fqns, target_shorts
+                )
+                bucket.record_field_site(
+                    src_path=src_path,
+                    lineno=lineno,
+                    scope=scope,
+                    mode=mode,
+                    owner_hint=owner_hint,
+                    loop_depth=loop_depth,
+                    receiver_type=receiver_type,
+                    recv_short=recv_short,
+                    by_mode=by_mode,
+                    untyped_sites=untyped_sites,
+                    other_receiver_counts=other_receiver_counts,
+                )
+                continue
+            by_mode[mode].append(
+                (src_path, lineno, scope, owner_hint, loop_depth, receiver_type)
+            )
 
         categories = tuple(
             (label, sorted(by_mode.get(label, ()), key=lambda s: (s[0], s[1])))
             for label in ("declare", "write", "read")
         )
+        untyped_sites.sort(key=lambda s: (s[0], s[1]))
         summary_counts = ", ".join(f"{len(sites)} {label}" for label, sites in categories)
         total = sum(len(sites) for _label, sites in categories)
-        lines = [f"FIELD {field_name!r} in {index.root} ({total} sites: {summary_counts})"]
+        other_total = sum(other_receiver_counts.values())
+        if receiver_filter is not None:
+            receiver_label = receiver_filter[0]
+            lines = [
+                f"FIELD {field_name!r} receiver={receiver_label} in {index.root} "
+                f"({total} typed match [{summary_counts}], "
+                f"{len(untyped_sites)} untyped / name-only, "
+                f"{other_total} other typed excluded)"
+            ]
+        else:
+            lines = [f"FIELD {field_name!r} in {index.root} ({total} sites: {summary_counts})"]
+            typed_breakdown = [
+                f"{name} ({cnt})"
+                for name, cnt in sorted(
+                    all_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0])
+                )[:10]
+            ]
+            if typed_breakdown:
+                extra_types = (
+                    f" (+{len(all_receiver_counts) - 10} more)"
+                    if len(all_receiver_counts) > 10
+                    else ""
+                )
+                lines.append(f"  receivers: {', '.join(typed_breakdown)}{extra_types}")
+
         counts_json: dict[str, int] = {}
         sites_json: dict[str, list[dict[str, object]]] = {}
-        limit = args.limit
+        limit = int(args.limit)
         for label, sites in categories:
             counts_json[label] = len(sites)
             sites_json[label] = [
@@ -3242,6 +5250,7 @@ class FieldQueryVerb(QueryVerb):
                     "scope": s[2],
                     "owner_hint": s[3],
                     "loop_depth": s[4],
+                    "receiver_type": s[5],
                 }
                 for s in sites
             ]
@@ -3249,25 +5258,71 @@ class FieldQueryVerb(QueryVerb):
                 continue
             lines.append(f"  [{label}] ({len(sites)}):")
             shown = sites if limit <= 0 else sites[:limit]
-            for s_path, s_line, s_scope, s_owner, s_loop in shown:
+            for s_path, s_line, s_scope, s_owner, s_loop, s_recv in shown:
                 loop_tag = f" [loop={s_loop}]" if s_loop > 0 else ""
+                recv_tag = f" : {s_recv.rsplit('.', 1)[-1]}" if s_recv else ""
                 lines.append(
                     f"    {index.relpath(s_path)}:{s_line}  in {s_scope}  "
-                    f"({s_owner}.{field_name}){loop_tag}"
+                    f"({s_owner}.{field_name}{recv_tag}){loop_tag}"
                 )
             if limit > 0 and len(sites) > limit:
                 lines.append(f"    ... +{len(sites) - limit} more")
 
-        return QueryResult(
-            text="\n".join(lines),
-            json_payload={
-                "field": field_name,
-                "in_subtrees": list(subtrees),
-                "in_loop_only": in_loop_only,
-                "counts": counts_json,
-                "sites": sites_json,
-            },
-        )
+        if receiver_filter is not None and untyped_sites:
+            lines.append(f"  [untyped / name-only] ({len(untyped_sites)}):")
+            shown_u = untyped_sites if limit <= 0 else untyped_sites[:limit]
+            for u_path, u_line, u_scope, u_mode, u_owner, u_loop in shown_u:
+                loop_tag = f" [loop={u_loop}]" if u_loop > 0 else ""
+                lines.append(
+                    f"    {index.relpath(u_path)}:{u_line}  in {u_scope}  "
+                    f"({u_owner}.{field_name}) [{u_mode}]{loop_tag}"
+                )
+            if limit > 0 and len(untyped_sites) > limit:
+                lines.append(f"    ... +{len(untyped_sites) - limit} more")
+
+        if receiver_filter is not None and other_receiver_counts:
+            other_summary = ", ".join(
+                f"{name} ({cnt})"
+                for name, cnt in sorted(
+                    other_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0])
+                )[:10]
+            )
+            extra = (
+                f" (+{len(other_receiver_counts) - 10} types)"
+                if len(other_receiver_counts) > 10
+                else ""
+            )
+            lines.append(
+                f"  [excluded other typed receivers] ({other_total}): {other_summary}{extra}"
+            )
+
+        payload: dict[str, object] = {
+            "field": field_name,
+            "receiver": receiver_filter[0] if receiver_filter is not None else "",
+            "in_subtrees": list(subtrees),
+            "in_loop_only": in_loop_only,
+            "counts": counts_json,
+            "sites": sites_json,
+            "receiver_counts": dict(
+                sorted(all_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            ),
+        }
+        if receiver_filter is not None:
+            payload["untyped_sites"] = [
+                {
+                    "file": index.relpath(u[0]),
+                    "line": u[1],
+                    "scope": u[2],
+                    "mode": u[3],
+                    "owner_hint": u[4],
+                    "loop_depth": u[5],
+                }
+                for u in untyped_sites
+            ]
+            payload["excluded_other_receiver_counts"] = dict(
+                sorted(other_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            )
+        return QueryResult.from_lines(lines, payload)
 
 
 class CallsQueryVerb(QueryVerb):
@@ -3311,6 +5366,12 @@ class CallsQueryVerb(QueryVerb):
             default=80,
             help="Max matching sites to print (default: 80; 0=all)",
         )
+
+    @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
+        if not targets:
+            raise ValueError("Verb 'calls' requires at least one call target")
+        return [cls.verb_name, ",".join(targets), root]
 
     @staticmethod
     def _matches_dotted(full_chain: str, token: str) -> bool:
@@ -3362,9 +5423,15 @@ class CallsQueryVerb(QueryVerb):
                     )
 
             if dotted_targets:
-                for fname, lineno, scope, mode, owner_hint, loop_depth in fields_by_path.get(
-                    mod.source_path, ()
-                ):
+                for (
+                    fname,
+                    lineno,
+                    scope,
+                    mode,
+                    owner_hint,
+                    loop_depth,
+                    _receiver_type,
+                ) in fields_by_path.get(mod.source_path, ()):
                     if mode == "declare":
                         continue
                     if in_loop_only and loop_depth <= 0:
@@ -3715,6 +5782,11 @@ class AdoptionMatrixQueryVerb(QueryVerb):
             help="Max rows per section to print (default: 40; 0=all)",
         )
 
+    @classmethod
+    def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
+        del targets
+        return [cls.verb_name, root]
+
     @staticmethod
     def _normalize_consumer_prefixes(
         raw_values: Sequence[str],
@@ -3898,9 +5970,15 @@ class AdoptionMatrixQueryVerb(QueryVerb):
                 external_call_scopes_by_name[leaf].add(key)
                 if in_consumers:
                     consumer_call_scopes_by_name[leaf].add(key)
-            for fname, _ln, scope, mode, _owner_hint, _depth in fields_by_path.get(
-                mod.source_path, ()
-            ):
+            for (
+                fname,
+                _ln,
+                scope,
+                mode,
+                _owner_hint,
+                _depth,
+                _receiver_type,
+            ) in fields_by_path.get(mod.source_path, ()):
                 if mode not in {"read", "write"}:
                     continue
                 key = (mod.import_name, scope)
@@ -4350,8 +6428,8 @@ class ProducersQueryVerb(QueryVerb):
                 if callee_leaf in seen_factory_names:
                     owner_part = dotted.rsplit(".", 1)[0] if "." in dotted else ""
                     owner_tail = owner_part.rsplit(".", 1)[-1] if owner_part else ""
-                    if owner_tail in family_short_names or owner_tail in {"cls", "self"}:
-                        if owner_tail in {"cls", "self"} and mod.import_name != target.owner_module:
+                    if owner_tail in family_short_names or _is_receiver_param_name(owner_tail):
+                        if _is_receiver_param_name(owner_tail) and mod.import_name != target.owner_module:
                             continue
                         factory_caller_modules[callee_leaf][rel_path] += 1
                         consumer_module_factories[rel_path][callee_leaf] += 1
@@ -4527,29 +6605,21 @@ def _query_class_is_unrooted_concrete(
     return True
 
 
-class FileContextQueryVerb(QueryVerb):
+class FileContextQueryVerb(_BatchTargetQueryVerb):
     verb_name = "file-context"
     help_text = "Pre-edit family context (MRO, siblings, repeated sibling methods, unrooted peers) for every class in a file"
+    target_help = "Python file path or dotted module name"
 
     @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target", help="Python file path or dotted module name")
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
-
-    @classmethod
-    def execute(
+    def execute_one(
         cls,
         index: RepositoryQueryIndex,
+        target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        mod = index.find_module(args.target)
+        mod = index.find_module(target_name)
         if mod is None:
-            return QueryResult.not_found("module/file", args.target, index.root)
+            return QueryResult.not_found("module/file", target_name, index.root)
         rel_file = index.relpath(mod.source_path)
         classes = sorted(mod.classes, key=lambda item: (item.start_line, item.fqn))
         lines = [
@@ -4657,9 +6727,9 @@ class FileContextQueryVerb(QueryVerb):
                     "unrooted_peers": unrooted_peers[:4],
                 }
             )
-        return QueryResult(
-            text="\n".join(lines),
-            json_payload={
+        return QueryResult.from_lines(
+            lines,
+            {
                 "module": mod.import_name,
                 "file": rel_file,
                 "classes": entries_payload,
@@ -4667,25 +6737,262 @@ class FileContextQueryVerb(QueryVerb):
         )
 
 
-def _registered_verbs() -> dict[str, type[QueryVerb]]:
-    return {
-        verb.verb_name: verb
-        for verb in sorted(QueryVerb.__subclasses__(), key=lambda v: v.verb_name)
-    }
+class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
+    verb_name = "family-keys"
+    help_text = (
+        "List every dict literal, frozenset/set/tuple roster, and colliding sibling "
+        "DeclaredFamily/Enum/Case whose keys intersect a family's member names"
+    )
+    target_help = "Family root class name or dotted qualname"
+
+    @classmethod
+    def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--min-overlap",
+            type=int,
+            default=2,
+            help="Minimum intersecting member names required to report a roster or sibling family (default: 2)",
+        )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            default=40,
+            help="Max roster/family hits per section to print (default: 40; 0=all)",
+        )
+
+    @classmethod
+    def execute_one(
+        cls,
+        index: RepositoryQueryIndex,
+        target_name: str,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        matches = index.find_classes(target_name)
+        if not matches:
+            return QueryResult.not_found(
+                "class",
+                target_name,
+                index.root,
+                suggestions=index.suggest_classes(target_name),
+            )
+        if len(matches) > 1:
+            return QueryResult.ambiguous_classes(index, target_name, matches)
+
+        family_cls = matches[0]
+        member_names = index.family_member_names(family_cls)
+        rel_file = index.relpath(index.module_source_path(family_cls.owner_module))
+        if not member_names:
+            text = (
+                f"FAMILY KEYS {family_cls.fqn} ({rel_file}:{family_cls.start_line}) — "
+                "0 derived member names (no DeclaredFamily/Enum/Case members found)"
+            )
+            return QueryResult.from_lines(
+                [text],
+                {
+                    "family": family_cls.fqn,
+                    "file": rel_file,
+                    "line": family_cls.start_line,
+                    "members": {},
+                    "rosters": [],
+                    "colliding_families": [],
+                },
+            )
+
+        min_overlap = max(1, min(int(args.min_overlap), len(member_names)))
+        member_fqn_to_wire: dict[str, str] = {}
+        member_short_counts: Counter[str] = Counter()
+        member_short_to_wire: dict[str, str] = {}
+        for wire_name, member_fqn in member_names.items():
+            member_fqn_to_wire[member_fqn] = wire_name
+            short = member_fqn.rsplit(".", 1)[-1]
+            member_short_counts[short] += 1
+            member_short_to_wire[short] = wire_name
+
+        roster_hits: list[
+            tuple[str, int, str, str, tuple[str, ...], int, tuple[str, ...], bool]
+        ] = []
+        for mod in index.modules:
+            mod_rel = index.relpath(mod.source_path)
+            for lineno, scope, kind, raw_keys in mod.rosters:
+                matched_wires: set[str] = set()
+                extra_keys: list[str] = []
+                via_member_attr = False
+                for tok in raw_keys:
+                    if tok.startswith("@member:"):
+                        ref = tok[len("@member:") :]
+                        wire = member_fqn_to_wire.get(ref)
+                        if wire is None:
+                            ref_short = ref.rsplit(".", 1)[-1]
+                            if member_short_counts.get(ref_short, 0) == 1:
+                                wire = member_short_to_wire.get(ref_short)
+                        if wire is not None:
+                            matched_wires.add(wire)
+                            via_member_attr = True
+                        else:
+                            extra_keys.append(ref.rsplit(".", 1)[-1])
+                    elif tok in member_names:
+                        matched_wires.add(tok)
+                    else:
+                        extra_keys.append(tok)
+                if len(matched_wires) >= min_overlap:
+                    roster_hits.append(
+                        (
+                            mod_rel,
+                            lineno,
+                            scope,
+                            kind,
+                            tuple(sorted(matched_wires)),
+                            len(raw_keys),
+                            tuple(extra_keys),
+                            via_member_attr,
+                        )
+                    )
+        roster_hits.sort(key=lambda item: (-len(item[4]), item[0], item[1]))
+
+        family_lineage = frozenset(index.c3_mro(family_cls.fqn))
+        family_descendants = frozenset(
+            sub.fqn for sub in index.all_subclasses(family_cls.fqn)
+        )
+        excluded_fqns = family_lineage | family_descendants
+        member_name_set = frozenset(member_names)
+
+        # Find unrelated family roots whose member names collide with this family.
+        colliding_families: list[tuple[str, str, int, tuple[str, ...], int]] = []
+        for cand_fqn, cand_names in index.family_roots_member_names.items():
+            if cand_fqn in excluded_fqns:
+                continue
+            if family_cls.fqn in index.c3_mro(cand_fqn):
+                continue
+            overlap = tuple(sorted(member_name_set & set(cand_names)))
+            if len(overlap) >= min_overlap:
+                cand_cls = index.classes_by_fqn[cand_fqn]
+                cand_rel = index.relpath(
+                    index.module_source_path(cand_cls.owner_module)
+                )
+                colliding_families.append(
+                    (cand_fqn, cand_rel, cand_cls.start_line, overlap, len(cand_names))
+                )
+        colliding_families.sort(key=lambda item: (-len(item[3]), item[0]))
+
+        member_preview = ", ".join(
+            f"{wire} ({fqn.rsplit('.', 1)[-1]})"
+            for wire, fqn in sorted(member_names.items())
+        )
+        lines = [
+            f"FAMILY KEYS {family_cls.fqn} ({rel_file}:{family_cls.start_line}) — "
+            f"{len(member_names)} member names",
+            f"  members: {member_preview}",
+            f"  dict / literal rosters intersecting >= {min_overlap} names ({len(roster_hits)}):",
+        ]
+        limit = int(args.limit)
+        shown_rosters = roster_hits if limit <= 0 else roster_hits[:limit]
+        for (
+            r_file,
+            r_line,
+            r_scope,
+            r_kind,
+            r_matched,
+            r_total,
+            r_extra,
+            r_via_attr,
+        ) in shown_rosters:
+            kind_tag = f"{r_kind}:member.declared_name" if r_via_attr else r_kind
+            extra_note = (
+                f" (+{len(r_extra)} other: {', '.join(r_extra[:4])})"
+                if r_extra
+                else ""
+            )
+            lines.append(
+                f"    {r_file}:{r_line}  in {r_scope}  [{kind_tag}]  "
+                f"{len(r_matched)}/{r_total} matched: {', '.join(r_matched)}{extra_note}"
+            )
+        if limit > 0 and len(roster_hits) > limit:
+            lines.append(
+                f"    ... +{len(roster_hits) - limit} more (pass --limit 0 to expand)"
+            )
+        lines.append(
+            f"  colliding sibling families ({len(colliding_families)}):"
+        )
+        shown_fams = (
+            colliding_families if limit <= 0 else colliding_families[:limit]
+        )
+        for c_fqn, c_file, c_line, c_overlap, c_total in shown_fams:
+            lines.append(
+                f"    {c_fqn}  ({c_file}:{c_line})  "
+                f"{len(c_overlap)}/{c_total} matched: {', '.join(c_overlap)}"
+            )
+        if limit > 0 and len(colliding_families) > limit:
+            lines.append(
+                f"    ... +{len(colliding_families) - limit} more (pass --limit 0 to expand)"
+            )
+
+        return QueryResult.from_lines(
+            lines,
+            {
+                "family": family_cls.fqn,
+                "file": rel_file,
+                "line": family_cls.start_line,
+                "min_overlap": min_overlap,
+                "members": dict(sorted(member_names.items())),
+                "rosters": [
+                    {
+                        "file": item[0],
+                        "line": item[1],
+                        "scope": item[2],
+                        "kind": item[3],
+                        "via_member_attr": item[7],
+                        "matched_names": list(item[4]),
+                        "total_keys": item[5],
+                        "extra_keys": list(item[6]),
+                    }
+                    for item in roster_hits
+                ],
+                "colliding_families": [
+                    {
+                        "fqn": item[0],
+                        "file": item[1],
+                        "line": item[2],
+                        "matched_names": list(item[3]),
+                        "total_members": item[4],
+                    }
+                    for item in colliding_families
+                ],
+            },
+        )
 
 
-def _build_query_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+def registered_query_verbs() -> dict[str, type[QueryVerb]]:
+    return dict(sorted(QueryVerb.__registry__.items()))
+
+
+class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser variant that raises `ValueError` instead of calling `sys.exit`."""
+
+    def error(self, message: str) -> Never:
+        raise ValueError(message)
+
+    def exit(self, status: int = 0, message: str | None = None) -> Never:
+        raise ValueError((message or f"Query argument error (exit {status})").strip())
+
+
+def _build_query_parser(
+    *,
+    parser_cls: type[argparse.ArgumentParser] = argparse.ArgumentParser,
+) -> argparse.ArgumentParser:
+    parser = parser_cls(
         prog="nra query",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Sub-second cached static Python compiler queries (zero runtime import tax).\n\n"
             "Examples:\n"
             "  nra query mro PbtBackend .\n"
-            "  nra query symbol train_offbox.pbt.PbtBackend --source .\n"
+            "  nra query mro ChatRole ChatMessage _ClaudeRecordKind .\n"
+            "  nra query symbol ChatMessage.role . --include-tests\n"
+            "  nra query symbol DeclaredFamily.declared_name .\n"
+            "  nra query family-keys ChatRole .\n"
             "  nra query deps train_offbox.specs.pbt_spec .\n"
             "  nra query external-deps --pkg keystone .\n"
-            "  nra query field declared_name .\n"
+            "  nra query field declared_name . --receiver ChatRole\n"
             "  nra query calls item,tolist,nonzero,cpu . --in train_offbox/stages --in-loop\n"
             "  nra query slice train_offbox.compact_prune_stage .\n"
             '  nra query adoption-matrix train_offbox/ --consumers train_offbox/stages/ --capabilities "*Capability,*Policy,*Mixin,*Controller"\n'
@@ -4719,7 +7026,7 @@ def _build_query_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(dest="verb", metavar="VERB")
-    for verb_name, verb_cls in _registered_verbs().items():
+    for verb_name, verb_cls in registered_query_verbs().items():
         sub = subparsers.add_parser(
             verb_name,
             help=verb_cls.help_text,
@@ -4736,6 +7043,30 @@ def _build_query_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def parse_query_argv(
+    argv: Sequence[str],
+) -> tuple[type[QueryVerb], argparse.Namespace]:
+    """Parse `nra query` argv without exiting and resolve its `QueryVerb` class."""
+
+    parser = _build_query_parser(parser_cls=_ProgrammaticQueryArgumentParser)
+    args = parser.parse_args(list(argv))
+    verbs = registered_query_verbs()
+    verb_cls = verbs.get(args.verb or "")
+    if verb_cls is None:
+        raise ValueError(f"Unknown query verb: {args.verb!r}")
+    return verb_cls, args
+
+
+def execute_query_with_index(
+    index: RepositoryQueryIndex,
+    verb_cls: type[QueryVerb],
+    args: argparse.Namespace,
+) -> QueryResult:
+    """Execute one parsed `QueryVerb` against a preloaded `RepositoryQueryIndex`."""
+
+    return verb_cls.execute(index, args)
+
+
 def run_query_argv(argv: Sequence[str]) -> int:
     """Execute `nra query ...` from CLI argv and print result to stdout."""
 
@@ -4745,7 +7076,7 @@ def run_query_argv(argv: Sequence[str]) -> int:
         return 0
 
     args = parser.parse_args(list(argv))
-    verbs = _registered_verbs()
+    verbs = registered_query_verbs()
     verb_cls = verbs.get(args.verb or "")
     if not verb_cls:
         parser.print_help()
@@ -4759,7 +7090,7 @@ def run_query_argv(argv: Sequence[str]) -> int:
         use_cache=not bool(args.no_cache),
         cache_dir=cache_dir_override,
     )
-    result = verb_cls.execute(index, args)
+    result = execute_query_with_index(index, verb_cls, args)
 
     if args.timing:
         print(
@@ -4783,3 +7114,7 @@ def process_main() -> int:
     sys.stdout.flush()
     sys.stderr.flush()
     raise SystemExit(code)
+
+
+if __name__ == "__main__":
+    process_main()
