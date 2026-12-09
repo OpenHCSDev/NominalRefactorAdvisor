@@ -33,19 +33,26 @@ class AgentTaskSection:
         return "\n".join((self.heading, *(task.line(width) for task in self.tasks)))
 
 
+FILE_CONTEXT = AgentTask("Before editing a file", "nra query file-context path/to/file.py")
+CLASS_SHAPE = AgentTask("What is this class? MRO, overrides, subclasses", "nra query mro ClassName")
+FIND_SYMBOL = AgentTask("Where is X, who calls it, show its source", "nra query symbol Class.method --source")
+FIELD_ACCESSES = AgentTask("Who reads or writes this field?", "nra query field name --receiver ClassName")
+EXISTING_OWNER = AgentTask("Does something already do this?", 'nra query owners "group items by twin key"')
+
 UNDERSTAND = AgentTaskSection(
     "Understand code before you read or grep it (static, cached, no imports run):",
     (
-        AgentTask("Before editing a file", "nra query file-context path/to/file.py"),
-        AgentTask("What is this class? MRO, overrides, subclasses", "nra query mro ClassName"),
-        AgentTask("Where is X, who calls it, show its source", "nra query symbol Class.method --source"),
-        AgentTask("Who reads or writes this field?", "nra query field name --receiver ClassName"),
-        AgentTask("Does something already do this?", 'nra query owners "group items by twin key"'),
+        FILE_CONTEXT,
+        CLASS_SHAPE,
+        FIND_SYMBOL,
+        FIELD_ACCESSES,
+        EXISTING_OWNER,
         AgentTask("Which tests can my change reach?", "nra query affected . --diff-base origin/main --include-tests --in tests"),
         AgentTask("What does this module drag in?", "nra query closure pkg.mod | deps pkg.mod | external-deps --pkg torch"),
         AgentTask("Reads of members that no longer exist", "nra query stale-members ."),
         AgentTask("Where is the biggest payoff in this repo?", "nra query leverage ."),
         AgentTask("Hot loops calling .item()/.cpu()", "nra query calls item,cpu . --in-loop"),
+        AgentTask("Am I measuring the same thing twice?", "nra query repeated-measurements ."),
         AgentTask("How do I carve this monolith?", "nra query slice pkg.monolith"),
     ),
 )
@@ -73,10 +80,12 @@ CHANGE = AgentTaskSection(
     ),
 )
 
+MERGE_GATE = AgentTask("Can I merge? (must say NEW: 0)", "nra PATHS --diff-base origin/main --fail-on-new")
+
 GATE = AgentTaskSection(
     "Prove it before you merge:",
     (
-        AgentTask("Can I merge? (must say NEW: 0)", "nra PATHS --diff-base origin/main --fail-on-new"),
+        MERGE_GATE,
         AgentTask("Did my refactor change behaviour?", "nra verify --diff-base origin/main --probe probe.py"),
         AgentTask("Clear a whole pattern class at once", "nra PATHS --class P37 --expect-zero"),
         AgentTask("Apply every finding NRA can prove", "nra PKG --codemod-synthesize-plan --codemod-apply"),
