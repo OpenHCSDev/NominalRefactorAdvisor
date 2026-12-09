@@ -91,7 +91,7 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
     open and the schema unread, a named refusal.
     """
 
-    schema: tuple[tuple[str, str], ...] = field(kw_only=True)
+    field_annotations: tuple[tuple[str, str], ...] = field(kw_only=True)
 
     @classmethod
     def from_digest_in(
@@ -103,7 +103,7 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
 
         return cls(
             **{item.name: getattr(resolved, item.name) for item in fields(ResolvedClassTarget)},
-            schema=cls.mro_schema(context, resolved),
+            field_annotations=cls.mro_schema(context, resolved),
         )
 
     @classmethod
@@ -163,13 +163,7 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
 
     @property
     def field_names(self) -> tuple[str, ...]:
-        return tuple(name for name, _annotation in self.schema)
-
-    @property
-    def field_annotations(self) -> tuple[tuple[str, str], ...]:
-        """Payload-field annotations in `dataclasses` field order."""
-
-        return self.schema
+        return tuple(name for name, _annotation in self.field_annotations)
 
     @property
     def is_dataclass(self) -> bool:
