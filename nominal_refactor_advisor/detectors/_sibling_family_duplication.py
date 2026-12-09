@@ -34,9 +34,12 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import (
+    CompactCallableMemberDeclaration,
     CompactClassFamilyIndex,
     CompactIndexedClass,
     CompactModuleClassProjectionFamily,
+    CompactRepositoryPublicExposureIndex,
+    InstalledClassDeclarations,
 )
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.detectors._base import (
@@ -89,6 +92,115 @@ _HALVING_RHS_BY_OP: dict[str, int | float] = {
     "mult": 0.5,
     "rshift": 1,
 }
+_TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES = frozenset(
+    {
+        "object",
+        "ABC",
+        "Generic",
+        "Protocol",
+        "NamedTuple",
+        "TypedDict",
+        "Enum",
+        "IntEnum",
+        "StrEnum",
+    }
+)
+
+
+def _external_base_qualified_names(
+    decl: CompactIndexedClass,
+    class_index: CompactClassFamilyIndex,
+) -> frozenset[str]:
+    """Return resolved non-trivial external base qualified names across `decl` and its repo ancestors."""
+
+    names: set[str] = set()
+    to_check: list[CompactIndexedClass] = [decl]
+    for anc_sym in class_index.ancestor_symbols(decl.symbol):
+        anc_cls = class_index.classes_by_symbol.get(anc_sym)
+        if anc_cls is not None:
+            to_check.append(anc_cls)
+    for current in to_check:
+        for base_ref in current.base_references:
+            qualified = base_ref.qualified_name
+            if not qualified or qualified in class_index.classes_by_symbol:
+                continue
+            simple = qualified.rsplit(".", 1)[-1]
+            if simple in _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES:
+                continue
+            names.add(qualified)
+    return frozenset(names)
+
+
+def _installed_external_members(
+    qualified_name: str,
+    unscanned: CompactRepositoryPublicExposureIndex,
+    cache: dict[str, frozenset[str] | None],
+) -> frozenset[str] | None:
+    """Resolve and cache all member names declared on an installed external class and its ancestors."""
+
+    if qualified_name in cache:
+        return cache[qualified_name]
+    root = InstalledClassDeclarations.declaration(qualified_name, unscanned)
+    if root is None:
+        cache[qualified_name] = None
+        return None
+    members: set[str] = set()
+    pending: list[CompactIndexedClass] = [root]
+    seen: set[str] = {root.symbol}
+    while pending:
+        current = pending.pop()
+        members.update(current.method_names)
+        members.update(current.abstract_method_names)
+        members.update(
+            decl.name for decl in current.direct_member_declarations
+        )
+        for base_ref in current.base_references:
+            base_name = base_ref.qualified_name
+            if not base_name or base_name in seen:
+                continue
+            if base_name.rsplit(".", 1)[-1] in _TRIVIAL_EXTERNAL_BASE_SIMPLE_NAMES:
+                continue
+            seen.add(base_name)
+            resolved_base = InstalledClassDeclarations.declaration(base_name, unscanned)
+            if resolved_base is not None:
+                pending.append(resolved_base)
+    frozen = frozenset(members)
+    cache[qualified_name] = frozen
+    return frozen
+
+
+def _method_owned_by_external_ancestor(
+    sub_symbols: Sequence[str],
+    method_name: str,
+    class_index: CompactClassFamilyIndex,
+    *,
+    base_cls: CompactIndexedClass,
+    total_descendants: int,
+    ext_members_cache: dict[str, frozenset[str] | None],
+    unscanned: CompactRepositoryPublicExposureIndex,
+) -> bool:
+    """Whether `method_name` is already declared on an external ancestor (e.g. `nn.Module.forward`, `Command.run`)."""
+
+    sub_ext_sets: list[frozenset[str]] = []
+    for sym in sub_symbols:
+        sub_cls = class_index.classes_by_symbol[sym]
+        ext_bases = _external_base_qualified_names(sub_cls, class_index)
+        sub_ext_sets.append(ext_bases)
+        for ext_name in ext_bases:
+            members = _installed_external_members(ext_name, unscanned, ext_members_cache)
+            if members is not None and method_name in members:
+                return True
+    if not sub_ext_sets or len(sub_symbols) >= total_descendants:
+        return False
+    shared_ext = set(sub_ext_sets[0])
+    for ext_set in sub_ext_sets[1:]:
+        shared_ext.intersection_update(ext_set)
+    base_ext = _external_base_qualified_names(base_cls, class_index)
+    extra_shared_ext = shared_ext - base_ext
+    return any(
+        ext_members_cache.get(ext_name) is None
+        for ext_name in extra_shared_ext
+    )
 
 
 def _is_non_test_concrete_class(decl: CompactIndexedClass) -> bool:
@@ -181,6 +293,8 @@ def repeated_sibling_methods_for_base(
             continue
         ancestor_abstract.update(anc_cls.abstract_method_names)
         ancestor_declared.update(anc_cls.method_names)
+    unscanned = CompactRepositoryPublicExposureIndex(())
+    ext_members_cache: dict[str, frozenset[str] | None] = {}
     rows: list[tuple[str, int, str]] = []
     for method_name, subs in by_method.items():
         if len(subs) < min_siblings:
@@ -189,27 +303,45 @@ def repeated_sibling_methods_for_base(
             status = "abstract"
         elif method_name in ancestor_declared:
             status = "override"
+        elif _method_owned_by_external_ancestor(
+            subs,
+            method_name,
+            class_index,
+            base_cls=base_cls,
+            total_descendants=len(desc_syms),
+            ext_members_cache=ext_members_cache,
+            unscanned=unscanned,
+        ):
+            status = "external"
         else:
             status = "unhooked"
         rows.append((method_name, len(subs), status))
     return tuple(sorted(rows, key=lambda item: (-item[1], item[0])))
 
 
+def _non_dunder_callable_map(
+    decl: CompactIndexedClass,
+) -> dict[str, CompactCallableMemberDeclaration]:
+    return {
+        member.name: member
+        for member in decl.callable_member_declarations
+        if is_non_dunder_method(member.name)
+    }
+
+
 def find_parallel_unrooted_peers(
     target: CompactIndexedClass,
     class_index: CompactClassFamilyIndex,
 ) -> tuple[tuple[CompactIndexedClass, tuple[str, ...]], ...]:
-    """Find concrete unrooted peers in other modules sharing `target`'s role suffix and `>= 2` methods."""
+    """Find concrete unrooted peers in other modules sharing `target`'s role suffix and `>= 2` signature-compatible methods."""
 
     if not _is_unrooted_concrete_class(target, class_index):
         return ()
     suffix = trailing_role_suffix(target.simple_name)
     if suffix is None:
         return ()
-    target_methods = frozenset(
-        name for name in target.method_names if is_non_dunder_method(name)
-    )
-    if len(target_methods) < _MIN_SHARED_UNROOTED_METHODS:
+    target_callables = _non_dunder_callable_map(target)
+    if len(target_callables) < _MIN_SHARED_UNROOTED_METHODS:
         return ()
     peers: list[tuple[CompactIndexedClass, tuple[str, ...]]] = []
     for sym, other in sorted(class_index.classes_by_symbol.items()):
@@ -219,10 +351,16 @@ def find_parallel_unrooted_peers(
             continue
         if not _is_unrooted_concrete_class(other, class_index):
             continue
-        other_methods = frozenset(
-            name for name in other.method_names if is_non_dunder_method(name)
+        other_callables = _non_dunder_callable_map(other)
+        shared = tuple(
+            sorted(
+                name
+                for name in (target_callables.keys() & other_callables.keys())
+                if target_callables[name].signature_compatible_with(
+                    other_callables[name]
+                )
+            )
         )
-        shared = tuple(sorted(target_methods & other_methods))
         if len(shared) >= _MIN_SHARED_UNROOTED_METHODS:
             peers.append((other, shared))
     return tuple(peers)
@@ -322,6 +460,8 @@ def _collect_sibling_method_duplication_candidates(
         tuple[str, str],
         tuple[int, str, CompactIndexedClass, tuple[CompactIndexedClass, ...]],
     ] = {}
+    unscanned = CompactRepositoryPublicExposureIndex(())
+    ext_members_cache: dict[str, frozenset[str] | None] = {}
     for base_sym, base_cls in sorted(class_index.classes_by_symbol.items()):
         if PythonSourcePathPolicy.is_test_path(Path(base_cls.file_path)):
             continue
@@ -357,6 +497,16 @@ def _collect_sibling_method_duplication_candidates(
             if _has_more_specific_common_base(base_sym, sub_syms, class_index):
                 continue
             if _method_declared_on_any_ancestor(sub_syms, method_name, class_index):
+                continue
+            if _method_owned_by_external_ancestor(
+                sub_syms,
+                method_name,
+                class_index,
+                base_cls=base_cls,
+                total_descendants=len(desc_syms),
+                ext_members_cache=ext_members_cache,
+                unscanned=unscanned,
+            ):
                 continue
             sub_classes = tuple(class_index.classes_by_symbol[sym] for sym in sub_syms)
             specificity = (len(desc_syms), base_sym)

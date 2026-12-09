@@ -94,7 +94,9 @@ from nominal_refactor_advisor.calibration import (
     run_calibration_manifest,
 )
 from nominal_refactor_advisor.diff_base import (
+    ClassCompleteAuditReport,
     DiffBaseReport,
+    run_class_zero_audit,
     run_diff_base_analysis,
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -448,6 +450,49 @@ _CLI_ARGUMENT_SPECS = (
             help=(
                 "With --diff-base, exit 1 when any NEW finding is introduced "
                 "relative to the base ref."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--class-complete",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --diff-base, rescan the whole package for every pattern class "
+                "that had >= 1 GONE finding in the diff and fail if any unallowed "
+                "survivor remains."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--class-complete-allow",),
+            action="append",
+            dest="class_complete_allow",
+            value_type=str,
+            default=[],
+            help=(
+                "Repeatable boundary-decoder escape hatch for --class-complete / "
+                "--expect-zero, formatted as PATTERN:file:line (e.g. "
+                "P37:train_offbox/foo.py:42 or family_flattened:train_offbox/foo.py:42)."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--class",),
+            action="append",
+            dest="target_classes",
+            value_type=str,
+            default=[],
+            help=(
+                "Comma-separated pattern IDs or detector IDs (e.g. P37,P24,P14 or "
+                "family_flattened) to audit for zero remaining instances across the "
+                "scanned root (with --expect-zero or --diff-base)."
+            ),
+        ),
+        CliArgumentSpec(
+            flags=("--expect-zero",),
+            action="store_true",
+            default=False,
+            help=(
+                "With --class (or --diff-base --class), exit 1 if any unallowed "
+                "finding of the requested pattern class(es) remains in the scanned root."
             ),
         ),
         CliArgumentSpec(
@@ -933,6 +978,7 @@ class JsonPayloadSections:
     payload_timing: bool = False
     default_structural_overlap: bool = False
     allows_focused_loop_cold_analysis: bool = False
+    always_emit_raw_findings: bool = False
     execution_plan_payload_mode: JsonExecutionPlanPayloadMode = (
         JsonExecutionPlanPayloadMode.FULL
     )
@@ -977,7 +1023,7 @@ class JsonPayloadSourceSnapshotDemand:
 class JsonPayloadProfile(Enum):
     """Named JSON payload profiles for CLI and programmatic callers."""
 
-    full = JsonPayloadSections()
+    full = JsonPayloadSections(always_emit_raw_findings=True)
     agent = JsonPayloadSections(
         source_index=False,
         observation_graph=False,
@@ -1483,9 +1529,10 @@ class JsonPayloadBuilder:
         payload_started = perf_counter()
         sections = self.payload_sections
         finding_tuple = tuple(self.findings)
+        summary = FindingSummary.from_findings(finding_tuple)
         payload = json_report_object(
             JsonFindingPayloadEnvelope(
-                summary=FindingSummary.from_findings(finding_tuple),
+                summary=summary,
                 section_policy=sections,
                 finding_payload=JsonFindingPayloadProjection.payload(
                     self.findings,
@@ -1494,6 +1541,8 @@ class JsonPayloadBuilder:
                 plan_payload=tuple(json_report_object(plan) for plan in self.plans),
             )
         )
+        if summary.pattern_counts:
+            payload["top_pattern_histogram"] = summary.top_pattern_histogram()
         if self.scan_status is not None:
             payload["scan_status"] = json_report_object(self.scan_status)
         snapshot_demand = JsonPayloadSourceSnapshotDemand(sections=sections)
@@ -1558,6 +1607,9 @@ class JsonPayloadBuilder:
             payload["structural_overlap"] = json_report_object(self.structural_overlap)
         semantic_refactor_gate_seconds = 0.0
         semantic_gate_report = SemanticRefactorGateReport.inactive()
+        emit_raw_findings = (
+            self.raw_findings or sections.always_emit_raw_findings
+        )
         if sections.semantic_refactor_gate:
             started = perf_counter()
             semantic_gate_report = SemanticRefactorGateReport.from_findings(
@@ -1565,24 +1617,25 @@ class JsonPayloadBuilder:
             )
             payload["semantic_refactor_gate"] = json_report_object(semantic_gate_report)
             if semantic_gate_report.active:
-                payload["findings"] = [
+                gate_finding_payload = [
                     json_report_object(report)
                     for report in semantic_gate_report.finding_reports
                 ]
-                payload["finding_payload_mode"] = (
-                    JsonFindingPayloadMode.semantic_boundary_evidence.value
-                )
-                payload["active_finding_surface"] = (
-                    "semantic_refactor_boundary_evidence"
-                )
-                payload["raw_findings_default"] = (
-                    semantic_gate_report.raw_findings_default
-                )
-                payload["supporting_raw_finding_count"] = len(self.findings)
-                if self.raw_findings:
-                    payload["supporting_raw_findings"] = [
-                        json_report_object(finding) for finding in self.findings
-                    ]
+                if emit_raw_findings:
+                    payload["active_finding_surface"] = "raw_findings"
+                    payload["semantic_gate_findings"] = gate_finding_payload
+                else:
+                    payload["findings"] = gate_finding_payload
+                    payload["finding_payload_mode"] = (
+                        JsonFindingPayloadMode.semantic_boundary_evidence.value
+                    )
+                    payload["active_finding_surface"] = (
+                        "semantic_refactor_boundary_evidence"
+                    )
+                    payload["raw_findings_default"] = (
+                        semantic_gate_report.raw_findings_default
+                    )
+                    payload["supporting_raw_finding_count"] = len(self.findings)
             semantic_refactor_gate_seconds = round(perf_counter() - started, 3)
         if not semantic_gate_report.active:
             payload["active_finding_surface"] = "raw_findings"
@@ -2029,24 +2082,27 @@ def format_structural_overlap_markdown(
 
 
 def format_raw_findings_suppressed_markdown(findings: list[RefactorFinding]) -> str:
-    return "\n".join(
+    summary = FindingSummary.from_findings(findings)
+    histogram = summary.top_pattern_histogram()
+    lines = [
+        "Raw finding evidence suppressed:",
         (
-            "Raw finding evidence suppressed:",
-            (
-                "   - Full finding details are hidden because semantic refactor "
-                "gate is active."
-            ),
-            (
-                "   - Use the gate to inspect authority proof obligations before "
-                "evaluating any transformation."
-            ),
-            (
-                "   - Use --raw-findings when the gate requests SSOT evidence "
-                "inspection, otherwise only after the authority boundary is chosen."
-            ),
-            f"   - Suppressed finding count: {len(findings)}",
-        )
-    )
+            "   - Full finding details are hidden because semantic refactor "
+            "gate is active."
+        ),
+        (
+            "   - Use the gate to inspect authority proof obligations before "
+            "evaluating any transformation."
+        ),
+        (
+            "   - Use --raw-findings (or --json --json-payload full) to emit "
+            "all raw findings directly."
+        ),
+        f"   - Suppressed finding count: {len(findings)}",
+    ]
+    if histogram:
+        lines.append(f"   - Top patterns: {histogram}")
+    return "\n".join(lines)
 
 
 class MarkdownReportRenderer(ABC):
@@ -2718,16 +2774,22 @@ class DiffBaseCliCommand(CliReportCommand):
     @cached_property
     def report(self) -> DiffBaseReport:
         requested_paths = tuple(Path(item) for item in (self.args.paths or ()))
-        return run_diff_base_analysis(
-            requested_paths,
-            base_ref=self.args.diff_base,
-            config=self.detector_config,
-            source_policy=self.source_policy,
-            cache_dir=self.configured_parse_cache_dir,
-            use_parse_cache=self.args.use_parse_cache,
-            analysis_workers=self.args.analysis_workers,
-            auto_context_root=self.args.auto_context_root,
-        )
+        try:
+            return run_diff_base_analysis(
+                requested_paths,
+                base_ref=self.args.diff_base,
+                config=self.detector_config,
+                source_policy=self.source_policy,
+                cache_dir=self.configured_parse_cache_dir,
+                use_parse_cache=self.args.use_parse_cache,
+                analysis_workers=self.args.analysis_workers,
+                auto_context_root=self.args.auto_context_root,
+                class_complete=self.args.class_complete,
+                class_complete_allow=tuple(self.args.class_complete_allow or ()),
+                target_class_tokens=tuple(self.args.target_classes or ()),
+            )
+        except ValueError as error:
+            self.parser.error(str(error))
 
     @property
     def markdown(self) -> str:
@@ -2736,6 +2798,56 @@ class DiffBaseCliCommand(CliReportCommand):
     @property
     def exit_code(self) -> int:
         if self.args.fail_on_new and self.report.new_findings:
+            return 1
+        if self.report.class_complete is not None and self.report.class_complete.survivors:
+            return 1
+        return 0
+
+
+class ClassZeroCliCommand(CliReportCommand):
+    """Audit selected pattern classes for zero remaining instances across the scanned root."""
+
+    command_id = "class_zero"
+
+    @classmethod
+    def requested(cls, args: argparse.Namespace) -> bool:
+        return args.diff_base is None and (
+            args.expect_zero or bool(args.target_classes) or args.class_complete
+        )
+
+    @cached_property
+    def report(self) -> ClassCompleteAuditReport:
+        if self.args.class_complete:
+            self.parser.error(
+                "--class-complete requires --diff-base "
+                "(or use --class PATTERNS --expect-zero for a standalone scan)"
+            )
+        if not self.args.target_classes:
+            self.parser.error(
+                "--expect-zero without --diff-base requires --class PATTERNS"
+            )
+        requested_paths = tuple(Path(item) for item in (self.args.paths or ()))
+        try:
+            return run_class_zero_audit(
+                requested_paths,
+                target_class_tokens=tuple(self.args.target_classes),
+                class_complete_allow=tuple(self.args.class_complete_allow or ()),
+                config=self.detector_config,
+                source_policy=self.source_policy,
+                cache_dir=self.configured_parse_cache_dir,
+                use_parse_cache=self.args.use_parse_cache,
+                auto_context_root=self.args.auto_context_root,
+            )
+        except ValueError as error:
+            self.parser.error(str(error))
+
+    @property
+    def markdown(self) -> str:
+        return self.report.format_standalone_markdown()
+
+    @property
+    def exit_code(self) -> int:
+        if self.args.expect_zero and self.report.survivors:
             return 1
         return 0
 
