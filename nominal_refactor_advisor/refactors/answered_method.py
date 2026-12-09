@@ -969,8 +969,8 @@ class _LookupNames(ABC):
         closed = _closed_literal_attr_names(names, node_index.parents)
         if closed is not None:
             return _ClosedNames(closed)
-        if receiver is not None and _DeclaredFieldNames.reads(receiver, names, node_index):
-            return _DeclaredFieldNames()
+        if receiver is not None and DeclaredFieldNames.reads(receiver, names, node_index):
+            return DeclaredFieldNames()
         return _FieldNameSource.read_by(module, names, node_index)
 
 
@@ -1011,7 +1011,7 @@ class _FieldNames(_LookupNames):
         return given is None or member_name in given
 
 
-class _DeclaredFieldNames(_LookupNames):
+class DeclaredFieldNames(_LookupNames):
     """`getattr(x, f.name)` with `f` drawn from `dataclasses.fields(x)`, or `getattr(x, k)`
     with `k` drawn from `x.__dataclass_fields__`: the name is whatever `x` declares, so a
     rename moves the declaration and the lookup together, and a method is never a field."""
@@ -1040,6 +1040,47 @@ class _DeclaredFieldNames(_LookupNames):
             iterated == declared and bound == target
             for bound, iterated in cls._enclosing_loops(names[0], node_index)
         )
+
+    @classmethod
+    def walks_own_values(cls, call: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
+        """Whether `fields(x)` only feeds a loop whose target is read solely as
+        `getattr(x, f.name)` on the same `x`: no field name leaves the loop as a string,
+        so a rename moves every name it hands out together with the lookup."""
+
+        if len(call.args) != 1 or call.keywords:
+            return False
+        receiver = ast.dump(call.args[0])
+        loop = parents.get(call)
+        match loop:
+            case ast.For(target=ast.Name(id=bound), iter=iterable, body=body, orelse=orelse) if iterable is call:
+                region: tuple[ast.AST, ...] = (*body, *orelse)
+            case ast.comprehension(target=ast.Name(id=bound), iter=iterable) if iterable is call:
+                region = (parents[loop],)
+            case _:
+                return False
+        reads = [
+            node
+            for root in region
+            for node in ast.walk(root)
+            if isinstance(node, ast.Name) and node.id == bound and isinstance(node.ctx, ast.Load)
+        ]
+        return all(cls._own_value_read(read, receiver, parents) for read in reads)
+
+    @staticmethod
+    def _own_value_read(read: ast.Name, receiver: str, parents: Mapping[ast.AST, ast.AST]) -> bool:
+        """`getattr(<receiver>, read.name)` (or hasattr/setattr/delattr): the field's own name,
+        used only to reach that field on the object it was declared by."""
+
+        attribute = parents.get(read)
+        lookup = parents.get(attribute) if attribute is not None else None
+        match attribute, lookup:
+            case ast.Attribute(attr="name"), ast.Call(func=func, args=[owner, name, *_]) if (
+                name is attribute
+                and AttributeLookup.module_lookup_callee(func) in AttributeLookup.OBJECT_LOOKUPS
+                and ast.dump(owner) == receiver
+            ):
+                return True
+        return False
 
     @classmethod
     def _field_records(cls, receiver: ast.expr) -> str:
