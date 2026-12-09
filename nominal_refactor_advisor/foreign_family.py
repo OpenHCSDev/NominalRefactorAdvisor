@@ -127,7 +127,7 @@ class Expression(ForeignFamily):
     members = (ast.expr,)
 
 
-class NameExpression(ForeignFamily):
+class NameExpression(ForeignFamily, _LocatedFields):
     """A bare name, read or bound."""
 
     members = (ast.Name,)

@@ -27,15 +27,17 @@ from __future__ import annotations
 
 import ast
 import enum
+from abc import ABC, abstractmethod
 import keyword as keyword_module
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import ClassVar
+from typing import ClassVar, TypeGuard
 
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_projection import (
+    CallKeywords,
     ExpressionReference,
     ShallowAstNodeProbe,
 )
@@ -78,11 +80,43 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 @dataclass(frozen=True)
-class RenamedMember(FamilySuperReads):
-    """A member of a class family, renamed together with every read the family answers."""
+class FieldPassingCall:
+    """A proved construction of a family class: its keywords bind fields by name, its
+    positional arguments bind them in declaration order."""
+
+    source: ReadSource
+    call: ast.Call
+    where: str
+
+    @cached_property
+    def geometry(self) -> SourceTextGeometry:
+        """The text of the parse the call was read in."""
+
+        return SourceTextGeometry(self.source.parsed_module.source)
+
+    @property
+    def positional_fields(self) -> list[ast.expr]:
+        """The positional arguments that bind fields."""
+
+        return self.call.args
+
+
+class FieldReplacingCall(FieldPassingCall):
+    """`replace(instance, field=...)` on a family instance: its one positional argument is
+    the instance, so only its keywords bind fields."""
+
+    @property
+    def positional_fields(self) -> list[ast.expr]:
+        return self.call.args[1:]
+
+
+@dataclass(frozen=True)
+class FamilyMember(FamilySuperReads, ABC):
+    """A member declared in the body of a class, with the family that answers it: every
+    family class that declares it again and, for a dataclass field, every proved call that
+    passes it. A codemod over the member (rename, delete) says what it does with them."""
 
     member_name: str
-    new_name: str
 
     FIELD_NAME_READERS: ClassVar[frozenset[str]] = frozenset({"asdict", "astuple", "fields"})
     """Calls that hand a dataclass's field names on as strings."""
@@ -93,48 +127,10 @@ class RenamedMember(FamilySuperReads):
     def name(self) -> str:
         return self.member_name
 
-    @classmethod
-    def require(
-        cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, member_name: str, new_name: str,
-    ) -> RenamedMember:
-        source_class = ResolvedClassTarget.from_rewrite_target(snapshot, target)
-        if not new_name.isidentifier() or keyword_module.iskeyword(new_name):
-            raise NeedsInput(f"renaming needs a Python identifier for the new name, not {new_name!r}", NeededInput.SOURCE_CHANGE)
-        if new_name == member_name:
-            raise NeedsInput(f"renaming needs a new name other than {member_name!r}", NeededInput.SOURCE_CHANGE)
-        for name in (member_name, new_name):
-            if name.startswith("__"):
-                raise NeedsInput(
-                    f"renaming needs a name the runtime does not read by spelling; {name!r} is a dunder "
-                    "or a private name Python mangles per class",
-                    NeededInput.PROOF,
-                )
-        declaration = next(
-            (
-                statement for statement in source_class.node.body
-                if _declared_name(statement) == member_name
-            ),
-            None,
-        )
-        if declaration is None:
-            raise NeedsInput(
-                f"renaming needs {member_name!r} declared in the body of {source_class.qualname!r} "
-                "as a method, property, field or class attribute",
-                NeededInput.SOURCE_CHANGE,
-            )
-        renamed = cls(snapshot, source_class, declaration, member_name, new_name)
-        CodemodProgress.phase(f"proving every lookup of {member_name!r} stays inside its family")
-        renamed.require_dispatch_inside_family()
-        CodemodProgress.phase(f"proving {new_name!r} is free across the family and its callers")
-        renamed.require_free_new_name()
-        CodemodProgress.phase(f"proving no string or reflective lookup spells {member_name!r}")
-        renamed.require_no_name_strings()
-        renamed.require_field_constructions()
-        return renamed
-
     @property
+    @abstractmethod
     def where(self) -> str:
-        return f"renaming `{self.symbol}.{self.member_name}` to {self.new_name!r}"
+        """What the codemod does to the member, for its refusals."""
 
     @cached_property
     def index(self) -> ClassFamilyIndex:
@@ -166,10 +162,10 @@ class RenamedMember(FamilySuperReads):
         for symbol in sorted(self.lineage - self.family):
             if symbol in classes and self.member_name in classes[symbol].member_binding_names:
                 raise NeedsInput(
-                    f"{self.where} needs the rename to start where dispatch starts: "
+                    f"{self.where} needs to start where dispatch starts: "
                     f"{classes[symbol].qualname!r} ({classes[symbol].file_path}:{classes[symbol].line}) "
                     f"also declares {self.member_name!r} and a family class inherits it; "
-                    "rename from that class, or show it is not the same member",
+                    "start from that class, or show it is not the same member",
                     NeededInput.SOURCE_CHANGE,
                 )
         for symbol, owner, spelled in self.foreign_bases:
@@ -185,73 +181,6 @@ class RenamedMember(FamilySuperReads):
                     "its members are built and read by name",
                     NeededInput.PROOF,
                 )
-
-    def require_free_new_name(self) -> None:
-        """No class in the family's MRO binds the new name, and no read of it reaches the family."""
-
-        classes = self.index.classes_by_symbol
-        for symbol in sorted(self.lineage):
-            if symbol in classes and self.new_name in classes[symbol].member_binding_names:
-                raise NeedsInput(
-                    f"{self.where} needs another name: {classes[symbol].qualname!r} "
-                    f"({classes[symbol].file_path}:{classes[symbol].line}) already binds {self.new_name!r}",
-                    NeededInput.SOURCE_CHANGE,
-                )
-        for symbol, owner, spelled in self.foreign_bases:
-            if self.foreign_base_may_bind(symbol, spelled, self.new_name):
-                raise NeedsInput(
-                    f"{self.where} needs another name, or proof that `{spelled}` (a base of {owner!r} "
-                    f"outside the scan) does not declare {self.new_name!r}",
-                    NeededInput.PROOF,
-                )
-        for _file_path, body in self.renamed_bodies:
-            for node in _class_scope_nodes(body):
-                if isinstance(node, ast.Name) and node.id == self.new_name:
-                    raise NeedsInput(
-                        f"{self.where} needs another name: the body of {body.name!r} reads "
-                        f"{self.new_name!r} at line {node.lineno}, which the renamed member would bind",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-        probe = replace(self, member_name=self.new_name)
-        try:
-            reached = probe.reaching(probe.references())
-        except ValueError as error:
-            raise NeedsInput(f"{self.where} needs another name: {error}", NeededInput.SOURCE_CHANGE) from error
-        if reached:
-            raise NeedsInput(
-                f"{self.where} needs another name: {reached[0][0].where} already reads "
-                f"{self.new_name!r} on the family",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-    def require_no_name_strings(self) -> None:
-        """No string spells the member where it reaches the family: a constant in a family
-        class body (`__slots__`, `__match_args__`), a namespace key, an enum name; and no
-        lookup by a name that is not a constant runs on the family."""
-
-        for _file_path, body in self.family_bodies:
-            for node in ast.walk(body):
-                if isinstance(node, ast.Constant) and node.value == self.member_name:
-                    raise NeedsInput(
-                        f"{self.where} needs the string {self.member_name!r} in the body of "
-                        f"{body.name!r} (line {node.lineno}) shown to be no read of the member",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-        for parsed in self.snapshot.parsed_modules:
-            if repr(self.member_name)[1:-1] not in parsed.source:
-                continue
-            for node in ast.walk(parsed.module):
-                if not (isinstance(node, ast.Constant) and node.value == self.member_name):
-                    continue
-                if self.is_enum or _namespace_key(node, parsed.fact(ModuleNodeIndex).parents):
-                    raise NeedsInput(
-                        f"{self.where} needs {parsed.file_path}:{node.lineno} shown not to read the "
-                        f"member by its name {self.member_name!r}",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-        lookup = self.lookup_reaching_family()
-        if lookup is not None:
-            raise NeedsInput(f"{self.where} needs {lookup} shown not to look the member up by name", NeededInput.PROOF)
 
     @cached_property
     def is_enum(self) -> bool:
@@ -303,7 +232,7 @@ class RenamedMember(FamilySuperReads):
         if field is None:
             return
         if "InitVar" in ast.unparse(field.annotation):
-            raise NeedsInput(f"{self.where} needs `__post_init__`'s parameter for the InitVar renamed with it", NeededInput.OPERATION)
+            raise NeedsInput(f"{self.where} needs `__post_init__`'s parameter for the InitVar changed with it", NeededInput.OPERATION)
         stored = sorted(self.family & frozenset(StoredRecords.of(self.snapshot, self.source_class.file_path).records))
         if stored:
             raise NeedsInput(
@@ -321,17 +250,18 @@ class RenamedMember(FamilySuperReads):
                 )
 
     @cached_property
-    def field_keywords(self) -> tuple[tuple[ReadSource, ast.keyword], ...]:
-        """Each `field=` keyword a proved construction of a family class passes."""
+    def field_calls(self) -> tuple[FieldPassingCall, ...]:
+        """Each proved call that binds a family class's fields: a construction, or a
+        `replace` of a family instance."""
 
         if self._annotated_dataclass_field is None:
             return ()
-        found: list[tuple[ReadSource, ast.keyword]] = []
+        found: list[FieldPassingCall] = []
         for site in ClassReferenceSites(self.snapshot, self.family).sites:
             if site.role.binds_fields:
                 match site.parent:
                     case ast.Call() as call:
-                        found.extend((site.source, keyword) for keyword in self.passed(call, site.location))
+                        found.append(FieldPassingCall(site.source, call, site.location))
                     case ast.MatchClass(kwd_attrs=names) if self.member_name in names:
                         raise NeedsInput(
                             f"{self.where} needs the class pattern at {site.location} rewritten by hand",
@@ -357,7 +287,7 @@ class RenamedMember(FamilySuperReads):
                     if callee == "replace":
                         replaced[call] = ModuleSource(parsed)
                 elif _constructs_own_class(call, parsed, index.parents, self):
-                    found.extend((ModuleSource(parsed), keyword) for keyword in self.passed(call, where))
+                    found.append(FieldPassingCall(ModuleSource(parsed), call, where))
         try:
             reached = self.reaching(receivers)
         except ValueError as error:
@@ -367,15 +297,25 @@ class RenamedMember(FamilySuperReads):
             assert isinstance(call, ast.Call)
             if call not in replaced:
                 raise NeedsInput(f"{self.where} needs {receiver.where} shown: it reads the field names as strings", NeededInput.PROOF)
-            found.extend((replaced[call], keyword) for keyword in self.passed(call, receiver.where))
+            found.append(FieldReplacingCall(replaced[call], call, receiver.where))
         return tuple(found)
 
+    @cached_property
+    def field_keywords(self) -> tuple[tuple[ReadSource, ast.keyword], ...]:
+        """Each `field=` keyword a proved call of a family class passes."""
+
+        return tuple(
+            (passing.source, keyword)
+            for passing in self.field_calls
+            for keyword in self.passed(passing.call, passing.where)
+        )
+
     def passed(self, call: ast.Call, where: str) -> Iterator[ast.keyword]:
-        for keyword in call.keywords:
-            if keyword.arg is None:
-                raise NeedsInput(f"{self.where} needs the keywords {where} unpacks with `**`", NeededInput.PROOF)
-            if keyword.arg == self.member_name:
-                yield keyword
+        """The keywords of `call` that pass the member; a `**` splat could pass it unseen."""
+
+        if CallKeywords.of(call.keywords).splats:
+            raise NeedsInput(f"{self.where} needs the keywords {where} unpacks with `**`", NeededInput.PROOF)
+        return (keyword for keyword in call.keywords if keyword.arg == self.member_name)
 
     @cached_property
     def family_bodies(self) -> tuple[tuple[str, ast.ClassDef], ...]:
@@ -395,17 +335,134 @@ class RenamedMember(FamilySuperReads):
         )
 
     @cached_property
-    def renamed_bodies(self) -> tuple[tuple[str, ast.ClassDef], ...]:
-        """The family class bodies that declare the member: the target and each override."""
+    def declaring_bodies(self) -> tuple[tuple[str, ast.ClassDef], ...]:
+        """The family class bodies that declare the member: the target and each class that declares it again."""
 
         return tuple(
             (file_path, body) for file_path, body in self.family_bodies
-            if any(_declared_name(statement) == self.member_name for statement in body.body)
+            if any(declared_name(statement) == self.member_name for statement in body.body)
             or self.member_name in {
-                node.id for node in _class_scope_nodes(body)
+                node.id for node in class_scope_nodes(body)
                 if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
             }
         )
+
+
+@dataclass(frozen=True)
+class RenamedMember(FamilyMember):
+    """A member of a class family, renamed together with every read the family answers."""
+
+    new_name: str
+
+    @classmethod
+    def require(
+        cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, member_name: str, new_name: str,
+    ) -> RenamedMember:
+        source_class = ResolvedClassTarget.from_rewrite_target(snapshot, target)
+        if not new_name.isidentifier() or keyword_module.iskeyword(new_name):
+            raise NeedsInput(f"renaming needs a Python identifier for the new name, not {new_name!r}", NeededInput.SOURCE_CHANGE)
+        if new_name == member_name:
+            raise NeedsInput(f"renaming needs a new name other than {member_name!r}", NeededInput.SOURCE_CHANGE)
+        for name in (member_name, new_name):
+            if name.startswith("__"):
+                raise NeedsInput(
+                    f"renaming needs a name the runtime does not read by spelling; {name!r} is a dunder "
+                    "or a private name Python mangles per class",
+                    NeededInput.PROOF,
+                )
+        declaration = next(
+            (
+                statement for statement in source_class.node.body
+                if declared_name(statement) == member_name
+            ),
+            None,
+        )
+        if declaration is None:
+            raise NeedsInput(
+                f"renaming needs {member_name!r} declared in the body of {source_class.qualname!r} "
+                "as a method, property, field or class attribute",
+                NeededInput.SOURCE_CHANGE,
+            )
+        renamed = cls(snapshot, source_class, declaration, member_name, new_name)
+        CodemodProgress.phase(f"proving every lookup of {member_name!r} stays inside its family")
+        renamed.require_dispatch_inside_family()
+        CodemodProgress.phase(f"proving {new_name!r} is free across the family and its callers")
+        renamed.require_free_new_name()
+        CodemodProgress.phase(f"proving no string or reflective lookup spells {member_name!r}")
+        renamed.require_no_name_strings()
+        renamed.require_field_constructions()
+        return renamed
+
+    @property
+    def where(self) -> str:
+        return f"renaming `{self.symbol}.{self.member_name}` to {self.new_name!r}"
+
+    def require_free_new_name(self) -> None:
+        """No class in the family's MRO binds the new name, and no read of it reaches the family."""
+
+        classes = self.index.classes_by_symbol
+        for symbol in sorted(self.lineage):
+            if symbol in classes and self.new_name in classes[symbol].member_binding_names:
+                raise NeedsInput(
+                    f"{self.where} needs another name: {classes[symbol].qualname!r} "
+                    f"({classes[symbol].file_path}:{classes[symbol].line}) already binds {self.new_name!r}",
+                    NeededInput.SOURCE_CHANGE,
+                )
+        for symbol, owner, spelled in self.foreign_bases:
+            if self.foreign_base_may_bind(symbol, spelled, self.new_name):
+                raise NeedsInput(
+                    f"{self.where} needs another name, or proof that `{spelled}` (a base of {owner!r} "
+                    f"outside the scan) does not declare {self.new_name!r}",
+                    NeededInput.PROOF,
+                )
+        for _file_path, body in self.declaring_bodies:
+            for node in class_scope_nodes(body):
+                if isinstance(node, ast.Name) and node.id == self.new_name:
+                    raise NeedsInput(
+                        f"{self.where} needs another name: the body of {body.name!r} reads "
+                        f"{self.new_name!r} at line {node.lineno}, which the renamed member would bind",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+        probe = replace(self, member_name=self.new_name)
+        try:
+            reached = probe.reaching(probe.references())
+        except ValueError as error:
+            raise NeedsInput(f"{self.where} needs another name: {error}", NeededInput.SOURCE_CHANGE) from error
+        if reached:
+            raise NeedsInput(
+                f"{self.where} needs another name: {reached[0][0].where} already reads "
+                f"{self.new_name!r} on the family",
+                NeededInput.SOURCE_CHANGE,
+            )
+
+    def require_no_name_strings(self) -> None:
+        """No string spells the member where it reaches the family: a constant in a family
+        class body (`__slots__`, `__match_args__`), a namespace key, an enum name; and no
+        lookup by a name that is not a constant runs on the family."""
+
+        for _file_path, body in self.family_bodies:
+            for node in ast.walk(body):
+                if isinstance(node, ast.Constant) and node.value == self.member_name:
+                    raise NeedsInput(
+                        f"{self.where} needs the string {self.member_name!r} in the body of "
+                        f"{body.name!r} (line {node.lineno}) shown to be no read of the member",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+        for parsed in self.snapshot.parsed_modules:
+            if repr(self.member_name)[1:-1] not in parsed.source:
+                continue
+            for node in ast.walk(parsed.module):
+                if not (isinstance(node, ast.Constant) and node.value == self.member_name):
+                    continue
+                if self.is_enum or namespace_object(node, parsed.fact(ModuleNodeIndex).parents) is not None:
+                    raise NeedsInput(
+                        f"{self.where} needs {parsed.file_path}:{node.lineno} shown not to read the "
+                        f"member by its name {self.member_name!r}",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+        lookup = self.lookup_reaching_family()
+        if lookup is not None:
+            raise NeedsInput(f"{self.where} needs {lookup} shown not to look the member up by name", NeededInput.PROOF)
 
     def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
         return AnsweredUse(site.file_path, site.attribute)
@@ -439,7 +496,7 @@ class RenamedMember(FamilySuperReads):
         for use in uses:
             end = geometry(use.file_path).required_node_offsets(use.attribute)[1]
             renamed(use.file_path, end - len(self.member_name), len(self.member_name))
-        for file_path, body in self.renamed_bodies:
+        for file_path, body in self.declaring_bodies:
             for start in _declaration_offsets(geometry(file_path), body, self.member_name):
                 renamed(file_path, start, len(self.member_name))
         for source, keyword in self.field_keywords:
@@ -453,7 +510,7 @@ class RenamedMember(FamilySuperReads):
         }
 
 
-def _declared_name(statement: ast.stmt) -> str | None:
+def declared_name(statement: ast.stmt) -> str | None:
     match statement:
         case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
             return name
@@ -464,7 +521,13 @@ def _declared_name(statement: ast.stmt) -> str | None:
     return None
 
 
-def _class_scope_nodes(body: ast.ClassDef) -> Iterator[ast.AST]:
+def declares(statement: ast.stmt, name: str) -> TypeGuard[_Declaration]:
+    """Whether a class-body statement declares the member `name`."""
+
+    return declared_name(statement) == name
+
+
+def class_scope_nodes(body: ast.ClassDef) -> Iterator[ast.AST]:
     """The nodes evaluated in the class's own scope: its statements, and of a nested def or
     class only the decorators, defaults and bases; not function bodies or comprehensions."""
 
@@ -488,7 +551,7 @@ def _declaration_offsets(geometry: SourceTextGeometry, body: ast.ClassDef, name:
     """Where the class body spells the member's name: each def or class of it, and each name
     the class scope binds or reads after it first binds it."""
 
-    nodes = list(_class_scope_nodes(body))
+    nodes = list(class_scope_nodes(body))
     bound_at = min(
         (
             node.lineno for node in nodes
@@ -522,9 +585,9 @@ def _enum_value_from_name(declaration: _Declaration) -> bool:
     return isinstance(value, ast.Call) and _callee(value.func) == "auto"
 
 
-def _namespace_key(node: ast.Constant, parents: dict[ast.AST, ast.AST]) -> bool:
-    """Whether a constant is a key read from an object's namespace (`x.__dict__["k"]`,
-    `vars(x).get("k")`)."""
+def namespace_object(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> ast.expr | None:
+    """The object whose namespace a constant is a key read from (`x` in `x.__dict__["k"]`
+    and `vars(x).get("k")`), or None when the constant is no such key."""
 
     parent = parents.get(node)
     match parent:
@@ -533,15 +596,15 @@ def _namespace_key(node: ast.Constant, parents: dict[ast.AST, ast.AST]) -> bool:
         case ast.Call(func=ast.Attribute(value=owner, attr="get"), args=[key, *_]) if key is node:
             pass
         case _:
-            return False
+            return None
     match owner:
-        case ast.Attribute(attr="__dict__") | ast.Call(func=ast.Name(id="vars")):
-            return True
-    return False
+        case ast.Attribute(value=namespace, attr="__dict__") | ast.Call(func=ast.Name(id="vars"), args=[namespace]):
+            return namespace
+    return None
 
 
 def _constructs_own_class(
-    call: ast.Call, parsed: ParsedModule, parents: dict[ast.AST, ast.AST], renamed: RenamedMember,
+    call: ast.Call, parsed: ParsedModule, parents: dict[ast.AST, ast.AST], renamed: FamilyMember,
 ) -> bool:
     """A construction spelled through the class it runs in, inside a family class: `cls(...)`,
     `type(self)(...)`, `self.__class__(...)`, or the `__init__` reached by `super()`."""
@@ -694,7 +757,7 @@ class RenameClassMemberOperation(
                 )
             retyped = RenamedMember(snapshot, source_class, ann_decl, self.member_name, self.new_name)
             annotation_replacements = _field_annotation_replacements(
-                snapshot, retyped.renamed_bodies, self.member_name, annotation_source
+                snapshot, retyped.declaring_bodies, self.member_name, annotation_source
             )
             rationale = (
                 self.rationale
@@ -722,7 +785,7 @@ class RenameClassMemberOperation(
         annotated_files: set[str] = set()
         if annotation_source is not None:
             annotation_replacements = _field_annotation_replacements(
-                snapshot, renamed.renamed_bodies, self.member_name, annotation_source
+                snapshot, renamed.declaring_bodies, self.member_name, annotation_source
             )
             for file_path, ann_reps in annotation_replacements.items():
                 replacements.setdefault(file_path, []).extend(ann_reps)

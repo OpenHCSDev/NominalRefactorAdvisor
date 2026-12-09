@@ -100,7 +100,7 @@ class StatementDeletionSource(StatementScopeSource):
             first_index, first = run[0]
             last_index, last = run[-1]
             first_span = SourceNodeSpan(first, Include)
-            first_line = self.node_start_line(first_span)
+            first_line = self.deleted_run_start_line(body, first_index)
             start = self.line_offsets[first_line - 1] + SourceByteSpan.character_column(
                 self.lines[first_line - 1], first.col_offset
             )
@@ -122,7 +122,7 @@ class StatementDeletionSource(StatementScopeSource):
             elif first_index > 0 and body[first_index - 1].end_lineno == first.lineno:
                 start = self.required_node_offsets(body[first_index - 1])[1]
             else:
-                line_start, _ = self.node_span_offsets(first_span)
+                line_start, _ = self.line_span_offsets(first_line, first_span.end_line)
                 _, line_end = self.node_span_offsets(SourceNodeSpan(last))
                 if self.source[line_start:start].strip():
                     raise ValueError(
@@ -140,6 +140,10 @@ class StatementDeletionSource(StatementScopeSource):
             )
         return tuple(replacements)
 
+    def deleted_run_start_line(self, body: list[ast.stmt], first_index: int) -> int:
+        """The line a deleted run starts on: its first statement's, decorators included."""
+
+        return self.node_start_line(SourceNodeSpan(body[first_index], Include))
 
     def separator_owned_span(
         self,
@@ -172,6 +176,21 @@ class StatementDeletionSource(StatementScopeSource):
                 return start, following_start
             return start, end
         return preceding_start, end
+
+
+@dataclass(frozen=True)
+class AttachedCommentDeletionSource(StatementDeletionSource):
+    """Remove selected statements with the comment block written right above each run:
+    the contiguous `#` lines (`#:` included) at the statement's own indentation between
+    it and the code before it."""
+
+    def deleted_run_start_line(self, body: list[ast.stmt], first_index: int) -> int:
+        line = super().deleted_run_start_line(body, first_index)
+        floor = (body[first_index - 1].end_lineno or 0) if first_index else 0
+        indentation = self.lines[line - 1][: body[first_index].col_offset]
+        while line - 1 > floor and self.lines[line - 2].startswith(indentation + "#"):
+            line -= 1
+        return line
 
 
 @dataclass(frozen=True)
