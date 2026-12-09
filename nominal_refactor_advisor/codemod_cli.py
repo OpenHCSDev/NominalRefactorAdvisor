@@ -38,6 +38,7 @@ from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarg
 from nominal_refactor_advisor.codemod_selector_models import (
     SourceRewriteTarget,
 )
+from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightError,
     CodemodPlanPreflightError,
@@ -2267,18 +2268,21 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
     roots = tuple(args.root) if args.root else (".",)
     excluded = tuple(args.exclude_path) if args.exclude_path else ()
     try:
-        snapshot = snapshot_from_paths(
-            roots,
-            include_tests=not bool(args.exclude_tests),
-            auto_context=not bool(args.no_auto_context),
-            exclude_paths=excluded,
-        )
-        operations = verb_cls.build_operations(args, snapshot)
-        result = run_codemod(
-            operations,
-            apply=bool(args.apply),
-            snapshot=snapshot,
-        )
+        with CodemodProgress.run():
+            CodemodProgress.phase(f"parsing {', '.join(map(str, roots))}")
+            snapshot = snapshot_from_paths(
+                roots,
+                include_tests=not bool(args.exclude_tests),
+                auto_context=not bool(args.no_auto_context),
+                exclude_paths=excluded,
+            )
+            CodemodProgress.phase(f"parsed {len(snapshot.parsed_modules)} modules; proving `{args.verb}`")
+            operations = verb_cls.build_operations(args, snapshot)
+            result = run_codemod(
+                operations,
+                apply=bool(args.apply),
+                snapshot=snapshot,
+            )
     except (
         CodemodOperationPreflightError,
         CodemodPlanPreflightError,

@@ -35,6 +35,7 @@ from time import perf_counter
 from types import ModuleType
 from typing import TYPE_CHECKING, ClassVar
 
+from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.ast_annotation_types import (
     AstAnnotationResolver,
     build_ast_resolver_for_files,
@@ -717,6 +718,7 @@ class TypeCheckerSession(ABC):
         unique, shared = TypeCheckerSession.unique_sources(sources, options)
         scope.configure_options(options, unique)
         build_sources = scope.prepare_sources(unique, sources.parsed_trees())
+        CodemodProgress.phase(f"typing receivers: mypy over {len(build_sources)} files")
         started = perf_counter()
         try:
             with _quiet_mypy():
@@ -1260,6 +1262,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
     def seeded(cls, sources: SourceTexts) -> TypeCheckerSession:
         """Seed one live ``FineGrainedBuildManager`` over ``sources`` in memory."""
 
+        CodemodProgress.phase(f"typing receivers: mypy over {len(sources.modules)} files")
         if importlib.util.find_spec("mypy") is None:
             return AstAnnotationTypeChecker(
                 sources.ast_resolver(),
