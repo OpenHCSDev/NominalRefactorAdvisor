@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
@@ -47,6 +47,8 @@ class CheckedCommit:
     sha: str
     base: str
     repository: str
+    recorded: list[str] = field(default_factory=list)
+    """The checks whose pass GitHub accepted as a status on this commit."""
 
     @classmethod
     def current(cls, base: str) -> CheckedCommit:
@@ -89,11 +91,18 @@ class CheckedCommit:
         _out("gh", "run", "rerun", run_id)
         print(f"   CI run {run_id} restarted; jobs with a local pass finish in seconds")
 
-    def record(self, context: str, description: str) -> None:
-        _out(
+    def record(self, context: str, description: str) -> bool:
+        """Post the pass; False when GitHub refuses the write (a cloud session's proxy
+        forbids status writes), so the remaining checks still run and CI runs this one."""
+
+        posted = _run(
             "gh", "api", f"repos/{self.repository}/statuses/{self.sha}",
             "-f", "state=success", "-f", f"context={context}", "-f", f"description={description[:140]}",
         )
+        if posted.returncode != 0:
+            print(f"   passed, but not recorded (CI will run it): {posted.stderr.strip()[:200]}")
+            return False
+        return True
 
 
 class LocalCheck(ABC):
@@ -119,8 +128,9 @@ class LocalCheck(ABC):
         description = self.passed(commit)
         if description is None:
             return False
-        commit.record(self.context, description)
-        print(f"   recorded on {commit.sha[:12]}: {description}")
+        if commit.record(self.context, description):
+            commit.recorded.append(self.context)
+            print(f"   recorded on {commit.sha[:12]}: {description}")
         return True
 
 
@@ -194,7 +204,7 @@ def main() -> int:
     if args.wheel:
         checks.append(DocsAndWheel())
     failed = [check.context for check in checks if not check.run(commit)]
-    if not failed:
+    if not failed and commit.recorded:
         commit.rerun_ci()
     print(json.dumps({"sha": commit.sha, "failed": failed}))
     return 1 if failed else 0
