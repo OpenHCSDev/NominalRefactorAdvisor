@@ -821,7 +821,7 @@ class SiblingOverrideBlockFindingRecipeSynthesizer(
                 )
             )
 
-        ancestor_target = SourceRewriteTarget(file_path=anc_path, qualname=ancestor_qualname)
+        ancestor_target = SourceRewriteTarget.for_symbol(anc_path, ancestor_qualname)
         operation = ExtractSiblingOverrideBlockOperation(
             target=ancestor_target,
             occurrences=tuple(occ_specs),

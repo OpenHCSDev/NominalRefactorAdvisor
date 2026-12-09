@@ -25,7 +25,12 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_projection import (
+    LOOP_CONTROL_BOUNDARY_NODES,
+    LOOP_CONTROL_NODES,
+    YIELD_EXPRESSION_NODES,
+    CallKeywords,
+)
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
@@ -1005,15 +1010,6 @@ def _is_pure_builtin_call(call: ast.Call) -> bool:
 
 _DIVISION_OPS = (ast.Div, ast.FloorDiv, ast.Mod)
 _SHORT_CIRCUIT_OR_DEFERRED_EXPRS = (ast.BoolOp, ast.IfExp, ast.Lambda, ast.NamedExpr)
-_LOOP_BOUNDARY_NODES = (
-    ast.For,
-    ast.AsyncFor,
-    ast.While,
-    ast.FunctionDef,
-    ast.AsyncFunctionDef,
-    ast.ClassDef,
-)
-_LOOP_CONTROL_NODES = (ast.Break, ast.Continue)
 _UNHOISTABLE_GUARD_EXPRS = (ast.NamedExpr, ast.Yield, ast.YieldFrom)
 
 
@@ -1506,7 +1502,7 @@ def _outer_loop_continues(statements: Sequence[ast.stmt]) -> tuple[ast.Continue,
     found: list[ast.Continue] = []
 
     def walk(node: ast.AST) -> None:
-        if isinstance(node, _LOOP_BOUNDARY_NODES):
+        if isinstance(node, LOOP_CONTROL_BOUNDARY_NODES):
             return
         if isinstance(node, ast.Continue):
             found.append(node)
@@ -1521,7 +1517,7 @@ def _outer_loop_continues(statements: Sequence[ast.stmt]) -> tuple[ast.Continue,
 
 def _has_outer_loop_break(statements: Sequence[ast.stmt]) -> bool:
     def walk(node: ast.AST) -> bool:
-        if isinstance(node, _LOOP_BOUNDARY_NODES):
+        if isinstance(node, LOOP_CONTROL_BOUNDARY_NODES):
             return False
         if isinstance(node, ast.Break):
             return True
@@ -2358,7 +2354,7 @@ class SiblingOverrideStepHoist:
                     NeededInput.SOURCE_CHANGE,
                 )
         is_generator = any(
-            _contains_node_type(sibling.statements, (ast.Yield, ast.YieldFrom))
+            _contains_node_type(sibling.statements, YIELD_EXPRESSION_NODES)
             for sibling in siblings
         )
         if is_generator and isinstance(declaring_method, ast.AsyncFunctionDef):
@@ -2387,7 +2383,7 @@ class SiblingOverrideStepHoist:
         declaring_is_generator = (
             declaring_sibling is not None
             and _contains_node_type(
-                declaring_sibling.statements, (ast.Yield, ast.YieldFrom)
+                declaring_sibling.statements, YIELD_EXPRESSION_NODES
             )
         )
         if declaring_is_generator and isinstance(declaring_method, ast.AsyncFunctionDef):
@@ -3221,7 +3217,7 @@ class SiblingOverrideStepHoist:
                     if (
                         _has_return_statement(loop_body)
                         or _has_outer_loop_break(loop_body)
-                        or _contains_node_type(loop_body, (ast.Yield, ast.YieldFrom))
+                        or _contains_node_type(loop_body, YIELD_EXPRESSION_NODES)
                     ):
                         return None
                     targets.append(target)
@@ -3275,7 +3271,7 @@ class SiblingOverrideStepHoist:
                 return None
             prep = middle[:-1]
             if _has_return_statement(prep) or _contains_node_type(
-                prep, (ast.Yield, ast.YieldFrom)
+                prep, YIELD_EXPRESSION_NODES
             ):
                 return None
             preps.append(prep)
@@ -3542,7 +3538,7 @@ class SiblingOverrideStepHoist:
                 return None
             prep = middle[:-1]
             if _has_return_statement(prep) or _contains_node_type(
-                prep, (ast.Yield, ast.YieldFrom)
+                prep, YIELD_EXPRESSION_NODES
             ):
                 return None
             match middle[-1]:
@@ -3662,7 +3658,7 @@ class SiblingOverrideStepHoist:
                 return None
             prep = middle[:-1]
             if _has_return_statement(prep) or _contains_node_type(
-                prep, (ast.Yield, ast.YieldFrom)
+                prep, YIELD_EXPRESSION_NODES
             ):
                 return None
             match middle[-1]:
@@ -3675,7 +3671,7 @@ class SiblingOverrideStepHoist:
                 case _:
                     return None
         first_body = bodies[0]
-        if _contains_node_type(first_body, _LOOP_CONTROL_NODES):
+        if _contains_node_type(first_body, LOOP_CONTROL_NODES):
             return None
         if not _statement_calls_any_step(first_body, receiver_name, restated_calls):
             return None
@@ -3732,7 +3728,7 @@ class SiblingOverrideStepHoist:
         if tail_len == 0:
             return None
         shared_tail = first_middle[len(first_middle) - tail_len :]
-        if _contains_node_type(shared_tail, _LOOP_CONTROL_NODES):
+        if _contains_node_type(shared_tail, LOOP_CONTROL_NODES):
             return None
         if not _statement_calls_any_step(shared_tail, receiver_name, restated_calls):
             return None
@@ -3745,7 +3741,7 @@ class SiblingOverrideStepHoist:
                 return None
             prep = before_tail[:-1]
             if _has_return_statement(prep) or _contains_node_type(
-                prep, (ast.Yield, ast.YieldFrom)
+                prep, YIELD_EXPRESSION_NODES
             ):
                 return None
             match before_tail[-1]:
@@ -3787,7 +3783,7 @@ class SiblingOverrideStepHoist:
         middles: tuple[tuple[ast.stmt, ...], ...],
         suffix: tuple[ast.stmt, ...],
     ) -> None:
-        if _contains_node_type(prefix, _LOOP_CONTROL_NODES):
+        if _contains_node_type(prefix, LOOP_CONTROL_NODES):
             raise NeedsInput(
                 f"leading step in `{declaring.qualname}.{member_name}` contains loop control flow",
                 NeededInput.PROOF,

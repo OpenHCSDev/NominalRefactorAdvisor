@@ -36,7 +36,15 @@ from nominal_refactor_advisor.ast_field_decoders import (
     vararg_parameters,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ast_node_covers_line
+from nominal_refactor_advisor.ast_projection import (
+    CONDITIONAL_BRANCH_NODES,
+    LOOP_CONTROL_BOUNDARY_NODES,
+    LOOP_CONTROL_NODES,
+    RECEIVER_EXPRESSION_NODES,
+    SCOPE_DECLARATION_NODES,
+    YIELD_EXPRESSION_NODES,
+    ast_node_covers_line,
+)
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
@@ -1825,14 +1833,7 @@ def _has_loop_escape(statements: Sequence[ast.stmt]) -> bool:
             return True
         if isinstance(
             node,
-            (
-                ast.For,
-                ast.AsyncFor,
-                ast.While,
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-            ),
+            LOOP_CONTROL_BOUNDARY_NODES,
         ):
             continue
         stack.extend(ast.iter_child_nodes(node))
@@ -1845,18 +1846,11 @@ def _has_break_or_continue(statements: Sequence[ast.stmt]) -> bool:
     stack: list[ast.AST] = list(statements)
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.Break, ast.Continue)):
+        if isinstance(node, LOOP_CONTROL_NODES):
             return True
         if isinstance(
             node,
-            (
-                ast.For,
-                ast.AsyncFor,
-                ast.While,
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-            ),
+            LOOP_CONTROL_BOUNDARY_NODES,
         ):
             continue
         stack.extend(ast.iter_child_nodes(node))
@@ -1875,14 +1869,7 @@ def _has_non_continue_loop_escape(statements: Sequence[ast.stmt]) -> bool:
             return True
         if isinstance(
             node,
-            (
-                ast.For,
-                ast.AsyncFor,
-                ast.While,
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-            ),
+            LOOP_CONTROL_BOUNDARY_NODES,
         ):
             continue
         stack.extend(ast.iter_child_nodes(node))
@@ -1995,14 +1982,7 @@ def _has_loop_break_or_yield(statements: Sequence[ast.stmt]) -> bool:
             return True
         if isinstance(
             node,
-            (
-                ast.For,
-                ast.AsyncFor,
-                ast.While,
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-            ),
+            LOOP_CONTROL_BOUNDARY_NODES,
         ):
             continue
         stack.extend(ast.iter_child_nodes(node))
@@ -4592,7 +4572,7 @@ def _find_dispatch_site_pass(
     branch_tests: set[int] = set()
     excluded_bare_tests: set[int] = set()
     for node in ast.walk(function):
-        if isinstance(node, (ast.If, ast.IfExp)):
+        if isinstance(node, CONDITIONAL_BRANCH_NODES):
             branch_tests.add(id(node.test))
             excluded_bare_tests.add(id(node.test))
             if isinstance(node.test, ast.BoolOp):
@@ -4918,7 +4898,7 @@ def _iter_arm_scope_nodes(body: Sequence[ast.stmt]) -> list[tuple[ast.AST, bool]
 
 def _has_top_level_yield(body: Sequence[ast.stmt]) -> bool:
     return any(
-        isinstance(node, (ast.Yield, ast.YieldFrom))
+        isinstance(node, YIELD_EXPRESSION_NODES)
         for node, _in_loop in _iter_arm_scope_nodes(body)
     )
 
@@ -4977,13 +4957,13 @@ def _analyze_arm_bodies(
                 )
         body_live_in = live_in_names(body) | (reassigned & names_loaded_in(body))
         for node, in_loop in _iter_arm_scope_nodes(body):
-            if isinstance(node, (ast.Break, ast.Continue)) and not in_loop:
+            if isinstance(node, LOOP_CONTROL_NODES) and not in_loop:
                 raise NeedsInput(
                     f"`{function.name}` uses `{type(node).__name__}` inside a type-test "
                     "arm, which cannot be moved into a separate method",
                     NeededInput.SOURCE_CHANGE,
                 )
-            if isinstance(node, (ast.Yield, ast.YieldFrom)) and not site.is_yielding:
+            if isinstance(node, YIELD_EXPRESSION_NODES) and not site.is_yielding:
                 raise NeedsInput(
                     f"`{function.name}` uses `{type(node).__name__}` inside a type-test "
                     "arm, which cannot be moved into a separate method",
@@ -4999,7 +4979,7 @@ def _analyze_arm_bodies(
                     )
         for stmt in body:
             for node in ast.walk(stmt):
-                if isinstance(node, (ast.Global, ast.Nonlocal)):
+                if isinstance(node, SCOPE_DECLARATION_NODES):
                     raise NeedsInput(
                         f"`{function.name}` uses `global`/`nonlocal` inside a type-test arm",
                         NeededInput.SOURCE_CHANGE,
@@ -5289,7 +5269,7 @@ def _find_child_function(
 
 def _format_receiver_call(subject: ast.expr, method_name: str, call_args: str) -> str:
     subject_source = ast.unparse(subject)
-    if isinstance(subject, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)):
+    if isinstance(subject, RECEIVER_EXPRESSION_NODES):
         return f"{subject_source}.{method_name}({call_args})"
     return f"({subject_source}).{method_name}({call_args})"
 
@@ -6102,7 +6082,7 @@ def _function_has_yield(function: FunctionNode) -> bool:
     stack: list[ast.AST] = list(function.body)
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+        if isinstance(node, YIELD_EXPRESSION_NODES):
             return True
         if isinstance(
             node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
@@ -7811,7 +7791,7 @@ def _upgrade_dispatch_site_to_assigning(
     if not is_single_subject and any(name in ("self", "cls") for name in target_names):
         return None
     if any(
-        isinstance(node, (ast.Global, ast.Nonlocal))
+        isinstance(node, SCOPE_DECLARATION_NODES)
         and any(name in node.names for name in target_names)
         for node in ast.walk(function)
     ):
@@ -8218,8 +8198,8 @@ class TypeTestDispatchProof(ConsumerBranchProofBase):
                 try:
                     owner = ResolvedClassTarget.from_rewrite_target(
                         snapshot,
-                        SourceRewriteTarget(
-                            file_path=source_path, qualname=candidate_class_name
+                        SourceRewriteTarget.for_symbol(
+                            source_path, candidate_class_name
                         ),
                     )
                 except ValueError:
@@ -8455,9 +8435,9 @@ class TypeTestDispatchProof(ConsumerBranchProofBase):
                 targets = tuple(
                     ResolvedClassTarget.from_rewrite_target(
                         snapshot,
-                        SourceRewriteTarget(
-                            file_path=classes_by_symbol[sym].file_path,
-                            qualname=classes_by_symbol[sym].qualname,
+                        SourceRewriteTarget.for_symbol(
+                            classes_by_symbol[sym].file_path,
+                            classes_by_symbol[sym].qualname,
                         ),
                     )
                     for sym in arm_symbols
@@ -8909,9 +8889,9 @@ class TypeTestDispatchProof(ConsumerBranchProofBase):
                     )
                 target_cls = ResolvedClassTarget.from_rewrite_target(
                     snapshot,
-                    SourceRewriteTarget(
-                        file_path=classes_by_symbol[sym].file_path,
-                        qualname=classes_by_symbol[sym].qualname,
+                    SourceRewriteTarget.for_symbol(
+                        classes_by_symbol[sym].file_path,
+                        classes_by_symbol[sym].qualname,
                     ),
                 )
                 arm_targets.append((sym, target_cls))
@@ -8957,9 +8937,9 @@ class TypeTestDispatchProof(ConsumerBranchProofBase):
                     )
                 target_cls = ResolvedClassTarget.from_rewrite_target(
                     snapshot,
-                    SourceRewriteTarget(
-                        file_path=classes_by_symbol[symbol].file_path,
-                        qualname=classes_by_symbol[symbol].qualname,
+                    SourceRewriteTarget.for_symbol(
+                        classes_by_symbol[symbol].file_path,
+                        classes_by_symbol[symbol].qualname,
                     ),
                 )
                 default_override_targets.append((symbol, target_cls))

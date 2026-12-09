@@ -39,7 +39,6 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
 from nominal_refactor_advisor.refactor_concepts import AbsentAttributeProbeConcept
 from nominal_refactor_advisor.refactors.direct_attribute_access import (
-    _ATOMIC_RECEIVER_TYPES,
     _NONE_WORD_RE,
     _AttributeProbeOperation,
     _AttributeProbeProof,

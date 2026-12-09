@@ -21,7 +21,14 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ast_line_span, ast_node_covers_line
+from nominal_refactor_advisor.ast_projection import (
+    LOOP_STATEMENT_NODES,
+    SCOPE_DECLARATION_NODES,
+    YIELD_EXPRESSION_NODES,
+    ShallowAstNodeProbe,
+    ast_line_span,
+    ast_node_covers_line,
+)
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.codemod_payload import (
@@ -58,7 +65,6 @@ from nominal_refactor_advisor.models import (
 )
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
     ProbeOwnerResolver,
@@ -1041,14 +1047,14 @@ def _has_break_or_yield(statements: Sequence[ast.stmt]) -> bool:
         node = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
-        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+        if isinstance(node, YIELD_EXPRESSION_NODES):
             return True
         if isinstance(node, ast.Break):
             return True
-        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+        if isinstance(node, LOOP_STATEMENT_NODES):
             # `break` inside a nested loop stays inside that loop, while `yield` still escapes.
             for sub in ast.walk(node):
-                if isinstance(sub, (ast.Yield, ast.YieldFrom)):
+                if isinstance(sub, YIELD_EXPRESSION_NODES):
                     return True
             continue
         stack.extend(ast.iter_child_nodes(node))
@@ -2707,7 +2713,7 @@ def _upgrade_to_assigning_site(
     if not site.method_body or not isinstance(site.method_body[0], ast.If):
         return None
     if any(
-        isinstance(node, (ast.Global, ast.Nonlocal))
+        isinstance(node, SCOPE_DECLARATION_NODES)
         and any(name in target_set for name in node.names)
         for node in ast.walk(function)
     ):

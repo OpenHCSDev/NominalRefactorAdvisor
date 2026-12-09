@@ -2389,7 +2389,7 @@ def _class_def_for_indexed(
     try:
         resolved = ResolvedClassTarget.from_rewrite_target(
             context,
-            SourceRewriteTarget(file_path=anc_file_path, qualname=anc_qualname),
+            SourceRewriteTarget.for_symbol(anc_file_path, anc_qualname),
         )
     except (ValueError, NeedsInput):
         return None

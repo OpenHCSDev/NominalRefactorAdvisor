@@ -60,6 +60,9 @@ from nominal_refactor_advisor.refactors.module_move import (
     RelocateSymbolClosureToModuleOperation,
     RelocateSymbolClosureToNewModuleOperation,
 )
+from nominal_refactor_advisor.refactors.parameter_object import (
+    IntroduceParameterObjectOperation,
+)
 from nominal_refactor_advisor.refactors.parameter_rename import (
     RenameFunctionParameterOperation,
 )
@@ -499,6 +502,13 @@ def dissolve_module(
     )
 
 
+def _qualified_rewrite_target(
+    target_path: str | Path,
+    qualname: str,
+) -> SourceRewriteTarget:
+    return SourceRewriteTarget.for_symbol(_resolved_posix(target_path), qualname)
+
+
 def hoist_shared_base_operation(
     target_path: str | Path,
     target_class: str,
@@ -511,14 +521,8 @@ def hoist_shared_base_operation(
     """Build an atomic capability-hoisting operation onto a common ancestor class."""
 
     return HoistSharedBaseOperation(
-        target=SourceRewriteTarget(
-            file_path=_resolved_posix(target_path),
-            qualname=target_class,
-        ),
-        hoisted_base=SourceRewriteTarget(
-            file_path=_resolved_posix(hoisted_base_path),
-            qualname=hoisted_base_class,
-        ),
+        target=_qualified_rewrite_target(target_path, target_class),
+        hoisted_base=_qualified_rewrite_target(hoisted_base_path, hoisted_base_class),
         prepend=prepend,
         rationale=rationale,
     )
@@ -568,10 +572,7 @@ def delete_unused_base_operation(
     """Build an atomic operation deleting an empty unread capability marker class."""
 
     return DeleteUnusedBaseOperation(
-        target=SourceRewriteTarget(
-            file_path=_resolved_posix(target_path),
-            qualname=target_class,
-        ),
+        target=_qualified_rewrite_target(target_path, target_class),
         rationale=rationale,
     )
 
@@ -615,10 +616,7 @@ def rename_class_member_operation(
     """Build an atomic operation renaming a class member across its family, reads, and dataclass kwargs."""
 
     return RenameClassMemberOperation(
-        target=SourceRewriteTarget(
-            file_path=_resolved_posix(target_path),
-            qualname=target_class,
-        ),
+        target=_qualified_rewrite_target(target_path, target_class),
         member_name=member_name,
         new_name=new_name,
         new_annotation=new_annotation,
@@ -677,10 +675,7 @@ def rename_function_parameter_operation(
     """Build an atomic operation renaming a function or method parameter and every proved keyword call site."""
 
     return RenameFunctionParameterOperation(
-        target=SourceRewriteTarget(
-            file_path=_resolved_posix(target_path),
-            qualname=target_qualname,
-        ),
+        target=_qualified_rewrite_target(target_path, target_qualname),
         parameter_name=parameter_name,
         new_name=new_name,
         new_annotation=new_annotation,
@@ -776,6 +771,82 @@ def replace_expression_pattern(
             add_import=add_import,
             prune_unused_imports=prune_unused_imports,
             file_paths=file_paths,
+        ),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+        snapshot=snapshot,
+    )
+
+
+def introduce_parameter_object_operation(
+    target_path: str | Path,
+    function_name: str,
+    class_name: str,
+    *,
+    method_name: str = "build",
+    base_class: str | None = None,
+    consumer_expression: str | None = None,
+    add_import: str | None = None,
+    consumer_import: str | None = None,
+    frozen: bool = True,
+    parameters: Iterable[str] = (),
+    rationale: str = "",
+) -> IntroduceParameterObjectOperation:
+    """Build an operation converting a free function into a dataclass parameter object + method."""
+
+    return IntroduceParameterObjectOperation(
+        target=_qualified_rewrite_target(target_path, function_name),
+        class_name=class_name,
+        method_name=method_name,
+        base_class=base_class,
+        consumer_expression=consumer_expression,
+        add_import=add_import,
+        consumer_import=consumer_import,
+        frozen=frozen,
+        parameters=tuple(dict.fromkeys(parameters)),
+        rationale=rationale,
+    )
+
+
+def introduce_parameter_object(
+    target_path: str | Path,
+    function_name: str,
+    class_name: str,
+    *,
+    method_name: str = "build",
+    base_class: str | None = None,
+    consumer_expression: str | None = None,
+    add_import: str | None = None,
+    consumer_import: str | None = None,
+    frozen: bool = True,
+    parameters: Iterable[str] = (),
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Convert a free function into a dataclass parameter object, delete it with zero shims,
+    and rewrite every proved caller and import across the repository."""
+
+    return run_codemod(
+        introduce_parameter_object_operation(
+            target_path,
+            function_name,
+            class_name,
+            method_name=method_name,
+            base_class=base_class,
+            consumer_expression=consumer_expression,
+            add_import=add_import,
+            consumer_import=consumer_import,
+            frozen=frozen,
+            parameters=parameters,
         ),
         paths=paths,
         apply=apply,
@@ -1100,6 +1171,71 @@ class ReplacePatternCodemodVerb(CodemodCliVerb):
             add_import=args.add_import,
             prune_unused_imports=not bool(args.no_prune_unused_imports),
             file_paths=tuple(args.file),
+        )
+
+
+class IntroduceParamObjectCodemodVerb(CodemodCliVerb):
+    verb_name = "introduce-param-object"
+    help_text = (
+        "Convert a free function into a frozen dataclass parameter object + method, "
+        "delete the old free function with zero shims, and rewrite all proved callers"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_path", help="Python file declaring the free function")
+        parser.add_argument("function_name", help="Top-level function name to replace")
+        parser.add_argument("class_name", help="Name of the new dataclass parameter object")
+        parser.add_argument(
+            "--method",
+            default="build",
+            help="Method name on the parameter object holding the old body (default: build)",
+        )
+        parser.add_argument(
+            "--base",
+            default=None,
+            help="Optional base class expression (e.g. 'CacheInputs[DistillCorpus]')",
+        )
+        parser.add_argument(
+            "--consumer",
+            default=None,
+            help="Optional caller wrapper: '.method' for ClassName(...).method() or 'fn' for fn(ClassName(...))",
+        )
+        parser.add_argument(
+            "--add-import",
+            default=None,
+            help="Optional import added to the declaring module (e.g. for --base)",
+        )
+        parser.add_argument(
+            "--consumer-import",
+            default=None,
+            help="Optional import added to caller modules when --consumer is set",
+        )
+        parser.add_argument(
+            "--mutable",
+            action="store_true",
+            help="Emit `@dataclass` instead of `@dataclass(frozen=True)`",
+        )
+        parser.add_argument(
+            "--param",
+            action="append",
+            default=[],
+            help="Promote only selected parameter(s) (repeatable or comma-separated; default: all)",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return introduce_parameter_object_operation(
+            args.target_path,
+            args.function_name,
+            args.class_name,
+            method_name=args.method,
+            base_class=args.base,
+            consumer_expression=args.consumer,
+            add_import=args.add_import,
+            consumer_import=args.consumer_import,
+            frozen=not bool(args.mutable),
+            parameters=_split_symbol_list(args.param),
         )
 
 

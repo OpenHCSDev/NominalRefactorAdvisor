@@ -27,6 +27,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     variadic_parameters,
 )
+from nominal_refactor_advisor.ast_projection import SCOPE_DECLARATION_NODES
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
@@ -681,7 +682,7 @@ class NamespaceReaders(ClassAttributeReaders):
                     ),
                 )
             ) or any(
-                isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
+                isinstance(node, SCOPE_DECLARATION_NODES) and name in node.names
                 for node in ast.walk(scope)
                 if self._in_own_function_scope(scope, parents, node)
             ):
@@ -1563,7 +1564,7 @@ class NamespaceReaders(ClassAttributeReaders):
         own_nodes, nested_scopes = local_nodes_and_nested_scopes(enclosing_fn)
         forbidden_names: set[str] = set()
         for node in own_nodes:
-            if isinstance(node, (ast.Global, ast.Nonlocal)):
+            if isinstance(node, SCOPE_DECLARATION_NODES):
                 forbidden_names.update(node.names)
         for nested in nested_scopes:
             for inner in ast.walk(nested):
@@ -2532,7 +2533,7 @@ class NamespaceReaders(ClassAttributeReaders):
                 *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
             )
         ) or any(
-            isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names for node in ast.walk(scope)
+            isinstance(node, SCOPE_DECLARATION_NODES) and name in node.names for node in ast.walk(scope)
         ):
             return False
         stores = [

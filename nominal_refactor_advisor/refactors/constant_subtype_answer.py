@@ -19,7 +19,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 
-from nominal_refactor_advisor.ast_projection import ast_node_covers_line
+from nominal_refactor_advisor.ast_projection import (
+    CONDITIONAL_BRANCH_NODES,
+    ast_node_covers_line,
+)
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -1696,7 +1699,7 @@ def find_answer_dispatch_site(
     branch_tests = {
         id(node.test)
         for node in ast.walk(function)
-        if isinstance(node, (ast.If, ast.IfExp))
+        if isinstance(node, CONDITIONAL_BRANCH_NODES)
     }
     comp_ifs = {
         id(if_expr)
@@ -2300,9 +2303,9 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
             owner_symbol = enclosure_symbol
             owner_target = ResolvedClassTarget.from_rewrite_target(
                 snapshot,
-                SourceRewriteTarget(
-                    file_path=classes[owner_symbol].file_path,
-                    qualname=classes[owner_symbol].qualname,
+                SourceRewriteTarget.for_symbol(
+                    classes[owner_symbol].file_path,
+                    classes[owner_symbol].qualname,
                 ),
             )
             sub_descendants = sorted(
@@ -2405,9 +2408,9 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
                 (
                     ResolvedClassTarget.from_rewrite_target(
                         snapshot,
-                        SourceRewriteTarget(
-                            file_path=classes[sym].file_path,
-                            qualname=classes[sym].qualname,
+                        SourceRewriteTarget.for_symbol(
+                            classes[sym].file_path,
+                            classes[sym].qualname,
                         ),
                     ),
                     raw_body_for(val),
@@ -2441,9 +2444,9 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
                 (
                     ResolvedClassTarget.from_rewrite_target(
                         snapshot,
-                        SourceRewriteTarget(
-                            file_path=classes[sym].file_path,
-                            qualname=classes[sym].qualname,
+                        SourceRewriteTarget.for_symbol(
+                            classes[sym].file_path,
+                            classes[sym].qualname,
                         ),
                     ),
                     _rewrite_subject_to_receiver(

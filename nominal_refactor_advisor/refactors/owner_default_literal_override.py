@@ -630,9 +630,9 @@ class OwnerDefaultLiteralOverrideFindingRecipeSynthesizer(
                 (NeededInput.PROOF,),
             )
 
-        owner_target = SourceRewriteTarget(
-            file_path=next(iter(owner_paths)),
-            qualname=owner_qualname,
+        owner_target = SourceRewriteTarget.for_symbol(
+            next(iter(owner_paths)),
+            owner_qualname,
         )
         operation = DropRedundantOwnerDefaultArgOperation(
             target=owner_target,

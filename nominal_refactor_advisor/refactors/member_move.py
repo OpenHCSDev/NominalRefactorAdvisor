@@ -32,7 +32,7 @@ from typing import ClassVar, NamedTuple
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
-from nominal_refactor_advisor.ast_projection import CallKeywords
+from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES, CallKeywords
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod as AnsweredMethod,
     ClassBinding as ClassBinding,
@@ -98,7 +98,7 @@ class MovedMethod(AnsweredMethod):
         if not class_name:
             raise ValueError("move_method_to_class requires a Class.method target_qualname")
         source_class = ResolvedClassTarget.from_rewrite_target(
-            snapshot, SourceRewriteTarget(file_path=source_path, qualname=class_name),
+            snapshot, SourceRewriteTarget.for_symbol(source_path, class_name),
         )
         method = next(
             (
@@ -719,7 +719,7 @@ class DestinationInstanceMethod(DestinationMember):
             call, self.parameter.arg, value, passed[:index],
         )
         value_text = geometry.source[slice(*geometry.required_node_offsets(value))]
-        atom = isinstance(value, (ast.Name, ast.Attribute, ast.Subscript, ast.Call, ast.Constant))
+        atom = isinstance(value, ATOM_EXPRESSION_NODES)
         receiver_start, receiver_end = geometry.required_node_offsets(receiver)
         return (
             SourceTextSpanReplacement.from_offsets(

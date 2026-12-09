@@ -372,7 +372,7 @@ class RenamedMember(AnsweredMethod):
                 classes[symbol].file_path,
                 ResolvedClassTarget.from_rewrite_target(
                     self.snapshot,
-                    SourceRewriteTarget(file_path=classes[symbol].file_path, qualname=classes[symbol].qualname),
+                    SourceRewriteTarget.for_symbol(classes[symbol].file_path, classes[symbol].qualname),
                 ).node,
             )
             for symbol in sorted(self.family)

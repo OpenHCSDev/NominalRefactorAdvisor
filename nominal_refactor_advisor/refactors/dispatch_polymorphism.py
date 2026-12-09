@@ -26,6 +26,13 @@ from typing import (
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import match_guards
+from nominal_refactor_advisor.ast_projection import (
+    EFFECTFUL_EXPRESSION_NODES,
+    EXIT_STATEMENT_NODES,
+    LOOP_CONTROL_NODES,
+    SCOPE_DECLARATION_NODES,
+    YIELD_EXPRESSION_NODES,
+)
 from nominal_refactor_advisor.ast_tools import (
     statements_without_docstring,
     walk_function_body_nodes,
@@ -748,7 +755,7 @@ class DispatchPolymorphismExtraction(ABC):
         statements: tuple[ast.stmt, ...],
     ) -> tuple[str, ...]:
         body_lines = tuple(f"        {line}" for line in _unparsed_lines(statements))
-        if statements and isinstance(statements[-1], (ast.Return, ast.Raise)):
+        if statements and isinstance(statements[-1], EXIT_STATEMENT_NODES):
             return body_lines
         return (
             *body_lines,
@@ -1006,7 +1013,7 @@ class AssigningDispatchExtraction(DispatchPolymorphismExtraction):
         statements: tuple[ast.stmt, ...],
     ) -> tuple[str, ...]:
         body_lines = tuple(f"        {line}" for line in _unparsed_lines(statements))
-        if statements and isinstance(statements[-1], (ast.Return, ast.Raise)):
+        if statements and isinstance(statements[-1], EXIT_STATEMENT_NODES):
             return body_lines
         return (
             *body_lines,
@@ -1768,7 +1775,7 @@ class _DispatchExtractor:
     @property
     def has_yield(self) -> bool:
         return any(
-            isinstance(node, (ast.Yield, ast.YieldFrom))
+            isinstance(node, YIELD_EXPRESSION_NODES)
             for node in walk_function_body_nodes(self.node.body)
         )
 
@@ -1778,7 +1785,7 @@ class _DispatchExtractor:
             self.node.args.vararg
             or self.node.args.kwarg
             or any(
-                isinstance(node, (ast.Global, ast.Nonlocal))
+                isinstance(node, SCOPE_DECLARATION_NODES)
                 for node in walk_function_body_nodes(self.node.body)
             )
         )
@@ -2172,7 +2179,7 @@ class _DispatchExtractor:
             if any(
                 isinstance(
                     child,
-                    (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await),
+                    EFFECTFUL_EXPRESSION_NODES,
                 )
                 for child in ast.walk(expr.body)
             ):
@@ -2187,7 +2194,7 @@ class _DispatchExtractor:
         if any(
             isinstance(
                 child,
-                (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await),
+                EFFECTFUL_EXPRESSION_NODES,
             )
             for child in ast.walk(expr)
         ):
@@ -2299,9 +2306,9 @@ class _DispatchExtractor:
             return False
         has_yield = False
         for node in walk_function_body_nodes(list(statements)):
-            if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            if isinstance(node, YIELD_EXPRESSION_NODES):
                 has_yield = True
-            elif isinstance(node, (ast.Break, ast.Continue)):
+            elif isinstance(node, LOOP_CONTROL_NODES):
                 return False
             elif isinstance(node, ast.Return) and (
                 not allow_bare_return or node.value is not None
@@ -2749,7 +2756,7 @@ class _DispatchExtractor:
             if any(
                 isinstance(
                     child,
-                    (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await),
+                    EFFECTFUL_EXPRESSION_NODES,
                 )
                 for child in ast.walk(term)
             ):
@@ -2894,7 +2901,7 @@ class _DispatchExtractor:
             return _DispatchExtractor.terminal(
                 last.body
             ) and _DispatchExtractor.terminal(last.orelse)
-        return isinstance(last, (ast.Return, ast.Raise))
+        return isinstance(last, EXIT_STATEMENT_NODES)
 
     def is_preservable_fallback(
         self,

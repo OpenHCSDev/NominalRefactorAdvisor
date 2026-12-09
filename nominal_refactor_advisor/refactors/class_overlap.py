@@ -59,6 +59,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.ast_projection import (
+    SCOPE_DECLARATION_NODES,
     CallKeywords,
     ExpressionReference,
     ShallowAstNodeProbe,
@@ -4222,7 +4223,7 @@ def _receiver_class_calls(
                 else (node.name,)
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                 else tuple(node.names)
-                if isinstance(node, (ast.Global, ast.Nonlocal))
+                if isinstance(node, SCOPE_DECLARATION_NODES)
                 else ()
             )
         )
