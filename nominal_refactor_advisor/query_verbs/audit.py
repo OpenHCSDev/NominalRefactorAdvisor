@@ -8,7 +8,7 @@ import fnmatch
 import re
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
@@ -16,11 +16,11 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.adoption_reach import (
-    Adoption,
     AdoptionCells,
     AdoptionMatrixPage,
     ClassGraph,
     ConsumerUnit,
+    HandWiredSite,
     UnitReach,
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
@@ -98,6 +98,110 @@ class AdoptionMatrixSnapshot:
     unadopted_rows: tuple[CapabilityAdoptionRow, ...]
     cell_rows: tuple[AdoptionCells, ...]
     hand_wired_rows: tuple[AdoptionCells, ...]
+
+
+@dataclass(frozen=True)
+class CapabilityRestatements:
+    """The capabilities' own methods by name, each with its parameter names (receiver
+    excluded), and the consumer-class methods restating them.
+
+    A consumer class restates a capability when the capability is not in its MRO, it is
+    not an ancestor of the capability, and it declares the capability's methods with the
+    same parameters (all of them for a one-method capability, at least two otherwise)
+    where no ancestor of the consumer class, in or out of the scan, declares the method.
+    Calling into or constructing the capability's family is using it, not restating it."""
+
+    index: RepositoryQueryIndex
+    contracts: Mapping[str, tuple[tuple[QueryClassRecord, frozenset[str]], ...]]
+    method_counts: Mapping[str, int]
+
+    @staticmethod
+    def parameters(index: RepositoryQueryIndex, method_fqn: str) -> frozenset[str]:
+        names, _accepts_any = index.signatures[method_fqn]
+        return frozenset(name for name in names if not _is_receiver_param_name(name))
+
+    @classmethod
+    def of(
+        cls, index: RepositoryQueryIndex, capabilities: Iterable[QueryClassRecord]
+    ) -> CapabilityRestatements:
+        contracts: dict[str, list[tuple[QueryClassRecord, frozenset[str]]]] = defaultdict(list)
+        method_counts: dict[str, int] = {}
+        for cap in capabilities:
+            methods = [
+                name
+                for name, _kind, _line, _sig, _abs, is_call in cap.members
+                if is_call and is_non_dunder_method(name) and f"{cap.fqn}.{name}" in index.signatures
+            ]
+            method_counts[cap.fqn] = len(methods)
+            for name in methods:
+                contracts[name].append((cap, cls.parameters(index, f"{cap.fqn}.{name}")))
+        return cls(
+            index=index,
+            contracts={name: tuple(entries) for name, entries in contracts.items()},
+            method_counts=method_counts,
+        )
+
+    def _rooted_above(self, cls_rec: QueryClassRecord, method: str) -> bool:
+        return (
+            self.index.method_owner(cls_rec.fqn, method, skip_self=True) is not None
+            or self.index.resolve_external_mro_member(cls_rec, method) is not None
+        )
+
+    def _restated(
+        self, cls_fqn: str, method: str, mro: Sequence[str]
+    ) -> tuple[QueryClassRecord, ...]:
+        """Capabilities outside `cls_fqn`'s lineage declaring `method` with its parameters."""
+
+        method_fqn = f"{cls_fqn}.{method}"
+        if method_fqn not in self.index.signatures:
+            return ()
+        params = self.parameters(self.index, method_fqn)
+        return tuple(
+            cap
+            for cap, cap_params in self.contracts.get(method, ())
+            if cap_params == params
+            and cap.fqn not in mro
+            and cls_fqn not in self.index.c3_mro(cap.fqn)
+        )
+
+    def sites_in(self, unit: str, class_fqns: Iterable[str]) -> tuple[HandWiredSite, ...]:
+        found: list[HandWiredSite] = []
+        for cls_fqn in sorted(class_fqns):
+            cls_rec = self.index.classes_by_fqn[cls_fqn]
+            module = self.index.modules_by_name[cls_rec.owner_module]
+            rel_file = self.index.relpath(module.source_path)
+            forwarding_scopes = frozenset(
+                scope
+                for leaf, _dotted, _line, scope, _depth, _expr in self.index.call_sites_by_path.get(
+                    module.source_path, ()
+                )
+                if scope.rsplit(".", 1)[-1] == leaf
+            )
+            mro = self.index.c3_mro(cls_fqn)
+            by_capability: dict[str, list[HandWiredSite]] = defaultdict(list)
+            for name, _kind, line, _sig, _abs, is_call in cls_rec.members:
+                method_fqn = f"{cls_fqn}.{name}"
+                restated = self._restated(cls_fqn, name, mro) if is_call else ()
+                if not restated or self._rooted_above(cls_rec, name):
+                    continue
+                for cap in restated:
+                    by_capability[cap.fqn].append(
+                        HandWiredSite(
+                            location=f"{rel_file}:{line}",
+                            unit=unit,
+                            consumer_class=cls_fqn,
+                            capability_fqn=cap.fqn,
+                            method=name,
+                            relation="forwards" if method_fqn in forwarding_scopes else "implements",
+                        )
+                    )
+            found.extend(
+                site
+                for cap_fqn, sites in by_capability.items()
+                if len(sites) >= min(2, self.method_counts[cap_fqn])
+                for site in sites
+            )
+        return tuple(found)
 
 
 class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
@@ -506,12 +610,14 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
             named_in_module={path: frozenset(named) for path, named in named_in_module.items()},
         )
         hops = max(0, int(args.hops))
+        restatements = CapabilityRestatements.of(index, capability_classes)
         reach_by_unit = {
             unit_name: UnitReach.of(
                 ConsumerUnit(
                     name=unit_name,
                     classes=frozenset(unit_classes.get(unit_name, ())),
                     modules=frozenset(unit_modules.get(unit_name, ())),
+                    hand_sites=restatements.sites_in(unit_name, unit_classes.get(unit_name, ())),
                 ),
                 class_graph,
                 hops,
@@ -523,15 +629,8 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
             cap_mod = modules_by_name.get(cap.owner_module)
             cap_rel = index.relpath(cap_mod.source_path) if cap_mod else cap.owner_module
             cell_rows.append(
-                AdoptionCells(
-                    capability=cap.short_name,
-                    capability_fqn=cap.fqn,
-                    location=f"{cap_rel}:{cap.line_span[0]}",
-                    units=consumer_unit_names,
-                    cells=tuple(
-                        Adoption.of(cap.fqn, reach_by_unit[unit_name])
-                        for unit_name in consumer_unit_names
-                    ),
+                AdoptionCells.of(
+                    cap.short_name, cap.fqn, f"{cap_rel}:{cap.line_span[0]}", reach_by_unit
                 )
             )
         hand_wired_rows = sorted(
@@ -627,6 +726,7 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
                 f"by_hand=[{', '.join(cell_row.hand_wired_units)}]  "
                 f"missing=[{', '.join(cell_row.missing_units)}]"
             )
+            lines.extend(f"    {site.text}" for site in cell_row.hand_sites)
         if limit > 0 and len(snap.hand_wired_rows) > limit:
             lines.append(
                 f"  ... +{len(snap.hand_wired_rows) - limit} more (pass --limit 0 to expand)"
@@ -666,10 +766,11 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
             lines.append("")
             if snap.hand_wired_rows:
                 sample_cap = snap.hand_wired_rows[0]
+                sample_targets = " ".join(dict.fromkeys(site.target for site in sample_cap.hand_sites))
                 lines.append(
                     f"Next (by-hand wiring): nra codemod adopt-mixin --base "
                     f"{sample_cap.capability_fqn.rsplit('.', 1)[0]}:{sample_cap.capability} "
-                    f"--targets <file:Class ...> [--apply]  |  nra codemod hoist-base"
+                    f"--targets {sample_targets} [--apply]  |  nra codemod hoist-base"
                 )
             if snap.zero_caller_rows:
                 sample_zero = snap.zero_caller_rows[0]

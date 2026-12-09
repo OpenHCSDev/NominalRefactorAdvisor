@@ -1486,6 +1486,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
                 f"inherits=[{', '.join(cell_row.inheriting_units)}]  "
                 f"by_hand=[{', '.join(cell_row.hand_wired_units)}]"
             )
+            lines.extend(f"      {site.text}" for site in cell_row.hand_sites)
         for zero_row in zero_caller_list[:cap]:
             lines.append(
                 f"  [suitcase] {zero_row.capability}.{zero_row.method} "
