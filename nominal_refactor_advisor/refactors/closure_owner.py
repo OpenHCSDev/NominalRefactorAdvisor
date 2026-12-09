@@ -212,6 +212,7 @@ class _Carve:
     enclosing_class: ast.ClassDef | None
     closures: tuple[_Closure, ...]
     owner: str
+    postponed_annotations: bool
 
     @property
     def owner_variable(self) -> str:
@@ -346,11 +347,19 @@ class _Carve:
     def _annotated(self, name: str) -> str:
         attribute = self.attribute(name)
         if name == "self" and self.enclosing_class is not None:
-            return f"{attribute}: {self.enclosing_class.name}"
+            return f"{attribute}: {self._evaluable(self.enclosing_class.name)}"
         annotation = _annotation(self.enclosing, name)
         if annotation is None:
             return attribute
-        return f"{attribute}: {ast.get_source_segment(self.source, annotation) or ast.unparse(annotation)}"
+        return f"{attribute}: {self._evaluable(ast.get_source_segment(self.source, annotation) or ast.unparse(annotation))}"
+
+    def _evaluable(self, annotation: str) -> str:
+        """The annotation as the owner can state it: the owner is declared above the names it
+        reads, so without postponed evaluation the annotation is quoted."""
+
+        if self.postponed_annotations or annotation.startswith(("'", '"')):
+            return annotation
+        return repr(annotation) if '"' in annotation else f'"{annotation}"'
 
     def _method(self, geometry: SourceTextGeometry, closure: _Closure) -> str:
         node = closure.node
@@ -508,6 +517,12 @@ class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
             enclosing_class=enclosing_class,
             closures=tuple(closures),
             owner=self.owner,
+            postponed_annotations=any(
+                isinstance(statement, ast.ImportFrom)
+                and statement.module == "__future__"
+                and any(alias.name == "annotations" for alias in statement.names)
+                for statement in module.body
+            ),
         )
         return (
             carve.edits(
