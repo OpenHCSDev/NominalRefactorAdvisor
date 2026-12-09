@@ -147,6 +147,72 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             default="",
             help="Filter override table to one method/attribute name",
         )
+        parser.add_argument(
+            "--limit",
+            type=int,
+            default=40,
+            help="Max subclass tree rows to print (default: 40; 0=all)",
+        )
+
+    @staticmethod
+    def _build_subclass_tree_rows(
+        index: RepositoryQueryIndex,
+        root_fqn: str,
+        subclasses: Sequence[QueryClassRecord],
+    ) -> list[tuple[QueryClassRecord, int, str, int, tuple[str, ...]]]:
+        """Order subclasses as an indented inheritance tree and flag IMPL-13 bypasses."""
+
+        sub_by_fqn = {sub.fqn: sub for sub in subclasses}
+        children_by_parent: dict[str, list[QueryClassRecord]] = defaultdict(list)
+        for sub in subclasses:
+            parent_fqn = root_fqn
+            for anc_fqn in index.c3_mro(sub.fqn)[1:]:
+                if anc_fqn in sub_by_fqn:
+                    parent_fqn = anc_fqn
+                    break
+            children_by_parent[parent_fqn].append(sub)
+        for children in children_by_parent.values():
+            children.sort(key=lambda item: item.fqn)
+
+        desc_counts: dict[str, int] = {}
+
+        def _count_descendants(fqn: str) -> int:
+            cached = desc_counts.get(fqn)
+            if cached is not None:
+                return cached
+            total = 0
+            for child in children_by_parent.get(fqn, ()):
+                total += 1 + _count_descendants(child.fqn)
+            desc_counts[fqn] = total
+            return total
+
+        for sub in subclasses:
+            _count_descendants(sub.fqn)
+
+        rich_specs = sorted(
+            (
+                (child.short_name, desc_counts[child.fqn])
+                for child in children_by_parent.get(root_fqn, ())
+                if desc_counts[child.fqn] >= 2
+            ),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
+        rich_spec_labels = tuple(f"{name} ({count})" for name, count in rich_specs[:3])
+
+        rows: list[tuple[QueryClassRecord, int, str, int, tuple[str, ...]]] = []
+
+        def _walk(parent_fqn: str, depth: int) -> None:
+            for child in children_by_parent.get(parent_fqn, ()):
+                child_desc = desc_counts[child.fqn]
+                bypasses: tuple[str, ...] = ()
+                if depth == 0 and child_desc == 0:
+                    if not child.is_abstract and rich_spec_labels:
+                        bypasses = rich_spec_labels
+                rows.append((child, depth, parent_fqn, child_desc, bypasses))
+                _walk(child.fqn, depth + 1)
+
+        _walk(root_fqn, 0)
+        return rows
 
     @classmethod
     def execute_one(
@@ -275,14 +341,25 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                     f"    {name} -> {winner_short} ({winner_file}:{winner_member[2]}){abs_flag}{chain}"
                 )
 
-        if subclasses:
+        subclass_rows = cls._build_subclass_tree_rows(index, target.fqn, subclasses)
+        limit = int(args.limit)
+        if subclass_rows:
             scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
-            lines.append(f"  subclasses ({len(subclasses)}{scope_note}):")
-            for sub in subclasses[:40]:
+            lines.append(f"  subclasses ({len(subclass_rows)}{scope_note}):")
+            shown_subs = subclass_rows if limit <= 0 else subclass_rows[:limit]
+            for sub, depth, _parent_fqn, desc_count, bypasses in shown_subs:
                 sub_loc = f"{index.relpath(index.module_source_path(sub.owner_module))}:{sub.start_line}"
-                lines.append(f"    {sub.fqn}  ({sub_loc})")
-            if len(subclasses) > 40:
-                lines.append(f"    ... +{len(subclasses) - 40} more")
+                indent = "    " + ("  " * depth)
+                suffix = ""
+                if desc_count > 0:
+                    suffix = f"  [{desc_count} subclasses]"
+                elif bypasses:
+                    suffix = f"  [direct base — bypasses {', '.join(bypasses)}]"
+                lines.append(f"{indent}{sub.fqn}  ({sub_loc}){suffix}")
+            if limit > 0 and len(subclass_rows) > limit:
+                lines.append(
+                    f"    ... +{len(subclass_rows) - limit} more (pass --limit 0 to expand)"
+                )
 
         payload: dict[str, object] = {
             "fqn": target.fqn,
@@ -319,8 +396,12 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                     "fqn": s.fqn,
                     "file": index.relpath(index.module_source_path(s.owner_module)),
                     "line": s.start_line,
+                    "depth": depth,
+                    "parent": parent_fqn,
+                    "descendant_count": desc_count,
+                    "bypasses_specializations": list(bypasses),
                 }
-                for s in subclasses
+                for s, depth, parent_fqn, desc_count, bypasses in subclass_rows
             ],
         }
         return QueryResult.from_lines(lines, payload)
@@ -347,6 +428,11 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             "--receiver",
             default="",
             help="Filter/classify attribute references by receiver class or family",
+        )
+        parser.add_argument(
+            "--typed-only",
+            action="store_true",
+            help="Suppress untyped/name-only and unrelated-receiver matches on member queries",
         )
         parser.add_argument(
             "--limit",
@@ -706,6 +792,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             f"{len(untyped_refs)} untyped / name-only, "
             f"{len(other_typed_refs)} other typed receivers):"
         )
+        typed_only = bool(args.typed_only)
         if typed_refs:
             lines.append(f"    [typed matches: {receiver_short}] ({len(typed_refs)}):")
             shown_typed = typed_refs if limit <= 0 else typed_refs[:limit]
@@ -719,19 +806,19 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 lines.append(
                     f"      ... +{len(typed_refs) - limit} more (pass --limit 0 to expand)"
                 )
-        if untyped_refs:
+        if untyped_refs and not typed_only:
             lines.append(f"    [untyped / name-only] ({len(untyped_refs)}):")
-            shown_untyped = untyped_refs if limit <= 0 else untyped_refs[:limit]
-            for a_path, a_line, a_scope, a_mode, a_owner, _a_recv in shown_untyped:
+            untyped_cap = len(untyped_refs) if limit <= 0 else min(limit, 10)
+            for a_path, a_line, a_scope, a_mode, a_owner, _a_recv in untyped_refs[:untyped_cap]:
                 lines.append(
                     f"      {index.relpath(a_path)}:{a_line}  in {a_scope}  "
                     f"({a_owner}.{m_name}) [{a_mode}]"
                 )
-            if limit > 0 and len(untyped_refs) > limit:
+            if len(untyped_refs) > untyped_cap:
                 lines.append(
-                    f"      ... +{len(untyped_refs) - limit} more (pass --limit 0 to expand)"
+                    f"      ... +{len(untyped_refs) - untyped_cap} more (pass --limit 0 to expand)"
                 )
-        if other_typed_refs:
+        if other_typed_refs and not typed_only:
             top_other = ", ".join(
                 f"{name} ({count})"
                 for name, count in sorted(
@@ -1311,6 +1398,11 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             help="Filter accesses to receivers matching this class or family",
         )
         parser.add_argument(
+            "--typed-only",
+            action="store_true",
+            help="Exclude untyped/name-only accesses (show statically typed receivers only)",
+        )
+        parser.add_argument(
             "--in-loop",
             action="store_true",
             help="Only show accesses inside for/async for/while/comprehension loops",
@@ -1331,6 +1423,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
     ) -> QueryResult:
         subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         in_loop_only = bool(args.in_loop)
+        typed_only = bool(args.typed_only)
         receiver_query = str(args.receiver or "")
         receiver_filter = (
             index.receiver_family_set(receiver_query) if receiver_query else None
@@ -1352,6 +1445,8 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
                 continue
             if in_loop_only and loop_depth <= 0:
+                continue
+            if typed_only and not receiver_type:
                 continue
             recv_short = (
                 receiver_type.rsplit(".", 1)[-1] if receiver_type else "<untyped>"

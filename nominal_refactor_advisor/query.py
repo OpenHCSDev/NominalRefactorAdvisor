@@ -13,11 +13,12 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Never
 
+import nominal_refactor_advisor.query_verbs_audit as _query_verbs_audit
 import nominal_refactor_advisor.query_verbs_graph as _query_verbs_graph
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs_structure import QueryVerb
 
-_REGISTERED_GRAPH_VERBS_MODULE = _query_verbs_graph
+_REGISTERED_VERB_MODULES = (_query_verbs_graph, _query_verbs_audit)
 
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:

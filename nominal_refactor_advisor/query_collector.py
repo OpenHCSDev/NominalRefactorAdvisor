@@ -157,15 +157,15 @@ class _ExprTypeProbe(ShallowAstNodeProbe):
         self.result = ""
 
     def visit_Name(self, node: ast.Name) -> None:
+        bound = self._collector._lookup_var_type(node.id)
+        if bound:
+            self.result = bound
+            return
         if _is_receiver_param_name(node.id):
             cur_cls = self._collector._current_class_fqn()
             if cur_cls:
                 self.result = cur_cls
                 return
-        bound = self._collector._lookup_var_type(node.id)
-        if bound:
-            self.result = bound
-            return
         resolved = self._collector._resolve_head(node.id)
         if resolved and (
             node.id in self._collector._local_class_names
@@ -232,9 +232,7 @@ class _SpecialCalleeTypeResolver(ABC, metaclass=AutoRegisterMeta):
     ) -> str: ...
 
 
-class _ClsCalleeTypeResolver(_SpecialCalleeTypeResolver):
-    callee_name = "cls"
-
+class _CurrentClassCalleeTypeResolver(_SpecialCalleeTypeResolver):
     @classmethod
     def resolve(
         cls,
@@ -243,6 +241,14 @@ class _ClsCalleeTypeResolver(_SpecialCalleeTypeResolver):
     ) -> str:
         del call_node
         return collector._current_class_fqn()
+
+
+class _ClsCalleeTypeResolver(_CurrentClassCalleeTypeResolver):
+    callee_name = "cls"
+
+
+class _SuperCalleeTypeResolver(_CurrentClassCalleeTypeResolver):
+    callee_name = "super"
 
 
 class _TypeCalleeTypeResolver(_SpecialCalleeTypeResolver):
@@ -291,8 +297,10 @@ class _CallCalleeTypeProbe(ShallowAstNodeProbe):
                 self.result = member_val
                 return
             if node.attr.startswith(_CLASS_FACTORY_METHOD_PREFIXES):
-                self.result = owner_type
-                return
+                val_name = _bare_name_id(node.value)
+                if val_name == "cls" or _looks_like_class_identifier(val_name):
+                    self.result = owner_type
+                    return
         if node.attr in self._collector._local_return_types:
             self.result = self._collector._local_return_types[node.attr][0]
             return

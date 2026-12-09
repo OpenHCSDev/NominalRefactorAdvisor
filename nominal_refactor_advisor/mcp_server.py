@@ -301,6 +301,7 @@ class _NraQueryToolArgs:
     source: bool
     all_sources: bool
     receiver: str
+    typed_only: bool
     limit: int | None
     method: str
     in_subtrees: tuple[str, ...]
@@ -337,6 +338,8 @@ class _NraQueryToolArgs:
             argv.append("--all-sources")
         if self.receiver:
             argv.extend(("--receiver", self.receiver))
+        if self.typed_only:
+            argv.append("--typed-only")
         if self.limit is not None:
             argv.extend(("--limit", str(self.limit)))
         if self.method:
@@ -414,6 +417,7 @@ def _decode_query_args(
         source=_optional_bool(raw, "source", False),
         all_sources=_optional_bool(raw, "all_sources", False),
         receiver=_optional_str(raw, "receiver", "").strip(),
+        typed_only=_optional_bool(raw, "typed_only", False),
         limit=_optional_int(raw, "limit"),
         method=_optional_str(raw, "method", "").strip(),
         in_subtrees=_optional_str_tuple(raw, "in_subtrees"),
@@ -521,6 +525,11 @@ def _query_item_properties(
         "receiver": {
             "type": "string",
             "description": "Filter/classify `symbol` or `field` refs by receiver class/family.",
+        },
+        "typed_only": {
+            "type": "boolean",
+            "default": False,
+            "description": "Show only statically typed receiver matches on `symbol` or `field`.",
         },
         "include_tests": {
             "type": "boolean",
