@@ -48,6 +48,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
@@ -2944,15 +2945,12 @@ class TypeErrors:
 
         cls.require_available()
         request = pickle.dumps(tuple(state.state for state in states))
-        package_parent = str(Path(__file__).resolve().parents[1])
         child = subprocess.run(
             [sys.executable, "-P", "-c", _TYPE_ERRORS_CHILD],
             input=request,
             capture_output=True,
             check=False,
-            env={**os.environ, "PYTHONPATH": os.pathsep.join(
-                (package_parent, *filter(None, (os.environ.get("PYTHONPATH"),)))
-            )},
+            env=ChildSearchPath.this_package().environment(),
         )
         if child.returncode != 0:
             raise RuntimeError(

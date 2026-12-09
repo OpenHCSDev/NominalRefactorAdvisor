@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import os
 import shlex
 import shutil
 import subprocess
@@ -33,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
+from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 
 _BUILD_ARTIFACT_GLOBS = ("*.so", "*.pyd")
@@ -58,13 +58,9 @@ class ProbeRun:
     def of(cls, tree: Path, command: Sequence[str], *, other_tree: Path) -> ProbeRun:
         """Run `command` in `tree` with that tree's sources first on `PYTHONPATH`; inherited
         entries inside `other_tree` are dropped, so the base never imports the head's code."""
-        source_dirs = [str(base) for base in DeclaredRoot.source_bases(tree)]
-        inherited = [
-            entry
-            for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
-            if entry and not Path(entry).resolve().is_relative_to(other_tree)
-        ]
-        environment = {**os.environ, "PYTHONPATH": os.pathsep.join([*source_dirs, *inherited])}
+        environment = ChildSearchPath(
+            tuple(DeclaredRoot.source_bases(tree)), excluded=(other_tree,)
+        ).environment()
         completed = subprocess.run(
             command, cwd=tree, env=environment, capture_output=True, text=True, check=False
         )

@@ -14,6 +14,7 @@ from pathlib import Path
 from time import monotonic, sleep
 from typing import Any
 
+from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
     json_report_object,
@@ -123,14 +124,7 @@ class FocusedScanBenchmark:
             "1",
             *(path.as_posix() for path in self.targets),
         ]
-        environment = os.environ.copy()
-        existing_python_path = environment.get("PYTHONPATH")
-        environment["PYTHONPATH"] = os.pathsep.join(
-            (
-                self.advisor_root.as_posix(),
-                *((existing_python_path,) if existing_python_path else ()),
-            )
-        )
+        environment = ChildSearchPath((self.advisor_root,)).environment()
         with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as stdout_file:
             with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as stderr_file:
                 started = monotonic()

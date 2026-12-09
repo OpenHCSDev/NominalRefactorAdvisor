@@ -84,12 +84,12 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.cache_paths import (
-    HeavyRun,
     ParseCacheDirectory,
     ParseCachePolicy,
     default_parse_cache_dir,
     maintain_default_cache,
 )
+from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
     format_calibration_markdown,
@@ -2442,6 +2442,7 @@ class CliArguments:
 
     parser: argparse.ArgumentParser
     args: argparse.Namespace
+    argv: tuple[str, ...]
 
     @classmethod
     def from_argv(cls, argv: tuple[str, ...]) -> Self:
@@ -2468,7 +2469,7 @@ class CliArguments:
             spec.add_to_parser(parser)
         args = parser.parse_args(argv)
         SearchBudgetArguments.require_search(parser, args)
-        return cls(parser, args)
+        return cls(parser, args, argv)
 
     @cached_property
     def selected_command_type(self) -> type[CliCommand] | None:
@@ -2623,11 +2624,7 @@ class CliCommand(CliArguments, ABC, metaclass=AutoRegisterMeta):
             cls.reject_unexpected_plan_input(parser)
 
     @classmethod
-    def run_before_scan(
-        cls,
-        parser: argparse.ArgumentParser,
-        args: argparse.Namespace,
-    ) -> int | None:
+    def run_before_scan(cls, invocation: CliArguments) -> int | None:
         return None
 
     @classmethod
@@ -2700,12 +2697,8 @@ class CliEarlyExitCommand(CliCommand):
         return None
 
     @classmethod
-    def run_before_scan(
-        cls,
-        parser: argparse.ArgumentParser,
-        args: argparse.Namespace,
-    ) -> int | None:
-        return cls(parser, args).run()
+    def run_before_scan(cls, invocation: CliArguments) -> int | None:
+        return cls(invocation.parser, invocation.args, invocation.argv).run()
 
 
 class CliReportCommand(CliEarlyExitCommand):
@@ -4980,7 +4973,7 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
 
 
 @TypeCheckerTimingLedger.scope()
-@HeavyRun.serialized
+@heavy_run(lambda invocation: invocation.argv)
 def _main_without_deadline(invocation: CliArguments) -> int:
     """Run the command-line interface and return a process status code."""
     parser, args = invocation.parser, invocation.args
@@ -5002,7 +4995,7 @@ def _main_without_deadline(invocation: CliArguments) -> int:
             codemod_execution_mode,
         )
         selected_command_type.require_plan_input(parser, args)
-        early_exit_code = selected_command_type.run_before_scan(parser, args)
+        early_exit_code = selected_command_type.run_before_scan(invocation)
         if early_exit_code is not None:
             return early_exit_code
     with invocation.installed_module_cache():
@@ -5324,6 +5317,7 @@ def _scan_main(
         return cast(type[CodemodScanCliCommand], selected_command_type)(
             parser,
             args,
+            invocation.argv,
             source_snapshot,
             findings,
             modules,

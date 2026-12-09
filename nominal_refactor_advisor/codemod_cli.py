@@ -26,7 +26,7 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     parse_python_module_roots,
 )
-from nominal_refactor_advisor.cache_paths import HeavyRun
+from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.codemod_module_declarations import (
     ModuleSymbolTable,
 )
@@ -2448,7 +2448,7 @@ def _relative_display(path_text: str, cwd: Path) -> str:
         return path_text
 
 
-@HeavyRun.serialized
+@heavy_run(lambda argv: ("codemod", *argv))
 def run_codemod_argv(argv: Sequence[str]) -> int:
     """Execute `nra codemod <verb> ...` directly in Python without JSON round-trips."""
 
