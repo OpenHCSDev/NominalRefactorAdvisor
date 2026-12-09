@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC
 import ast
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version as package_version
@@ -1171,13 +1171,22 @@ class ClassCompleteAuditReport(DataclassJsonReport):
     unmatched_allows: tuple[str, ...] = ()
     audit_seconds: float = 0.0
 
+    def class_tally(self) -> str:
+        """Each checked class with its survivor count, complete classes named as such: a class the
+        diff finished reads `complete`, not hidden among the classes that still have survivors."""
+
+        counts = Counter(finding.detector_id for finding in self.survivors)
+        return ", ".join(
+            f"{detector_id}: {counts[detector_id]}" if counts[detector_id] else f"{detector_id}: complete"
+            for detector_id in self.checked_detector_ids
+        )
+
     def format_markdown_lines(self) -> list[str]:
         lines: list[str] = []
         if self.survivors:
             lines.append("")
             lines.append(
-                f"## CLASS-COMPLETE SURVIVORS ({len(self.survivors)} across "
-                f"{', '.join(self.checked_detector_ids)})"
+                f"## CLASS-COMPLETE SURVIVORS ({len(self.survivors)}; {self.class_tally()})"
             )
             for finding in self.survivors:
                 loc = finding.primary_evidence
