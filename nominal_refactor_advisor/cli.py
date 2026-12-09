@@ -84,6 +84,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.cache_paths import (
+    HeavyRun,
     ParseCacheDirectory,
     ParseCachePolicy,
     default_parse_cache_dir,
@@ -4979,6 +4980,7 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
 
 
 @TypeCheckerTimingLedger.scope()
+@HeavyRun.serialized
 def _main_without_deadline(invocation: CliArguments) -> int:
     """Run the command-line interface and return a process status code."""
     parser, args = invocation.parser, invocation.args
