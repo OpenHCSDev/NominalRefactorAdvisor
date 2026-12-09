@@ -409,6 +409,16 @@ class RestatingSite(LinenoSymbolObservationMixin):
         return SourceLocation(self.file_path, self.lineno, self.symbol)
 
 
+class DetailNamedSite:
+    """A site whose `detail` starts with the name the site binds or declares."""
+
+    detail: tuple[str, ...]
+
+    @property
+    def name(self) -> str:
+        return self.detail[0]
+
+
 @dataclass(frozen=True)
 class SubjectReading:
     """What a type test's subject is before the test: a value the code already

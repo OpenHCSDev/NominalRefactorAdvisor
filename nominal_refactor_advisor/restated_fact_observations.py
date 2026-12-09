@@ -74,6 +74,7 @@ from nominal_refactor_advisor.registration_facets import (
 STRING_DISPATCH_MIN_ARMS = 3
 # A key set needs this many keys before it is a record rather than one probe.
 EXACT_KEY_SET_MIN_KEYS = 2
+COMPREHENSION_NODES = (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
 
 
 @dataclass(frozen=True)
@@ -227,9 +228,7 @@ def _comprehension_scope_for_subject(
     current = parent_indices[node_index]
     while current >= 0:
         parent = nodes[current]
-        if isinstance(
-            parent, (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)
-        ):
+        if isinstance(parent, COMPREHENSION_NODES):
             for generator in parent.generators:
                 for target_node in ast.walk(generator.target):
                     if (

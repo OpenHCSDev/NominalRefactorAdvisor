@@ -18,7 +18,7 @@ from nominal_refactor_advisor.detectors._base import (
     finding_spec_template,
 )
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.mapping_read_decode import dataclass_field_properties
 from nominal_refactor_advisor.restated_fact_observations import (
@@ -52,7 +52,7 @@ def _annotation_leaf(node: ast.expr) -> str:
 
 
 @dataclass(frozen=True)
-class ClassBindingSite(RestatingSite):
+class ClassBindingSite(DetailNamedSite, RestatingSite):
     """One name a class body binds, and what binding it leaves on the class at runtime.
 
     `unbound_field` is a dataclass field with no default: `@dataclass` deletes its class
@@ -63,10 +63,6 @@ class ClassBindingSite(RestatingSite):
     class_symbol: str
     unbound_field: bool
     descriptor: bool
-
-    @property
-    def name(self) -> str:
-        return self.detail[0]
 
 
 @dataclass(frozen=True)
