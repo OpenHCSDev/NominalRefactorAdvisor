@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.ast_field_decoders import (
     end_column_offsets,
     end_line_numbers,
@@ -175,6 +176,10 @@ class _AstModuleIndex:
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
     module_ann: dict[str, ast.expr]
     module_assign: dict[str, ast.expr]
+    type_aliases: dict[str, ast.expr]
+    """Names the module scope binds exactly once by assignment: an annotation spelling
+    one means the value it is bound to (`Value = str | Rows | None`); a value that
+    names no type resolves to nothing."""
     _spans: dict[
         tuple[int, int, int, int],
         tuple[ast.expr, tuple[ast.ClassDef, ...], tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...]],
@@ -197,6 +202,14 @@ class _AstModuleIndex:
                 for target in stmt.targets:
                     if isinstance(target, ast.Name):
                         module_assign[target.id] = stmt.value
+        module_scope = ScopeBindingCollector()
+        for stmt in tree.body:
+            module_scope.visit(stmt)
+        type_aliases = {
+            name: value
+            for name, value in module_assign.items()
+            if len(module_scope.binding_nodes[name]) == 1
+        }
         return cls(
             file_path=file_path,
             module_name=module_name,
@@ -206,6 +219,7 @@ class _AstModuleIndex:
             functions=functions,
             module_ann=module_ann,
             module_assign=module_assign,
+            type_aliases=type_aliases,
         )
 
     def span_lookup(
@@ -466,12 +480,17 @@ class AstAnnotationResolver:
         ann: ast.expr,
         idx: _AstModuleIndex,
         cls_stack: tuple[ast.ClassDef, ...],
+        expanding: frozenset[str] = frozenset(),
     ) -> InferredReceiverType | None:
+        """The type an annotation declares. A bare name the module binds once by
+        assignment (`Value = str | Rows | None`) is what it is bound to; `expanding`
+        holds the aliases being expanded, so two that name each other resolve to nothing."""
+
         expr = _parse_annotation_expr(ann)
         # X | Y union
         if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
             return self._merge_union_branches(
-                (expr.left, expr.right), idx, cls_stack
+                (expr.left, expr.right), idx, cls_stack, expanding
             )
         if isinstance(expr, ast.Subscript):
             base_name = _dotted_name(expr.value)
@@ -528,7 +547,10 @@ class AstAnnotationResolver:
             return None
         sym = self._resolve_dotted_symbol(dotted, idx, cls_stack)
         if sym is None:
-            return None
+            alias = idx.type_aliases.get(dotted)
+            if alias is None or dotted in expanding:
+                return None
+            return self._resolve_annotation(alias, idx, cls_stack, expanding | {dotted})
         return InferredReceiverType(
             spelled=sym,
             classes=(sym,),
@@ -541,6 +563,7 @@ class AstAnnotationResolver:
         branches: tuple[ast.expr, ...],
         idx: _AstModuleIndex,
         cls_stack: tuple[ast.ClassDef, ...],
+        expanding: frozenset[str] = frozenset(),
     ) -> InferredReceiverType | None:
         flat: list[ast.expr] = []
         for branch in branches:
@@ -559,7 +582,7 @@ class AstAnnotationResolver:
                 spelled_parts.append("None")
                 all_types = False
                 continue
-            resolved = self._resolve_annotation(item, idx, cls_stack)
+            resolved = self._resolve_annotation(item, idx, cls_stack, expanding)
             if resolved is None:
                 return None
             spelled_parts.append(resolved.spelled)

@@ -340,6 +340,10 @@ class ReceiverType(ABC):
         """Whether the type checker proved this receiver cannot be `None` or `Any`/`Unknown`."""
         return False
 
+    def untyped_detail(self) -> str:
+        """Why this answer types no receiver, for a refusal to name."""
+        return "the type checker gives no type for the receiver"
+
     def inferred_instance_classes(self) -> tuple[str, ...]:
         """Inferred class symbols when every runtime value of this receiver is an instance."""
         return ()
@@ -457,6 +461,9 @@ class FailedReceiverType(ReceiverType):
 
     def require_namespace_unseen(self, read: str, sees: Callable[[str], bool]) -> None:
         raise NeedsInput(f"{read}; type checker: {self.reason}", NeededInput.PROOF)
+
+    def untyped_detail(self) -> str:
+        return f"the type checker gives no type for the receiver ({self.reason})"
 
     def owner(self, classes: ScannedClasses) -> ProbeOwner:
         return UnresolvedProbeOwner(f"type checker: {self.reason}")
