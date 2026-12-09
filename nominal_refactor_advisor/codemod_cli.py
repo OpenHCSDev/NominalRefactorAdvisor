@@ -44,6 +44,12 @@ from nominal_refactor_advisor.refactors.class_base import (
     DeleteUnusedBaseOperation,
     HoistSharedBaseOperation,
 )
+from nominal_refactor_advisor.refactors.expression_pattern import (
+    ReplaceExpressionPatternOperation,
+)
+from nominal_refactor_advisor.refactors.member_rename import (
+    RenameClassMemberOperation,
+)
 from nominal_refactor_advisor.refactors.module_move import (
     DependencyClosureModuleSymbolSelectionOperationABC,
     DestinationRegistrationWiring,
@@ -53,6 +59,9 @@ from nominal_refactor_advisor.refactors.module_move import (
     RelocateModuleToNewModuleOperation,
     RelocateSymbolClosureToModuleOperation,
     RelocateSymbolClosureToNewModuleOperation,
+)
+from nominal_refactor_advisor.refactors.parameter_rename import (
+    RenameFunctionParameterOperation,
 )
 
 DEFAULT_CLOSURE_MAX_SYMBOLS = 200
@@ -593,6 +602,191 @@ def delete_unused_base(
     )
 
 
+def rename_class_member_operation(
+    target_path: str | Path,
+    target_class: str,
+    member_name: str,
+    new_name: str,
+    *,
+    new_annotation: str | None = None,
+    add_import: str | None = None,
+    rationale: str = "",
+) -> RenameClassMemberOperation:
+    """Build an atomic operation renaming a class member across its family, reads, and dataclass kwargs."""
+
+    return RenameClassMemberOperation(
+        target=SourceRewriteTarget(
+            file_path=_resolved_posix(target_path),
+            qualname=target_class,
+        ),
+        member_name=member_name,
+        new_name=new_name,
+        new_annotation=new_annotation,
+        add_import=add_import,
+        rationale=rationale,
+    )
+
+
+def rename_class_member(
+    target_path: str | Path,
+    target_class: str,
+    member_name: str,
+    new_name: str,
+    *,
+    new_annotation: str | None = None,
+    add_import: str | None = None,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Rename a class member across its family, typed reads, and dataclass constructions."""
+
+    return run_codemod(
+        rename_class_member_operation(
+            target_path,
+            target_class,
+            member_name,
+            new_name,
+            new_annotation=new_annotation,
+            add_import=add_import,
+        ),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+        snapshot=snapshot,
+    )
+
+
+def rename_function_parameter_operation(
+    target_path: str | Path,
+    target_qualname: str,
+    parameter_name: str,
+    new_name: str,
+    *,
+    new_annotation: str | None = None,
+    add_import: str | None = None,
+    rationale: str = "",
+) -> RenameFunctionParameterOperation:
+    """Build an atomic operation renaming a function or method parameter and every proved keyword call site."""
+
+    return RenameFunctionParameterOperation(
+        target=SourceRewriteTarget(
+            file_path=_resolved_posix(target_path),
+            qualname=target_qualname,
+        ),
+        parameter_name=parameter_name,
+        new_name=new_name,
+        new_annotation=new_annotation,
+        add_import=add_import,
+        rationale=rationale,
+    )
+
+
+def rename_function_parameter(
+    target_path: str | Path,
+    target_qualname: str,
+    parameter_name: str,
+    new_name: str,
+    *,
+    new_annotation: str | None = None,
+    add_import: str | None = None,
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Rename a function or method parameter across its declaration, body, overrides, and keyword calls."""
+
+    return run_codemod(
+        rename_function_parameter_operation(
+            target_path,
+            target_qualname,
+            parameter_name,
+            new_name,
+            new_annotation=new_annotation,
+            add_import=add_import,
+        ),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+        snapshot=snapshot,
+    )
+
+
+def replace_expression_pattern_operation(
+    pattern_source: str,
+    replacement_source: str,
+    *,
+    bound_from_source: str | None = None,
+    add_import: str | None = None,
+    prune_unused_imports: bool = True,
+    file_paths: Iterable[str | Path] = (),
+    rationale: str = "",
+) -> ReplaceExpressionPatternOperation:
+    """Build an AST-template expression rewrite operation with optional producer scoping and import management."""
+
+    return ReplaceExpressionPatternOperation(
+        target=SourceRewriteTarget(),
+        pattern_source=pattern_source,
+        replacement_source=replacement_source,
+        bound_from_source=bound_from_source,
+        add_import=add_import,
+        prune_unused_imports=prune_unused_imports,
+        file_paths=tuple(_resolved_posix(item) for item in file_paths),
+        rationale=rationale,
+    )
+
+
+def replace_expression_pattern(
+    pattern_source: str,
+    replacement_source: str,
+    *,
+    bound_from_source: str | None = None,
+    add_import: str | None = None,
+    prune_unused_imports: bool = True,
+    file_paths: Iterable[str | Path] = (),
+    paths: str | Path | Iterable[str | Path] = ".",
+    apply: bool = False,
+    include_tests: bool = True,
+    auto_context: bool = True,
+    context_roots: Iterable[str | Path] = (),
+    exclude_paths: Iterable[str | Path] = (),
+    snapshot: CodemodSourceSnapshot | None = None,
+) -> CodemodExecutionResult:
+    """Structurally match and rewrite a Python expression pattern across selected modules."""
+
+    return run_codemod(
+        replace_expression_pattern_operation(
+            pattern_source,
+            replacement_source,
+            bound_from_source=bound_from_source,
+            add_import=add_import,
+            prune_unused_imports=prune_unused_imports,
+            file_paths=file_paths,
+        ),
+        paths=paths,
+        apply=apply,
+        include_tests=include_tests,
+        auto_context=auto_context,
+        context_roots=context_roots,
+        exclude_paths=exclude_paths,
+        snapshot=snapshot,
+    )
+
+
 def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
     if not values:
         return ()
@@ -785,6 +979,127 @@ class HoistBaseCodemodVerb(CodemodCliVerb):
             args.base_file,
             args.base_class,
             prepend=bool(args.prepend),
+        )
+
+
+def _add_annotation_import_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--annotation",
+        default=None,
+        help="Optional replacement type annotation expression",
+    )
+    parser.add_argument(
+        "--add-import",
+        default=None,
+        help="Optional import statement added to files whose annotation is updated",
+    )
+
+
+class RenameMemberCodemodVerb(CodemodCliVerb):
+    verb_name = "rename-member"
+    help_text = (
+        "Rename a class member across its family, typed reads, and dataclass constructor kwargs "
+        "(optionally updating its annotation)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the class")
+        parser.add_argument("target_class", help="Qualname of the declaring class")
+        parser.add_argument("member_name", help="Existing member name")
+        parser.add_argument("new_name", help="Replacement member name")
+        _add_annotation_import_flags(parser)
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return rename_class_member_operation(
+            args.target_file,
+            args.target_class,
+            args.member_name,
+            args.new_name,
+            new_annotation=args.annotation,
+            add_import=args.add_import,
+        )
+
+
+class RenameParamCodemodVerb(CodemodCliVerb):
+    verb_name = "rename-param"
+    help_text = (
+        "Rename a function or method parameter across its declaration, body, family overrides, "
+        "and proved keyword call sites (optionally updating its annotation)"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target_file", help="Python file declaring the function or method")
+        parser.add_argument(
+            "target_qualname",
+            help="Function name or Class.method qualname",
+        )
+        parser.add_argument("parameter_name", help="Existing parameter name")
+        parser.add_argument("new_name", help="Replacement parameter name")
+        _add_annotation_import_flags(parser)
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return rename_function_parameter_operation(
+            args.target_file,
+            args.target_qualname,
+            args.parameter_name,
+            args.new_name,
+            new_annotation=args.annotation,
+            add_import=args.add_import,
+        )
+
+
+class ReplacePatternCodemodVerb(CodemodCliVerb):
+    verb_name = "replace-pattern"
+    help_text = (
+        "Structurally match and rewrite an AST expression pattern ($X metavariables) across modules "
+        "with automatic import insertion and dead-import pruning"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "pattern",
+            help="Python expression template with $VAR metavariables",
+        )
+        parser.add_argument(
+            "replacement",
+            help="Replacement expression template referencing matched $VAR metavariables",
+        )
+        parser.add_argument(
+            "--bound-from",
+            default=None,
+            help="Optional producer expression that the primary $VAR local must be assigned from",
+        )
+        parser.add_argument(
+            "--add-import",
+            default=None,
+            help="Optional import statement added to every modified module",
+        )
+        parser.add_argument(
+            "--no-prune-unused-imports",
+            action="store_true",
+            help="Disable automatic removal of imports whose last module reference was replaced",
+        )
+        parser.add_argument(
+            "--file",
+            action="append",
+            default=[],
+            help="Restrict rewrites to specific Python file(s) (default: all modules under --root)",
+        )
+
+    @classmethod
+    def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
+        return replace_expression_pattern_operation(
+            args.pattern,
+            args.replacement,
+            bound_from_source=args.bound_from,
+            add_import=args.add_import,
+            prune_unused_imports=not bool(args.no_prune_unused_imports),
+            file_paths=tuple(args.file),
         )
 
 

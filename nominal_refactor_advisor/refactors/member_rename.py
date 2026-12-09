@@ -28,15 +28,21 @@ from __future__ import annotations
 import ast
 import enum
 import keyword as keyword_module
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import ClassVar
 
+from nominal_refactor_advisor.ast_projection import (
+    ExpressionReference,
+    ShallowAstNodeProbe,
+)
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
 from nominal_refactor_advisor.class_index import ForeignBase
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
+    OptionalStringPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -560,14 +566,110 @@ def _constructs_own_class(
 
 
 @dataclass(frozen=True, kw_only=True)
-class RenameClassMemberOperation(RepositorySourceReprovedOperation):
+class AnnotatedRenamePayloadMixin:
+    """Optional type-annotation update and companion import shared by rename operations."""
+
+    new_annotation: str | None = codemod_payload_field(
+        OptionalStringPayloadValueCodec(), default=None
+    )
+    add_import: str | None = codemod_payload_field(
+        OptionalStringPayloadValueCodec(), default=None
+    )
+
+    def validated_annotation(self) -> str | None:
+        if self.new_annotation is None:
+            return None
+        stripped = self.new_annotation.strip()
+        if not stripped:
+            raise NeedsInput(
+                "new_annotation must be a non-empty Python type expression",
+                NeededInput.SOURCE_CHANGE,
+            )
+        try:
+            ast.parse(stripped, mode="eval")
+        except SyntaxError as error:
+            raise NeedsInput(
+                f"new_annotation {stripped!r} is not valid Python: {error}",
+                NeededInput.SOURCE_CHANGE,
+            ) from error
+        return stripped
+
+    def import_mutations(
+        self,
+        file_paths: Iterable[str],
+        *,
+        rationale: str,
+    ) -> tuple[ModuleImportMutation, ...]:
+        if self.add_import is None:
+            return ()
+        return tuple(
+            ModuleImportMutation.from_source(
+                file_path=file_path,
+                import_source=self.add_import,
+                rationale=rationale,
+            )
+            for file_path in sorted(dict.fromkeys(file_paths))
+        )
+
+
+class _AnnAssignFieldProbe(ShallowAstNodeProbe):
+    """Extracts an annotated attribute declaration matching `member_name`."""
+
+    def __init__(self, member_name: str) -> None:
+        self.member_name = member_name
+        self.matches: list[ast.AnnAssign] = []
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if ExpressionReference.decoded(node.target).identifier == self.member_name:
+            self.matches.append(node)
+
+
+def _find_annotated_member_in_body(
+    body: ast.ClassDef,
+    member_name: str,
+) -> ast.AnnAssign | None:
+    probe = _AnnAssignFieldProbe(member_name)
+    for stmt in body.body:
+        probe.visit(stmt)
+    return next(iter(probe.matches), None)
+
+
+def _field_annotation_replacements(
+    snapshot: CodemodSourceSnapshot,
+    bodies: Sequence[tuple[str, ast.ClassDef]],
+    member_name: str,
+    annotation_source: str,
+) -> dict[str, list[SourceTextSpanReplacement]]:
+    by_file: dict[str, list[SourceTextSpanReplacement]] = {}
+    geometries: dict[str, SourceTextGeometry] = {}
+    for file_path, body in bodies:
+        ann_stmt = _find_annotated_member_in_body(body, member_name)
+        if ann_stmt is None:
+            continue
+        geometry = geometries.get(file_path)
+        if geometry is None:
+            geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
+            geometries[file_path] = geometry
+        start, end = geometry.required_node_offsets(ann_stmt.annotation)
+        by_file.setdefault(file_path, []).append(
+            SourceTextSpanReplacement.from_offsets(
+                start_offset=start,
+                end_offset=end,
+                replacement_source=annotation_source,
+            )
+        )
+    return by_file
+
+
+@dataclass(frozen=True, kw_only=True)
+class RenameClassMemberOperation(
+    AnnotatedRenamePayloadMixin, RepositorySourceReprovedOperation
+):
     """Rename `member_name` of the target class to `new_name`: its declaration there and in
     every family class that declares it again, every read whose receiver the class binding,
     the declarations or the type checker types to the family, `super()` reads from the
-    family, and, for a dataclass field, the keyword of every proved construction. A read on
-    another class stays. The rename says what it needs instead of editing when a receiver
-    cannot be typed, the new name is taken in the family's MRO, a string reads the member,
-    a construction of a field's class is out of sight, or a stored record keeps the field."""
+    family, and, for a dataclass field, the keyword of every proved construction. Optionally
+    updates annotated field declarations with `new_annotation` and adds `add_import`."""
 
     member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
@@ -578,19 +680,62 @@ class RenameClassMemberOperation(RepositorySourceReprovedOperation):
         source_path = self.required_source_path(snapshot, self.operation_key())
         if self.target.qualname is None:
             raise NeedsInput(f"{self.operation_key()} needs the class as target_qualname", NeededInput.SOURCE_CHANGE)
+        annotation_source = self.validated_annotation()
+        target = SourceRewriteTarget(file_path=source_path, qualname=self.target.qualname)
+        if self.new_name == self.member_name and annotation_source is not None:
+            source_class = ResolvedClassTarget.from_rewrite_target(snapshot, target)
+            ann_decl = _find_annotated_member_in_body(source_class.node, self.member_name)
+            if ann_decl is None:
+                raise NeedsInput(
+                    f"{source_class.qualname}.{self.member_name} has no annotated declaration to retype",
+                    NeededInput.SOURCE_CHANGE,
+                )
+            retyped = RenamedMember(snapshot, source_class, ann_decl, self.member_name, self.new_name)
+            annotation_replacements = _field_annotation_replacements(
+                snapshot, retyped.renamed_bodies, self.member_name, annotation_source
+            )
+            rationale = (
+                self.rationale
+                or f"Retype {retyped.symbol}.{self.member_name} to {annotation_source!r}."
+            )
+            edits: list[NominalSourceEdit] = []
+            for file_path, file_replacements in sorted(annotation_replacements.items()):
+                edits.extend(
+                    SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(
+                        file_path=file_path,
+                        replacements=file_replacements,
+                        rationale=rationale,
+                    )
+                )
+            edits.extend(self.import_mutations(annotation_replacements.keys(), rationale=rationale))
+            return tuple(edits)
+
         renamed = RenamedMember.require(
             snapshot,
-            SourceRewriteTarget(file_path=source_path, qualname=self.target.qualname),
+            target,
             self.member_name,
             self.new_name,
         )
         replacements = renamed.replacements()
-        edits: list[NominalSourceEdit] = []
+        annotated_files: set[str] = set()
+        if annotation_source is not None:
+            annotation_replacements = _field_annotation_replacements(
+                snapshot, renamed.renamed_bodies, self.member_name, annotation_source
+            )
+            for file_path, ann_reps in annotation_replacements.items():
+                replacements.setdefault(file_path, []).extend(ann_reps)
+                annotated_files.add(file_path)
+        rationale = (
+            self.rationale
+            or f"Rename {renamed.symbol}.{self.member_name} to {self.new_name!r} across its family."
+        )
+        edits = []
         for file_path, file_replacements in sorted(replacements.items()):
+            ordered = sorted(file_replacements, key=lambda item: (item.start_offset, item.end_offset))
             edits.extend(SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(
                 file_path=file_path,
-                replacements=file_replacements,
-                rationale=self.rationale
-                or f"Rename {renamed.symbol}.{self.member_name} to {self.new_name!r} across its family.",
+                replacements=ordered,
+                rationale=rationale,
             ))
+        edits.extend(self.import_mutations(annotated_files, rationale=rationale))
         return tuple(edits)

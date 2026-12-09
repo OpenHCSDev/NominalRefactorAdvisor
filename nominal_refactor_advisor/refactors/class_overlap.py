@@ -101,7 +101,6 @@ from nominal_refactor_advisor.class_references import (
 )
 from nominal_refactor_advisor.class_symbols import _referenced_bases
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
-from nominal_refactor_advisor.codemod import RefactorRecipe
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassBodySourceAuthority,
@@ -121,6 +120,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
     FindingRecipeEvaluation,
+    RefactorRecipe,
     RefactorRecipeSimulation,
 )
 from nominal_refactor_advisor.codemod_selection_context import (
