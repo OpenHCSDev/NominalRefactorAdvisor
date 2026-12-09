@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import (
+    BuiltinCall,
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     PythonSourcePathPolicy,
 )
@@ -354,14 +355,10 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             and call.func.value.id == first_param
         ):
             return True
-        return (
-            isinstance(call.func, ast.Call)
-            and isinstance(call.func.func, ast.Name)
-            and call.func.func.id == "type"
-            and len(call.func.args) == 1
-            and isinstance(call.func.args[0], ast.Name)
-            and call.func.args[0].id == first_param
-        )
+        match BuiltinCall.type_query_subject(call.func):
+            case ast.Name(id=queried):
+                return queried == first_param
+        return False
 
     def require_not_stored(self, context: CodemodSourceSnapshot, target: ResolvedClassTarget) -> None:
         """Rows that keep a stored class's values (`StoredRecords`: below a root the

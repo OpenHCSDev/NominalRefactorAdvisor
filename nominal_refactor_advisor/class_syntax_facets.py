@@ -35,6 +35,7 @@ from nominal_refactor_advisor.ast_projection import (
     single_name_targets,
 )
 from nominal_refactor_advisor.ast_tools import (
+    BuiltinCall,
     ParsedModule,
     ParsedModuleFact,
     PythonSourcePathPolicy,
@@ -455,10 +456,10 @@ def _exact_type_predicate(
         return None
     left = comparison.left
     right = comparison.comparators[0]
-    subject = _type_call_subject(left)
+    subject = BuiltinCall.type_query_subject(left)
     type_reference = right
     if subject is None:
-        subject = _type_call_subject(right)
+        subject = BuiltinCall.type_query_subject(right)
         type_reference = left
     if subject is None:
         return None
@@ -471,16 +472,6 @@ def _exact_type_predicate(
     )
 
 
-def _type_call_subject(node: ast.AST) -> ast.AST | None:
-    if not (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "type"
-        and len(node.args) == 1
-        and not node.keywords
-    ):
-        return None
-    return node.args[0]
 
 
 def _fail_loud_block(statements: list[ast.stmt]) -> bool:

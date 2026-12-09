@@ -1771,6 +1771,15 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     def queried_type_subject(self) -> ast.expr | None:
         return None
 
+    @classmethod
+    def type_query_subject(cls, node: ast.AST | None) -> ast.expr | None:
+        """The object a `type(x)` or `builtins.type(x)` call reads; none for any other node."""
+
+        match node:
+            case ast.Call():
+                return cls.decoded(node).queried_type_subject
+        return None
+
     def setattr_receiver_for_constant_name(
         self, expected_name: str
     ) -> ast.expr | None:

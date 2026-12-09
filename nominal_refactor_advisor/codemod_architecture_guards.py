@@ -22,7 +22,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import BuiltinCallName
+from nominal_refactor_advisor.ast_tools import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.codemod_paths import (
     SourcePathCandidateSet,
     SourcePathResolutionAuthority,
@@ -178,14 +178,8 @@ class ArchitectureGuardDispatchSubject:
         return ast.dump(expression, include_attributes=False) == self.fingerprint
 
     def matches_runtime_type_call(self, expression: ast.AST) -> bool:
-        return (
-            isinstance(expression, ast.Call)
-            and isinstance(expression.func, ast.Name)
-            and expression.func.id == "type"
-            and len(expression.args) == 1
-            and not expression.keywords
-            and self.matches(expression.args[0])
-        )
+        subject = BuiltinCall.type_query_subject(expression)
+        return subject is not None and self.matches(subject)
 
     def matches_dispatch_expression(self, expression: ast.AST) -> bool:
         return self.matches(expression) or self.matches_runtime_type_call(expression)
