@@ -43,7 +43,7 @@ from nominal_refactor_advisor.query_records import (
     _CLASS_FACTORY_METHOD_PREFIXES,
     _EXTERNAL_BASE_SKIP_NAMES,
     _FAMILY_ITER_METHOD_NAMES,
-    _QUERY_CACHE_SCHEMA_VERSION,
+    query_cache_revision,
     _declared_words,
     _suggest_close_names,
 )
@@ -547,7 +547,7 @@ def _load_core_cache(
         return {}
     match raw:
         case (schema_ver, root_str, cached_inc_tests, cached_mods):
-            if schema_ver != _QUERY_CACHE_SCHEMA_VERSION:
+            if schema_ver != query_cache_revision():
                 return {}
             if root_str != str(resolved_root):
                 return {}
@@ -572,7 +572,7 @@ def _load_shard_cache[ShardValueT](
         return {}
     match raw:
         case (schema_ver, root_str, cached_inc_tests, mapping):
-            if schema_ver != _QUERY_CACHE_SCHEMA_VERSION:
+            if schema_ver != query_cache_revision():
                 return {}
             if root_str != str(resolved_root):
                 return {}
@@ -611,7 +611,7 @@ class _ShardCachePaths:
         digest = hashlib.sha256(
             f"{resolved_root}::tests={include_tests}".encode()
         ).hexdigest()[:20]
-        prefix = f"v{_QUERY_CACHE_SCHEMA_VERSION}-{digest}"
+        prefix = f"v{query_cache_revision()}-{digest}"
         return cls(
             core=cache_dir / f"{prefix}.core.pkl",
             refs=cache_dir / f"{prefix}.refs.pkl",
@@ -893,7 +893,7 @@ class RepositoryQueryIndex:
 
             if use_cache:
                 header = (
-                    _QUERY_CACHE_SCHEMA_VERSION,
+                    query_cache_revision(),
                     str(resolved_root),
                     include_tests,
                 )

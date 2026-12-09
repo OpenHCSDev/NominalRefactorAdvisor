@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass
 from collections.abc import Iterator, Sequence
 from typing import ClassVar
@@ -22,6 +23,9 @@ _PASSTHROUGH_ITER_FUNCS: frozenset[str] = frozenset(
 _ARGPARSE_DECL_CALL_NAMES: frozenset[str] = frozenset(
     {"ArgumentParser", "add_argument", "add_parser", "add_mutually_exclusive_group"}
 )
+
+
+_COMMIT_PIN = re.compile(r"^[0-9a-f]{40}$")
 
 
 @dataclass(frozen=True)
@@ -44,10 +48,23 @@ class _ConstantValueAdapter(ForeignValueAdapter):
     def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None:
         del probe
 
+    def is_revision_literal(self) -> bool:
+        """Whether this literal can be a revision someone bumps by hand (pattern 132)."""
+        return False
+
 
 @dataclass(frozen=True)
 class _FallbackConstantAdapter(_ConstantValueAdapter):
     adapts = object
+
+
+@dataclass(frozen=True)
+class _IntConstantAdapter(_ConstantValueAdapter):
+    adapts = int
+    value: int
+
+    def is_revision_literal(self) -> bool:
+        return True
 
 
 @dataclass(frozen=True)
@@ -60,6 +77,10 @@ class _StrConstantAdapter(_ConstantValueAdapter):
 
     def record_declared_name(self, probe: _DeclaredNameKwProbe) -> None:
         probe.explicit_name = self.value
+
+    def is_revision_literal(self) -> bool:
+        """A full commit hash pins an external revision; it is not a revision of this code."""
+        return not _COMMIT_PIN.match(self.value)
 
 
 @dataclass(frozen=True)

@@ -4,16 +4,62 @@ from __future__ import annotations
 
 import builtins
 import difflib
+import hashlib
 import re
 import sys
 from abc import ABC
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
 from typing import ClassVar, Self
 
 from metaclass_registry import AutoRegisterMeta
 
-_QUERY_CACHE_SCHEMA_VERSION = 31
+_PACKAGE_IMPORT = re.compile(r"^\s*(?:from|import)\s+(nominal_refactor_advisor(?:\.\w+)*)", re.M)
+
+
+@cache
+def query_cache_revision(builder: str = "nominal_refactor_advisor.query_index") -> str:
+    """What a cached index was built by: a digest of the source of `builder` and of every package
+    module it imports, followed transitively. It changes exactly when the code that builds the
+    records changes, so nobody bumps a number by hand (a forgotten bump served a stale index on
+    2026-12-09). The closure is read from source text, not from what this process happened to
+    import, so every entry point computes the same revision."""
+
+    package = Path(__file__).parent
+    sources: dict[str, bytes] = {}
+    pending = [builder]
+    for name in _walk(pending):
+        path = _package_module_path(package, name)
+        if name in sources or path is None:
+            continue
+        sources[name] = path.read_bytes()
+        pending.extend(_PACKAGE_IMPORT.findall(sources[name].decode("utf-8")))
+    digest = hashlib.sha256()
+    for name in sorted(sources):
+        digest.update(name.encode())
+        digest.update(sources[name])
+    return digest.hexdigest()[:16]
+
+
+def _package_module_path(package: Path, name: str) -> Path | None:
+    """The source file of package module `name`, or None for a name imported from a module
+    (`from nominal_refactor_advisor.models import SourceLocation` names a class, not a module)."""
+
+    relative = Path(*name.split(".")[1:])
+    for candidate in (package / relative / "__init__.py", (package / relative).with_suffix(".py")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _walk(pending: list[str]) -> Iterator[str]:
+    """Pop names off `pending` until it is empty; callers append to it as they go."""
+    while pending:
+        yield pending.pop()
+
+
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
     sys.builtin_module_names

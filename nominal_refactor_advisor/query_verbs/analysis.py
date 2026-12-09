@@ -478,6 +478,14 @@ def _find_parallel_method_contracts(
     target_leaf = target_filter.rsplit(".", 1)[-1] if target_filter else ""
 
     groups: dict[tuple[str, tuple[str, ...]], list[tuple[QueryClassRecord, ClassMemberTuple, str]]] = defaultdict(list)
+    # Every class declaring each name, abstract declarations included and outside `subtrees`
+    # too: an override of `Check.passes`, abstract at `practice/check.py:227`, implements one
+    # rooted contract, however different its body is (pm-nra-zero 30373).
+    declarers: dict[str, set[str]] = defaultdict(set)
+    for mod in index.modules:
+        for cls_rec in mod.classes:
+            for member in cls_rec.members:
+                declarers[member[0]].add(cls_rec.fqn)
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
         if subtrees and not _matches_subtrees(rel_file, subtrees):
@@ -511,7 +519,7 @@ def _find_parallel_method_contracts(
             continue
 
         # Collapse overrides that already share an MRO ancestor declaring `m_name`.
-        declaring_fqns = {cls_rec.fqn for cls_rec, _m, _f in entries}
+        declaring_fqns = declarers[m_name]
         root_entries: list[tuple[QueryClassRecord, ClassMemberTuple, str]] = []
         for cls_rec, member, rel_file in sorted(entries, key=lambda item: item[0].fqn):
             mro = index.c3_mro(cls_rec.fqn)
