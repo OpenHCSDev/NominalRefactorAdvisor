@@ -20,6 +20,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import (
@@ -711,6 +712,26 @@ class RepositoryQueryIndex:
     _inline_fields: Mapping[str, tuple[FieldAccessTuple, ...]] | None = None
     _inline_calls: Mapping[str, tuple[CallSiteTuple, ...]] | None = None
 
+    @staticmethod
+    def vendored_import_bases(root: Path) -> tuple[Path, ...]:
+        """The import roots of the source trees `root` vendors (git submodules, `uv` path
+        sources): their modules are the repository's own, named from their own root
+        (`external/arraypipe/src/arraypipe/x.py` is `arraypipe.x`), though the root's git
+        listing never shows a submodule's files."""
+
+        if not root.is_dir():
+            return ()
+        own = {root, root / "src"}
+        bases = [base for base in DeclaredRoot.source_bases(root) if base not in own]
+        return tuple(base for base in bases if base / "src" not in bases)
+
+    @property
+    def coverage(self) -> str:
+        """The trees this index read, so a zero answer says where it looked."""
+
+        vendored = [self.relpath(str(base)) for base in self.vendored_import_bases(self.root)]
+        return f"{self.root}" + (f" + vendored {', '.join(vendored)}" if vendored else "")
+
     @contextlib.contextmanager
     def at_revision(self, revision: str) -> Iterator[RepositoryQueryIndex]:
         """This root's index as of git `revision`, built from an exported copy of that tree.
@@ -756,10 +777,15 @@ class RepositoryQueryIndex:
         )
 
         policy = PythonSourcePathPolicy(include_tests=include_tests)
-        discovered_paths = PythonSourcePathDiscovery(
-            resolved_root,
-            source_policy=policy,
-        ).paths()
+        import_roots = {
+            path: base
+            for base in cls.vendored_import_bases(resolved_root)
+            for path in PythonSourcePathDiscovery(base, source_policy=policy).paths()
+        }
+        discovered_paths = (
+            *PythonSourcePathDiscovery(resolved_root, source_policy=policy).paths(),
+            *import_roots,
+        )
 
         cached_by_path = (
             _load_core_cache(
@@ -830,7 +856,9 @@ class RepositoryQueryIndex:
                 )
                 miss_identities = [
                     (
-                        PythonModulePathIdentity.from_path(path, import_root),
+                        PythonModulePathIdentity.from_path(
+                            path, import_roots.get(path, import_root)
+                        ),
                         mtime_ns,
                         byte_size,
                     )

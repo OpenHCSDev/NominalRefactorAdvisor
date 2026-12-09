@@ -160,8 +160,17 @@ def execute_query_with_index(
     """Execute one parsed `QueryVerb` against a preloaded `RepositoryQueryIndex`,
     then report the named declarations' uses inside each sibling index."""
 
-    return with_sibling_uses(
+    result = with_sibling_uses(
         verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
+    )
+    read = [index.coverage, *(sibling.coverage for sibling in siblings)]
+    return result.extended(
+        [
+            "",
+            f"READ: {'; '.join(read)}"
+            + ("" if siblings else " (add --with ROOT to count a consumer repository's uses)"),
+        ],
+        read_roots=read,
     )
 
 
