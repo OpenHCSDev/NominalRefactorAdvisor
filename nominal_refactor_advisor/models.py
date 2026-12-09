@@ -681,21 +681,16 @@ class SiblingOverrideStepMetrics(FindingMetrics):
         )
 
 
-@dataclass(frozen=True)
-class AggregateSiteCountMetrics(FindingMetrics):
-    """Aggregate finding whose `--diff-base` identity is its subject key, not its first site."""
-
-    site_count: int
+class AggregateDiffDeltaMixin(ABC):
+    """Shared stable `--diff-base` identity and site-count regression logic for aggregate metrics."""
 
     @abstractmethod
     def aggregate_identity_key(self) -> str:
         """Stable key identifying this aggregate across site insertions and deletions."""
 
-    def finding_identity(
-        self, summary: str, evidence: tuple[SourceLocation, ...]
-    ) -> tuple[str, ...]:
-        del summary, evidence
-        return (self.aggregate_identity_key(),)
+    @abstractmethod
+    def aggregate_site_count(self) -> int | None:
+        """Current site count for regression comparison."""
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         return (
@@ -711,10 +706,25 @@ class AggregateSiteCountMetrics(FindingMetrics):
         return self.diff_delta_key(finding)
 
     def regressed_against(self, base: FindingMetrics) -> bool:
-        return base.has_fewer_sites_than(self.site_count)
+        count = self.aggregate_site_count()
+        return count is not None and base.has_fewer_sites_than(count)
 
     def has_fewer_sites_than(self, head_site_count: int) -> bool:
-        return self.site_count < head_site_count
+        count = self.aggregate_site_count()
+        return count is not None and count < head_site_count
+
+
+@dataclass(frozen=True)
+class AggregateSiteCountMetrics(AggregateDiffDeltaMixin, FindingMetrics):
+    """Aggregate finding whose `--diff-base` identity is its subject key, not its first site."""
+
+    site_count: int
+
+    def finding_identity(
+        self, summary: str, evidence: tuple[SourceLocation, ...]
+    ) -> tuple[str, ...]:
+        del summary, evidence
+        return (self.aggregate_identity_key(),)
 
     def aggregate_site_count(self) -> int | None:
         return self.site_count
@@ -1141,11 +1151,18 @@ class MappingMetrics(MappingFindingMetrics):
 
 
 @dataclass(frozen=True)
-class ConstructorOwnedMappingMetrics(MappingMetrics):
+class ConstructorOwnedMappingMetrics(AggregateDiffDeltaMixin, MappingMetrics):
     """Mapping metrics whose nominal constructor owns the projected schema."""
 
     def semantic_authority_name_candidates(self) -> tuple[str | None, ...]:
         return (self.mapping_name,)
+
+    def aggregate_identity_key(self) -> str:
+        fields_key = ",".join(self.field_names)
+        return f"{self.mapping_name or ''}|{fields_key}|{self.source_name or ''}"
+
+    def aggregate_site_count(self) -> int | None:
+        return self.mapping_site_count
 
 
 @dataclass(frozen=True)

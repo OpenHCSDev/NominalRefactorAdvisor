@@ -168,7 +168,7 @@ class CpuStagedPretrainedLoadSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
+        if is_test_module_path(parsed_module.file_path) or "from_pretrained" not in parsed_module.source:
             return
         for definition in scoped_definitions(parsed_module):
             if definition.node.name.startswith("test_"):
@@ -273,7 +273,7 @@ class StateDictCpuHashSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
+        if is_test_module_path(parsed_module.file_path) or "state_dict" not in parsed_module.source:
             return
         for definition in scoped_definitions(parsed_module):
             if (

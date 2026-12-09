@@ -786,13 +786,32 @@ class DeclaredClassScope:
         owner = name.rpartition(".")[0]
         return owner in self._module_prefixes or self._inside_scanned_module(owner)
 
-    def declares_class(self, name: str) -> bool:
-        """Whether `name` names a class declared in the scan (excluding attribute
-        chains on non-class module bindings such as `optional_import_placeholder`)."""
+    @cached_property
+    def _declared_class_simple_names(self) -> frozenset[str]:
+        return frozenset(
+            symbol.rpartition(".")[2] for symbol in self.declared_class_symbols
+        )
 
-        owner = name.rpartition(".")[0]
+    def declares_class(self, name: str) -> bool:
+        """Whether `name` names a class declared in the scan (excluding non-class
+        module constants such as stdlib AST tuple aliases and attribute chains on
+        non-class module bindings)."""
+
+        owner, _, short = name.rpartition(".")
+        if owner in self._module_name_set:
+            if not self.declared_class_symbols:
+                return True
+            if name in self.declared_class_symbols:
+                return True
+            expanded = self.expanded_union_members(name)
+            if expanded is not None:
+                return any(self.declares_class(member) for member in expanded)
+            return short in self._declared_class_simple_names
         if owner in self._module_prefixes:
-            return True
+            return (
+                not self.declared_class_symbols
+                or short in self._declared_class_simple_names
+            )
         if self._inside_scanned_module(owner):
             return (
                 not self.declared_class_symbols

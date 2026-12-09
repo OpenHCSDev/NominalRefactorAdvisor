@@ -59,6 +59,12 @@ from nominal_refactor_advisor.query_report_rows import (
     CapabilityReportRow,
     QueryReportRow,
 )
+from nominal_refactor_advisor.role_suffixes import (
+    EXTERNAL_NON_FAMILY_BASES,
+    VISITOR_BASE_NAMES,
+    is_non_dunder_method,
+    trailing_role_suffix,
+)
 from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
@@ -4491,6 +4497,172 @@ class ProducersQueryVerb(QueryVerb):
                 "consumer_modules": {
                     mod_rel: dict(counter) for mod_rel, counter in consumer_items
                 },
+            },
+        )
+
+
+def _query_class_non_dunder_methods(cls_rec: QueryClassRecord) -> frozenset[str]:
+    return frozenset(
+        member[0] for member in cls_rec.members if is_non_dunder_method(member[0])
+    )
+
+
+def _query_class_is_unrooted_concrete(
+    cls_rec: QueryClassRecord,
+    index: RepositoryQueryIndex,
+) -> bool:
+    if cls_rec.is_abstract or cls_rec.short_name.startswith("Test"):
+        return False
+    if any(
+        base.rsplit(".", 1)[-1] in EXTERNAL_NON_FAMILY_BASES
+        or base.rsplit(".", 1)[-1] in VISITOR_BASE_NAMES
+        for base in cls_rec.raw_bases
+    ):
+        return False
+    repo_ancs = [
+        anc for anc in index.c3_mro(cls_rec.fqn)[1:] if anc in index.classes_by_fqn
+    ]
+    if repo_ancs or index.all_subclasses(cls_rec.fqn):
+        return False
+    return True
+
+
+class FileContextQueryVerb(QueryVerb):
+    verb_name = "file-context"
+    help_text = "Pre-edit family context (MRO, siblings, repeated sibling methods, unrooted peers) for every class in a file"
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("target", help="Python file path or dotted module name")
+        parser.add_argument(
+            "root",
+            nargs="?",
+            default=".",
+            help="Repository root to query (default: .)",
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        index: RepositoryQueryIndex,
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        mod = index.find_module(args.target)
+        if mod is None:
+            return QueryResult.not_found("module/file", args.target, index.root)
+        rel_file = index.relpath(mod.source_path)
+        classes = sorted(mod.classes, key=lambda item: (item.start_line, item.fqn))
+        lines = [
+            f"FILE CONTEXT {mod.import_name} ({rel_file}) — {len(classes)} class(es)"
+        ]
+        entries_payload: list[dict[str, object]] = []
+        for cls_rec in classes:
+            mro = index.c3_mro(cls_rec.fqn)
+            repo_ancs = [anc for anc in mro[1:] if anc in index.classes_by_fqn]
+            mro_len = 1 + len(repo_ancs)
+            primary_base = ""
+            concrete_subs: list[QueryClassRecord] = []
+            for anc_fqn in repo_ancs:
+                subs = [
+                    sub
+                    for sub in index.all_subclasses(anc_fqn)
+                    if not sub.is_abstract
+                ]
+                if len(subs) >= 2:
+                    primary_base = anc_fqn
+                    concrete_subs = subs
+                    break
+            if not primary_base and repo_ancs:
+                primary_base = repo_ancs[0]
+                concrete_subs = [
+                    sub
+                    for sub in index.all_subclasses(primary_base)
+                    if not sub.is_abstract
+                ]
+            sibling_count = len(concrete_subs)
+            repeated_methods: list[str] = []
+            if primary_base and sibling_count >= 2:
+                base_abstract: set[str] = set()
+                base_declared: set[str] = set()
+                for anc_fqn in index.c3_mro(primary_base):
+                    anc_rec = index.classes_by_fqn.get(anc_fqn)
+                    if anc_rec is None:
+                        continue
+                    base_abstract.update(
+                        member[0] for member in anc_rec.members if member[5]
+                    )
+                    base_declared.update(member[0] for member in anc_rec.members)
+                by_method: dict[str, int] = defaultdict(int)
+                for sub in concrete_subs:
+                    for mname in _query_class_non_dunder_methods(sub):
+                        by_method[mname] += 1
+                for mname, count in sorted(
+                    by_method.items(), key=lambda kv: (-kv[1], kv[0])
+                ):
+                    if count < 2:
+                        continue
+                    status = (
+                        "abstract"
+                        if mname in base_abstract
+                        else ("override" if mname in base_declared else "unhooked")
+                    )
+                    repeated_methods.append(f"{mname} ({count}, {status})")
+
+            unrooted_peers: list[str] = []
+            suffix = trailing_role_suffix(cls_rec.short_name)
+            if suffix and _query_class_is_unrooted_concrete(cls_rec, index):
+                own_methods = _query_class_non_dunder_methods(cls_rec)
+                if len(own_methods) >= 2:
+                    for other_fqn, other in sorted(index.classes_by_fqn.items()):
+                        if (
+                            other_fqn == cls_rec.fqn
+                            or other.owner_module == cls_rec.owner_module
+                        ):
+                            continue
+                        if trailing_role_suffix(other.short_name) != suffix:
+                            continue
+                        if not _query_class_is_unrooted_concrete(other, index):
+                            continue
+                        shared = sorted(
+                            own_methods & _query_class_non_dunder_methods(other)
+                        )
+                        if len(shared) >= 2:
+                            unrooted_peers.append(
+                                f"{other.local_qualname} ({', '.join(shared[:3])})"
+                            )
+
+            bases_text = ", ".join(cls_rec.raw_bases) if cls_rec.raw_bases else "object"
+            parts = [
+                f"{cls_rec.local_qualname} ({rel_file}:{cls_rec.start_line}): "
+                f"mro_len={mro_len} | bases=[{bases_text}]"
+            ]
+            if primary_base:
+                parts.append(f"siblings={sibling_count} under {primary_base}")
+            if repeated_methods:
+                parts.append(
+                    f"repeated_sibling_methods=[{', '.join(repeated_methods[:6])}]"
+                )
+            if unrooted_peers:
+                parts.append(f"unrooted_peers=[{', '.join(unrooted_peers[:4])}]")
+            lines.append("  " + " | ".join(parts))
+            entries_payload.append(
+                {
+                    "fqn": cls_rec.fqn,
+                    "line": cls_rec.start_line,
+                    "mro_length": mro_len,
+                    "direct_bases": list(cls_rec.raw_bases),
+                    "primary_base": primary_base,
+                    "sibling_count": sibling_count,
+                    "repeated_sibling_methods": repeated_methods[:8],
+                    "unrooted_peers": unrooted_peers[:4],
+                }
+            )
+        return QueryResult(
+            text="\n".join(lines),
+            json_payload={
+                "module": mod.import_name,
+                "file": rel_file,
+                "classes": entries_payload,
             },
         )
 
