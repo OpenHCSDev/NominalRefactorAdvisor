@@ -17,6 +17,8 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
+from metaclass_registry import AutoRegisterMeta
+
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
@@ -34,6 +36,8 @@ from nominal_refactor_advisor.query_records import (
     ReferenceSiteTuple,
     ResolvedFieldAccessTuple,
     _CALLABLE_MEMBER_KINDS,
+    iterated_type,
+    mapping_value_type,
     _CLASS_FACTORY_METHOD_PREFIXES,
     _EXTERNAL_BASE_SKIP_NAMES,
     _FAMILY_ITER_METHOD_NAMES,
@@ -45,6 +49,52 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
 )
+
+class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
+    """A receiver-chain step through a container whose recorded element type is `elem`."""
+
+    __registry__: ClassVar[dict[str, type[_ContainerHop]]]
+    __registry_key__ = "token"
+    __skip_if_no_key__ = True
+    token: ClassVar[str]
+
+    @staticmethod
+    @abstractmethod
+    def through(elem: str) -> tuple[str, str]:
+        """The (value type, element type) the step leaves."""
+
+
+class _IndexHop(_ContainerHop):
+    token = "[]"
+
+    @staticmethod
+    def through(elem: str) -> tuple[str, str]:
+        return mapping_value_type(elem), ""
+
+
+class _IterateHop(_ContainerHop):
+    """Iterating a mapping yields its keys, which carry no recorded type."""
+
+    token = "*"
+
+    @staticmethod
+    def through(elem: str) -> tuple[str, str]:
+        return iterated_type(elem), ""
+
+
+class _ValuesViewHop(_ContainerHop):
+    """`.values()` / `.items()`: a sequence of the mapping's values."""
+
+    token = "values"
+
+    @staticmethod
+    def through(elem: str) -> tuple[str, str]:
+        return "", mapping_value_type(elem)
+
+
+def _class_level_untyped(member: ClassMemberTuple) -> bool:
+    """A classmethod or staticmethod whose signature states no return type."""
+    return member[1] != "method" and " -> " not in member[3]
 
 
 @dataclass(frozen=True, slots=True)
@@ -956,28 +1006,47 @@ class RepositoryQueryIndex:
         found = self.method_owner(cls_fqn, member)
         return f"{found[0].fqn}.{member}" if found else ""
 
+    @cached_property
+    def keyword_signatures(self) -> dict[str, tuple[frozenset[str], bool]]:
+        """Function fqn -> (names a call may pass by keyword, whether `**kwargs` takes any)."""
+        return {
+            func_fqn: (frozenset(names), accepts_any)
+            for mod in self.modules
+            for func_fqn, names, accepts_any in mod.keyword_signatures
+        }
+
+    def callee(
+        self, owner_key: str, member: str, params: Mapping[str, str] | None = None
+    ) -> tuple[str, str, bool]:
+        """(function fqn, receiver class, whether `self` binds implicitly) a recorded call
+        reaches, with an empty function when the callee is unknown."""
+
+        if params is None:
+            params = self.inferred_param_types
+        if owner_key.startswith("@F:") and not member:
+            target = owner_key[3:]
+            cls_fqn = self._resolve_class_fqn(target) or ""
+            return (
+                (self._declaring_method(cls_fqn, "__init__"), cls_fqn, True)
+                if cls_fqn
+                else (target, "", False)
+            )
+        if owner_key.startswith("@C:"):
+            cls_fqn = self._resolve_class_fqn(owner_key[3:]) or ""
+            return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, False)
+        if owner_key.startswith("@S:"):
+            found = self.method_owner(owner_key[3:], member, skip_self=True)
+            return (f"{found[0].fqn}.{member}" if found else "", "", True)
+        owner_type = self._resolve_chain(owner_key, params)
+        cls_fqn = (self._resolve_class_fqn(owner_type) if owner_type else None) or ""
+        return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, True)
+
     def _called_param(
         self, owner_key: str, member: str, slot: str, params: Mapping[str, str]
     ) -> str:
         """`func#param` the argument in `slot` binds, or empty when the callee is unknown."""
 
-        if owner_key.startswith("@F:") and not member:
-            target = owner_key[3:]
-            cls_fqn = self._resolve_class_fqn(target)
-            func_fqn, through_instance = (
-                (self._declaring_method(cls_fqn, "__init__"), True) if cls_fqn else (target, False)
-            )
-        elif owner_key.startswith("@C:"):
-            cls_fqn = self._resolve_class_fqn(owner_key[3:])
-            func_fqn, through_instance = (
-                (self._declaring_method(cls_fqn, member), False) if cls_fqn else ("", False)
-            )
-        else:
-            owner_type = self._resolve_chain(owner_key, params)
-            cls_fqn = self._resolve_class_fqn(owner_type) if owner_type else None
-            func_fqn, through_instance = (
-                (self._declaring_method(cls_fqn, member), True) if cls_fqn else ("", True)
-            )
+        func_fqn, _receiver, through_instance = self.callee(owner_key, member, params)
         signature = self._param_signatures.get(func_fqn)
         if signature is None:
             return ""
@@ -1057,8 +1126,9 @@ class RepositoryQueryIndex:
             return ""
 
         for hop in parts[1:]:
-            if hop == "[]":
-                cur_val, cur_elem = cur_elem, ""
+            container_hop = _ContainerHop.__registry__.get(hop)
+            if container_hop is not None:
+                cur_val, cur_elem = container_hop.through(cur_elem)
                 continue
             if not cur_val:
                 cur_val, cur_elem = "", ""
@@ -1076,12 +1146,23 @@ class RepositoryQueryIndex:
                     attr_name, ("", "")
                 )
             if is_call and not (next_val or next_elem):
-                next_val, next_elem = self._fallback_call_member_type(
-                    resolved_cls or cur_val, attr_name
-                )
+                next_val, next_elem = self._guessed_call_type(resolved_cls or "", cur_val, attr_name)
             cur_val, cur_elem = next_val, next_elem
 
         return cur_val
+
+    def _guessed_call_type(self, cls_fqn: str, owner_type: str, member_name: str) -> tuple[str, str]:
+        """A call's result when its member states no type. A name like `from_x` or `for_x`
+        is taken to return its class only for a classmethod or staticmethod that states no
+        return type: `self.for_resolved_inputs_execute()` is an ordinary method, and
+        `from_columnar_table_by_object(...) -> dict[...] | None` says what it returns. A
+        member the repository class does not declare is not guessed at."""
+
+        if cls_fqn:
+            found = self.method_owner(cls_fqn, member_name)
+            if found is None or not _class_level_untyped(found[1]):
+                return "", ""
+        return self._fallback_call_member_type(cls_fqn or owner_type, member_name)
 
     @staticmethod
     def _fallback_call_member_type(owner_type: str, attr_name: str) -> tuple[str, str]:

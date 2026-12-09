@@ -1630,6 +1630,24 @@ class PatternId(IntEnum):
         ),
     )
 
+    NEW_READ_OF_UNDECLARED_MEMBER = _pattern(
+        stable_id=124,
+        display_name="Diff Leaves a Read or Keyword Its Callee Never Declares",
+        required_relation=(
+            "A read this diff writes, `x.name` or `Cls.name`, whose receiver resolves to a class "
+            "of the repository must name a member some class of that family (its MRO and its "
+            "subclasses) declares: a method, field, slot, nested class or `self.name =` "
+            "assignment, and a keyword a call passes must name a parameter of some function the "
+            "call can reach. A call left on a renamed or split member or parameter, or written "
+            "against one that never existed, raises `AttributeError` or `TypeError` when it runs, "
+            "and no test that skips it can tell (Paper1 Thm 4.7, Cor 4.10; FAIL-LOUD)."
+        ),
+        witness_capabilities=(
+            CapabilityTag.FAIL_LOUD_CONTRACTS,
+            CapabilityTag.MRO_ORDERING,
+        ),
+    )
+
     def __new__(
         cls,
         stable_id: int,
