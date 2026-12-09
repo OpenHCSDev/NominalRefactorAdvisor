@@ -38,9 +38,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _OWN_RECEIVERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
-_NOT_HOOK_DECORATORS = frozenset(
-    {"abstractmethod", "overload", "property", "cached_property", "setter", "getter", "deleter"}
-)
+_BINDING_DECORATORS = frozenset({"classmethod", "staticmethod"})
 _EMPTY_RESULTS: tuple[object, ...] = (None, False, 0, "", ())
 
 
@@ -84,7 +82,10 @@ def _no_op(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 @dataclass(frozen=True)
 class MethodDefinitionSite(DetailNamedSite, RestatingSite):
-    """A method `name` that class `class_symbol` defines, and whether it is a no-op hook."""
+    """A method `name` that class `class_symbol` defines, and whether it is a no-op hook: a
+    private, undecorated method that does nothing. A public method is an extension point whose
+    overrides may live outside any scan; a decorated one (`singledispatchmethod`, `property`,
+    `abstractmethod`) is answered by registration or its decorator, not by redefinition."""
 
     class_symbol: str
     no_op_hook: bool
@@ -134,8 +135,11 @@ class MethodDefinitionProjectionFamily(RestatingSiteFamily[MethodDefinitionModul
                         definitions.append(MethodDefinitionSite(
                             parsed_module.file_path, statement.lineno, symbol, class_symbol, (name,),
                             class_symbol,
-                            _no_op(statement) and not any(
-                                _decorator_leaf(decorator) in _NOT_HOOK_DECORATORS
+                            name.startswith("_")
+                            and not name.startswith("__")
+                            and _no_op(statement)
+                            and all(
+                                _decorator_leaf(decorator) in _BINDING_DECORATORS
                                 for decorator in statement.decorator_list
                             ),
                         ))
@@ -202,7 +206,6 @@ def _orphaned_calls(
         for hook in module.sites:
             if (
                 not hook.no_op_hook
-                or hook.name.startswith("__")
                 or definers[hook.name] != {hook.class_symbol}
                 or not _readable_family(class_index, hook.class_symbol)
             ):
