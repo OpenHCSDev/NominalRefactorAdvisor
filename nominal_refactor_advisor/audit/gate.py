@@ -464,9 +464,9 @@ class OccurrenceMeasure(LocatedSource):
     position: typing.ClassVar[SourcePosition] = SourcePosition()
 
     @staticmethod
+    @abstractmethod
     def occurrences(node: ast.AST) -> int:
         """Return this node's contribution, excluding its descendants."""
-        return 1
 
     @staticmethod
     def sites(repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
@@ -504,6 +504,20 @@ class PerFileModuleMeasure(PerFileMeasure, WholeModule):
     @classmethod
     def count(cls, repo: Project, source: bytes, filename: str) -> int:
         return cls.module_occurrences(cls.tree(source, filename)) if cls.admits(repo, filename) else 0
+
+
+class OncePerSite:
+    """For a measure whose `sites` already yields exactly the nodes it counts: each counts once.
+
+    `OccurrenceMeasure.occurrences` stays abstract because which nodes count is each
+    measure's own answer, and an abstract measure is no member of the gate: a default of
+    one there made every intermediate base a measured member over every node of the tree,
+    and its position lookup failed on the first node no source position covers. This is a
+    capability mixed into a measure, never a measure itself, for the same reason."""
+
+    @staticmethod
+    def occurrences(node: ast.AST) -> int:
+        return 1
 
 
 class PerFileOccurrenceMeasure(PerFileMeasure, OccurrenceMeasure):
