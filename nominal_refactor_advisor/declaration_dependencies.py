@@ -292,6 +292,18 @@ class ModuleLexicalDependencyProjection:
         )
 
     @cached_property
+    def direct_external_bindings(self) -> tuple[ModuleNameReferenceSurface, ...]:
+        """Direct-source reads that no enclosing function or class scope binds:
+        the module, a builtin, or nothing must answer them."""
+
+        return tuple(
+            surface
+            for surface in self.name_bindings
+            if surface.use.is_direct_source
+            and surface.resolution is LexicalNameResolution.EXTERNAL
+        )
+
+    @cached_property
     def direct_name_surfaces(self) -> tuple[ModuleNameReferenceSurface, ...]:
         return tuple(
             surface for surface in self.name_surfaces if surface.use.is_direct_source
