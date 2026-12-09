@@ -18,6 +18,7 @@ import importlib.util
 import io
 import os
 import pickle
+import re
 import signal
 import stat
 import struct
@@ -2803,6 +2804,9 @@ class FineGrainedTypeErrors:
             self._set_file_targets(path, existing_targets)
 
 
+_LINE_IN_MESSAGE = re.compile(r"\bline \d+")
+
+
 @dataclass(frozen=True)
 class TypeErrors:
     """The errors one whole-tree build reports, by file and message: a change is
@@ -2890,15 +2894,21 @@ class TypeErrors:
 
     def introduced_since(self, before: TypeErrors) -> tuple[CheckerSite, ...]:
         """Each error this build reports that `before` does not. Errors match by file and message,
-        never by line, so an edit that moves an old error down the file does not report it."""
+        never by line, so an edit that moves an old error down the file does not report it; the
+        line numbers mypy writes inside a message ("already defined on line 1351") are blanked
+        for the match, since the same edit moves them too."""
 
         new: list[CheckerSite] = []
         for path, messages in self.by_file.items():
-            earlier = Counter(message.partition(": ")[2] for message in before.by_file.get(path, ()))
+            earlier = Counter(
+                _LINE_IN_MESSAGE.sub("line N", message.partition(": ")[2])
+                for message in before.by_file.get(path, ())
+            )
             for message in messages:
                 line, _sep, text = message.partition(": ")
-                if earlier[text]:
-                    earlier[text] -= 1
+                key = _LINE_IN_MESSAGE.sub("line N", text)
+                if earlier[key]:
+                    earlier[key] -= 1
                 else:
                     new.append(CheckerSite(path, int(line), text))
         return tuple(new)
