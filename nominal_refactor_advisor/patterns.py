@@ -1780,6 +1780,37 @@ class PatternId(IntEnum):
             CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
         ),
     )
+    LOCATION_SPELLED_TWICE = _pattern(
+        stable_id=135,
+        display_name="A Location Spelled at Several Sites",
+        required_relation=(
+            "Path expressions starting from the same argument-free call (`Path.home()`) whose "
+            "leading string segments agree name one directory several times with no owner; moving "
+            "it means finding every spelling (personal-model: `~/.cache/personal-model` built in "
+            "three modules) (Paper1 Thm 4.7)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
+    ENVIRONMENT_FACT_SPELLED_TWICE = _pattern(
+        stable_id=136,
+        display_name="An Environment Key Spelled in Several Modules",
+        required_relation=(
+            "An environment variable some module sets and another module also sets or reads is "
+            "one fact with several owners; a launcher that forgets the export runs without it "
+            "(personal-model: `TORCHINDUCTOR_CACHE_DIR`, a 294 s recompile) (Paper1 Thm 4.7)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
+    ENVIRONMENT_READ_WITHOUT_WRITER = _pattern(
+        stable_id=137,
+        display_name="A Repository's Environment Key Read and Never Set",
+        required_relation=(
+            "A key named for the repository is set by nothing outside it; when nothing inside sets "
+            "it either, every read takes the default and the override is dead (personal-model: "
+            "`PERSONAL_MODEL_CPU_CACHE`)."
+        ),
+        witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
+    )
 
     def __new__(
         cls,
