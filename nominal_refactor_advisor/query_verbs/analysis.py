@@ -26,8 +26,8 @@ from nominal_refactor_advisor.query_records import (
     _normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs_audit import AdoptionMatrixQueryVerb
-from nominal_refactor_advisor.query_verbs_structure import (
+from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
+from nominal_refactor_advisor.query_verbs.structure import (
     MroQueryVerb,
     QueryVerb,
     _OptionalTargetQueryVerb,

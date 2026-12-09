@@ -36,7 +36,7 @@ from nominal_refactor_advisor.query_report_rows import (
     CapabilityReportRow,
     QueryReportRow,
 )
-from nominal_refactor_advisor.query_verbs_structure import (
+from nominal_refactor_advisor.query_verbs.structure import (
     QueryVerb,
     _BatchTargetQueryVerb,
     _OptionalTargetQueryVerb,

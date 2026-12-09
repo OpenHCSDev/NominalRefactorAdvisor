@@ -23,7 +23,7 @@ from nominal_refactor_advisor.query_records import (
     _matches_subtrees,
     _normalize_subtree_prefixes,
 )
-from nominal_refactor_advisor.query_verbs_structure import QueryVerb
+from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
 
 @dataclass(frozen=True, slots=True)

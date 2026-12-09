@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
 
-from metaclass_registry import AutoRegisterMeta
+from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
 
 from nominal_refactor_advisor.query_ast import member_source_span
 from nominal_refactor_advisor.query_index import (
@@ -29,10 +29,20 @@ from nominal_refactor_advisor.query_records import (
 
 
 class QueryVerb(ABC, metaclass=AutoRegisterMeta):
-    """Nominal family of interactive `nra query` subcommands."""
+    """Nominal family of interactive `nra query` subcommands.
+
+    The registry imports every module of the `query_verbs` package on its first read, so a
+    verb's membership never depends on an importer remembering to load its module.
+    """
 
     __registry__: ClassVar[dict[str, type[QueryVerb]]]
-    __registry_key__: ClassVar[str] = "verb_name"
+    __registry_config__ = RegistryConfig(
+        registry_dict=LazyDiscoveryDict(),
+        key_attribute="verb_name",
+        skip_if_no_key=True,
+        registry_name="query verb",
+        discovery_package=__package__,
+    )
     verb_name: ClassVar[str]
     help_text: ClassVar[str]
 
