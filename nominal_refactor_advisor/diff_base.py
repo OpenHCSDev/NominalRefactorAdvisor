@@ -2096,7 +2096,10 @@ def _newly_orphaned_attribute_read_findings(
     left without an owner when `R` relates to the deleting class and no class of
     `R`'s family (its MRO and its subclasses, the query index's static view)
     declares `name` any more. Receivers with a base outside the repository are
-    skipped: the name may come from it."""
+    skipped: the name may come from it. A read through an untyped receiver is
+    left without an owner when the diff deleted the repository's last
+    declaration of the name: no class declares it and nothing assigns it
+    (agent-comms Overhaul 18 read `channel.listed` off an untyped `view`)."""
 
     resolved_root = repo_root.resolve()
     changed_paths = frozenset(
@@ -2113,12 +2116,24 @@ def _newly_orphaned_attribute_read_findings(
         return ()
     deleted_names = frozenset(name for names in deleted_by_class.values() for name in names)
     index = RepositoryQueryIndex.load(resolved_root, include_tests=True)
-    accesses_by_name = index.field_accesses_by_name()
+    accesses_by_name = index.field_accesses_by_name
     instance_writes: dict[str, set[str]] = defaultdict(set)
+    written_anywhere: set[str] = set()
     for name in deleted_names:
         for _path, _line, _scope, mode, _hint, _loop, receiver in accesses_by_name.get(name, ()):
-            if mode == "write" and receiver:
-                instance_writes[receiver].add(name)
+            if mode == "write":
+                written_anywhere.add(name)
+                if receiver:
+                    instance_writes[receiver].add(name)
+    declared_anywhere = written_anywhere | {
+        name
+        for record in index.classes_by_fqn.values()
+        for name in (
+            *(member[0] for member in record.members),
+            *(field[0] for field in record.dataclass_fields),
+        )
+        if name in deleted_names
+    }
 
     def family(receiver: str) -> tuple[str, ...] | None:
         mro = index.c3_mro(receiver)
@@ -2140,19 +2155,31 @@ def _newly_orphaned_attribute_read_findings(
     findings: list[RefactorFinding] = []
     for name in sorted(deleted_names):
         for path, line, scope, mode, hint, _loop, receiver in accesses_by_name.get(name, ()):
-            if mode != "read" or receiver not in index.classes_by_fqn:
+            if mode != "read":
                 continue
-            members = family(receiver)
-            if members is None:
-                continue
-            owners = tuple(
-                owner
-                for owner, names in deleted_by_class.items()
-                if name in names and owner in members
-            )
-            if not owners or any(
-                declares(cls, name) for cls in members if cls in index.classes_by_fqn
-            ):
+            if receiver in index.classes_by_fqn:
+                members = family(receiver)
+                if members is None:
+                    continue
+                owners = tuple(
+                    owner
+                    for owner, names in deleted_by_class.items()
+                    if name in names and owner in members
+                )
+                if not owners or any(
+                    declares(cls, name) for cls in members if cls in index.classes_by_fqn
+                ):
+                    continue
+                receiver_text = f"a receiver typed `{receiver}`"
+            elif not receiver and name not in declared_anywhere:
+                owners = tuple(
+                    owner for owner, names in deleted_by_class.items() if name in names
+                )
+                receiver_text = (
+                    "an untyped receiver, and no class in the repository declares or "
+                    "assigns it any more"
+                )
+            else:
                 continue
             rel_path = Path(path).resolve().relative_to(resolved_root).as_posix()
             findings.append(
@@ -2171,7 +2198,7 @@ def _newly_orphaned_attribute_read_findings(
                     ),
                     relation_context=(
                         f"`{name}` deleted from {', '.join(f'`{o}`' for o in owners)}; "
-                        f"read through a receiver typed `{receiver}`"
+                        f"read through {receiver_text}"
                     ),
                     confidence=HIGH_CONFIDENCE,
                     certification=CERTIFIED,
@@ -2181,10 +2208,10 @@ def _newly_orphaned_attribute_read_findings(
                     ),
                     observation_tags=(ObservationTag.MRO_HIERARCHY,),
                     summary=(
-                        f"`{hint}.{name}` in `{scope}` reads `{name}` through a receiver "
-                        f"typed `{receiver}`, but this diff deleted `{name}` from "
-                        f"{', '.join(f'`{o}`' for o in owners)} and no class in that "
-                        "family declares it any more."
+                        f"`{hint}.{name}` in `{scope}` reads `{name}` through "
+                        f"{receiver_text}, but this diff deleted `{name}` from "
+                        f"{', '.join(f'`{o}`' for o in owners)} and nothing that "
+                        "receiver can be still declares it."
                     ),
                     evidence=(SourceLocation(rel_path, line, f"{hint}.{name}"),),
                 )
