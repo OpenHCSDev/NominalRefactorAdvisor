@@ -2171,14 +2171,13 @@ def _newly_orphaned_attribute_read_findings(
                 ):
                     continue
                 receiver_text = f"a receiver typed `{receiver}`"
+                no_owner_text = "no class in that family declares it any more"
             elif not receiver and name not in declared_anywhere:
                 owners = tuple(
                     owner for owner, names in deleted_by_class.items() if name in names
                 )
-                receiver_text = (
-                    "an untyped receiver, and no class in the repository declares or "
-                    "assigns it any more"
-                )
+                receiver_text = "an untyped receiver"
+                no_owner_text = "no class in the repository declares or assigns it any more"
             else:
                 continue
             rel_path = Path(path).resolve().relative_to(resolved_root).as_posix()
@@ -2210,8 +2209,7 @@ def _newly_orphaned_attribute_read_findings(
                     summary=(
                         f"`{hint}.{name}` in `{scope}` reads `{name}` through "
                         f"{receiver_text}, but this diff deleted `{name}` from "
-                        f"{', '.join(f'`{o}`' for o in owners)} and nothing that "
-                        "receiver can be still declares it."
+                        f"{', '.join(f'`{o}`' for o in owners)} and {no_owner_text}."
                     ),
                     evidence=(SourceLocation(rel_path, line, f"{hint}.{name}"),),
                 )
