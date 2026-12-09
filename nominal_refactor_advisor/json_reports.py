@@ -33,7 +33,6 @@ from typing import (
     cast,
 )
 
-from nominal_refactor_advisor.case_root import CaseMeta
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 JsonScalar: TypeAlias = str | int | float | bool | None
@@ -58,7 +57,27 @@ ReportOwnerT = TypeVar("ReportOwnerT")
 ReportValueT = TypeVar("ReportValueT")
 
 
-class JsonReport(ABC):
+class JsonProjectable:
+    """Nominal boundary for owned types that project themselves into JSON values."""
+
+    __slots__ = ()
+
+    def project_json_value(
+        self, projection: JsonReportValueProjection
+    ) -> JsonValue:
+        raise NotImplementedError
+
+
+class JsonMappingKey(JsonProjectable):
+    """Nominal boundary for owned values that project themselves as JSON mapping keys."""
+
+    __slots__ = ()
+
+    def project_json_key(self) -> str:
+        raise NotImplementedError
+
+
+class JsonReport(JsonProjectable, ABC):
     """Nominal boundary for declarations that project to JSON objects."""
 
     @classmethod
@@ -68,8 +87,14 @@ class JsonReport(ABC):
 
         raise NotImplementedError
 
+    def project_json_value(
+        self, projection: JsonReportValueProjection
+    ) -> JsonObject:
+        del projection
+        return json_report_object(self)
 
-class JsonText(ABC):
+
+class JsonText(JsonMappingKey, ABC):
     """A value whose JSON form is the text it declares, as a mapping key or a value."""
 
     @property
@@ -77,9 +102,24 @@ class JsonText(ABC):
     def text(self) -> str:
         raise NotImplementedError
 
+    def project_json_value(self, projection: JsonReportValueProjection) -> str:
+        del projection
+        return self.text
 
-class DataclassJsonRow(ABC):
+    def project_json_key(self) -> str:
+        return self.text
+
+
+class DataclassJsonRow(JsonProjectable, ABC):
     """A record whose JSON form is the array of its field values, in declaration order."""
+
+    def project_json_value(
+        self, projection: JsonReportValueProjection
+    ) -> tuple[JsonValue, ...]:
+        return tuple(
+            projection.project(getattr(self, record_field.name))
+            for record_field in dataclass_fields(self)
+        )
 
 
 class JsonReportValueProjection:
@@ -110,8 +150,8 @@ class JsonReportValueProjection:
                     for key, item in cast(dict[object, object], value).items()
                 }
             )
-        if isinstance(value, JsonReport):
-            return json_report_object(value)
+        if isinstance(value, JsonProjectable):
+            return value.project_json_value(self)
         if isinstance(value, StrEnum):
             return value.value
         return self._project_dispatch(value)
@@ -131,12 +171,6 @@ class JsonReportValueProjection:
         return value.value
 
     @_project_dispatch.register
-    def _project_case(self, value: CaseMeta) -> str:
-        """A case class of a folded family projects as the value it carries."""
-
-        return value.value
-
-    @_project_dispatch.register
     def _project_tuple(self, value: tuple) -> tuple[JsonValue, ...]:
         return tuple(self.project(item) for item in value)
 
@@ -151,17 +185,6 @@ class JsonReportValueProjection:
         return tuple(sorted(self.project(item) for item in value))
 
     @_project_dispatch.register
-    def _project_text(self, value: JsonText) -> str:
-        return value.text
-
-    @_project_dispatch.register
-    def _project_row(self, value: DataclassJsonRow) -> tuple[JsonValue, ...]:
-        return tuple(
-            self.project(getattr(value, record_field.name))
-            for record_field in dataclass_fields(value)
-        )
-
-    @_project_dispatch.register
     def _project_mapping(self, value: Mapping) -> JsonObject:
         return JsonObject(
             {
@@ -173,6 +196,8 @@ class JsonReportValueProjection:
     def mapping_key(self, key: object) -> str:
         if type(key) is str:
             return cast(str, key)
+        if isinstance(key, JsonMappingKey):
+            return key.project_json_key()
         return self._mapping_key_dispatch(key)
 
     @singledispatchmethod
@@ -186,20 +211,8 @@ class JsonReportValueProjection:
         return key
 
     @_mapping_key_dispatch.register
-    def _text_key(self, key: JsonText) -> str:
-        return key.text
-
-    @_mapping_key_dispatch.register
     def _enum_key(self, key: StrEnum) -> str:
         return key.value
-
-    @_mapping_key_dispatch.register
-    def _case_key(self, key: CaseMeta) -> str:
-        return key.value
-
-    @_project_dispatch.register
-    def _project_report(self, value: JsonReport) -> JsonObject:
-        return json_report_object(value)
 
 
 JSON_REPORT_VALUE_PROJECTION = JsonReportValueProjection()

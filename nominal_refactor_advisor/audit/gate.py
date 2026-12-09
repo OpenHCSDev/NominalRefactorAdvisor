@@ -290,9 +290,9 @@ class InventoryReading[Reading](Runner):
     across processes."""
 
     @classmethod
-    @abstractmethod
     def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]:
         """The paths measured at this revision."""
+        return repo.python_paths(ref, root)
 
     @classmethod
     @abstractmethod
@@ -464,9 +464,9 @@ class OccurrenceMeasure(LocatedSource):
     position: typing.ClassVar[SourcePosition] = SourcePosition()
 
     @staticmethod
-    @abstractmethod
     def occurrences(node: ast.AST) -> int:
         """Return this node's contribution, excluding its descendants."""
+        return 1
 
     @staticmethod
     def sites(repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
@@ -523,10 +523,6 @@ class SyntaxPasses(InventoryReading[dict[type[CountedSource], int]]):
         return CountedSource.members()
 
     @classmethod
-    def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]:
-        return repo.python_paths(ref, root)
-
-    @classmethod
     def reading(cls, repo: Project, path: str, source: bytes) -> dict[type[CountedSource], int]:
         return {measure: measure.count(repo, source, path) for measure in cls.passes()}
 
@@ -562,13 +558,17 @@ class SyntaxPasses(InventoryReading[dict[type[CountedSource], int]]):
                                       for side in Side.sides()))
 
 
-class Advisory(Compared):
-    """Growth that restates no fact, such as a lint convention or layout: the gate warns
-    on the file and never fails on it. Only measures of restated facts block a merge."""
+class NonBlockingCompared(Compared):
+    """A compared measure whose raw delta never blocks a merge on its own."""
 
     @classmethod
     def blocks(cls, delta: Counts) -> bool:
         return False
+
+
+class Advisory(NonBlockingCompared):
+    """Growth that restates no fact, such as a lint convention or layout: the gate warns
+    on the file and never fails on it. Only measures of restated facts block a merge."""
 
     @classmethod
     def grew(cls, key: MeasureCount, grown: int) -> str:
@@ -935,7 +935,7 @@ class MemberRelocation(ProvedMove):
             yield from MemberRelocation.nested(child)
 
 
-class CleanChangedLines(OccurrenceMeasure):
+class CleanChangedLines(NonBlockingCompared, OccurrenceMeasure):
     """No occurrence may be written, even when another occurrence is deleted.
 
     An occurrence is identified by its enclosing scope and its source text, so rewriting
@@ -983,14 +983,6 @@ class CleanChangedLines(OccurrenceMeasure):
         """What makes an occurrence the same one at both revisions: its whole source text,
         unless the measure counts something narrower inside the node."""
         return ast.unparse(node)
-
-    @classmethod
-    def blocks(cls, delta: Counts) -> bool:
-        """Never on raw growth: Comparison.failed fails every introduced occurrence on its own,
-        and a moved or extracted occurrence grows its destination's raw count while writing
-        nothing. A new occurrence still fails through ``introduced`` even when an unrelated
-        deletion offsets the totals."""
-        return False
 
     @classmethod
     def missing(cls, head: Counts, introduced: dict[FileCount, list[int]]) -> list[MeasureCount]:

@@ -21,7 +21,7 @@ class ChangeKind(Family, ABC, root=True, affix="Change"):
         pass
 
 
-class Attributed:
+class Attributed(ChangeKind, abstract=True):
     """Capability: listed by origin, and timed against the foundation."""
 
     @classmethod
@@ -32,8 +32,8 @@ class Attributed:
 
 
 class RefactorChange(ChangeKind): ...
-class FeatureChange(Attributed, ChangeKind): ...
-class DirectChange(Attributed, ChangeKind): ...
+class FeatureChange(Attributed): ...
+class DirectChange(Attributed): ...
 
 
 class ModuleOrigin(ABC):

@@ -27,7 +27,6 @@ from nominal_refactor_advisor.detectors._base import (
 class FlatModulePackageDestinationDetector(
     PackageMoveFindingRecipeSynthesizer,
     CompactModuleProjectionDetectorMixin[CompactModuleClassProjection],
-    IssueDetector,
 ):
     """One finding per flat module the run's destination tables send somewhere."""
 

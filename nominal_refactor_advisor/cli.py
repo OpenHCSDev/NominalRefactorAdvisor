@@ -932,6 +932,7 @@ class JsonPayloadSections:
     finding_recipe_plan: bool = True
     payload_timing: bool = False
     default_structural_overlap: bool = False
+    allows_focused_loop_cold_analysis: bool = False
     execution_plan_payload_mode: JsonExecutionPlanPayloadMode = (
         JsonExecutionPlanPayloadMode.FULL
     )
@@ -1007,6 +1008,7 @@ class JsonPayloadProfile(Enum):
         finding_recipe_plan=False,
         payload_timing=True,
         default_structural_overlap=False,
+        allows_focused_loop_cold_analysis=True,
         execution_plan_payload_mode=JsonExecutionPlanPayloadMode.COUNT_ONLY,
     )
 
@@ -1040,7 +1042,7 @@ class FocusedLoopColdAnalysisPolicy:
     def enabled(self) -> bool:
         return (
             self.json_enabled
-            and self.payload_profile is JsonPayloadProfile.loop
+            and self.payload_profile.sections.allows_focused_loop_cold_analysis
             and self.has_report_filter
             and self.auto_context_enabled
             and not self.explicit_context_roots

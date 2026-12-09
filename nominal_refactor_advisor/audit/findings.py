@@ -242,7 +242,13 @@ class Finding(Family, ABC, root=True):
         return ""
 
 
-class PerFunctionFinding(Finding):
+@dataclass(frozen=True)
+class PerFunctionFinding(Finding, Listed):
+    function: str
+    subject: str
+
+    def identity(self) -> tuple:
+        return (self.family_name, self.function, self.subject)
 
     @classmethod
     def detect(cls, package: Package) -> Iterator[Self]:
@@ -273,10 +279,8 @@ class DecidedFinding(PerFunctionFinding):
 
 
 @dataclass(frozen=True)
-class StringDispatch(DecidedFinding, Listed):
+class StringDispatch(DecidedFinding):
     title = "STRING DISPATCH: one subject compared against several literals"
-    function: str
-    subject: str
     values: tuple[str, ...]
 
     @classmethod
@@ -287,9 +291,6 @@ class StringDispatch(DecidedFinding, Listed):
     def found(cls, facts: FunctionFacts, subject: ast.AST, cases: frozenset[str]) -> Self:
         return cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))
 
-    def identity(self) -> tuple:
-        return (self.family_name, self.function, self.subject)
-
     def rank(self) -> int:
         return len(self.values)
 
@@ -298,10 +299,8 @@ class StringDispatch(DecidedFinding, Listed):
 
 
 @dataclass(frozen=True)
-class IsinstanceSwitch(DecidedFinding, Listed):
+class IsinstanceSwitch(DecidedFinding):
     title = "TYPE SWITCHES: several type tests on one subject"
-    function: str
-    subject: str
     checks: int
 
     @classmethod
@@ -311,9 +310,6 @@ class IsinstanceSwitch(DecidedFinding, Listed):
     @classmethod
     def found(cls, facts: FunctionFacts, subject: ast.AST, cases: frozenset[str]) -> Self:
         return cls(facts.qualname, ast.unparse(subject)[:30], len(cases))
-
-    def identity(self) -> tuple:
-        return (self.family_name, self.function, self.subject)
 
     def rank(self) -> int:
         return self.checks
@@ -373,12 +369,10 @@ class Unmodeled(ShapeModel):
 
 
 @dataclass(frozen=True)
-class RawShape(PerFunctionFinding, Listed):
+class RawShape(PerFunctionFinding):
     title = "RAW SHAPES: one subject read by several string keys"
     threshold: ClassVar[int] = 3
     external: ClassVar[re.Pattern] = re.compile(r"environ|\benv\b")
-    function: str
-    subject: str
     keys: tuple[str, ...]
     model: ShapeModel
 
@@ -397,9 +391,6 @@ class RawShape(PerFunctionFinding, Listed):
         if best.rpartition("::")[2] in facts.constructed:
             return HandMapped(best)
         return ModeledBy(best)
-
-    def identity(self) -> tuple:
-        return (self.family_name, self.function, self.subject)
 
     def rank(self) -> int:
         return len(self.keys)
@@ -461,8 +452,18 @@ class NamedAttribute(PerNodeFinding):
         return f"(most probed: {', '.join(f'{name} x{n}' for name, n in common)})" if common else ""
 
 
+class LocatedTextFinding(Finding, abstract=True):
+    """Finding whose identity is its file path and matched source text."""
+
+    location: str
+    text: str
+
+    def identity(self) -> tuple:
+        return (self.family_name, self.location.rpartition(":")[0], self.text)
+
+
 @dataclass(frozen=True)
-class LongCondition(PerNodeFinding, Listed):
+class LongCondition(PerNodeFinding, LocatedTextFinding, Listed):
     title = "LONG CONDITIONS: syntactic ownership leads, verify before choosing a target"
     terms_threshold: ClassVar[int] = 6
     location: str
@@ -475,9 +476,6 @@ class LongCondition(PerNodeFinding, Listed):
         match node:
             case ast.BoolOp(values=values, lineno=line) if len(values) >= cls.terms_threshold:
                 yield cls(f"{module.file_path}:{line}", len(values), ChainProfile.of(node), " ".join(ast.unparse(node).split())[:90])
-
-    def identity(self) -> tuple:
-        return (self.family_name, self.location.rpartition(":")[0], self.text)
 
     def rank(self) -> int:
         return self.terms
@@ -546,13 +544,10 @@ class GodFunction(GodObject):
 
 
 @dataclass(frozen=True)
-class PerLineFinding(Finding):
+class PerLineFinding(LocatedTextFinding):
     pattern: ClassVar[re.Pattern]
     location: str
     text: str
-
-    def identity(self) -> tuple:
-        return (self.family_name, self.location.rpartition(":")[0], self.text)
 
     @classmethod
     def detect(cls, package: Package) -> Iterator[Self]:

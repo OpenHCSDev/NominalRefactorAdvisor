@@ -11,7 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Hashable, Iterable
 from dataclasses import dataclass, field
-from typing import Generic, TypeAlias, TypeVar
+from typing import ClassVar, Generic, TypeAlias, TypeVar
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -313,21 +313,25 @@ class ClassFamilyCompressionProfile(SemanticDescription):
 
 
 @dataclass(frozen=True)
-class ExactMethodRoleCompressionProfile(SemanticDescription):
-    """MDL proof for introducing one mixin across unrelated exact method roles."""
+class MethodCompressionProfile(SemanticDescription):
+    """Shared MDL proof profile for centralizing exact method families."""
 
     class_count: int
     method_line_count: int
+    shared_objects: ClassVar[tuple[str, ...]]
+
+    def _wiring_object_count(self) -> int:
+        return 0
 
     @property
     def compression_certificate(self) -> CompressionCertificate:
         return CompressionCertificate.from_object_family(
             manual_object_count=self.class_count * self.method_line_count,
             replacement_shape=ObjectFamilyShape(
-                shared_objects=("nominal_mixin", "layout_neutral_base"),
+                shared_objects=self.shared_objects,
             ),
             residual_object_count=self.method_line_count,
-            wiring_object_count=self.class_count,
+            wiring_object_count=self._wiring_object_count(),
             provenance_object_count=1,
             independent_source_count=self.class_count,
         )
@@ -338,24 +342,22 @@ class ExactMethodRoleCompressionProfile(SemanticDescription):
 
 
 @dataclass(frozen=True)
-class ExistingAuthorityMethodPromotionCompressionProfile(SemanticDescription):
+class ExactMethodRoleCompressionProfile(MethodCompressionProfile):
+    """MDL proof for introducing one mixin across unrelated exact method roles."""
+
+    shared_objects: ClassVar[tuple[str, ...]] = (
+        "nominal_mixin",
+        "layout_neutral_base",
+    )
+
+    def _wiring_object_count(self) -> int:
+        return self.class_count
+
+
+@dataclass(frozen=True)
+class ExistingAuthorityMethodPromotionCompressionProfile(MethodCompressionProfile):
     """MDL proof for centralizing exact methods on an already-proved authority."""
 
-    class_count: int
-    method_line_count: int
-
-    @property
-    def compression_certificate(self) -> CompressionCertificate:
-        return CompressionCertificate.from_object_family(
-            manual_object_count=self.class_count * self.method_line_count,
-            replacement_shape=ObjectFamilyShape(
-                shared_objects=("existing_authority_method_ownership",),
-            ),
-            residual_object_count=self.method_line_count,
-            provenance_object_count=1,
-            independent_source_count=self.class_count,
-        )
-
-    @property
-    def description_cost(self) -> SemanticCostVector:
-        return self.compression_certificate.description_cost
+    shared_objects: ClassVar[tuple[str, ...]] = (
+        "existing_authority_method_ownership",
+    )

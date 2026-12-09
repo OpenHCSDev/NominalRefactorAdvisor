@@ -26,7 +26,10 @@ from nominal_refactor_advisor.collection_algebra import (
     UniqueIdentityIndexAuthority,
     sorted_tuple,
 )
-from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
+from nominal_refactor_advisor.descriptor_algebra import (
+    AliasProperty,
+    CollectionAttributeProjection,
+)
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
@@ -247,17 +250,9 @@ class ExactLeafMethodAncestorPromotionComponent(ExactMethodOrbitComponent):
     authority: CompactIndexedClass
     proof: ClosedLeafMethodAuthorityProof
 
-    @property
-    def line(self) -> int:
-        return self.authority.line
-
-    @property
-    def authority_symbol(self) -> str:
-        return self.authority.symbol
-
-    @property
-    def authority_name(self) -> str:
-        return self.authority.qualname
+    line = AliasProperty[int]("authority.line")
+    authority_symbol = AliasProperty[str]("authority.symbol")
+    authority_name = AliasProperty[str]("authority.qualname")
 
     @cached_property
     def compression_certificate(self) -> CompressionCertificate:
