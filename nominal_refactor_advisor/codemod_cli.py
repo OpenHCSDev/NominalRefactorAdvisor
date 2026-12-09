@@ -1064,6 +1064,7 @@ def fold_keywords_operation(
     source_name: str,
     *,
     factory_name: str = "",
+    source_type: str = "",
     rationale: str = "",
 ) -> FoldKeywordBundleOperation:
     """Build an atomic operation folding a keyword bundle copied from one source into a factory."""
@@ -1072,6 +1073,7 @@ def fold_keywords_operation(
         target=_qualified_rewrite_target(target_path, target_class),
         source_name=source_name,
         factory_name=factory_name,
+        source_type=source_type,
         rationale=rationale,
     )
 
@@ -1819,11 +1821,21 @@ class FoldKeywordsCodemodVerb(SingleOperationCodemodVerb):
         parser.add_argument("target_class", help="Qualname of the class being constructed")
         parser.add_argument("--from", dest="source_name", required=True, help="The variable the bundle reads (e.g. reading)")
         parser.add_argument("--factory", dest="factory_name", default="", help="Factory name (default from_<source>)")
+        parser.add_argument(
+            "--source-type",
+            dest="source_type",
+            default="",
+            help="Qualified class of the source to fold when it differs between constructions (e.g. pkg.mod.Reading)",
+        )
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
         return fold_keywords_operation(
-            args.target_file, args.target_class, args.source_name, factory_name=args.factory_name
+            args.target_file,
+            args.target_class,
+            args.source_name,
+            factory_name=args.factory_name,
+            source_type=args.source_type,
         )
 
 

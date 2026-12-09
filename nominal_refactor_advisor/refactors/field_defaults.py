@@ -34,6 +34,20 @@ class ClassFieldDefaults:
             if (name := ExpressionReference.decoded(statement.target).identifier) is not None
         }
 
+    @cached_property
+    def annotation_text(self) -> dict[str, str]:
+        """Each annotated field's annotation, as its source spells it."""
+
+        target = ResolvedClassTarget.from_rewrite_target(
+            self.snapshot, SourceRewriteTarget.for_symbol(self.file_path, self.qualname)
+        )
+        source = self.snapshot.sources_by_file_path[self.file_path]
+        return {
+            name: ast.get_source_segment(source, statement.annotation) or ast.unparse(statement.annotation)
+            for statement in AnnotatedAssignment.within(target.node.body)
+            if (name := ExpressionReference.decoded(statement.target).identifier) is not None
+        }
+
     def without_default(self, fields: frozenset[str]) -> tuple[str, ...]:
         """The given fields this body declares with no value."""
 
