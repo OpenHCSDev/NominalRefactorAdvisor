@@ -133,7 +133,7 @@ def _external_base_qualified_names(
 
 
 @dataclass(frozen=True)
-class _InstalledAncestry:
+class InstalledAncestry:
     """An installed class's resolved ancestry: its qualified name and every
     resolved ancestor's, with the member names they declare."""
 
@@ -150,11 +150,11 @@ class _InstalledAncestry:
         )
 
 
-def _installed_external_ancestry(
+def installed_external_ancestry(
     qualified_name: str,
     unscanned: CompactRepositoryPublicExposureIndex,
-    cache: dict[str, _InstalledAncestry | None],
-) -> _InstalledAncestry | None:
+    cache: dict[str, InstalledAncestry | None],
+) -> InstalledAncestry | None:
     """Resolve and cache an installed external class's ancestry and declared members."""
 
     if qualified_name in cache:
@@ -183,7 +183,7 @@ def _installed_external_ancestry(
             resolved_base = InstalledClassDeclarations.declaration(base_name, unscanned)
             if resolved_base is not None:
                 pending.append(resolved_base)
-    ancestry = _InstalledAncestry(frozenset(seen), frozenset(members))
+    ancestry = InstalledAncestry(frozenset(seen), frozenset(members))
     cache[qualified_name] = ancestry
     return ancestry
 
@@ -195,7 +195,7 @@ def _method_owned_by_external_ancestor(
     *,
     base_cls: CompactIndexedClass,
     total_descendants: int,
-    ext_members_cache: dict[str, _InstalledAncestry | None],
+    ext_members_cache: dict[str, InstalledAncestry | None],
     unscanned: CompactRepositoryPublicExposureIndex,
 ) -> bool:
     """Whether an external ancestor owns `method_name`: it declares it
@@ -208,9 +208,9 @@ def _method_owned_by_external_ancestor(
         ext_bases = _external_base_qualified_names(sub_cls, class_index)
         sub_ext_sets.append(ext_bases)
         for ext_name in ext_bases:
-            ancestry = _installed_external_ancestry(ext_name, unscanned, ext_members_cache)
+            ancestry = installed_external_ancestry(ext_name, unscanned, ext_members_cache)
             if ancestry is None:
-                ancestry = _InstalledAncestry(frozenset({ext_name}), frozenset())
+                ancestry = InstalledAncestry(frozenset({ext_name}), frozenset())
             if method_name in ancestry.member_names or ancestry.dispatches(method_name):
                 return True
     if not sub_ext_sets or len(sub_symbols) >= total_descendants:
@@ -317,7 +317,7 @@ def repeated_sibling_methods_for_base(
         ancestor_abstract.update(anc_cls.abstract_method_names)
         ancestor_declared.update(anc_cls.method_names)
     unscanned = CompactRepositoryPublicExposureIndex(())
-    ext_members_cache: dict[str, _InstalledAncestry | None] = {}
+    ext_members_cache: dict[str, InstalledAncestry | None] = {}
     rows: list[tuple[str, int, str]] = []
     for method_name, subs in by_method.items():
         if len(subs) < min_siblings:
@@ -484,7 +484,7 @@ def _collect_sibling_method_duplication_candidates(
         tuple[int, str, CompactIndexedClass, tuple[CompactIndexedClass, ...]],
     ] = {}
     unscanned = CompactRepositoryPublicExposureIndex(())
-    ext_members_cache: dict[str, _InstalledAncestry | None] = {}
+    ext_members_cache: dict[str, InstalledAncestry | None] = {}
     for base_sym, base_cls in sorted(class_index.classes_by_symbol.items()):
         if PythonSourcePathPolicy.is_test_path(Path(base_cls.file_path)):
             continue

@@ -49,6 +49,8 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.query_ast import _extract_class_members
+from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.taxonomy import (
     CERTIFIED,
     HIGH_CONFIDENCE,
@@ -61,8 +63,11 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
+from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.detectors._sibling_family_duplication import (
+    InstalledAncestry,
     find_parallel_unrooted_peers,
+    installed_external_ancestry,
     repeated_sibling_methods_for_base,
 )
 
@@ -2034,6 +2039,211 @@ def _newly_introduced_adoption_and_factory_findings(
     return tuple(findings)
 
 
+class _DeclaredMemberNames(ast.NodeVisitor):
+    """Member names each class in one module declares: its class body
+    (methods, fields, class attributes) and `self.<name> = ...` in its methods,
+    keyed by the class's import path."""
+
+    def __init__(self, module_name: str) -> None:
+        self._module_name = module_name
+        self._class_stack: list[str] = []
+        self.names_by_class: dict[str, set[str]] = {}
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._class_stack.append(node.name)
+        fqn = f"{self._module_name}.{'.'.join(self._class_stack)}"
+        names = self.names_by_class.setdefault(fqn, set())
+        names.update(member[0] for member in _extract_class_members(node))
+        for child in node.body:
+            match child:
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    names.update(_self_written_names(child))
+            self.visit(child)
+        self._class_stack.pop()
+
+
+def _self_written_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    return {
+        node.attr
+        for node in ast.walk(function)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.ctx, ast.Store)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    }
+
+
+def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> dict[str, set[str]]:
+    names: dict[str, set[str]] = {}
+    for module in modules:
+        if module.resolved_file_path not in paths:
+            continue
+        collector = _DeclaredMemberNames(module.module_name)
+        collector.visit(module.module)
+        for fqn, member_names in collector.names_by_class.items():
+            names.setdefault(fqn, set()).update(member_names)
+    return names
+
+
+def _newly_orphaned_attribute_read_findings(
+    head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
+    *,
+    repo_root: Path,
+    changed_files: Sequence[str],
+) -> tuple[RefactorFinding, ...]:
+    """Gate a member deleted from a class while a typed reader still reads it.
+
+    A name a changed class declared at the base and no longer declares at head
+    is deleted. A head read `x.name` whose receiver is typed as a class `R` is
+    left without an owner when `R` relates to the deleting class and no class of
+    `R`'s concrete members that inherit from the deleting class (`R` and its
+    subclasses, the query index's static view) reaches a concrete `name`
+    through its own MRO any more: an abstract declaration serves no read, and
+    neither does a sibling's. A base outside the repository is asked through its
+    installed source; one that cannot be read claims nothing. A read through an untyped receiver is
+    left without an owner when the diff deleted the repository's last
+    declaration of the name: no class declares it and nothing assigns it
+    (agent-comms Overhaul 18 read `channel.listed` off an untyped `view`)."""
+
+    resolved_root = repo_root.resolve()
+    changed_paths = frozenset(
+        str((resolved_root / rel_path).resolve()) for rel_path in changed_files
+    )
+    base_names = _declared_member_names(base_modules, changed_paths)
+    head_names = _declared_member_names(head_modules, changed_paths)
+    deleted_by_class = {
+        fqn: names - head_names[fqn]
+        for fqn, names in base_names.items()
+        if fqn in head_names and names - head_names[fqn]
+    }
+    if not deleted_by_class:
+        return ()
+    deleted_names = frozenset(name for names in deleted_by_class.values() for name in names)
+    index = RepositoryQueryIndex.load(resolved_root, include_tests=True)
+    accesses_by_name = index.field_accesses_by_name
+    instance_writes: dict[str, set[str]] = defaultdict(set)
+    written_anywhere: set[str] = set()
+    for name in deleted_names:
+        for _path, _line, _scope, mode, _hint, _loop, receiver in accesses_by_name.get(name, ()):
+            if mode == "write":
+                written_anywhere.add(name)
+                if receiver:
+                    instance_writes[receiver].add(name)
+    declared_anywhere = written_anywhere | {
+        name
+        for record in index.classes_by_fqn.values()
+        for name in (
+            *(member[0] for member in record.members),
+            *(field[0] for field in record.dataclass_fields),
+        )
+        if name in deleted_names
+    }
+
+    unscanned = CompactRepositoryPublicExposureIndex(())
+    external_cache: dict[str, InstalledAncestry | None] = {}
+
+    def concretely_declares(cls: str, name: str) -> bool:
+        """Whether `cls` itself serves `name`: a concrete body, a field, an
+        attribute, or `self.<name> =`; or an external base of it whose installed
+        source declares the name or cannot be read (then nothing is claimed)."""
+
+        record = index.classes_by_fqn[cls]
+        if (
+            any(member[0] == name and not member[4] for member in record.members)
+            or any(field[0] == name for field in record.dataclass_fields)
+            or name in instance_writes.get(cls, ())
+        ):
+            return True
+        for base in record.resolved_bases:
+            if base in index.classes_by_fqn:
+                continue
+            ancestry = installed_external_ancestry(base, unscanned, external_cache)
+            if ancestry is None or name in ancestry.member_names:
+                return True
+        return False
+
+    def reaches_concrete(cls: str, name: str) -> bool:
+        return any(
+            concretely_declares(ancestor, name)
+            for ancestor in index.c3_mro(cls)
+            if ancestor in index.classes_by_fqn
+        )
+
+    def stranded(receiver: str, name: str) -> tuple[str, ...]:
+        """The deleting classes whose concrete members, among what `receiver`
+        can be at run time, no longer reach a concrete `name`."""
+
+        owners: set[str] = set()
+        for record in (index.classes_by_fqn[receiver], *index.all_subclasses(receiver)):
+            if record.is_abstract:
+                continue
+            mro = index.c3_mro(record.fqn)
+            lost = {
+                owner
+                for owner, names in deleted_by_class.items()
+                if name in names and owner in mro
+            }
+            if lost and not reaches_concrete(record.fqn, name):
+                owners |= lost
+        return tuple(sorted(owners))
+
+    findings: list[RefactorFinding] = []
+    for name in sorted(deleted_names):
+        for path, line, scope, mode, hint, _loop, receiver in accesses_by_name.get(name, ()):
+            if mode != "read":
+                continue
+            if receiver in index.classes_by_fqn:
+                owners = stranded(receiver, name)
+                if not owners:
+                    continue
+                receiver_text = f"a receiver typed `{receiver}`"
+                no_owner_text = "no class in that family declares it any more"
+            elif not receiver and name not in declared_anywhere:
+                owners = tuple(
+                    owner for owner, names in deleted_by_class.items() if name in names
+                )
+                receiver_text = "an untyped receiver"
+                no_owner_text = "no class in the repository declares or assigns it any more"
+            else:
+                continue
+            rel_path = Path(path).resolve().relative_to(resolved_root).as_posix()
+            findings.append(
+                RefactorFinding(
+                    pattern_id=PatternId.DELETED_OWNER_KEPT_READER,
+                    detector_id="deleted_owner_kept_reader",
+                    title="Diff deletes a member a typed reader still reads",
+                    why=(
+                        "The diff removes the only declaration of a member while a reader "
+                        "typed as that class family still reads it; the reader raises "
+                        "`AttributeError` at run time and no test that skips it can tell "
+                        "(Paper1 Theorem 4.7, Corollary 4.10)."
+                    ),
+                    capability_gap=(
+                        "delete or migrate the reader in the same change, or keep the declaration"
+                    ),
+                    relation_context=(
+                        f"`{name}` deleted from {', '.join(f'`{o}`' for o in owners)}; "
+                        f"read through {receiver_text}"
+                    ),
+                    confidence=HIGH_CONFIDENCE,
+                    certification=CERTIFIED,
+                    capability_tags=(
+                        CapabilityTag.FAIL_LOUD_CONTRACTS,
+                        CapabilityTag.MRO_ORDERING,
+                    ),
+                    observation_tags=(ObservationTag.MRO_HIERARCHY,),
+                    summary=(
+                        f"`{hint}.{name}` in `{scope}` reads `{name}` through "
+                        f"{receiver_text}, but this diff deleted `{name}` from "
+                        f"{', '.join(f'`{o}`' for o in owners)} and {no_owner_text}."
+                    ),
+                    evidence=(SourceLocation(rel_path, line, f"{hint}.{name}"),),
+                )
+            )
+    return tuple(findings)
+
+
 def run_diff_base_analysis(
     requested_paths: Sequence[Path],
     *,
@@ -2290,6 +2500,12 @@ def run_diff_base_analysis(
                 repo_root=repo_root,
                 changed_files=changed_files,
             )
+            orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
+                head_modules,
+                base_modules,
+                repo_root=repo_root,
+                changed_files=changed_files,
+            )
             adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
                 head_modules,
                 base_modules,
@@ -2299,7 +2515,11 @@ def run_diff_base_analysis(
                 base_relocation_files=git_changes.restore_from_base,
             )
 
-    extra_diff_findings = (*cycle_findings, *adoption_gate_findings)
+    extra_diff_findings = (
+        *cycle_findings,
+        *adoption_gate_findings,
+        *orphaned_reader_findings,
+    )
     if extra_diff_findings:
         new_findings = (*new_findings, *extra_diff_findings)
     return DiffBaseReport(
