@@ -1095,11 +1095,7 @@ class _ForwardedNames:
         graph = self.snapshot.module_import_graph
         source_module = self.snapshot.module_nodes_by_file_path[self.source_path]
         unshadowed = frozenset(dir(builtins)) - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(source_module.body)
-        consumer = ModuleSymbolTable(
-            file_path=file_path,
-            source=self.snapshot.sources_by_file_path[file_path],
-            module=self.snapshot.module_nodes_by_file_path[file_path],
-        )
+        consumer = ModuleSymbolTable.indexed(self.snapshot, file_path)
         return tuple(
             ModuleImportMutation.from_source(
                 file_path=file_path,

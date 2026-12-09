@@ -225,11 +225,7 @@ class RemoveImportBindingsOperation(RefactorRecipeOperation):
         context: CodemodSelectorContext,
     ) -> tuple[ModuleImportMutation, ...]:
         source_path = self.required_source_path(context, self.operation_key())
-        still_read = ModuleSymbolTable(
-            file_path=source_path,
-            source=context.sources_by_file_path[source_path],
-            module=context.module_nodes_by_file_path[source_path],
-        ).referenced_names_excluding((), self.bound_names)
+        still_read = ModuleSymbolTable.indexed(context, source_path).referenced_names_excluding((), self.bound_names)
         if still_read:
             raise ValueError(
                 f"{source_path!r} still reads import bindings "

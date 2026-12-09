@@ -19,6 +19,7 @@ from typing import ClassVar
 
 from metaclass_registry.mro_dispatch import MroDispatch, handles
 
+from nominal_refactor_advisor.foreign_family import ClassDefinition
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.findings import Package, RawShape
@@ -417,7 +418,7 @@ class EnumDeclaration(PerFileOccurrenceMeasure, NodeCount):
     behaviour, so every case is decided by a switch outside it. A subclass of a project's own
     enum is counted where that enum is declared."""
 
-    node_types = (ast.ClassDef,)
+    node_types = ClassDefinition.members
     bases: typing.ClassVar[frozenset[str]] = frozenset(
         name for name, value in vars(enum).items()
         if isinstance(value, type) and issubclass(value, enum.Enum))
@@ -811,7 +812,7 @@ class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):
     form. A sealed codec's own guard also resolves aliases."""
 
     weight = 3
-    node_types = (ast.ClassDef,)
+    node_types = ClassDefinition.members
 
     @staticmethod
     def codec_base(node: ast.AST) -> bool:

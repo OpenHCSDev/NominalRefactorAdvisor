@@ -1150,11 +1150,7 @@ def _package_init_runtime_imports_module(
     pkg_init_path = _destination_package_init_path(destination_path)
     if pkg_init_path is None or pkg_init_path not in context.sources_by_file_path:
         return False
-    pkg_init_table = ModuleSymbolTable(
-        file_path=pkg_init_path,
-        source=context.sources_by_file_path[pkg_init_path],
-        module=context.module_nodes_by_file_path[pkg_init_path],
-    )
+    pkg_init_table = ModuleSymbolTable.indexed(context, pkg_init_path)
     if _package_init_dynamically_discovers_submodules(pkg_init_table.module):
         return True
     return _table_runtime_imports_module(
@@ -1439,11 +1435,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
                 raise ValueError(
                     f"Package __init__.py {pkg_init_path!r} is missing from the source index"
                 )
-            pkg_init_table = ModuleSymbolTable(
-                file_path=pkg_init_path,
-                source=context.sources_by_file_path[pkg_init_path],
-                module=context.module_nodes_by_file_path[pkg_init_path],
-            )
+            pkg_init_table = ModuleSymbolTable.indexed(context, pkg_init_path)
             pkg_module_name = dest_module_name.rpartition(".")[0]
             if not _package_init_runtime_imports_module(
                 context, destination_table.file_path, dest_module_name
@@ -1922,14 +1914,16 @@ def _left_behind_registered_source_subclasses(
     moved_class_defs_by_symbol: Mapping[str, ast.ClassDef],
     *,
     registration_wiring: type[DestinationRegistrationWiring] = NoDestinationRegistrationWiring,
+    registration_anchors: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     """Unmoved subclasses in `source_table` of a moved registering class whose
-    registration would stop running when callers import the moved root from `dest`."""
+    registration would stop running when callers import the moved root from `dest`.
+    A declared registration anchor loads the source, so it leaves none behind."""
 
     dest_module_name = context.module_import_graph.module_name_for_file_path(
         destination_table.file_path
     )
-    if _table_runtime_imports_module(
+    if registration_anchors or _table_runtime_imports_module(
         destination_table,
         source_module.module_name,
         context.module_import_graph,
@@ -2100,3 +2094,45 @@ def _moved_selection_is_self_owned_registration_family(
             ):
                 return False
     return saw_registering
+
+
+def registration_anchor_edits(
+    context: CodemodSelectorContext,
+    anchors: tuple[str, ...],
+    source_table: ModuleSymbolTable,
+    *,
+    rationale: str,
+) -> tuple[ModuleImportMutation, ...]:
+    """Each declared registration anchor (a module every importer of the package
+    loads, such as its top `__init__.py`) runtime-imports the source, so subclasses
+    left there still register once their base moves out."""
+
+    import_graph = context.module_import_graph
+    source_module = import_graph.required_module_name_for_file_path(source_table.file_path)
+    edits: list[ModuleImportMutation] = []
+    for anchor in anchors:
+        if anchor not in context.sources_by_file_path:
+            raise ValueError(f"Registration anchor {anchor!r} is not in the snapshot")
+        anchor_table = ModuleSymbolTable.indexed(context, anchor)
+        if _table_runtime_imports_module(anchor_table, source_module, import_graph):
+            continue
+        anchor_module = import_graph.required_module_name_for_file_path(anchor)
+        cycle = import_graph.runtime_cycle_for_added_edge(
+            anchor_module, source_module, added_runtime_import_sources=()
+        )
+        if cycle is not None:
+            raise NeedsInput(
+                f"registration anchor `{anchor_module}` importing `{source_module}` creates "
+                f"a top-level import cycle: {' -> '.join(cycle)}",
+                NeededInput.SOURCE_CHANGE,
+            )
+        edits.append(
+            ModuleImportMutation.from_source(
+                file_path=anchor,
+                import_source=f"import {source_module}",
+                scope=ModuleImportScope.RUNTIME,
+                rationale=rationale
+                or f"Registration anchor {anchor_module!r} loads {source_module!r}.",
+            )
+        )
+    return tuple(edits)

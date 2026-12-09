@@ -5,11 +5,18 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 from functools import cached_property
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import ClassVar, Protocol
 
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from abc import ABC, abstractmethod
+
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
+from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
+from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition, StarredArgument
+from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.lexical_bindings import (
@@ -18,6 +25,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     ScopeBindingCollector,
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
     ProbeOwnerResolver,
@@ -862,6 +870,15 @@ class AnsweredMethod:
             raise NeedsInput("; ".join(blocking_needs), NeededInput.SOURCE_CHANGE)
         return reached
 
+    def _field_literal_names(self, source: _FieldNameSource) -> frozenset[str] | None:
+        """Every string a dataclass field is ever given: its default and the argument
+        each construction of the class (or a subclass) passes for it, across the
+        snapshot. None unless all of them are string literals, the field's position is
+        known with no inherited fields before it, and no `replace(..., field=...)`
+        rewrites it."""
+
+        return _FieldLiteralNames(self.snapshot, source).names
+
     def lookup_reaching_family(self) -> str | None:
         """Where an attribute lookup by a name that is not a constant may run on a
         family receiver; such a lookup can reach the member through any string that
@@ -877,13 +894,16 @@ class AnsweredMethod:
             sites = parsed.fact(_DynamicAttributeLookupFact)
             if sites.unconditional_where is not None:
                 return sites.unconditional_where
+            for site in sites.field_lookups:
+                if site.reaches_name(self.name, self._field_literal_names):
+                    return site.receiver.where
             if sites.namespaces:
                 namespaces.extend(sites.namespaces)
             if sites.receivers:
                 receivers.extend(
                     site.receiver
                     for site in sites.receivers
-                    if site.reaches_name(self.name)
+                    if site.reaches_name(self.name, self._field_literal_names)
                 )
         try:
             reached = self.reaching(receivers)
@@ -898,14 +918,103 @@ class AnsweredMethod:
 
 
 @dataclass(frozen=True)
+class _FieldNameSource:
+    """A lookup whose name is `self.<field>` read inside a method of a top-level class:
+    the names it can reach are the values that field is ever given."""
+
+    class_symbol: str
+    field: str
+
+    @classmethod
+    def read_by(
+        cls, module: ParsedModule, names: Sequence[ast.expr], node_index: ModuleNodeIndex
+    ) -> _LookupNames:
+        """The names a lookup can reach when its one name is `self.<field>` read in a
+        method declared directly in a top-level class; open names otherwise."""
+
+        chain = ExpressionReference.decoded(names[0]).attribute_chain if len(names) == 1 else None
+        method = None if chain is None or len(chain) != 2 else node_index.scope_of(names[0])
+        owner = None if method is None else node_index.scope_of(method)
+        owner_class = next(ClassDefinition.within((owner,)), None)
+        if owner_class is None or node_index.scope_of(owner) is not None:
+            return _OpenNames()
+        receiver = _first_parameter(method)
+        if chain is None or receiver != chain[0]:
+            return _OpenNames()
+        return _FieldNames(cls(f"{module.module_name}.{owner_class.name}", chain[1]))
+
+
+class _LookupNames(ABC):
+    """Which attribute names one dynamic lookup can reach."""
+
+    @abstractmethod
+    def reaches(
+        self, member_name: str, field_names: Callable[[_FieldNameSource], frozenset[str] | None]
+    ) -> bool:
+        raise NotImplementedError
+
+    def judged_without_receiver(self, site: _DynamicLookupSite) -> _DynamicLookupSite | None:
+        """The site, when its names alone decide it although its receiver is untyped;
+        absent when nothing short of the receiver can."""
+
+        return site
+
+    @staticmethod
+    def of(module: ParsedModule, names: Sequence[ast.expr], node_index: ModuleNodeIndex) -> _LookupNames:
+        closed = _closed_literal_attr_names(names, node_index.parents)
+        if closed is not None:
+            return _ClosedNames(closed)
+        return _FieldNameSource.read_by(module, names, node_index)
+
+
+class _OpenNames(_LookupNames):
+    """A lookup by any name: it may reach every member."""
+
+    def judged_without_receiver(self, site: _DynamicLookupSite) -> _DynamicLookupSite | None:
+        return None
+
+    def reaches(
+        self, member_name: str, field_names: Callable[[_FieldNameSource], frozenset[str] | None]
+    ) -> bool:
+        return True
+
+
+@dataclass(frozen=True)
+class _ClosedNames(_LookupNames):
+    """A lookup over a closed set of literal names."""
+
+    names: frozenset[str]
+
+    def reaches(
+        self, member_name: str, field_names: Callable[[_FieldNameSource], frozenset[str] | None]
+    ) -> bool:
+        return member_name in self.names
+
+
+@dataclass(frozen=True)
+class _FieldNames(_LookupNames):
+    """A lookup by `self.<field>`: it reaches what that field is ever given."""
+
+    source: _FieldNameSource
+
+    def reaches(
+        self, member_name: str, field_names: Callable[[_FieldNameSource], frozenset[str] | None]
+    ) -> bool:
+        given = field_names(self.source)
+        return given is None or member_name in given
+
+
+@dataclass(frozen=True)
 class _DynamicLookupSite:
-    """One dynamic attribute lookup receiver, plus its closed literal name set when proved."""
+    """One dynamic attribute lookup receiver and the names it can reach."""
 
     receiver: TypedReceiver
-    closed_names: frozenset[str] | None = None
+    names: _LookupNames = _OpenNames()
 
-    def reaches_name(self, member_name: str) -> bool:
-        return self.closed_names is None or member_name in self.closed_names
+    def reaches_name(
+        self, member_name: str, field_names: Callable[[_FieldNameSource], frozenset[str] | None]
+    ) -> bool:
+        return self.names.reaches(member_name, field_names)
 
 
 @dataclass(frozen=True)
@@ -915,12 +1024,14 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
     unconditional_where: str | None
     namespaces: tuple[TypedReceiver, ...]
     receivers: tuple[_DynamicLookupSite, ...]
+    field_lookups: tuple[_DynamicLookupSite, ...] = ()
 
     @classmethod
     def derive(cls, module: ParsedModule) -> _DynamicAttributeLookupFact:
         syntax_index = module.syntax_index
         namespaces: list[TypedReceiver] = []
         receivers: list[_DynamicLookupSite] = []
+        field_lookups: list[_DynamicLookupSite] = []
         node_index: ModuleNodeIndex | None = None
         for _index, subscript in syntax_index.indexed_nodes_of_type(ast.Subscript):
             namespace = _namespace_lookup(subscript)
@@ -966,7 +1077,7 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             where = f"{module.file_path}:{call.lineno}"
             if node_index is None:
                 node_index = module.fact(ModuleNodeIndex)
-            closed_names = _closed_literal_attr_names(names, node_index.parents)
+            lookup_names = _LookupNames.of(module, names, node_index)
             if callee_name in AttributeLookup.NAME_LOOKUPS:
                 parent = node_index.parents.get(call)
                 if (
@@ -979,9 +1090,15 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                     receivers.append(
                         _DynamicLookupSite(
                             TypedReceiver(module, parent.args[0], parent, where, None),
-                            closed_names,
+                            lookup_names,
                         )
                     )
+                    continue
+                judged = lookup_names.judged_without_receiver(
+                    _DynamicLookupSite(TypedReceiver(module, call, call, where, None), lookup_names)
+                )
+                if judged is not None:
+                    field_lookups.append(judged)
                     continue
                 return cls(where, (), ())
             for receiver in _literal_loop_values(call.args[0], node_index.parents) or (
@@ -990,10 +1107,104 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                 receivers.append(
                     _DynamicLookupSite(
                         TypedReceiver(module, receiver, call, where, None),
-                        closed_names,
+                        lookup_names,
                     )
                 )
-        return cls(None, tuple(namespaces), tuple(receivers))
+        return cls(None, tuple(namespaces), tuple(receivers), tuple(field_lookups))
+
+
+
+def _first_parameter(scope: ast.AST | None) -> str | None:
+    """The first positional parameter of a function scope: its receiver in a method."""
+
+    function = next(FunctionDefinition.within((scope,)), None)
+    if function is None:
+        return None
+    positional = (*function.args.posonlyargs, *function.args.args)
+    return positional[0].arg if positional else None
+
+
+@dataclass(frozen=True)
+class _FieldLiteralNames:
+    """The literal strings a dataclass field is given anywhere in the snapshot."""
+
+    snapshot: CodemodSourceSnapshot
+    source: _FieldNameSource
+
+    @cached_property
+    def names(self) -> frozenset[str] | None:
+        compact = self.snapshot.compact_class_index.classes_by_symbol
+        indexed = compact.get(self.source.class_symbol)
+        if indexed is None:
+            return None
+        own_fields = indexed.own_dataclass_field_names
+        if own_fields is None or self.source.field not in own_fields:
+            return None
+        family_index = self.snapshot.required_class_family_index
+        for ancestor in family_index.ancestor_symbols(self.source.class_symbol):
+            ancestor_class = compact.get(ancestor)
+            if ancestor_class is not None and ancestor_class.own_dataclass_field_names:
+                return None
+        position = sum(
+            1
+            for declared in indexed.dataclass_declaration.fields[
+                : [field.name for field in indexed.dataclass_declaration.fields].index(self.source.field)
+            ]
+            if declared.binds_by_position(self.source.class_symbol)
+        )
+        family = frozenset(
+            (self.source.class_symbol, *family_index.descendant_symbols(self.source.class_symbol))
+        )
+        defaults = self._default_literals(indexed)
+        if defaults is None:
+            return None
+        collected: set[str] = set(defaults)
+        proof = self.snapshot.module_binding_proof
+        for parsed in self.snapshot.parsed_modules:
+            for _index, call in parsed.syntax_index.indexed_nodes_of_type(ast.Call):
+                given = self._given_by(proof, parsed, call, family, position)
+                if given is None:
+                    return None
+                collected.update(given)
+        return frozenset(collected)
+
+    def _given_by(
+        self,
+        proof: RepositoryModuleBindingProof,
+        parsed: ParsedModule,
+        call: ast.Call,
+        family: frozenset[str],
+        position: int,
+    ) -> tuple[str, ...] | None:
+        """The literals one call gives the field: none when it constructs another
+        class; None when what it gives is not a literal."""
+
+        keywords = CallKeywords.of(call.keywords)
+        named = keywords.by_name.get(self.source.field)
+        constructor = ExpressionReference.decoded(call.func).referenced
+        witness = proof.reference_or_builtin_witness_at(parsed, constructor, line=call.lineno)
+        if witness is None or witness.qualified_name not in family:
+            rewrites = named is not None and ExpressionReference.decoded(call.func).terminal_name == "replace"
+            return None if rewrites else ()
+        positional = call.args[position : position + 1]
+        values = (named,) if named is not None else tuple(positional)
+        splatted = any(StarredArgument.within(call.args[: position + 1]))
+        if splatted or (not values and keywords.splats):
+            return None
+        literals = tuple(CompactValueExpression.project(value).constant_string for value in values)
+        return None if None in literals else tuple(literal for literal in literals if literal is not None)
+
+    def _default_literals(self, indexed: CompactIndexedClass) -> tuple[str, ...] | None:
+        """The field's default as a literal; none when it has no default; None when
+        its default is not a string literal."""
+
+        default = ClassFieldDefaults(self.snapshot, indexed.file_path, indexed.qualname).by_field.get(
+            self.source.field
+        )
+        if default is None:
+            return ()
+        literal = CompactValueExpression.project(default).constant_string
+        return None if literal is None else (literal,)
 
 
 @dataclass(frozen=True)
@@ -1245,7 +1456,7 @@ class _ScopeBindings:
 
 
 def _enclosing_literal_loop(
-    expression: ast.expr, parents: dict[ast.AST, ast.AST]
+    expression: ast.expr, parents: Mapping[ast.AST, ast.AST]
 ) -> tuple[ast.For, tuple[ast.expr, ...]] | None:
     """The enclosing `for` over a literal sequence/set and the values `expression` takes."""
 
@@ -1281,7 +1492,7 @@ def _enclosing_literal_loop(
 
 
 def _literal_loop_values(
-    expression: ast.expr, parents: dict[ast.AST, ast.AST]
+    expression: ast.expr, parents: Mapping[ast.AST, ast.AST]
 ) -> tuple[ast.expr, ...] | None:
     """The values a loop target takes when its loop runs over a literal: for `for a, b
     in ((X, "m"), (Y, "n")):`, `a` is X, then Y. None when the name is no such target."""
@@ -1291,7 +1502,7 @@ def _literal_loop_values(
 
 
 def _closed_literal_attr_names(
-    names: Sequence[ast.expr], parents: dict[ast.AST, ast.AST]
+    names: Sequence[ast.expr], parents: Mapping[ast.AST, ast.AST]
 ) -> frozenset[str] | None:
     """Closed finite set of string attribute names a dynamic lookup can access, or None."""
 
