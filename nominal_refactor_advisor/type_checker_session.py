@@ -2843,12 +2843,14 @@ def child_type_errors(
 
 
 _TYPE_ERRORS_CHILD = (
-    f"import pickle, sys; from {__name__} import {child_type_errors.__name__}; "
+    f"import os, pickle, sys; from {__name__} import {child_type_errors.__name__}; "
     f"sys.stdout.buffer.write(pickle.dumps({child_type_errors.__name__}("
-    "pickle.load(sys.stdin.buffer))))"
+    "pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
 )
 """The command `TypeErrors.in_child` runs: a plain interpreter that imports only this module, so it
-never re-runs the caller's main script the way a `multiprocessing` spawn does."""
+never re-runs the caller's main script the way a `multiprocessing` spawn does. It leaves by
+`os._exit` once the answer is flushed: a normal exit tears down the ~880 MB mypy graph object by
+object, 11 s of a 37 s child on NRA's own tree, for memory the kernel reclaims at once."""
 
 
 @dataclass(frozen=True)
