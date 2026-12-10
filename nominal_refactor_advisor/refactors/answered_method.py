@@ -1013,7 +1013,7 @@ class AnsweredMethod:
             for site in sites.field_lookups:
                 if site.reaches_name(self):
                     return site.receiver.where
-            for site in sites.namespaces:
+            for site in self.namespace_reads(sites):
                 if not site.reaches_name(self):
                     continue
                 if not site.names.spells(self):
@@ -1040,6 +1040,12 @@ class AnsweredMethod:
         if found:
             return found[0].where
         return self._unbounded_lookup_on_family(unbounded, unbounded_namespaces)
+
+    def namespace_reads(self, sites: _DynamicAttributeLookupFact) -> tuple[_DynamicLookupSite, ...]:
+        """The module's namespace reads by a name that is not a constant (`vars(x)[k]`) that
+        may read the member: a class's namespace holds its methods and properties."""
+
+        return sites.namespaces
 
     def _unbounded_lookup_on_family(
         self, lookups: Sequence[TypedReceiver], namespaces: Sequence[TypedReceiver],
@@ -2715,6 +2721,66 @@ class FamilySuperReads(AnsweredMethod):
 
     def super_read(self, receiver: TypedReceiver) -> TypedReceiver:
         return receiver
+
+
+@dataclass(frozen=True)
+class NamedFamilyMember(FamilySuperReads):
+    """A member of a class family given by its name rather than read off its declaration."""
+
+    member_name: str
+
+    @property
+    def name(self) -> str:
+        return self.member_name
+
+
+@dataclass(frozen=True)
+class MroResolvedMember(NamedFamilyMember):
+    """A member by name, read where the class family's MRO picks which class answers it:
+    `x.m`, `getattr(x, "m")`, `super().m`, or a lookup by a name that may spell it, on a
+    receiver that may be the family. A read of one class's own namespace (`vars(c)["m"]`,
+    `c.__dict__.get("m")`, a helper reading `vars(base)` for each base of `__mro__`) gets
+    that class's own binding whichever class wins, so it never sees the winner change."""
+
+    def namespace_reads(self, sites: _DynamicAttributeLookupFact) -> tuple[_DynamicLookupSite, ...]:
+        """None: a namespace read takes one class's own binding, not the MRO winner."""
+
+        return ()
+
+    def resolving_reads(self) -> tuple[str, ...]:
+        """The first read that resolves the member through the family's MRO, or why a
+        receiver reading it cannot be typed; none when no read does."""
+
+        try:
+            reached = self.reaching(self.references())
+        except ValueError as unproved:
+            return (str(unproved),)
+        if reached:
+            return (reached[0][0].where,)
+        lookup = self.lookup_reaching_family()
+        return () if lookup is None else (lookup,)
+
+    def own_namespace_reads(self) -> tuple[str, ...]:
+        """Where the member is read from a class's own namespace by its name: a string that
+        is exactly the name (a namespace key once no MRO read takes it), or a namespace read
+        by a name that may spell it."""
+
+        found: list[str] = []
+        for parsed in self.snapshot.parsed_modules:
+            if self.member_name not in parsed.source:
+                continue
+            index = parsed.fact(ModuleNodeIndex)
+            found.extend(
+                f"{parsed.file_path}:{constant.lineno}"
+                for constant in index.string_constants
+                if constant.value == self.member_name and not _is_docstring(constant, index.parents)
+            )
+            found.extend(
+                site.receiver.where
+                for site in parsed.fact(_DynamicAttributeLookupFact).namespaces
+                if site.reaches_name(self)
+            )
+        return tuple(dict.fromkeys(found))
 
 
 @dataclass(frozen=True)
