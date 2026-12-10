@@ -1804,8 +1804,9 @@ def is_native_base(qualified_name: str) -> bool:
     namespace NRA reads, `NAMESPACE_READ_NATIVES`), with no class declaration to
     index."""
 
-    return NativeMroBase.for_qualified_name(qualified_name) is not None or namespace_read_native(
-        qualified_name
+    return (
+        NativeMroBase.for_qualified_name(qualified_name) is not None
+        or namespace_read_native(qualified_name) is not None
     )
 
 
@@ -1814,7 +1815,9 @@ class DirectBasesChange:
     """A codemod giving `child` other direct bases. Three things read a direct base
     list: `child`'s creation code, reading the bases it drops; any read of
     `child.__bases__`; and any read of a moved base's `__subclasses__()`, which lists
-    `child` on one side of the change and not the other.
+    `child` on one side of the change and not the other. A base `child` gains also
+    runs its own creation code on `child`; that proof is the gaining codemod's
+    (the hoist refuses a registering base).
 
     A base the codemod itself creates has no reader yet, so `after` leaves it out.
     Type's own roots have no declaration to index; a read naming one reaches every
@@ -1848,36 +1851,30 @@ class DirectBasesChange:
             )
         return declared
 
-    def moved(self) -> tuple[str, ...]:
+    def moved(self) -> frozenset[str]:
         """The declared bases `child` joins or leaves as a direct subclass."""
 
-        return tuple(
-            sorted(
-                base
-                for base in frozenset(self.before).symmetric_difference(self.after)
-                if not is_native_base(base)
-            )
+        return frozenset(
+            base
+            for base in frozenset(self.before).symmetric_difference(self.after)
+            if not is_native_base(base)
         )
 
-    def touched(self) -> tuple[str, ...]:
+    def touched(self) -> frozenset[str]:
         """The declared bases a read of `child.__bases__` sees change: each one moved,
         and every kept one once the kept bases change order."""
 
         kept_before = tuple(base for base in self.before if base in self.after)
         kept_after = tuple(base for base in self.after if base in self.before)
         reordered = () if kept_before == kept_after else kept_before
-        return tuple(
-            sorted(
-                {*self.moved(), *(base for base in reordered if not is_native_base(base))}
-            )
-        )
+        return self.moved() | {base for base in reordered if not is_native_base(base)}
 
     def require_unobserved(self, snapshot: CodemodSourceSnapshot) -> None:
         """No reader of a direct base list sees the change; every reader that may is
         named at once."""
 
         verdicts = snapshot.class_overlap_verdicts
-        parents = tuple(self.declared(verdicts, base) for base in self.moved())
+        parents = tuple(self.declared(verdicts, base) for base in sorted(self.moved()))
         creation = ClassCreationProof.dropping(
             snapshot,
             self.child,
@@ -1895,7 +1892,12 @@ class DirectBasesChange:
         NeedsInput.every(
             creation.require_unchanged,
             lambda: BasesReaders(snapshot).require_unread(self.child, self.touched(), installed),
-            lambda: SubclassesReaders(snapshot).require_unread(self.child, parents, installed),
+            *(
+                lambda parent=parent: SubclassesReaders(snapshot).require_unread(
+                    parent, frozenset((self.child.symbol,)), installed
+                )
+                for parent in parents
+            ),
         )
 
 

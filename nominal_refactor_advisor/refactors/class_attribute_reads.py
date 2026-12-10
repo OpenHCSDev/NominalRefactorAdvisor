@@ -510,11 +510,17 @@ class _FunctionBoundScope(_BoundScope):
 
 
 @dataclass(frozen=True)
-class ClassAttributeReaders:
+class ClassAttributeReaders(ABC):
     """Reads of one class attribute (`X.<attribute>`, or `vars(X)` for the
     namespace) anywhere in the repository, each judged by the class it reads."""
 
     snapshot: CodemodSourceSnapshot
+
+    @abstractmethod
+    def require_unread(self, indexed: CompactIndexedClass, changed: frozenset[str]) -> None:
+        """No read of this attribute sees `indexed` change `changed`: the bases it
+        gains or loses, the members it deletes, or the classes that join or leave
+        its direct subclasses. Every read that may see it is named at once."""
 
     def reaches(
         self, module: ParsedModule, read: ast.expr, indexed: CompactIndexedClass
@@ -1756,6 +1762,56 @@ class ClassAttributeReaders:
                     return None
         return rhs
 
+    def _worklist_seed(
+        self,
+        module: ParsedModule,
+        scope: ast.FunctionDef | ast.AsyncFunctionDef,
+        var_name: str,
+    ) -> ast.expr | None:
+        """The `X.__subclasses__()` seeding the descendants walk `var_name` is popped
+        from: `var_name` is bound once, to `W.pop(...)`; `W` once, to
+        `list(X.__subclasses__())`; and `W` is otherwise only popped, tested by
+        `while`, or grown by `W.extend(var_name.__subclasses__())`, so every element
+        is a subclass of `X`."""
+
+        match self._single_assigned_local_rhs(module, scope, var_name):
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=worklist), attr="pop")):
+                pass
+            case _:
+                return None
+        match self._single_assigned_local_rhs(module, scope, worklist):
+            case ast.Call(func=ast.Name(id="list"), args=[seed], keywords=[]) if (
+                self._extends_with_subclasses_of(seed, None)
+            ):
+                pass
+            case _:
+                return None
+        parents = module.syntax_index.parent_index
+        for node in ast.walk(scope):
+            if not (isinstance(node, ast.Name) and node.id == worklist and isinstance(node.ctx, ast.Load)):
+                continue
+            match parents.get(node):
+                case ast.Attribute(attr="pop") | ast.While():
+                    continue
+                case ast.Attribute(attr="extend") as extend if self._extends_with_subclasses_of(
+                    parents.get(extend), var_name
+                ):
+                    continue
+            return None
+        return seed
+
+    @staticmethod
+    def _extends_with_subclasses_of(node: ast.AST | None, var_name: str | None) -> bool:
+        """Whether `node` is `R.__subclasses__()` (any `R` when `var_name` is `None`),
+        or a call whose one argument is `var_name.__subclasses__()`."""
+
+        match node:
+            case ast.Call(func=ast.Attribute(value=receiver, attr="__subclasses__"), args=[], keywords=[]):
+                return var_name is None or (isinstance(receiver, ast.Name) and receiver.id == var_name)
+            case ast.Call(args=[argument], keywords=[]) if var_name is not None:
+                return ClassAttributeReaders._extends_with_subclasses_of(argument, var_name)
+        return False
+
     def _loop_iterable_for(
         self,
         module: ParsedModule,
@@ -1897,9 +1953,10 @@ class ClassAttributeReaders:
         self, module: ParsedModule, read: ast.expr, receiver: ast.expr
     ) -> str | None:
         """The scanned class `C` when the receiver is the one variable of a loop over
-        `X.__subclasses__()` and `X` is `C`: a class the module names, or the `cls` of
-        a classmethod / `__init_subclass__` `C` declares. `X.__subclasses__()` lists
-        subclasses of `X`, and `cls` is `C` or a subclass, so the read sees only
+        `X.__subclasses__()`, or an element popped from a descendants walk seeded by
+        it (`_worklist_seed`), and `X` is `C`: a class the module names, or the `cls`
+        of a classmethod / `__init_subclass__` `C` declares. `X.__subclasses__()`
+        lists subclasses of `X`, and `cls` is `C` or a subclass, so the read sees only
         subclasses of `C`."""
 
         if not isinstance(receiver, ast.Name):
@@ -1907,7 +1964,9 @@ class ClassAttributeReaders:
         scope = self._enclosing_function(module, read)
         if scope is None:
             return None
-        walked = self._loop_iterable_for(module, read, receiver.id, scope)
+        walked = self._loop_iterable_for(
+            module, read, receiver.id, scope
+        ) or self._worklist_seed(module, scope, receiver.id)
         if walked is None:
             return None
         match walked:
@@ -2054,7 +2113,7 @@ class BasesReaders(ClassAttributeReaders):
     def require_unread(
         self,
         indexed: CompactIndexedClass,
-        changed: tuple[str, ...],
+        changed: frozenset[str],
         installed: frozenset[str] = frozenset(),
     ) -> None:
         """Each read either tests a named class none of `changed` is, or keeps only
@@ -2080,7 +2139,7 @@ class BasesReaders(ClassAttributeReaders):
             if not self.unaffected(module, read, parent, orders):
                 raise NeedsInput(
                     f"{module.file_path}:{read.lineno} `{ast.unparse(parent or read)}` "
-                    f"reads bases, and changing {', '.join(f'`{symbol.rpartition(".")[2]}`' for symbol in changed)} "
+                    f"reads bases, and changing {', '.join(f'`{symbol.rpartition(".")[2]}`' for symbol in sorted(changed))} "
                     f"in `{indexed.qualname}`'s bases could change what it sees",
                     NeededInput.PROOF,
                 )
@@ -2228,44 +2287,29 @@ class SubclassesReaders(ClassAttributeReaders):
 
     def require_unread(
         self,
-        child: CompactIndexedClass,
-        parents: tuple[CompactIndexedClass, ...],
+        indexed: CompactIndexedClass,
+        changed: frozenset[str],
         installed: frozenset[str] = frozenset(),
     ) -> None:
-        """No read lists the direct subclasses of any of `parents`, each of which
-        `child` joins or leaves.
+        """No read lists the direct subclasses of `indexed`, which each class in
+        `changed` joins or leaves.
 
         The reads are the repository's and those of each `installed` package: an
         installed base's classmethod reading `cls.__subclasses__()` lists the
         direct subclasses of every class it is called through."""
 
-        reads = SubclassListReads.everywhere(self.snapshot, installed)
-        NeedsInput.every(
-            *(
-                lambda module=module, read=read, node=node, parent=parent: self._require_unreached(
-                    module, read, node, parent, child
-                )
-                for parent in parents
-                for module, read, node in reads
-            )
-        )
-
-    def _require_unreached(
-        self,
-        module: ParsedModule,
-        read: ast.expr,
-        node: ast.AST | None,
-        parent: CompactIndexedClass,
-        child: CompactIndexedClass,
-    ) -> None:
-        if self.reaches(module, read, parent):
-            raise NeedsInput(
+        moved = ", ".join(f"`{symbol.rpartition('.')[2]}`" for symbol in sorted(changed))
+        refused = [
+            NeedsInput(
                 f"{module.file_path}:{read.lineno} `{ast.unparse(node or read)}` lists "
-                f"`{parent.qualname}`'s direct subclasses, which `{child.qualname}` joins or "
-                "leaves: NRA needs a proof nothing relies on that list, or a change that keeps "
-                f"`{child.qualname}` a direct subclass of `{parent.qualname}`",
+                f"`{indexed.qualname}`'s direct subclasses, which {moved} would join or leave: "
+                "NRA needs a proof nothing relies on that list, or a change that keeps it",
                 NeededInput.PROOF,
             )
+            for module, read, node in SubclassListReads.everywhere(self.snapshot, installed)
+            if self.reaches(module, read, indexed)
+        ]
+        NeedsInput.refuse_all(refused)
 
 
 __all__ = (
