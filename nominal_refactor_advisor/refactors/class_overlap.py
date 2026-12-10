@@ -132,6 +132,7 @@ from nominal_refactor_advisor.codemod_selection_context import (
 )
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
+    Include,
     NominalSourceEdit,
     SourceInsertion,
     SourceTextGeometry,
@@ -403,10 +404,7 @@ class OverlapClass(ResolvedClassTarget):
     def header_line(self) -> int:
         """First line of this class declaration, including any leading decorators."""
 
-        return min(
-            (decorator.lineno for decorator in self.node.decorator_list),
-            default=self.node.lineno,
-        )
+        return Include.start_line(self.node)
 
     def header_indentation(self, source: str) -> str:
         """Leading whitespace of this class's first header line in `source`."""

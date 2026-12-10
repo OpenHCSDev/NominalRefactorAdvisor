@@ -798,12 +798,7 @@ class AnsweredMethod:
                     untyped.append(missing)
                     continue
                 try:
-                    if self.answers(
-                        inferred.classes,
-                        receiver.where,
-                        non_nominal=not inferred.instances and not inferred.families,
-                        member_name=receiver.member_name(self.name),
-                    ):
+                    if self.inferred_answers(inferred, receiver):
                         reached.append((receiver, ReceiverBinding(self.symbol)))
                 except NeedsInput as missing:
                     blocking_needs.append(str(missing))
@@ -818,14 +813,7 @@ class AnsweredMethod:
                         untyped.append(missing)
                         break
                     try:
-                        verdicts.append(
-                            self.answers(
-                                inferred.classes,
-                                receiver.where,
-                                non_nominal=not inferred.instances and not inferred.families,
-                                member_name=receiver.member_name(self.name),
-                            )
-                        )
+                        verdicts.append(self.inferred_answers(inferred, receiver))
                     except NeedsInput as missing:
                         blocking_needs.append(str(missing))
                         break
@@ -841,6 +829,19 @@ class AnsweredMethod:
             [*untyped, *(NeedsInput(need, NeededInput.SOURCE_CHANGE) for need in blocking_needs)]
         )
         return reached
+
+    def inferred_answers(self, inferred: InferredReceiverType, receiver: TypedReceiver) -> bool:
+        """`answers` for a receiver the type checker typed: one it types as no class at all
+        (`Any`) needs its annotation fixed, not a new one."""
+
+        member = receiver.member_name(self.name)
+        inferred.require_classes(f"{receiver.where} reads {member!r}")
+        return self.answers(
+            inferred.classes,
+            receiver.where,
+            non_nominal=not inferred.instances and not inferred.families,
+            member_name=member,
+        )
 
     def declared_reach(self, receivers: Sequence[TypedReceiver]) -> _DeclaredReach:
         """What the class bindings and declarations alone say about `receivers`, before

@@ -388,6 +388,18 @@ class InferredReceiverType(ReceiverType):
         del context
         return self
 
+    def require_classes(self, read: str) -> None:
+        """Needs input when the checker's answer names no class: a receiver it types as
+        `Any` is usually an annotation naming something its module never binds."""
+
+        if not self.classes:
+            raise NeedsInput(
+                f"{read}: the type checker types the receiver as `{self.spelled}`, which names no "
+                "class; check that the annotation it comes from (on the variable, or on the "
+                "attribute it reads) names a class its module imports",
+                NeededInput.SOURCE_CHANGE,
+            )
+
     def branch_conjunctions(self) -> tuple[tuple[str, ...], ...]:
         """Union branches of conjunctive class bounds, defaulting to singleton branches."""
 
