@@ -91,6 +91,7 @@ from nominal_refactor_advisor.source_index import (
     SourceIndex,
 )
 from nominal_refactor_advisor.source_native_mro import SourceNativeClassMro
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -306,11 +307,7 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
 
     @property
     def insertion_line(self) -> int:
-        class_target = self.insertion_target
-        decorator_lines = tuple(
-            decorator.lineno for decorator in class_target.node.decorator_list
-        )
-        return min((*decorator_lines, class_target.line))
+        return statement_start_line(self.insertion_target.node)
 
     @property
     def first_source(self) -> str:
@@ -1112,9 +1109,7 @@ class ModuleDeclarationRelocation:
             file_path=declaration.file_path,
             source=snapshot.sources_by_file_path[declaration.file_path],
             declaration=declaration.node,
-            insertion_line=min(
-                (*(decorator.lineno for decorator in user.node.decorator_list), user.line)
-            ),
+            insertion_line=statement_start_line(user.node),
         )
 
     @property

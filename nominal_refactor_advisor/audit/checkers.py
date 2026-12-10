@@ -3,6 +3,8 @@ changed files, and Black's layout for the size of each class."""
 from __future__ import annotations
 
 import ast
+
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 import dataclasses
 import importlib
 import os
@@ -328,9 +330,9 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
         values = {}
         def visit(node: ast.AST, path: str, scope: tuple[str, ...]) -> None:
             match node:
-                case ast.ClassDef(name=name, lineno=start, end_lineno=int() as end, decorator_list=decorators):
+                case ast.ClassDef(name=name, end_lineno=int() as end):
                     scope = (*scope, name)
-                    start = min([start, *(decorator.lineno for decorator in decorators)])
+                    start = statement_start_line(node)
                     values[cls.at(path).member(".".join(scope))] = max(0, end - start + 1 - cls.threshold)
                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                     scope = (*scope, name)

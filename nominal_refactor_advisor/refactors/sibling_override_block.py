@@ -19,7 +19,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
+from nominal_refactor_advisor.ast_field_decoders import (
+    statement_start_line,
+    variadic_parameters,
+)
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import (
@@ -696,7 +699,7 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
             )
             mixin_src = f"class {mixin_name}:\n{method_src}\n\n"
             earliest_sib_line = min(
-                (sib.node.decorator_list[0].lineno if sib.node.decorator_list else sib.node.lineno)
+                statement_start_line(sib.node)
                 for sib, _, _ in resolved_siblings
             )
             insertions.append(

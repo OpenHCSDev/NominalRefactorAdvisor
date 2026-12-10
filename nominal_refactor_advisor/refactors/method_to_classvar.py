@@ -24,6 +24,7 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredProperty
 from nominal_refactor_advisor.refactors.function_operations import _MethodNameStrings
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 DECORATOR_KINDS = {"property": "property", "classmethod": "classmethod", "abstractmethod": "abstract"}
 """The decorators a constant method may carry, by the kind each declares."""
@@ -170,7 +171,7 @@ class _ConstantMethod:
         """The method's lines, decorators included."""
 
         lines = geometry.source.splitlines(keepends=True)
-        first = min((decorator.lineno for decorator in self.method.decorator_list), default=self.method.lineno)
+        first = statement_start_line(self.method)
         last = self.method.end_lineno or self.method.lineno
         return sum(len(line) for line in lines[: first - 1]), sum(len(line) for line in lines[:last])
 

@@ -20,6 +20,7 @@ from typing import (
 )
 
 from nominal_refactor_advisor.ast_field_decoders import (
+    statement_start_line,
     ParameterAnnotations,
     declared_annotations,
     variadic_parameters,
@@ -380,12 +381,7 @@ def _has_class_local_annotation_reference(
 
 
 def _has_attached_leading_comment(inspection: MethodPromotionInspection) -> bool:
-    decorator_lines = tuple(
-        decorator.lineno
-        for decorator in inspection.method.decorator_list
-        if decorator.lineno
-    )
-    start_line = min((*decorator_lines, inspection.method.lineno))
+    start_line = statement_start_line(inspection.method)
     if start_line <= 1 or start_line > len(inspection.source_lines):
         return False
     method_line = inspection.source_lines[start_line - 1]
@@ -631,10 +627,7 @@ def _compact_class_method(
     include_family_semantics: bool,
     body: list[ast.stmt],
 ) -> CompactClassMethod:
-    decorator_lines = tuple(
-        decorator.lineno for decorator in method.decorator_list if decorator.lineno
-    )
-    start_line = min((*decorator_lines, method.lineno))
+    start_line = statement_start_line(method)
     is_tiny_role = len(body) <= 2
     safety_profile = (
         ClassMethodPromotionSafetyProfile.from_method(

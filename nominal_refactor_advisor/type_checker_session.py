@@ -44,7 +44,10 @@ from nominal_refactor_advisor.ast_annotation_types import (
     build_ast_resolver_for_files,
     is_unresolved_any_type,
 )
-from nominal_refactor_advisor.ast_field_decoders import declared_annotations
+from nominal_refactor_advisor.ast_field_decoders import (
+    declared_annotations,
+    statement_start_line,
+)
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, SourceModule, suspend_cyclic_gc
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -362,13 +365,6 @@ def _is_ellipsis_body(body: list[ast.stmt]) -> bool:
     )
 
 
-def _statement_start_line(stmt: ast.stmt) -> int:
-    if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-        if stmt.decorator_list:
-            return stmt.decorator_list[0].lineno
-    return stmt.lineno
-
-
 def _elide_unrequested_annotated_bodies(
     text: str,
     requested_ranges: tuple[tuple[int, int], ...],
@@ -411,7 +407,7 @@ def _elide_unrequested_annotated_bodies(
                 continue
             if not declared_annotations(stmt) or not stmt.body or _is_ellipsis_body(stmt.body):
                 continue
-            fn_start = _statement_start_line(stmt)
+            fn_start = statement_start_line(stmt)
             fn_end = stmt.end_lineno or stmt.body[-1].end_lineno or stmt.body[-1].lineno
             if _overlaps_requested(fn_start, fn_end):
                 continue

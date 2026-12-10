@@ -39,6 +39,7 @@ from nominal_refactor_advisor.foreign_family import (
 from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection, ScopeBindingProjection
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.function_operations import method_deletion_offsets
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _INDENT = "    "
@@ -462,7 +463,7 @@ class _Carve:
 
     def _declaration(self, geometry: SourceTextGeometry) -> tuple[int, int, str]:
         top = self.enclosure.top(self.enclosing)
-        first_line = min((decorator.lineno for decorator in top.decorator_list), default=top.lineno)
+        first_line = statement_start_line(top)
         start = sum(len(line) for line in self.source.splitlines(keepends=True)[: first_line - 1])
         assignments = "".join(
             f"{_INDENT * 2}self.{self.member(name)} = {self.member(name)}\n"

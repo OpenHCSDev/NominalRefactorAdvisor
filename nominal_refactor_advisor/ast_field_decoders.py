@@ -237,6 +237,22 @@ class TypeParameterSyntax:
 TYPE_PARAMETERS = TypeParameterSyntax()
 
 
+def statement_start_line(statement: ast.stmt) -> int:
+    """First line of `statement`, including any decorators on a class or function."""
+
+    if not isinstance(
+        statement,
+        ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    ):
+        return statement.lineno
+    decorator_lines = tuple(
+        decorator.lineno
+        for decorator in statement.decorator_list
+        if decorator.lineno
+    )
+    return min((*decorator_lines, statement.lineno))
+
+
 __all__ = (
     "TYPE_PARAMETERS",
     "TypeParameterDefinition",
@@ -254,6 +270,8 @@ __all__ = (
     "match_guards",
     "match_patterns",
     "optional_values",
+    "statement_start_line",
     "vararg_parameters",
     "variadic_parameters",
 )
+

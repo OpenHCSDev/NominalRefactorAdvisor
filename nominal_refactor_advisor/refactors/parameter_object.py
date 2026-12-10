@@ -12,12 +12,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import (
+    statement_start_line,
     declared_annotations,
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import (
     CallKeywords,
-    DecoratedStatementNode,
     ExpressionReference,
     LoadContextProbe,
     ShallowAstNodeProbe,
@@ -480,10 +480,7 @@ def _render_dataclass_source(
     fn_start_line = fn.lineno
     fn_end_line = fn.end_lineno or fn.lineno
     body_first = fn.body[0]
-    dec_first = DecoratedStatementNode.decoded(body_first)
-    body_start_line = (
-        dec_first.start_line if dec_first is not None else body_first.lineno
-    )
+    body_start_line = statement_start_line(body_first)
     while body_start_line - 1 > fn_start_line:
         prev_line = geometry.lines[body_start_line - 2]
         if not prev_line.lstrip().startswith("#"):

@@ -15,6 +15,7 @@ from typing import ClassVar
 from weakref import WeakValueDictionary
 
 from nominal_refactor_advisor.ast_field_decoders import (
+    statement_start_line,
     end_column_offsets,
     end_line_numbers,
 )
@@ -49,7 +50,7 @@ class ClassHeaderSourceSpan:
         """Bound header inspection to the first body statement's starting line."""
 
         first_statement_line = min(
-            self.statement_start_line(statement) for statement in self.node.body
+            statement_start_line(statement) for statement in self.node.body
         )
         return "".join(self.source_lines[self.start_line - 1 : first_statement_line])
 
@@ -83,20 +84,6 @@ class ClassHeaderSourceSpan:
             "".join(self.source_lines[self.start_line - 1 : self.start_line + line - 2])
             + self.source_lines[self.start_line + line - 2][:column]
         ).strip()
-
-    @staticmethod
-    def statement_start_line(statement: ast.stmt) -> int:
-        if not isinstance(
-            statement,
-            ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-        ):
-            return statement.lineno
-        decorator_lines = tuple(
-            decorator.lineno
-            for decorator in statement.decorator_list
-            if decorator.lineno
-        )
-        return min((*decorator_lines, statement.lineno))
 
     @property
     def source(self) -> str:
