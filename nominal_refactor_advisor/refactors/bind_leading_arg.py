@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import sys
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import (
+    Include,
     NominalSourceEdit,
     SourceTextGeometry,
     SourceTextSpanReplacement,
@@ -32,7 +34,7 @@ from nominal_refactor_advisor.foreign_family import (
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, FamilySuperReads
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse, FamilySuperReads
 
 BINDER = "at"
 """The method the base gains: `h.at(root)` is a copy of `h` carrying the root."""
@@ -57,6 +59,42 @@ def _names(nodes: Iterable[ast.AST]) -> Iterator[ast.Name]:
 
 def _methods(body: Iterable[ast.AST]) -> Iterator[Method]:
     return cast(Iterator[Method], FunctionDefinition.within(body))
+
+
+@dataclass(frozen=True)
+class _BinderSlot(ABC):
+    """Where the base's new `at` method and its field go, and the blank line that
+    separates them from what is already there."""
+
+    offset: int
+    indent: str
+
+    @abstractmethod
+    def placed(self, block: str) -> str: ...
+
+    @staticmethod
+    def of(source: str, class_node: ast.ClassDef) -> _BinderSlot:
+        """After the class docstring, or above the first body statement and its decorators,
+        with the body's indent."""
+
+        geometry = SourceTextGeometry(source)
+        first = class_node.body[0]
+        indent = " " * first.col_offset
+        if ast.get_docstring(class_node) is not None:
+            _, end = geometry.required_node_offsets(first)
+            line_end = source.find("\n", end)
+            return _AfterDocstring((len(source) if line_end == -1 else line_end + 1), indent)
+        return _AboveFirstStatement(geometry.line_offsets[Include.start_line(first) - 1], indent)
+
+
+class _AfterDocstring(_BinderSlot):
+    def placed(self, block: str) -> str:
+        return "\n" + block
+
+
+class _AboveFirstStatement(_BinderSlot):
+    def placed(self, block: str) -> str:
+        return block + "\n"
 
 
 @dataclass(frozen=True)
@@ -348,10 +386,20 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
             declaration.edit(
                 edits_for(declaration.file_path), SourceTextGeometry(snapshot.sources_by_file_path[declaration.file_path])
             )
-        bound_methods = bound
-        for answered in self._topmost(snapshot, members, {method.name for method in bound}):
-            for use in answered.answering_calls():
-                self._rewrite_call(snapshot, use.file_path, use.node, use.attribute, bound_methods, edits_for(use.file_path))
+        topmost = tuple(self._topmost(snapshot, members, {method.name for method in bound}))
+        uses: list[AnsweredUse] = []
+        NeedsInput.every(
+            *(lambda above=above: above.require_none() for above, _ in topmost),
+            *(lambda answered=answered: uses.extend(answered.answering_calls()) for _, answered in topmost),
+        )
+        NeedsInput.every(
+            *(
+                lambda use=use: self._rewrite_call(
+                    snapshot, use.file_path, use.node, use.attribute, bound, edits_for(use.file_path)
+                )
+                for use in uses
+            )
+        )
         annotation = cast(
             ast.expr | None,
             next(
@@ -366,8 +414,8 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         base_edits = edits_for(source_path)
         base_source = snapshot.sources_by_file_path[source_path]
         type_text = "object" if annotation is None else ast.get_source_segment(base_source, annotation) or ast.unparse(annotation)
-        insert_at, indent = self._binder_position(base_source, base.node)
-        base_edits.add(insert_at, insert_at, self._binder(indent, type_text, class_name))
+        slot = _BinderSlot.of(base_source, base.node)
+        base_edits.add(slot.offset, slot.offset, slot.placed(self._binder(slot.indent, type_text, class_name)))
         rationale = self.rationale or f"Bind `{self.parameter}` into `{class_name}` instead of threading it through every call."
         edits: list[NominalSourceEdit] = [
             SourceTextGeometry(file_edits.source).nominal_edit(
@@ -408,9 +456,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
 
     def _topmost(
         self, snapshot: CodemodSourceSnapshot, members: tuple[_Member, ...], names: set[str]
-    ) -> Iterator[AnsweredMethod]:
+    ) -> Iterator[tuple[_AboveTheBase, AnsweredMethod]]:
         """For each bound name, the declarations no family ancestor also declares: their
-        families' calls are every call that reaches the name."""
+        families' calls are every call that reaches the name. Each comes with what it may
+        override above the base, for the caller to check beside every other declaration."""
 
         for member in members:
             ancestors = set(snapshot.required_class_family_index.ancestor_symbols(member.target.required_symbol(snapshot)))
@@ -423,9 +472,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
                     if other.target.required_symbol(snapshot) in ancestors
                 ):
                     continue
-                answered = FamilySuperReads(snapshot, member.target, method)
-                _AboveTheBase(snapshot, member, method, self.parameter).require_none()
-                yield answered
+                yield (
+                    _AboveTheBase(snapshot, member, method, self.parameter),
+                    FamilySuperReads(snapshot, member.target, method),
+                )
 
     def _rewrite_call(
         self,
@@ -508,25 +558,11 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
             and not bound_methods[enclosing].keeps_local
         )
 
-    @staticmethod
-    def _binder_position(source: str, class_node: ast.ClassDef) -> tuple[int, str]:
-        """After the class docstring (or at the top of the body), with the body's indent."""
-
-        geometry = SourceTextGeometry(source)
-        first = class_node.body[0]
-        indent = " " * first.col_offset
-        if ast.get_docstring(class_node) is not None:
-            _, end = geometry.required_node_offsets(first)
-            line_end = source.find("\n", end)
-            return (len(source) if line_end == -1 else line_end + 1), indent
-        start, _ = geometry.required_node_offsets(first)
-        return source.rfind("\n", 0, start) + 1, indent
-
     def _binder(self, indent: str, type_text: str, class_name: str) -> str:
         name = self.parameter
         body = indent + "    "
         return (
-            f"\n{indent}{name}: {type_text}\n\n"
+            f"{indent}{name}: {type_text}\n\n"
             f"{indent}def {BINDER}(self, {name}: {type_text}) -> Self:\n"
             f'{body}"""A copy of this {class_name} bound to one `{name}`."""\n\n'
             f"{body}bound = copy.copy(self)\n"
