@@ -7,15 +7,15 @@ least one slot per channel, about three at once while memory allows.
 
 So the server forks this zygote at startup, before ZMQRuntime starts any thread (forking a
 process with live threads leaves the child holding locks nobody will release). The zygote warms
-imports and result reuse, freezes its permanent GC generation, reads requests from the server over
-a pipe, and forks one worker per admitted job; the worker shares the zygote's imports and kept
-results copy-on-write, runs the job, sends its answer and newly computed reuse entries back, and
-exits.
+imports and result reuse, freezes its permanent GC generation, reads `ZygoteCommand`s from the
+server over a pipe, and forks one worker per admitted job; the worker shares the zygote's imports
+and kept results copy-on-write, runs the job, sends its answer and newly computed reuse entries
+back, and exits.
 
 Admission (`JobAdmission`) decides in this one place:
 - a repository with no running job always gets one (worktrees of one repository are one channel);
 - any further job starts while the host's available memory, after a reserve and the growth still
-  expected from running jobs, covers its forecast peak, up to `max_jobs` at once;
+  expected from running jobs, covers its forecast peak, up to `slot_limit()` at once;
 - waiting jobs are served round-robin by repository, so the busiest channel cannot starve the rest.
 
 A job's forecast is the peak its directory's last job reached (`HeavyJobMemoryCost`).
@@ -24,6 +24,8 @@ A job's forecast is the peak its directory's last job reached (`HeavyJobMemoryCo
 from __future__ import annotations
 
 import os
+import signal
+from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -136,13 +138,18 @@ class JobAdmission[Request]:
     served: deque[str] = field(default_factory=deque)
     """Repositories in the order they last started a job: the least recent goes first."""
 
+    @classmethod
+    def slot_limit(cls) -> int:
+        """Cap extra concurrent jobs by both `max_jobs` and available cores (leaving one free)."""
+        return max(1, min(cls.max_jobs, (os.cpu_count() or 2) - 1))
+
     def busy(self, repository: str) -> bool:
         return any(job.job.repository == repository for job in self.running.values())
 
     def admits(self, job: QueuedJob[Request], forecast_kib: int) -> bool:
         if not self.busy(job.repository):
             return True
-        if len(self.running) >= self.max_jobs:
+        if len(self.running) >= self.slot_limit():
             return False
         growth = sum(running.remaining_growth_kib() for running in self.running.values())
         return HostMemory.read().spare_kib - growth >= forecast_kib
@@ -165,6 +172,47 @@ class JobAdmission[Request]:
         return None
 
 
+class ZygoteCommand[Request, Answer](ABC):
+    """A command the heavy-run server sends its zygote over their pipe."""
+
+    @abstractmethod
+    def apply(self, zygote: Zygote[Request, Answer]) -> bool:
+        """Carry out this command on `zygote`; return False to stop serving."""
+
+
+@dataclass(frozen=True)
+class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
+    """Queue one heavy job for admission and execution in a forked worker."""
+
+    job_id: str
+    directory: str
+    request: Request
+
+    def apply(self, zygote: Zygote[Request, Answer]) -> bool:
+        zygote.admission.waiting.append(QueuedJob(self.job_id, self.directory, self.request))
+        return True
+
+
+@dataclass(frozen=True)
+class InterruptJob[Request, Answer](ZygoteCommand[Request, Answer]):
+    """Cancel one waiting or running job, killing and reaping its worker if already forked."""
+
+    job_id: str
+
+    def apply(self, zygote: Zygote[Request, Answer]) -> bool:
+        zygote.interrupt(self.job_id)
+        return True
+
+
+@dataclass(frozen=True)
+class StopZygote[Request, Answer](ZygoteCommand[Request, Answer]):
+    """Stop serving, killing and reaping every running worker so nothing is orphaned."""
+
+    def apply(self, zygote: Zygote[Request, Answer]) -> bool:
+        zygote.stop_all()
+        return False
+
+
 @dataclass
 class Zygote[Request, Answer]:
     """The single-threaded parent of every job's worker."""
@@ -181,17 +229,46 @@ class Zygote[Request, Answer]:
 
     def serve(self) -> None:
         while True:
-            workers = [running.answers for running in self.admission.running.values()]
-            for ready in wait([self.server, *workers], timeout=self.poll_seconds):
+            by_pipe = {running.answers: running for running in self.admission.running.values()}
+            for ready in wait([self.server, *by_pipe], timeout=self.poll_seconds):
                 if ready is self.server:
                     try:
-                        job_id, directory, request = self.server.recv()
+                        command: ZygoteCommand[Request, Answer] = self.server.recv()
                     except EOFError:
+                        self.stop_all()
                         return
-                    self.admission.waiting.append(QueuedJob(job_id, directory, request))
-                else:
-                    self._finish(ready)
+                    if not command.apply(self):
+                        return
+                elif ready in by_pipe and by_pipe[ready].pid in self.admission.running:
+                    self._finish(by_pipe[ready])
             self._start_admitted()
+
+    def interrupt(self, job_id: str) -> None:
+        """Cancel a waiting job or kill and reap a running worker for `job_id`."""
+
+        for queued in list(self.admission.waiting):
+            if queued.job_id == job_id:
+                self.admission.waiting.remove(queued)
+                self.server.send((job_id, self.failed("cancelled")))
+                return
+        for running in list(self.admission.running.values()):
+            if running.job.job_id == job_id:
+                self._kill_and_reap(running)
+                self.server.send((job_id, self.failed("cancelled")))
+                return
+
+    def stop_all(self) -> None:
+        """Kill and reap every running worker so stopping the zygote orphans nothing."""
+
+        for running in list(self.admission.running.values()):
+            self._kill_and_reap(running)
+
+    def _kill_and_reap(self, running: RunningJob[Request]) -> None:
+        try:
+            os.kill(running.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self._reap(running)
 
     def _start_admitted(self) -> None:
         while (admitted := self.admission.next_job(self._forecast)) is not None:
@@ -216,8 +293,7 @@ class Zygote[Request, Answer]:
         sender.close()
         self.admission.running[pid] = RunningJob(job, pid, answers, forecast_kib)
 
-    def _finish(self, answers: object) -> None:
-        running = next(job for job in self.admission.running.values() if job.answers is answers)
+    def _finish(self, running: RunningJob[Request]) -> None:
         try:
             answer, produced = running.answers.recv()
         except EOFError:

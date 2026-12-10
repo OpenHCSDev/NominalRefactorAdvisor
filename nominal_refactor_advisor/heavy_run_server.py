@@ -57,7 +57,13 @@ from zmqruntime.runner import serve_forever
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
-from nominal_refactor_advisor.heavy_run_zygote import start_zygote
+from nominal_refactor_advisor.heavy_run_zygote import (
+    InterruptJob,
+    RunJob,
+    StopZygote,
+    ZygoteCommand,
+    start_zygote,
+)
 from nominal_refactor_advisor.result_reuse import ResultReuse
 
 
@@ -282,33 +288,50 @@ class HeavyRunServer(ExecutionServer):
             worker.start()
             self._queue_workers.append(worker)
 
+    def _send_to_zygote(self, command: ZygoteCommand[HeavyRequest, HeavyAnswer]) -> bool:
+        try:
+            with self._sending:
+                self._zygote.send(command)
+        except (BrokenPipeError, EOFError, OSError):
+            return False
+        return True
+
     def _kill_worker_processes(self) -> int:
         """The zygote owns and reaps every worker; `ExecutionServer.run_execution`'s finally block
         must not kill the zygote when one job finishes."""
         return 0
 
+    def _interrupt_execution(self, execution_id: str) -> int:
+        """Cancel one waiting or running job in the zygote."""
+        return 1 if self._send_to_zygote(InterruptJob(execution_id)) else 0
+
     def stop(self) -> None:
         super().stop()
-        with self._sending:
-            self._zygote.close()
+        self._send_to_zygote(StopZygote())
         try:
             os.waitpid(self._zygote_pid, 0)
         except ChildProcessError:
             pass
+        with self._sending:
+            self._zygote.close()
 
     def _receive_answers(self) -> None:
         """Hand each answer the zygote sends to the thread waiting for it; when the zygote is
-        gone, every waiting job fails with that reason."""
+        gone, fail every waiting job and shut the server down so the next client spawns a fresh
+        server and zygote."""
 
         try:
             while True:
                 execution_id, answer = self._zygote.recv()
-                self._waiting.pop(execution_id).set_result(answer)
+                waiting = self._waiting.pop(execution_id, None)
+                if waiting is not None and not waiting.done():
+                    waiting.set_result(answer)
         except (EOFError, OSError):
             gone = OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
             for waiting in list(self._waiting.values()):
                 if not waiting.done():
                     waiting.set_exception(gone)
+            self.request_shutdown()
 
     def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:
         heavy = HeavyRequest.from_source(request.pipeline_code)
@@ -319,12 +342,9 @@ class HeavyRunServer(ExecutionServer):
             )
         answer: Future[HeavyAnswer] = Future()
         self._waiting[execution_id] = answer
-        try:
-            with self._sending:
-                self._zygote.send((execution_id, heavy.cwd, heavy))
-        except (BrokenPipeError, EOFError, OSError) as failure:
+        if not self._send_to_zygote(RunJob(execution_id, heavy.cwd, heavy)):
             self._waiting.pop(execution_id, None)
-            raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited: {failure}") from failure
+            raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
         self._answers[execution_id] = answer.result()
         self._last_finished = time.monotonic()
         return {}
