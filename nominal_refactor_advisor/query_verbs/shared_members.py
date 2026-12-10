@@ -54,15 +54,13 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
 
 
 class _MemberDeclarations(SharedKind):
-    """Kinds that compare a class's own members: each names the member kinds it reads and how two
+    """Kinds that compare a class's own members: each says which members it reads and how two
     copies compare."""
-
-    member_kinds: ClassVar[frozenset[str]]
 
     @classmethod
     @abstractmethod
-    def compares(cls, name: str, kind: str, abstract: bool) -> bool:
-        """Whether a member of this name, kind and abstractness is a declaration this kind reads."""
+    def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
+        """Whether a member of this name, shape and abstractness is a declaration this kind reads."""
 
     @classmethod
     @abstractmethod
@@ -72,22 +70,21 @@ class _MemberDeclarations(SharedKind):
     @classmethod
     def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
         bodies = dict(record.method_digests)
-        for name, kind, _line, signature, abstract, _is_function in record.members:
-            if cls.compares(name, kind, abstract):
+        for name, _kind, _line, signature, abstract, is_function in record.members:
+            if cls.compares(name, is_function, abstract):
                 yield Declaration(name, cls.text(signature, bodies.get(name, "")))
 
 
 class FieldKind(_MemberDeclarations):
-    """Class attributes and fields: equal when name, annotation and default are equal. Dunder
-    attributes (`__slots__`, registry keys) configure the class itself and are not compared."""
+    """Class attributes, fields and slots: equal when name, annotation and default are equal.
+    Dunder attributes (`__slots__`, registry keys) configure the class itself and are not
+    compared."""
 
     label = "field"
     command = "extract-mixin --members"
-    member_kinds = frozenset({"field", "classvar", "attr"})
-
     @classmethod
-    def compares(cls, name: str, kind: str, abstract: bool) -> bool:
-        return kind in cls.member_kinds and not name.startswith("__")
+    def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
+        return not is_function and not name.startswith("__")
 
     @classmethod
     def text(cls, signature: str, body: str) -> str:
@@ -99,11 +96,9 @@ class MethodKind(_MemberDeclarations):
 
     label = "method"
     command = "extract-mixin --members"
-    member_kinds = frozenset({"method", "property", "classmethod", "staticmethod"})
-
     @classmethod
-    def compares(cls, name: str, kind: str, abstract: bool) -> bool:
-        return kind in cls.member_kinds and not abstract
+    def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
+        return is_function and not abstract
 
     @classmethod
     def text(cls, signature: str, body: str) -> str:
