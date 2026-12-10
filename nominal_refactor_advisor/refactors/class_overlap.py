@@ -102,7 +102,7 @@ from nominal_refactor_advisor.class_references import (
     reads_as_type,
     subclass_test_subject,
 )
-from nominal_refactor_advisor.class_symbols import _referenced_bases
+from nominal_refactor_advisor.class_symbols import referenced_bases
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_declaration_source import (
@@ -398,6 +398,21 @@ class OverlapClass(ResolvedClassTarget):
     @property
     def symbol(self) -> str:
         return self.facts.symbol
+
+    @property
+    def header_line(self) -> int:
+        """First line of this class declaration, including any leading decorators."""
+
+        return min(
+            (decorator.lineno for decorator in self.node.decorator_list),
+            default=self.node.lineno,
+        )
+
+    def header_indentation(self, source: str) -> str:
+        """Leading whitespace of this class's first header line in `source`."""
+
+        header = source.splitlines(keepends=True)[self.header_line - 1]
+        return header[: len(header) - len(header.lstrip())]
 
     def declaration(
         self, snapshot: CodemodSourceSnapshot, name: str
@@ -2276,7 +2291,7 @@ class DescendantBaseDrop:
         return header.source_edits(
             header.with_base_items(
                 tuple(
-                    header.item_source(base)
+                    header.item_source_in(header.source, base)
                     for base in node.bases
                     if id(base) not in dropped
                 )
@@ -2424,7 +2439,7 @@ class ComposedAncestry:
         """Each direct base of the composer another of its bases, its owners first,
         already supplies, with that base (`DeclaredC3.restated_bases`)."""
 
-        referenced = tuple(_referenced_bases(self.composer.node))
+        referenced = tuple(referenced_bases(self.composer.node))
         if len(referenced) != len(self.composer.node.bases):
             return ()
         restated = self.c3.restated_bases(
@@ -2445,7 +2460,7 @@ class ComposedAncestry:
         dropped = frozenset(id(node) for node in self.redundant_bases)
         return (
             *(owner.name for owner in self.owners),
-            *(header.item_source(base) for base in self.composer.node.bases if id(base) not in dropped),
+            *(header.item_source_in(header.source, base) for base in self.composer.node.bases if id(base) not in dropped),
         )
 
     def rationale(self, rationale: str) -> str:
@@ -2509,7 +2524,7 @@ class ComposedAncestry:
             try:
                 after_d = self.c3.linearized_with(symbol, overrides)
             except NeedsInput:
-                referenced = tuple(_referenced_bases(descendant.node))
+                referenced = tuple(referenced_bases(descendant.node))
                 if len(referenced) != len(descendant.node.bases):
                     raise
                 listed = self.c3.bases(symbol)
@@ -5111,13 +5126,8 @@ class MixinCreation:
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         anchor = self.anchor
         source = self.snapshot.sources_by_file_path[anchor.file_path]
-        lines = source.splitlines(keepends=True)
-        first_line = min(
-            (decorator.lineno for decorator in anchor.node.decorator_list),
-            default=anchor.node.lineno,
-        )
-        header = lines[first_line - 1]
-        indentation = header[: len(header) - len(header.lstrip())]
+        first_line = anchor.header_line
+        indentation = anchor.header_indentation(source)
         member_indentation = indentation + "    "
         decorators = tuple(
             f"{indentation}@{self.decorator_source(source, decorator)}\n"

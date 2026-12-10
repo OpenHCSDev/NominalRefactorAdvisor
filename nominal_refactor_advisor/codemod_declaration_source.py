@@ -291,19 +291,13 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
         written = ast.get_source_segment(source, node)
         return written if written is not None and "\n" not in written else ast.unparse(node)
 
-    def item_source(self, node: ast.AST) -> str:
-        """A base or keyword as the header spells it, so a rewrite keeps its quotes
-        and spacing; an item spanning lines is re-flowed onto the new header."""
-
-        return self.item_source_in(self.source, node)
-
     @property
     def keyword_items(self) -> tuple[str, ...]:
-        return tuple(self.item_source(keyword) for keyword in self.node.keywords)
+        return tuple(self.item_source_in(self.source, keyword) for keyword in self.node.keywords)
 
     @property
     def base_items(self) -> tuple[str, ...]:
-        return tuple(self.item_source(base) for base in self.node.bases)
+        return tuple(self.item_source_in(self.source, base) for base in self.node.bases)
 
     @classmethod
     def require_rewritable(

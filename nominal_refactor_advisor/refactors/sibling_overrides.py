@@ -2574,7 +2574,7 @@ class ReplaceDirectBase(ChildBaseRebase):
         base_name: str,
     ) -> tuple[str, ...]:
         return tuple(
-            base_name if base is self.base_expr else header.item_source(base)
+            base_name if base is self.base_expr else header.item_source_in(header.source, base)
             for base in header.node.bases
         )
 
@@ -2607,7 +2607,7 @@ class PrependIntermediateBase(ChildBaseRebase):
         header: ClassHeaderSpanSourceAuthority,
         base_name: str,
     ) -> tuple[str, ...]:
-        return (base_name, *(header.item_source(base) for base in header.node.bases))
+        return (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases))
 
     def replaced_base_nodes(self) -> tuple[ast.AST, ...]:
         return ()

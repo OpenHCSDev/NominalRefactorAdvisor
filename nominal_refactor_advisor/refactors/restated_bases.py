@@ -14,7 +14,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.class_symbols import _referenced_bases
+from nominal_refactor_advisor.class_symbols import referenced_bases
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
@@ -57,7 +57,7 @@ class RestatedBaseDrop:
         its creation and every `__bases__` reader see nothing of the drop."""
 
         node = overlap.node
-        referenced = tuple(_referenced_bases(node))
+        referenced = tuple(referenced_bases(node))
         if len(referenced) != len(node.bases):
             raise NeedsInput(f"`{overlap.qualname}` has a computed base", NeededInput.SOURCE_CHANGE)
         verdicts = snapshot.class_overlap_verdicts
@@ -84,7 +84,7 @@ class RestatedBaseDrop:
         dropped = frozenset(id(base) for base, _supplier in self.dropped)
         return header.source_edits(
             header.with_base_items(
-                tuple(header.item_source(base) for base in node.bases if id(base) not in dropped)
+                tuple(header.item_source_in(header.source, base) for base in node.bases if id(base) not in dropped)
             ),
             file_path=self.overlap.file_path,
             rationale=rationale,

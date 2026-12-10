@@ -25,7 +25,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Self
 
-from nominal_refactor_advisor.class_symbols import _referenced_bases
+from nominal_refactor_advisor.class_symbols import referenced_bases
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
@@ -81,7 +81,7 @@ class ListedBases:
     @classmethod
     def of(cls, snapshot: CodemodSourceSnapshot, owner: OverlapClass) -> Self:
         node = owner.node
-        if len(tuple(_referenced_bases(node))) != len(node.bases):
+        if len(tuple(referenced_bases(node))) != len(node.bases):
             raise NeedsInput(f"`{owner.qualname}` has a computed base", NeededInput.SOURCE_CHANGE)
         listed = snapshot.class_overlap_verdicts.bases(owner.symbol)
         written = len(node.bases)
@@ -178,15 +178,27 @@ class BaseBundle:
 
         return min(
             (each for each in self.sources if each.file_path == self.sources[0].file_path),
-            key=lambda each: min(
-                (decorator.lineno for decorator in each.node.decorator_list),
-                default=each.node.lineno,
+            key=lambda each: each.header_line,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _OverlapClassFamilyOperation(RepositorySourceReprovedOperation):
+    """Operation claiming `self.target`'s `OverlapClass` as `CLASS_FAMILY`."""
+
+    def current_source_authority_claims(
+        self, context: CodemodSelectorContext
+    ) -> tuple[AuthorityClaim, ...]:
+        return (
+            AstTargetAuthorityClaim.from_target(
+                OverlapClass.require(context.execution_snapshot(), self.target),
+                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
 
 
 @dataclass(frozen=True, kw_only=True)
-class DeclareCompositeOperation(RepositorySourceReprovedOperation):
+class DeclareCompositeOperation(_OverlapClassFamilyOperation):
     """`class Composite(X, Y, Z)` declared above `target`, spelling each base as
     `target`'s header does; nothing uses it yet, so nothing changes."""
 
@@ -210,12 +222,8 @@ class DeclareCompositeOperation(RepositorySourceReprovedOperation):
             )
             for symbol in self.bases
         )
-        first_line = min(
-            (decorator.lineno for decorator in anchor.node.decorator_list),
-            default=anchor.node.lineno,
-        )
-        line = source.splitlines(keepends=True)[first_line - 1]
-        indentation = line[: len(line) - len(line.lstrip())]
+        first_line = anchor.header_line
+        indentation = anchor.header_indentation(source)
         return (
             SourceInsertion(
                 file_path=anchor.file_path,
@@ -228,16 +236,6 @@ class DeclareCompositeOperation(RepositorySourceReprovedOperation):
                 rationale=self.rationale_text(
                     f"Declare `{self.composite_name}` composing {', '.join(spelled)}."
                 ),
-            ),
-        )
-
-    def current_source_authority_claims(
-        self, context: CodemodSelectorContext
-    ) -> tuple[AuthorityClaim, ...]:
-        return (
-            AstTargetAuthorityClaim.from_target(
-                OverlapClass.require(context.execution_snapshot(), self.target),
-                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
         )
 
@@ -329,7 +327,7 @@ class CompositeSlot:
 
 
 @dataclass(frozen=True, kw_only=True)
-class RebaseOntoCompositeOperation(RepositorySourceReprovedOperation):
+class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
     """`target` lists `composite` in place of the bundle `bases`, at its proved slot."""
 
     composite: SourceRewriteTarget = codemod_payload_field(
@@ -368,16 +366,6 @@ class RebaseOntoCompositeOperation(RepositorySourceReprovedOperation):
             *import_edits,
             *header_edits,
             *obsolete_import_edits(snapshot, owner.file_path, replaced, rationale),
-        )
-
-    def current_source_authority_claims(
-        self, context: CodemodSelectorContext
-    ) -> tuple[AuthorityClaim, ...]:
-        return (
-            AstTargetAuthorityClaim.from_target(
-                OverlapClass.require(context.execution_snapshot(), self.target),
-                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-            ),
         )
 
 

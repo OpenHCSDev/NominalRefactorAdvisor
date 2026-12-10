@@ -204,7 +204,7 @@ def _unique_known_symbol_by_suffix(
     return _UniqueKnownSymbolSuffixIndex(known_symbols)
 
 
-def _referenced_bases(
+def referenced_bases(
     node: ast.ClassDef,
 ) -> Iterator[tuple[ast.expr, tuple[str, ...]]]:
     """Each base a name or attribute chain spells, with that chain; `Family[Key]` spells `Family`."""
