@@ -18,7 +18,6 @@ from nominal_refactor_advisor.foreign_family import (
     CallExpression,
     ConditionalBlock,
     NameExpression,
-    NameRead,
     NestedScope,
 )
 from nominal_refactor_advisor.audit.family import Family
@@ -517,17 +516,11 @@ class _FunctionBoundScope(_BoundScope):
 
 
 @dataclass(frozen=True)
-class ClassAttributeReaders(ABC):
+class ClassAttributeReaders:
     """Reads of one class attribute (`X.<attribute>`, or `vars(X)` for the
     namespace) anywhere in the repository, each judged by the class it reads."""
 
     snapshot: CodemodSourceSnapshot
-
-    @abstractmethod
-    def require_unread(self, indexed: CompactIndexedClass, changed: frozenset[str]) -> None:
-        """No read of this attribute sees `indexed` change `changed`: the bases it
-        gains or loses, the members it deletes, or the classes that join or leave
-        its direct subclasses. Every read that may see it is named at once."""
 
     def reaches(
         self, module: ParsedModule, read: ast.expr, indexed: CompactIndexedClass
@@ -732,7 +725,7 @@ class ClassAttributeReaders(ABC):
                     slice=inner,
                 ) if head in _ITERABLE_ANNOTATION_HEADS:
                     match inner:
-                        case ast.Tuple(elts=[elem, ast.Constant(value=Ellipsis)]):
+                        case ast.Tuple(elts=[elem, ast.Constant(value=tail)]) if tail is Ellipsis:
                             element = elem
                         case ast.Tuple():
                             return None
@@ -1781,53 +1774,78 @@ class ClassAttributeReaders(ABC):
         `while`, or grown by `W.extend(var_name.__subclasses__())`, so every element
         is a subclass of `X`."""
 
-        match self._single_assigned_local_rhs(module, scope, var_name):
-            case CallExpression(func=AttributeAccess(value=NameExpression(id=worklist), attr="pop")):
-                pass
-            case _:
+        popped_from = self._method_receiver(
+            self._single_assigned_local_rhs(module, scope, var_name), "pop"
+        )
+        for worklist in NameExpression.within((popped_from,)):
+            seeded = self._single_assigned_local_rhs(module, scope, worklist.id)
+            seed = self._listed_subclasses(seeded)
+            if seed is None:
                 return None
-        match self._single_assigned_local_rhs(module, scope, worklist):
-            case CallExpression(func=NameExpression(id="list"), args=[seed], keywords=[]) if (
-                self._subclasses_receiver(seed) is not None
-            ):
-                pass
-            case _:
-                return None
-        parents = module.syntax_index.parent_index
-        for name in NameExpression.within(ast.walk(scope)):
-            if name.id != worklist or not isinstance(name.ctx, NameRead):
-                continue
-            match parents.get(name):
-                case AttributeAccess(attr="pop"):
+            parents = module.syntax_index.parent_index
+            binding = parents.get(seeded)
+            for name in NameExpression.within(ast.walk(scope)):
+                if name.id != worklist.id or parents.get(name) is binding:
                     continue
-                case ConditionalBlock(test=test) if test is name:
-                    continue
-                case AttributeAccess(attr="extend") as extend if self._grows_by(
-                    parents.get(extend), var_name
+                use = parents.get(name)
+                call = parents.get(use)
+                if not (
+                    self._method_receiver(call, "pop") is name
+                    or any(block.test is name for block in ConditionalBlock.within((use,)))
+                    or (
+                        self._method_receiver(call, "extend") is name
+                        and self._grows_by(call, var_name)
+                    )
                 ):
-                    continue
-            return None
-        return seed
-
-    @staticmethod
-    def _subclasses_receiver(node: ast.AST | None) -> ast.expr | None:
-        """`R` when `node` is `R.__subclasses__()`."""
-
-        match node:
-            case CallExpression(
-                func=AttributeAccess(value=receiver, attr="__subclasses__"), args=[], keywords=[]
-            ):
-                return receiver
+                    return None
+            return seed
         return None
 
-    def _grows_by(self, call: ast.AST | None, var_name: str) -> bool:
-        """Whether `call` passes `var_name.__subclasses__()` as its one argument."""
+    @staticmethod
+    def _method_receiver(node: ast.AST | None, method: str) -> ast.expr | None:
+        """`R` when `node` is a call `R.method(...)`."""
 
-        match call:
-            case CallExpression(args=[grown], keywords=[]):
-                match self._subclasses_receiver(grown):
-                    case NameExpression(id=receiver):
-                        return receiver == var_name
+        for call in CallExpression.within((node,)):
+            for access in AttributeAccess.within((call.func,)):
+                if access.attr == method:
+                    return access.value
+        return None
+
+    @classmethod
+    def _subclasses_receiver(cls, node: ast.AST | None) -> ast.expr | None:
+        """`R` when `node` is `R.__subclasses__()`."""
+
+        for call in CallExpression.within((node,)):
+            if not call.args and not call.keywords:
+                return cls._method_receiver(call, "__subclasses__")
+        return None
+
+    @classmethod
+    def _listed_subclasses(cls, node: ast.AST | None) -> ast.expr | None:
+        """`X.__subclasses__()` when `node` is `list(X.__subclasses__())`."""
+
+        for call in CallExpression.within((node,)):
+            if (
+                any(function.id == "list" for function in NameExpression.within((call.func,)))
+                and len(call.args) == 1
+                and not call.keywords
+                and cls._subclasses_receiver(call.args[0]) is not None
+            ):
+                return call.args[0]
+        return None
+
+    @classmethod
+    def _grows_by(cls, node: ast.AST | None, var_name: str) -> bool:
+        """Whether `node` is a call whose one argument is `var_name.__subclasses__()`."""
+
+        for call in CallExpression.within((node,)):
+            if len(call.args) == 1 and not call.keywords:
+                return any(
+                    receiver.id == var_name
+                    for receiver in NameExpression.within(
+                        (cls._subclasses_receiver(call.args[0]),)
+                    )
+                )
         return False
 
     def _loop_iterable_for(
@@ -2125,7 +2143,7 @@ class ClassAttributeReaders(ABC):
 
 
 @dataclass(frozen=True)
-class ClassListReaders(ClassAttributeReaders):
+class ClassListReaders(ClassAttributeReaders, ABC):
     """Readers of a list a class holds of its relatives (`ClassListReads`): every
     read that reaches the class either provably misses the change, or is named."""
 
