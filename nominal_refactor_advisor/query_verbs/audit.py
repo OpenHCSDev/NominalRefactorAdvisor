@@ -45,7 +45,7 @@ from nominal_refactor_advisor.query_report_rows import (
 )
 from nominal_refactor_advisor.query_verbs.structure import (
     SubtreeScoped,
-    QueryVerb,
+    UnscopedQueryVerb,
     _BatchTargetQueryVerb,
     _OptionalTargetQueryVerb,
     _RootOnlyQueryVerb,
@@ -206,17 +206,12 @@ class CapabilityRestatements:
         return tuple(found)
 
 
-class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
+class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
     verb_name = "adoption-matrix"
     help_text = (
         "Capability x Consumer adoption skew matrix and 0-caller suitcase capability methods"
     )
-
-    @classmethod
-    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
-        """No `--in`. Its consumers are chosen with `--consumer-subtree`, which says what each prefix means for this report."""
-        del args
-        return ()
+    unscoped_because = "Its consumers are chosen with `--consumer-subtree`, which says what each prefix means for this report."
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -835,7 +830,7 @@ def _return_annotation_names_type(signature: str, type_short_name: str) -> bool:
     return type_short_name in tokens
 
 
-class ProducersQueryVerb(SubtreeScoped, QueryVerb):
+class ProducersQueryVerb(SubtreeScoped):
     verb_name = "producers"
     help_text = (
         "List every factory/sampler producing a domain type and group callers by consumer module"
@@ -1710,7 +1705,7 @@ class _ArgvBuilderHit(QueryReportRow):
     matched_reasons: tuple[str, ...]
 
 
-class ArgvBuildersQueryVerb(SubtreeScoped, _OptionalTargetQueryVerb):
+class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
     verb_name = "argv-builders"
     help_text = (
         "Find hand-built CLI argv lists/tuples and shell/f-string commands "

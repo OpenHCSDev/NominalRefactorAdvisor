@@ -82,9 +82,10 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
     ) -> QueryResult: ...
 
 
-class SubtreeScoped:
-    """A verb whose report `--in PREFIX` narrows to repository subtrees: it declares `--in` and
-    says which prefixes a run asked for, so `nra query` can check they name indexed files."""
+class SubtreeScoped(QueryVerb):
+    """A verb whose report `--in PREFIX` narrows to repository subtrees: it declares `--in`, says
+    which prefixes a run asked for (so `nra query` can check they name indexed files), and keeps a
+    location by the same prefix rule that check uses."""
 
     @staticmethod
     def add_scope_argument(parser: argparse.ArgumentParser, help_text: str) -> None:
@@ -101,22 +102,37 @@ class SubtreeScoped:
     def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
         return tuple(args.in_subtrees)
 
+    @classmethod
+    def in_scope(cls, args: argparse.Namespace, location: str) -> bool:
+        """Whether `location` (a path, or `path:line`) lies under a prefix this run asked for."""
+        prefixes = normalize_subtree_prefixes(cls.scoped_subtrees(args))
+        return matches_subtrees(location.partition(":")[0], prefixes)
 
-class SubtreeScopedQueryVerb(SubtreeScoped, QueryVerb):
+
+class UnscopedQueryVerb(QueryVerb):
+    """A verb that takes no `--in`, and says why in `unscoped_because`."""
+
+    unscoped_because: ClassVar[str]
+
+    @classmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        del args
+        return ()
+
+
+class SubtreeScopedQueryVerb(SubtreeScoped):
     """A whole-repository verb whose report `--in PATH` narrows to repository subtrees."""
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("root", nargs="?", default=".", help="Repository root (default: .)")
-        cls.add_scope_argument(parser, "Only report findings under this repository-relative path (repeatable)")
+        cls.add_scope_argument(
+            parser, "Only report findings under this repository-relative path (repeatable)"
+        )
 
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
         return [cls.verb_name, root, *(arg for target in targets for arg in ("--in", target))]
-
-    @staticmethod
-    def in_scope(args: argparse.Namespace, location: str) -> bool:
-        return not args.in_subtrees or location.startswith(tuple(args.in_subtrees))
 
     @classmethod
     def heading(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> str:
@@ -124,7 +140,7 @@ class SubtreeScopedQueryVerb(SubtreeScoped, QueryVerb):
         return f"{cls.verb_name.upper()} {index.root}{scope}"
 
 
-class _BatchTargetQueryVerb(SubtreeScoped, QueryVerb):
+class _BatchTargetQueryVerb(SubtreeScoped):
     """Shared batch-target CLI parsing (`target [target ...] [ROOT]`) for multi-target verbs."""
 
     target_help: ClassVar[str]
@@ -209,7 +225,7 @@ class _RootOnlyQueryVerb(QueryVerb):
         return [cls.verb_name, root]
 
 
-class _OptionalTargetQueryVerb(QueryVerb):
+class _OptionalTargetQueryVerb(SubtreeScoped):
     """Shared base for verbs accepting an optional `target [ROOT]` plus `--root`."""
 
     @classmethod

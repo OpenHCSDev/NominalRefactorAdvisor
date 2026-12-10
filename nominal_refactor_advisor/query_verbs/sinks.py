@@ -19,7 +19,7 @@ from nominal_refactor_advisor.query_records import (
     UseAccess,
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs.structure import QueryVerb
+from nominal_refactor_advisor.query_verbs.structure import UnscopedQueryVerb
 
 _DISK_WRITE_MODE_MARKERS: tuple[str, ...] = (
     '"w',
@@ -591,18 +591,13 @@ def _resolve_entrypoint_scopes(
     )
 
 
-class SinksQueryVerb(QueryVerb):
+class SinksQueryVerb(UnscopedQueryVerb):
     verb_name = "sinks"
     help_text = (
         "Trace inter-procedural disk/cuda/proc/net side-effect sinks from a method or function, "
         "splitting [IN-LOOP] vs [OUTSIDE-LOOP] call chains"
     )
-
-    @classmethod
-    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
-        """No `--in`. Where one value flows from its producer; the flow is followed wherever it goes, not filtered by path."""
-        del args
-        return ()
+    unscoped_because = "Where one value flows from its producer; the flow is followed wherever it goes, not filtered by path."
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:

@@ -26,7 +26,7 @@ from nominal_refactor_advisor.query_records import (
     matches_subtrees,
     normalize_subtree_prefixes,
 )
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScoped, QueryVerb
+from nominal_refactor_advisor.query_verbs.structure import SubtreeScoped, UnscopedQueryVerb
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,15 +51,10 @@ class _SliceSccRecord:
         }
 
 
-class DepsQueryVerb(QueryVerb):
+class DepsQueryVerb(UnscopedQueryVerb):
     verb_name = "deps"
     help_text = "Direct/transitive upstream and downstream module dependencies & cycles"
-
-    @classmethod
-    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
-        """No `--in`. One module's import edges: there is no list of sites for a path prefix to narrow."""
-        del args
-        return ()
+    unscoped_because = "One module's import edges: there is no list of sites for a path prefix to narrow."
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -204,15 +199,10 @@ class DepsQueryVerb(QueryVerb):
         return QueryResult.from_lines(lines, payload)
 
 
-class ExternalDepsQueryVerb(QueryVerb):
+class ExternalDepsQueryVerb(UnscopedQueryVerb):
     verb_name = "external-deps"
     help_text = "Transitive third-party package roots and shortest import chains"
-
-    @classmethod
-    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
-        """No `--in`. Third-party roots and the chains reaching them from one module or package; `--pkg` names what to trace."""
-        del args
-        return ()
+    unscoped_because = "Third-party roots and the chains reaching them from one module or package; `--pkg` names what to trace."
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -417,7 +407,7 @@ class _TypedMemberTarget:
         return receiver_fqn == self.head or receiver_fqn.endswith(f".{self.head}")
 
 
-class CallsQueryVerb(SubtreeScoped, QueryVerb):
+class CallsQueryVerb(SubtreeScoped):
     verb_name = "calls"
     help_text = (
         "Cross-repo call sites (including external/tensor methods) & dotted attribute "
@@ -639,15 +629,10 @@ class CallsQueryVerb(SubtreeScoped, QueryVerb):
         )
 
 
-class SliceQueryVerb(QueryVerb):
+class SliceQueryVerb(UnscopedQueryVerb):
     verb_name = "slice"
     help_text = "Intra-module declaration SCCs & extractable closures for monolith carving"
-
-    @classmethod
-    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
-        """No `--in`. One module's own declarations: the module is the whole scope."""
-        del args
-        return ()
+    unscoped_because = "One module's own declarations: the module is the whole scope."
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:

@@ -1052,7 +1052,7 @@ def _find_parallel_motif_clusters(
     return rows
 
 
-class ParallelPathsQueryVerb(SubtreeScoped, _OptionalTargetQueryVerb):
+class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
     verb_name = "parallel-paths"
     help_text = (
         "Generic graph clusterer finding (A) unrooted parallel method contracts, "
