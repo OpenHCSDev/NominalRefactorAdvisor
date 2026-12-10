@@ -1099,9 +1099,33 @@ def _summarize_module(
     tuple[FieldAccessTuple, ...],
     tuple[CallSiteTuple, ...],
 ]:
+    return _summarize_source(
+        identity,
+        identity.path.read_text(encoding="utf-8", errors="replace"),
+        mtime_ns=mtime_ns,
+        byte_size=byte_size,
+        repo_roots=repo_roots,
+    )
+
+
+def _summarize_source(
+    identity: PythonModulePathIdentity,
+    text: str,
+    *,
+    mtime_ns: int,
+    byte_size: int,
+    repo_roots: frozenset[str],
+) -> tuple[
+    QueryModuleRecord,
+    tuple[ReferenceSiteTuple, ...],
+    tuple[FieldAccessTuple, ...],
+    tuple[CallSiteTuple, ...],
+]:
+    """One module's index record and site shards, from `text` as the caller holds it (a
+    base revision's source, which the file on disk no longer has)."""
+
     source_path = identity.resolved_file_path
     module_name = identity.import_name
-    text = identity.path.read_text(encoding="utf-8", errors="replace")
     tree = ast.parse(text, filename=source_path)
 
     import_edges, top_bindings = _collect_imports(tree, identity)

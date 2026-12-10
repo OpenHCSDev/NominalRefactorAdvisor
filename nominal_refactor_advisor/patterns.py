@@ -1811,6 +1811,20 @@ class PatternId(IntEnum):
         ),
         witness_capabilities=(CapabilityTag.FAIL_LOUD_CONTRACTS,),
     )
+    SHADOWED_DIRECT_CALL = _pattern(
+        stable_id=138,
+        display_name="A Procedure Run Twice With Different Arguments",
+        required_relation=(
+            "A method that calls a procedure directly and then, later in the same straight-line "
+            "block, calls something that statically reaches the same procedure again with other "
+            "arguments runs it twice, and the two sites disagree about its inputs: the later run "
+            "decides, so the direct call is dead weight with stale arguments, or the two places "
+            "need one owner of those arguments (toad `SideBar.watch_collapsed`: "
+            "`set_collapsed(collapsed, side)` then `refresh_layout()` -> `present_controls()` -> "
+            "`set_collapsed(collapsed, edge, face)`)."
+        ),
+        witness_capabilities=(CapabilityTag.PROVENANCE,),
+    )
 
     def __new__(
         cls,

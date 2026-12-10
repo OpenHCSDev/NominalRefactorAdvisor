@@ -7,7 +7,7 @@ from abc import ABCMeta, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
 from typing import ClassVar, Self, cast
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference
+from nominal_refactor_advisor.ast_projection import EXIT_STATEMENT_NODES, ExpressionReference
 from nominal_refactor_advisor.declared_family import DeclaredFamily, ForeignAdapter
 
 
@@ -279,6 +279,12 @@ class ReturnStatement(ForeignFamily):
     members = (ast.Return,)
 
     value: ast.expr | None
+
+
+class FunctionExit(ForeignFamily):
+    """A statement that can leave its function before the statements after it run."""
+
+    members = EXIT_STATEMENT_NODES
 
 
 class BooleanOperation(ForeignFamily):
