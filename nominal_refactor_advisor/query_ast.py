@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar
-
 
 from nominal_refactor_advisor.ast_field_decoders import (
     capture_names,
@@ -19,7 +19,10 @@ from nominal_refactor_advisor.ast_field_decoders import (
 )
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import BuiltinCall
-from nominal_refactor_advisor.class_creation_store import CreatedClassStore, module_callees
+from nominal_refactor_advisor.class_creation_store import (
+    CreatedClassStore,
+    module_callees,
+)
 from nominal_refactor_advisor.import_cycle_cuts import (
     collect_module_lightweight_declarations,
 )
@@ -37,30 +40,30 @@ from nominal_refactor_advisor.query_ast_probes import (
     _name_or_attr_tail,
 )
 from nominal_refactor_advisor.query_collector import (
-    first_docstring_line,
     _ClassBodyPrecollectProbe,
     _ReferenceAndFieldCollector,
+    first_docstring_line,
 )
 from nominal_refactor_advisor.query_records import (
+    _BUILTIN_NAMES,
+    _ENUM_BASE_NAMES,
+    _MEMBER_ROSTER_ATTR_NAMES,
+    _STDLIB_ROOTS,
     AssignmentDecl,
     AsyncFunctionDecl,
     CallSiteTuple,
     ClassDecl,
-    FunctionDecl,
-    TypeAliasDecl,
     ClassMemberTuple,
     DataclassFieldTuple,
     FamilyKeySpecTuple,
     FieldAccessTuple,
+    FunctionDecl,
     ImportEdgeTuple,
     QueryClassRecord,
     QueryModuleRecord,
     QuerySymbolRecord,
     ReferenceSiteTuple,
-    _BUILTIN_NAMES,
-    _ENUM_BASE_NAMES,
-    _MEMBER_ROSTER_ATTR_NAMES,
-    _STDLIB_ROOTS,
+    TypeAliasDecl,
 )
 
 
@@ -327,6 +330,33 @@ class _ClassMemberStmtProbe(ShallowAstNodeProbe):
         """`__slots__ = ("_planes", "_lock")` declares each name as an instance attribute."""
         for slot in (name for item in ast.walk(node.value) for name in _constant_str_values(item)):
             self._members.append((slot, "slot", node.lineno, slot, False, False))
+
+
+def _method_digests(class_node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
+    """Each method's digest over its decorators, parameters and body, its docstring left out:
+    equal digests are one implementation written twice (`nra query shared-members`)."""
+
+    probe = _MethodDigestProbe()
+    for stmt in class_node.body:
+        probe.visit(stmt)
+    return tuple(probe.digests)
+
+
+class _MethodDigestProbe(ShallowAstNodeProbe):
+    def __init__(self) -> None:
+        self.digests: list[tuple[str, str]] = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.digests.append((node.name, _implementation_digest(node)))
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self.digests.append((node.name, _implementation_digest(node)))
+
+
+def _implementation_digest(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    shape = "\n".join(ast.dump(node) for node in (*function.decorator_list, function.args, *body))
+    return hashlib.sha256(shape.encode()).hexdigest()[:16]
 
 
 def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
@@ -1104,6 +1134,7 @@ def _summarize_module(
                     subclass_hook_computes=CreatedClassStore.of_module_callees(cls_node, callees)
                     .subclass_hook_bindings()
                     .computed,
+                    method_digests=_method_digests(cls_node),
                 )
             )
             _collect_classes(cls_node.body, qual)
