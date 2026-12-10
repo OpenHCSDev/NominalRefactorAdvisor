@@ -1109,9 +1109,7 @@ class ModuleDeclarationRelocation:
             file_path=declaration.file_path,
             source=snapshot.sources_by_file_path[declaration.file_path],
             declaration=declaration.node,
-            insertion_line=min(
-                (*(decorator.lineno for decorator in user.node.decorator_list), user.line)
-            ),
+            insertion_line=statement_start_line(user.node),
         )
 
     @property

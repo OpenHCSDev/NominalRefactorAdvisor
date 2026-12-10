@@ -9,6 +9,8 @@ sibling declares its constant `ClassVar`, and every duplicate method body goes.
 from __future__ import annotations
 
 import ast
+
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 import copy
 import keyword as keyword_module
 from collections.abc import Sequence
@@ -684,9 +686,7 @@ class SemanticOverlapMethodProof:
             )
         else:
             # Replace the `@abstractmethod` stub (including its decorator line) with ClassVar decls + concrete method.
-            first_line = min(
-                decorator.lineno for decorator in self.base_abstract_method.decorator_list
-            )
+            first_line = statement_start_line(self.base_abstract_method)
             start, _ = base_geometry.line_span_offsets(first_line, first_line)
             _, end = base_geometry.required_node_offsets(self.base_abstract_method)
             indent = " " * self.base_abstract_method.col_offset
