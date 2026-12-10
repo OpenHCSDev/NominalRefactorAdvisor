@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
-import io
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
@@ -148,17 +147,6 @@ class _ProjectScriptEntry(_EntryPointKind):
                     f"pyproject {name} = {target!r}",
                     declared_lines.get(scope, index.relpath(str(pyproject))),
                 )
-
-
-_FOREIGN_METHOD_NAMES: frozenset[str] = frozenset(
-    name
-    for foreign in (
-        str, bytes, int, float, list, tuple, dict, set, frozenset, Path, io.TextIOWrapper, io.BufferedReader
-    )
-    for name in dir(foreign)
-)
-"""Members of builtin, path and file values: a call of one on an untyped receiver is most likely
-that value's own method, not a repository method of the same name."""
 
 
 def _string_argument(call: ast.Call, position: int) -> str:
@@ -346,18 +334,13 @@ class _CallableValueOpen(_OpenEdgeKind):
 class _UntypedReceiverOpen(_OpenEdgeKind):
     label = "untyped-receiver"
     meaning = (
-        "a method call on a receiver of unknown class, named like a method that reaches the "
-        "target (names of str/bytes/list/dict/set/Path/file methods excepted)"
+        "a method call on a receiver of unknown class, named like a method that reaches the target"
     )
 
     @classmethod
     def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        leaf, dotted, _line, _scope, _loop, _expr = site
-        return (
-            "." in dotted
-            and leaf not in _FOREIGN_METHOD_NAMES
-            and not probe.callees(src_path, site)
-        )
+        _leaf, dotted, _line, _scope, _loop, _expr = site
+        return "." in dotted and not probe.callees(src_path, site)
 
     @classmethod
     def applies(
