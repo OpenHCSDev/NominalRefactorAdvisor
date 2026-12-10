@@ -2724,18 +2724,23 @@ class FamilySuperReads(AnsweredMethod):
 
 
 @dataclass(frozen=True)
-class MroResolvedMember(FamilySuperReads):
-    """A member by name, read where the class family's MRO picks which class answers it:
-    `x.m`, `getattr(x, "m")`, `super().m`, or a lookup by a name that may spell it, on a
-    receiver that may be the family. A read of one class's own namespace (`vars(c)["m"]`,
-    `c.__dict__.get("m")`, a helper reading `vars(base)` for each base of `__mro__`) gets
-    that class's own binding whichever class wins, so it never sees the winner change."""
+class NamedFamilyMember(FamilySuperReads):
+    """A member of a class family given by its name rather than read off its declaration."""
 
     member_name: str
 
     @property
     def name(self) -> str:
         return self.member_name
+
+
+@dataclass(frozen=True)
+class MroResolvedMember(NamedFamilyMember):
+    """A member by name, read where the class family's MRO picks which class answers it:
+    `x.m`, `getattr(x, "m")`, `super().m`, or a lookup by a name that may spell it, on a
+    receiver that may be the family. A read of one class's own namespace (`vars(c)["m"]`,
+    `c.__dict__.get("m")`, a helper reading `vars(base)` for each base of `__mro__`) gets
+    that class's own binding whichever class wins, so it never sees the winner change."""
 
     def namespace_reads(self, sites: _DynamicAttributeLookupFact) -> tuple[_DynamicLookupSite, ...]:
         """None: a namespace read takes one class's own binding, not the MRO winner."""

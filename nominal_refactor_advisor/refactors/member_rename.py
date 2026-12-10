@@ -66,9 +66,9 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredUse,
     ClassBinding,
-    FamilySuperReads,
     FieldWalk,
     MethodReference,
+    NamedFamilyMember,
     ReceiverBinding,
     TypedReceiver,
 )
@@ -113,21 +113,15 @@ class FieldReplacingCall(FieldPassingCall):
 
 
 @dataclass(frozen=True)
-class FamilyMember(FamilySuperReads, ABC):
+class FamilyMember(NamedFamilyMember, ABC):
     """A member declared in the body of a class, with the family that answers it: every
     family class that declares it again and, for a dataclass field, every proved call that
     passes it. A codemod over the member (rename, delete) says what it does with them."""
-
-    member_name: str
 
     FIELD_NAME_READERS: ClassVar[frozenset[str]] = frozenset({"asdict", "astuple", "fields"})
     """Calls that hand a dataclass's field names on as strings."""
     NAME_KEYED_BASES: ClassVar[frozenset[str]] = frozenset({"NamedTuple", "TypedDict"})
     """Bases whose members other code builds and reads by name."""
-
-    @property
-    def name(self) -> str:
-        return self.member_name
 
     @property
     @abstractmethod
