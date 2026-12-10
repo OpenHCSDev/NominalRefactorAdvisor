@@ -12,6 +12,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
 
 from nominal_refactor_advisor.query_ast import member_source_span
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import (
     QueryResult,
     RepositoryQueryIndex,
@@ -236,12 +237,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             default="",
             help="Filter override table to one method/attribute name",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=40,
-            help="Max subclass tree rows to print (default: 40; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=40, what="Max subclass tree rows")
 
     @staticmethod
     def _build_subclass_tree_rows(
@@ -431,11 +427,11 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 )
 
         subclass_rows = cls._build_subclass_tree_rows(index, target.fqn, subclasses)
-        limit = int(args.limit)
+        limit = args.limit
         if subclass_rows:
             scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
             lines.append(f"  subclasses ({len(subclass_rows)}{scope_note}):")
-            shown_subs = subclass_rows if limit <= 0 else subclass_rows[:limit]
+            shown_subs = limit.take(subclass_rows)
             for sub, depth, _parent_fqn, desc_count, bypasses in shown_subs:
                 sub_loc = f"{index.relpath(index.module_source_path(sub.owner_module))}:{sub.start_line}"
                 indent = "    " + ("  " * depth)
@@ -445,10 +441,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 elif bypasses:
                     suffix = f"  [direct base — bypasses {', '.join(bypasses)}]"
                 lines.append(f"{indent}{sub.fqn}  ({sub_loc}){suffix}")
-            if limit > 0 and len(subclass_rows) > limit:
-                lines.append(
-                    f"    ... +{len(subclass_rows) - limit} more (pass --limit 0 to expand)"
-                )
+            lines.extend(limit.more(len(subclass_rows), "    "))
 
         for external_base, external_subs in sorted(
             index.external_base_subclasses_by_short_name.get(target.short_name, {}).items()
@@ -556,12 +549,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             action="store_true",
             help="Suppress untyped/name-only and unrelated-receiver matches on member queries",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=40,
-            help="Max caller/reference sites to print (default: 40)",
-        )
+        ResultLimit.add_argument(parser, default=40, what="Max caller/reference sites")
 
     @classmethod
     def execute_one(
@@ -629,18 +617,15 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 continue
             lines.append(f"    [{role}] ({len(role_refs)}):")
             for r_file, r_line, r_scope, _r_role, r_expr in role_refs:
-                if shown >= args.limit:
+                if args.limit.full(shown):
                     break
                 lines.append(
                     f"      {index.relpath(r_file)}:{r_line}  in {r_scope}  :: {r_expr}"
                 )
                 shown += 1
-            if shown >= args.limit:
+            if args.limit.full(shown):
                 break
-        if len(refs) > shown:
-            lines.append(
-                f"    ... +{len(refs) - shown} more (pass --limit N to expand)"
-            )
+        lines.extend(ResultLimit.hidden_line(len(refs), shown, "    "))
 
         source_snippet = ""
         if args.source and mod_path:
@@ -878,7 +863,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             mod_path, cls_file, m_line, include_source
         )
 
-        limit = int(args.limit)
+        limit = args.limit
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
         lines = [
             header,
@@ -887,27 +872,21 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         ]
         if overrides:
             lines.append(f"  overrides in family ({len(overrides)}{scope_note}):")
-            shown_ov = overrides if limit <= 0 else overrides[:limit]
+            shown_ov = limit.take(overrides)
             for ov_cls, ov_row in shown_ov:
                 ov_file = index.relpath(index.module_source_path(ov_cls.owner_module))
                 lines.append(
                     f"    {ov_cls.fqn}.{ov_row[0]}  [{ov_row[1]}]  "
                     f"({ov_file}:{ov_row[2]})  :: {ov_row[3]}"
                 )
-            if limit > 0 and len(overrides) > limit:
-                lines.append(
-                    f"    ... +{len(overrides) - limit} more (pass --limit 0 to expand)"
-                )
+            lines.extend(limit.more(len(overrides), "    "))
         lines.append(f"  direct qualified refs ({len(refs)}{scope_note}):")
-        shown_direct = refs if limit <= 0 else refs[:limit]
+        shown_direct = limit.take(refs)
         for r in shown_direct:
             lines.append(
                 f"    {index.relpath(r[0])}:{r[1]}  in {r[2]}  :: {r[4]}"
             )
-        if limit > 0 and len(refs) > limit:
-            lines.append(
-                f"    ... +{len(refs) - limit} more (pass --limit N to expand)"
-            )
+        lines.extend(limit.more(len(refs), "    "))
         lines.append(
             f"  attribute refs across repo ({len(attr_refs)} total{scope_note}: "
             f"{len(typed_refs)} typed match [{receiver_short}], "
@@ -917,29 +896,23 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         typed_only = bool(args.typed_only)
         if typed_refs:
             lines.append(f"    [typed matches: {receiver_short}] ({len(typed_refs)}):")
-            shown_typed = typed_refs if limit <= 0 else typed_refs[:limit]
+            shown_typed = limit.take(typed_refs)
             for a_path, a_line, a_scope, a_mode, a_owner, a_recv in shown_typed:
                 recv_short = a_recv.rsplit(".", 1)[-1]
                 lines.append(
                     f"      {index.relpath(a_path)}:{a_line}  in {a_scope}  "
                     f"({a_owner}.{m_name} : {recv_short}) [{a_mode}]"
                 )
-            if limit > 0 and len(typed_refs) > limit:
-                lines.append(
-                    f"      ... +{len(typed_refs) - limit} more (pass --limit 0 to expand)"
-                )
+            lines.extend(limit.more(len(typed_refs), "      "))
         if untyped_refs and not typed_only:
             lines.append(f"    [untyped / name-only] ({len(untyped_refs)}):")
-            untyped_cap = len(untyped_refs) if limit <= 0 else min(limit, 10)
-            for a_path, a_line, a_scope, a_mode, a_owner, _a_recv in untyped_refs[:untyped_cap]:
+            shown_untyped = limit.within(10).take(untyped_refs)
+            for a_path, a_line, a_scope, a_mode, a_owner, _a_recv in shown_untyped:
                 lines.append(
                     f"      {index.relpath(a_path)}:{a_line}  in {a_scope}  "
                     f"({a_owner}.{m_name}) [{a_mode}]"
                 )
-            if len(untyped_refs) > untyped_cap:
-                lines.append(
-                    f"      ... +{len(untyped_refs) - untyped_cap} more (pass --limit 0 to expand)"
-                )
+            lines.extend(ResultLimit.hidden_line(len(untyped_refs), len(shown_untyped), "      "))
         if other_typed_refs and not typed_only:
             top_other = ", ".join(
                 f"{name} ({count})"
@@ -955,17 +928,14 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             lines.append(
                 f"    [other typed receivers] ({len(other_typed_refs)}): {top_other}{extra_other}"
             )
-            other_cap = len(other_typed_refs) if limit <= 0 else min(limit, 10)
-            for a_path, a_line, a_scope, a_mode, a_owner, a_recv in other_typed_refs[:other_cap]:
+            shown_other = limit.within(10).take(other_typed_refs)
+            for a_path, a_line, a_scope, a_mode, a_owner, a_recv in shown_other:
                 recv_short = a_recv.rsplit(".", 1)[-1]
                 lines.append(
                     f"      {index.relpath(a_path)}:{a_line}  in {a_scope}  "
                     f"({a_owner}.{m_name} : {recv_short}) [{a_mode}]"
                 )
-            if len(other_typed_refs) > other_cap:
-                lines.append(
-                    f"      ... +{len(other_typed_refs) - other_cap} more (pass --limit 0 to expand)"
-                )
+            lines.extend(ResultLimit.hidden_line(len(other_typed_refs), len(shown_other), "      "))
         if include_source and source_snippet:
             lines.append("  source:")
             lines.extend(f"  {line}" for line in source_snippet.splitlines())
@@ -980,7 +950,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             )
 
         override_payloads: list[dict[str, object]] = []
-        shown_override_sources = overrides if limit <= 0 else overrides[:limit]
+        shown_override_sources = limit.take(overrides)
         override_source_map: dict[tuple[str, int], str] = {}
         if args.all_sources and shown_override_sources:
             for ov_cls, ov_row in shown_override_sources:
@@ -1164,7 +1134,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             owner_source_path, owner_source_path, m_line, bool(args.source)
         )
 
-        limit = int(args.limit)
+        limit = args.limit
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
         lines = [
             header,
@@ -1174,17 +1144,14 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         ]
         if overrides:
             lines.append(f"  overrides in family ({len(overrides)}{scope_note}):")
-            shown_ov = overrides if limit <= 0 else overrides[:limit]
+            shown_ov = limit.take(overrides)
             for ov_cls, ov_row in shown_ov:
                 ov_file = index.relpath(index.module_source_path(ov_cls.owner_module))
                 lines.append(
                     f"    {ov_cls.fqn}.{ov_row[0]}  [{ov_row[1]}]  "
                     f"({ov_file}:{ov_row[2]})  :: {ov_row[3]}"
                 )
-            if limit > 0 and len(overrides) > limit:
-                lines.append(
-                    f"    ... +{len(overrides) - limit} more (pass --limit 0 to expand)"
-                )
+            lines.extend(limit.more(len(overrides), "    "))
         filter_note = (
             f", filtered receiver={receiver_query!r}, excluded_other_typed={excluded_other}"
             if receiver_query
@@ -1200,19 +1167,16 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             fam_label = fam_key if fam_key == "<untyped>" else fam_key.rsplit(".", 1)[-1]
             lines.append(f"    {fam_label} ({len(fam_rows)})  [{fam_key}]:")
             for s_path, s_line, s_scope, s_mode, s_expr, _s_recv in fam_rows:
-                if limit > 0 and shown >= limit:
+                if limit.full(shown):
                     break
                 lines.append(
                     f"      {index.relpath(s_path)}:{s_line}  in {s_scope}  "
                     f":: {s_expr} [{s_mode}]"
                 )
                 shown += 1
-            if limit > 0 and shown >= limit:
+            if limit.full(shown):
                 break
-        if limit > 0 and total_sites > shown:
-            lines.append(
-                f"    ... +{total_sites - shown} more (pass --limit 0 to expand)"
-            )
+        lines.extend(ResultLimit.hidden_line(total_sites, shown, "    "))
         if args.source and source_snippet:
             lines.append("  source:")
             lines.extend(f"  {line}" for line in source_snippet.splitlines())
@@ -1536,12 +1500,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             action="store_true",
             help="Only show accesses inside for/async for/while/comprehension loops",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=30,
-            help="Max sites per category (declare/write/read) to print (default: 30; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=30, what="Max sites per category (declare/write/read)")
 
     @classmethod
     def execute_one(
@@ -1638,7 +1597,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
 
         counts_json: dict[str, int] = {}
         sites_json: dict[str, list[dict[str, object]]] = {}
-        limit = int(args.limit)
+        limit = args.limit
         for label, sites in categories:
             counts_json[label] = len(sites)
             sites_json[label] = [
@@ -1655,7 +1614,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             if not sites:
                 continue
             lines.append(f"  [{label}] ({len(sites)}):")
-            shown = sites if limit <= 0 else sites[:limit]
+            shown = limit.take(sites)
             for s_path, s_line, s_scope, s_owner, s_loop, s_recv in shown:
                 loop_tag = f" [loop={s_loop}]" if s_loop > 0 else ""
                 recv_tag = f" : {s_recv.rsplit('.', 1)[-1]}" if s_recv else ""
@@ -1663,20 +1622,18 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
                     f"    {index.relpath(s_path)}:{s_line}  in {s_scope}  "
                     f"({s_owner}.{field_name}{recv_tag}){loop_tag}"
                 )
-            if limit > 0 and len(sites) > limit:
-                lines.append(f"    ... +{len(sites) - limit} more")
+            lines.extend(limit.more(len(sites), "    "))
 
         if receiver_filter is not None and untyped_sites:
             lines.append(f"  [untyped / name-only] ({len(untyped_sites)}):")
-            shown_u = untyped_sites if limit <= 0 else untyped_sites[:limit]
+            shown_u = limit.take(untyped_sites)
             for u_path, u_line, u_scope, u_mode, u_owner, u_loop in shown_u:
                 loop_tag = f" [loop={u_loop}]" if u_loop > 0 else ""
                 lines.append(
                     f"    {index.relpath(u_path)}:{u_line}  in {u_scope}  "
                     f"({u_owner}.{field_name}) [{u_mode}]{loop_tag}"
                 )
-            if limit > 0 and len(untyped_sites) > limit:
-                lines.append(f"    ... +{len(untyped_sites) - limit} more")
+            lines.extend(limit.more(len(untyped_sites), "    "))
 
         if receiver_filter is not None and other_receiver_counts:
             other_summary = ", ".join(
@@ -1739,12 +1696,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
             default=2,
             help="Minimum intersecting member names required to report a roster or sibling family (default: 2)",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=40,
-            help="Max roster/family hits per section to print (default: 40; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=40, what="Max roster/family hits per section")
 
     @classmethod
     def execute_one(
@@ -1887,8 +1839,8 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
             f"  members: {member_preview}",
             f"  dict / literal rosters intersecting >= {min_overlap} names ({len(roster_hits)}{scope_note}):",
         ]
-        limit = int(args.limit)
-        shown_rosters = roster_hits if limit <= 0 else roster_hits[:limit]
+        limit = args.limit
+        shown_rosters = limit.take(roster_hits)
         for (
             r_file,
             r_line,
@@ -1909,25 +1861,19 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
                 f"    {r_file}:{r_line}  in {r_scope}  [{kind_tag}]  "
                 f"{len(r_matched)}/{r_total} matched: {', '.join(r_matched)}{extra_note}"
             )
-        if limit > 0 and len(roster_hits) > limit:
-            lines.append(
-                f"    ... +{len(roster_hits) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(roster_hits), "    "))
         lines.append(
             f"  colliding sibling families ({len(colliding_families)}):"
         )
         shown_fams = (
-            colliding_families if limit <= 0 else colliding_families[:limit]
+            limit.take(colliding_families)
         )
         for c_fqn, c_file, c_line, c_overlap, c_total in shown_fams:
             lines.append(
                 f"    {c_fqn}  ({c_file}:{c_line})  "
                 f"{len(c_overlap)}/{c_total} matched: {', '.join(c_overlap)}"
             )
-        if limit > 0 and len(colliding_families) > limit:
-            lines.append(
-                f"    ... +{len(colliding_families) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(colliding_families), "    "))
 
         if roster_hits or colliding_families:
             lines.append("")

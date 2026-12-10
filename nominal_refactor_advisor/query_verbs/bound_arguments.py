@@ -20,6 +20,7 @@ import argparse
 from collections import defaultdict
 from dataclasses import dataclass
 
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
@@ -221,9 +222,7 @@ class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
             default=_DEFAULT_MIN_METHODS,
             help=f"Methods sharing the leading parameter (default: {_DEFAULT_MIN_METHODS})",
         )
-        parser.add_argument(
-            "--limit", type=int, default=20, help="Families to print (default: 20; 0=all)"
-        )
+        ResultLimit.add_argument(parser, default=20, what="Families")
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
@@ -233,7 +232,7 @@ class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
             if family.co_calls or family.derived_pairs or family.wrapper_pairs
             if cls.in_scope(args, family.location)
         ]
-        shown = families if args.limit <= 0 else families[: args.limit]
+        shown = args.limit.take(families)
         lines = [
             cls.heading(index, args),
             f"  summary: families={len(families)} (with co-calls or derived pairs)",

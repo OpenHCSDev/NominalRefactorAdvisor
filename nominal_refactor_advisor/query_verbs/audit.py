@@ -23,6 +23,7 @@ from nominal_refactor_advisor.adoption_reach import (
     HandWiredSite,
     UnitReach,
 )
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
     CallableDecl,
@@ -276,12 +277,7 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
             metavar="PATH",
             help="Also write the consumer x capability matrix as one HTML page",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=40,
-            help="Max rows per section to print (default: 40; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=40, what="Max rows per section")
 
     @staticmethod
     def _normalize_consumer_prefixes(
@@ -659,7 +655,7 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
         args: argparse.Namespace,
     ) -> QueryResult:
         snap = cls.analyze(index, args)
-        limit = int(args.limit)
+        limit = args.limit
         total_units = len(snap.consumer_unit_names)
         lines = [
             f"ADOPTION-MATRIX root={index.root} mode={snap.unit_mode}",
@@ -680,21 +676,18 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
             f"ZERO-CALLER CAPABILITY METHODS (SUITCASES) ({len(snap.zero_caller_rows)}):"
         )
         shown_zero = (
-            snap.zero_caller_rows if limit <= 0 else snap.zero_caller_rows[:limit]
+            limit.take(snap.zero_caller_rows)
         )
         for zero_row in shown_zero:
             lines.append(
                 f"  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, "
                 f"inherited_by={zero_row.subclass_count}, external_callers=0)"
             )
-        if limit > 0 and len(snap.zero_caller_rows) > limit:
-            lines.append(
-                f"  ... +{len(snap.zero_caller_rows) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(snap.zero_caller_rows), "  "))
 
         lines.append("")
         lines.append(f"PARTIAL-ADOPTION SKEW ({len(snap.partial_rows)}):")
-        shown_partial = snap.partial_rows if limit <= 0 else snap.partial_rows[:limit]
+        shown_partial = limit.take(snap.partial_rows)
         for adopt_row in shown_partial:
             adopted_str = ", ".join(adopt_row.adopted_units[:6])
             missing_str = ", ".join(adopt_row.missing_units[:6])
@@ -707,17 +700,14 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
                 f"  {adopt_row.adopted_count}/{adopt_row.total_units}  {adopt_row.capability} "
                 f"({adopt_row.location})  has=[{adopted_str}]  missing=[{missing_str}{missing_more}]"
             )
-        if limit > 0 and len(snap.partial_rows) > limit:
-            lines.append(
-                f"  ... +{len(snap.partial_rows) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(snap.partial_rows), "  "))
 
         lines.append("")
         lines.append(
             f"INHERITED BY SOME, WIRED BY HAND BY OTHERS ({len(snap.hand_wired_rows)}, hops={snap.hops}):"
         )
         shown_hand_wired = (
-            snap.hand_wired_rows if limit <= 0 else snap.hand_wired_rows[:limit]
+            limit.take(snap.hand_wired_rows)
         )
         for cell_row in shown_hand_wired:
             lines.append(
@@ -727,10 +717,7 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
                 f"missing=[{', '.join(cell_row.missing_units)}]"
             )
             lines.extend(f"    {site.text}" for site in cell_row.hand_sites)
-        if limit > 0 and len(snap.hand_wired_rows) > limit:
-            lines.append(
-                f"  ... +{len(snap.hand_wired_rows) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(snap.hand_wired_rows), "  "))
         if args.html_path:
             html_path = Path(args.html_path)
             html_path.write_text(
@@ -748,19 +735,14 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
         if snap.unadopted_rows:
             lines.append("")
             lines.append(f"UNADOPTED IN CONSUMERS ({len(snap.unadopted_rows)}):")
-            shown_unadopted = (
-                snap.unadopted_rows
-                if limit <= 0
-                else snap.unadopted_rows[: min(limit, 20)]
-            )
+            shown_unadopted = limit.within(20).take(snap.unadopted_rows)
             for unadopted_row in shown_unadopted:
                 lines.append(
                     f"  0/{unadopted_row.total_units}  {unadopted_row.capability} ({unadopted_row.location})"
                 )
-            if len(snap.unadopted_rows) > len(shown_unadopted):
-                lines.append(
-                    f"  ... +{len(snap.unadopted_rows) - len(shown_unadopted)} more (pass --limit 0 to expand)"
-                )
+            lines.extend(
+                ResultLimit.hidden_line(len(snap.unadopted_rows), len(shown_unadopted), "  ")
+            )
 
         if snap.hand_wired_rows or snap.zero_caller_rows:
             lines.append("")
@@ -869,12 +851,7 @@ class ProducersQueryVerb(QueryVerb):
             metavar="SUBTREE",
             help="Restrict caller/external-producer reporting to relative subtree prefix(es)",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=40,
-            help="Max rows per section to print (default: 40; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=40, what="Max rows per section")
 
     @classmethod
     def execute(
@@ -1032,7 +1009,7 @@ class ProducersQueryVerb(QueryVerb):
                         )
         external_producers.sort(key=lambda r: (r.location, r.name))
 
-        limit = int(args.limit)
+        limit = args.limit
         lines = [
             f"PRODUCERS {target.fqn}  ({target_rel}:{target.start_line})",
             (
@@ -1043,7 +1020,7 @@ class ProducersQueryVerb(QueryVerb):
             "",
             f"OWNED FACTORIES ({len(owned_rows)}):",
         ]
-        shown_owned = owned_rows if limit <= 0 else owned_rows[:limit]
+        shown_owned = limit.take(owned_rows)
         for row in shown_owned:
             mods_preview = ", ".join(row.consumer_modules[:4])
             extra = (
@@ -1059,7 +1036,7 @@ class ProducersQueryVerb(QueryVerb):
 
         lines.append("")
         lines.append(f"EXTERNAL PRODUCERS (-> {target.short_name}) ({len(external_producers)}):")
-        shown_ext = external_producers if limit <= 0 else external_producers[:limit]
+        shown_ext = limit.take(external_producers)
         for ext_row in shown_ext:
             via = (
                 f"  via=[{', '.join(ext_row.called_factories)}]"
@@ -1067,10 +1044,7 @@ class ProducersQueryVerb(QueryVerb):
                 else ""
             )
             lines.append(f"  {ext_row.name}  ({ext_row.location}){via}")
-        if limit > 0 and len(external_producers) > limit:
-            lines.append(
-                f"  ... +{len(external_producers) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(external_producers), "  "))
 
         lines.append("")
         lines.append(f"CONSUMER MODULES ({len(consumer_module_factories)}):")
@@ -1078,17 +1052,14 @@ class ProducersQueryVerb(QueryVerb):
             consumer_module_factories.items(),
             key=lambda item: (-sum(item[1].values()), item[0]),
         )
-        shown_consumers = consumer_items if limit <= 0 else consumer_items[:limit]
+        shown_consumers = limit.take(consumer_items)
         for mod_rel, counter in shown_consumers:
             summary = ", ".join(
                 f"{fname} x{cnt}"
                 for fname, cnt in sorted(counter.items(), key=lambda x: (-x[1], x[0]))
             )
             lines.append(f"  {mod_rel} -> {summary}")
-        if limit > 0 and len(consumer_items) > limit:
-            lines.append(
-                f"  ... +{len(consumer_items) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(consumer_items), "  "))
 
         return QueryResult.from_lines(
             lines,
@@ -1791,12 +1762,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
             default=0,
             help="Minimum distinct --flags required on a builder site (default: 0)",
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=40,
-            help="Max builder sites to print (default: 40; 0=all)",
-        )
+        ResultLimit.add_argument(parser, default=40, what="Max builder sites")
 
     @staticmethod
     def _normalize_flag(raw: str) -> str:
@@ -2074,8 +2040,8 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
             header = f"ARGV BUILDERS in {index.root} — {len(hits)} sites{scope_note}{flag_note}"
 
         lines = [header]
-        limit = int(args.limit)
-        shown = hits if limit <= 0 else hits[:limit]
+        limit = args.limit
+        shown = limit.take(hits)
         for hit in shown:
             flag_text = ", ".join(hit.flags[:8])
             extra_flags = f" (+{len(hit.flags) - 8})" if len(hit.flags) > 8 else ""
@@ -2090,10 +2056,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                 f"[{hit.builder_kind}]{reason_tag}{flags_part}"
             )
             lines.append(f"    :: {hit.preview}")
-        if limit > 0 and len(hits) > limit:
-            lines.append(
-                f"  ... +{len(hits) - limit} more (pass --limit 0 to expand)"
-            )
+        lines.extend(limit.more(len(hits), "  "))
         if repeated_clusters:
             lines.append(f"  repeated command clusters ({len(repeated_clusters)}):")
             for ckey, rows in repeated_clusters[:12]:
