@@ -25,15 +25,17 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import asdict, dataclass
 from functools import cache, wraps
 from importlib import import_module
 from pathlib import Path
-from typing import ClassVar, Protocol, cast
+from typing import Any, ClassVar, Protocol, cast
 
 from pycodify import Assignment, generate_python_source
 from zmqruntime.config import ZMQConfig
@@ -143,15 +145,23 @@ class HeavyRequest:
         return cast(HeavyRequest, namespace["request"])
 
 
+class OtherNraCode(RuntimeError):
+    """The server's code is not the code a request expects; the request's run fails in the
+    server and the caller runs it itself."""
+
+
 @dataclass(frozen=True)
 class HeavyAnswer:
-    """What a request printed and returned. `answered` is False when the server runs other code
-    than the request's, and the caller runs it itself."""
+    """What a request printed and returned."""
 
     exit_code: int
     stdout: str
     stderr: str
-    answered: bool = True
+
+    @classmethod
+    def of(cls, record: ExecutionRecord) -> HeavyAnswer:
+        """The answer a completed record carries: `finalize_execution_record` puts it there."""
+        return cls(**cast(dict[str, Any], record.results_summary))
 
     def replay(self) -> int:
         """Print the answer as the run would have, and return its exit code."""
@@ -194,15 +204,21 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
 
 @dataclass(frozen=True)
 class HeavyRunConfig(ZMQConfig):
-    """The server's address: its sockets and log live under NRA's cache home, apart from
-    OpenHCS's, in a hidden directory. The cache sweep evicts every other directory there beyond
-    its newest few, and it evicted this one under a live server, so the next run started a second
-    server instead of finding the first."""
+    """The server's address, one per cache home, apart from OpenHCS's.
+
+    Its sockets live in the user's runtime directory (`$XDG_RUNTIME_DIR`, else the temporary
+    directory), in a directory named for a digest of the cache home. Not under the cache home:
+    a Unix socket path holds at most 107 bytes, and a cache home a user chooses can be longer,
+    which killed the server at startup (nra-forge, #nra 31189); and the cache sweep evicts
+    directories there, which removed a live server's sockets."""
 
     app_name: str = "nra"
 
     def socket_root(self) -> Path:
-        return advisor_cache_layout.persistent_cache_home() / ".heavy-run-server"
+        cache_home = str(advisor_cache_layout.persistent_cache_home().resolve())
+        digest = hashlib.sha256(cache_home.encode()).hexdigest()[:12]
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+        return Path(runtime) / f"nra-heavy-run-{digest}"
 
 
 class HeavyRunServer(ExecutionServer):
@@ -219,12 +235,12 @@ class HeavyRunServer(ExecutionServer):
 
     def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:
         heavy = HeavyRequest.from_source(request.pipeline_code)
-        answer = (
-            _run_in_this_process(heavy)
-            if heavy.code == code_identity()
-            else HeavyAnswer(0, "", "", answered=False)
-        )
-        self._answers[execution_id] = answer
+        if heavy.code != code_identity():
+            raise OtherNraCode(
+                "it imported NRA code whose files have changed since it started; "
+                "it answers when it next starts"
+            )
+        self._answers[execution_id] = _run_in_this_process(heavy)
         self._last_finished = time.monotonic()
         return {}
 
@@ -253,10 +269,13 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     def send_data(self, data: object) -> None:
         """Heavy runs travel on the control channel only."""
 
+    @staticmethod
+    def log_path() -> Path:
+        """The server's log: a file in the cache home, which the sweep never removes."""
+        return HeavyRun.lock_path().with_name("heavy-run-server.log")
+
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
-        log = self.config.socket_root() / "server.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("ab") as output:
+        with self.log_path().open("ab") as output:
             return subprocess.Popen(
                 [
                     sys.executable,
@@ -274,25 +293,60 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
             )
 
     @classmethod
-    def answer(cls, request: HeavyRequest) -> HeavyAnswer | None:
-        """The server's answer to `request`, or None when no server of this code can answer."""
+    def outcome(cls, request: HeavyRequest) -> HeavyOutcome:
+        """The server's answer to `request`, or why this process must run it."""
 
         client = cls()
         try:
             if not client.connect(timeout=cls.connect_seconds):
-                return None
+                return RunsHere(f"the host's heavy NRA server did not start; see {cls.log_path()}")
             print(
                 "nra: running this in the host's heavy NRA server (one heavy run per host)",
                 file=sys.stderr,
                 flush=True,
             )
-            record = ExecutionWaitResult.from_wire(client.execute(request)).execution
-        except EndpointLaunchMismatchError:
-            return None
+            waited = ExecutionWaitResult.from_wire(client.execute(request))
+            record = waited.require_completed_execution(
+                "the host's heavy NRA server could not answer",
+                expected_execution_id=str(waited.execution_id),
+            )
+        except EndpointLaunchMismatchError as refusal:
+            return RunsHere(f"the host's heavy NRA server runs other NRA code: {refusal}")
+        except RuntimeError as failure:
+            return RunsHere(str(failure))
         finally:
             client.disconnect()
-        summary = None if record is None else record.results_summary
-        return None if summary is None else HeavyAnswer(**summary)
+        return ServerAnswered(HeavyAnswer.of(record))
+
+
+class HeavyOutcome(ABC):
+    """How a heavy run gets its result: from the host's server, or in this process."""
+
+    @abstractmethod
+    def result(self, own: Callable[[], int]) -> int:
+        """The run's exit code; `own` runs it in this process."""
+
+
+@dataclass(frozen=True)
+class ServerAnswered(HeavyOutcome):
+    answer: HeavyAnswer
+
+    def result(self, own: Callable[[], int]) -> int:
+        return self.answer.replay()
+
+
+@dataclass(frozen=True)
+class RunsHere(HeavyOutcome):
+    """No server of this code answered. The run executes in this process, queued behind any other
+    heavy run, and says so: a server that silently failed would put every concurrent gate back
+    in its own 1-3 GB process."""
+
+    reason: str
+
+    def result(self, own: Callable[[], int]) -> int:
+        print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
+        with HeavyRun.held():
+            return own()
 
 
 def heavy_run[**Params](
@@ -307,11 +361,8 @@ def heavy_run[**Params](
         def heavy(*args: Params.args, **kwargs: Params.kwargs) -> int:
             if HeavyRun.holding():
                 return run(*args, **kwargs)
-            answer = HeavyRunClient.answer(HeavyRequest.here(request_argv(*args, **kwargs)))
-            if answer is not None and answer.answered:
-                return answer.replay()
-            with HeavyRun.held():
-                return run(*args, **kwargs)
+            request = HeavyRequest.here(request_argv(*args, **kwargs))
+            return HeavyRunClient.outcome(request).result(lambda: run(*args, **kwargs))
 
         return heavy
 
