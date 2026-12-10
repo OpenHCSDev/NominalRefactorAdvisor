@@ -103,9 +103,10 @@ class ExtendedMethod(FamilySuperReads):
         """Every call the family answers; a reference not called is unseen."""
 
         reached = self.reaching(self.references())
-        lookup = self.lookup_reaching_family()
-        if lookup is not None:
-            self.unseen.append(f"a lookup by a name that is not a constant may reach {self.name!r}: {lookup}")
+        self.unseen.extend(
+            f"a lookup by a name that is not a constant may reach {self.name!r}: {lookup}"
+            for lookup in self.lookups_reaching_family()
+        )
         found: list[ResolvedCall] = []
         for receiver, binding in reached:
             site = receiver.site

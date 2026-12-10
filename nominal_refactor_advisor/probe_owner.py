@@ -344,6 +344,10 @@ class ReceiverType(ABC):
         """Why this answer types no receiver, for a refusal to name."""
         return "the type checker gives no type for the receiver"
 
+    def require_inferred(self, context: str) -> InferredReceiverType:
+        """Return this receiver as an inferred type, or raise `NeedsInput` naming `context`."""
+        raise NeedsInput(f"{context}: {self.untyped_detail()}", NeededInput.PROOF)
+
     def inferred_instance_classes(self) -> tuple[str, ...]:
         """Inferred class symbols when every runtime value of this receiver is an instance."""
         return ()
@@ -379,6 +383,10 @@ class InferredReceiverType(ReceiverType):
     value being `C` or a subclass; empty when any value is not known so."""
     conjunctions: tuple[tuple[str, ...], ...] = ()
     """Union branches of conjunctive class bounds (`((A, B),)` for `<subclass of A and B>`)."""
+
+    def require_inferred(self, context: str) -> InferredReceiverType:
+        del context
+        return self
 
     def branch_conjunctions(self) -> tuple[tuple[str, ...], ...]:
         """Union branches of conjunctive class bounds, defaulting to singleton branches."""

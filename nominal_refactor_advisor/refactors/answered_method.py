@@ -6,7 +6,7 @@ import ast
 import re
 from dataclasses import dataclass
 from functools import cached_property
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import ClassVar, Protocol, cast
 
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
@@ -784,6 +784,7 @@ class AnsweredMethod:
         undeclared = declared.undeclared
         multi_undeclared = declared.multi_undeclared
         blocking_needs = list(declared.blocking_needs)
+        untyped: list[ValueError] = []
         snapshot = self.snapshot
         if undeclared or multi_undeclared:
             all_spans: list[ReceiverSpan] = list(undeclared)
@@ -791,14 +792,16 @@ class AnsweredMethod:
                 all_spans.extend(extra_spans)
             answers = snapshot.type_checker.receiver_types(tuple(dict.fromkeys(all_spans)))
             for span, receiver in undeclared.items():
-                answer = answers[span]
-                if not isinstance(answer, InferredReceiverType):
-                    raise NeedsInput(f"{receiver.where}: {answer.untyped_detail()}", NeededInput.PROOF)
+                try:
+                    inferred = answers[span].require_inferred(receiver.where)
+                except NeedsInput as missing:
+                    untyped.append(missing)
+                    continue
                 try:
                     if self.answers(
-                        answer.classes,
+                        inferred.classes,
                         receiver.where,
-                        non_nominal=not answer.instances and not answer.families,
+                        non_nominal=not inferred.instances and not inferred.families,
                         member_name=receiver.member_name(self.name),
                     ):
                         reached.append((receiver, ReceiverBinding(self.symbol)))
@@ -807,19 +810,19 @@ class AnsweredMethod:
             for receiver, extra_spans in multi_undeclared:
                 verdicts: list[bool] = []
                 for span in extra_spans:
-                    answer = answers[span]
-                    if not isinstance(answer, InferredReceiverType):
-                        raise NeedsInput(
-                            f"{receiver.where}: for a binding of `{ast.unparse(receiver.expression)}`, "
-                            f"{answer.untyped_detail()}",
-                            NeededInput.PROOF,
+                    try:
+                        inferred = answers[span].require_inferred(
+                            f"{receiver.where}: for a binding of `{ast.unparse(receiver.expression)}`"
                         )
+                    except NeedsInput as missing:
+                        untyped.append(missing)
+                        break
                     try:
                         verdicts.append(
                             self.answers(
-                                answer.classes,
+                                inferred.classes,
                                 receiver.where,
-                                non_nominal=not answer.instances and not answer.families,
+                                non_nominal=not inferred.instances and not inferred.families,
                                 member_name=receiver.member_name(self.name),
                             )
                         )
@@ -834,8 +837,9 @@ class AnsweredMethod:
                             f"{receiver.where} reads `{ast.unparse(receiver.expression)}`, whose "
                             f"bindings include both `{self.symbol}` and another type"
                         )
-        if blocking_needs:
-            raise NeedsInput("; ".join(blocking_needs), NeededInput.SOURCE_CHANGE)
+        NeedsInput.refuse_all(
+            [*untyped, *(NeedsInput(need, NeededInput.SOURCE_CHANGE) for need in blocking_needs)]
+        )
         return reached
 
     def declared_reach(self, receivers: Sequence[TypedReceiver]) -> _DeclaredReach:
@@ -993,26 +997,20 @@ class AnsweredMethod:
                     found.append(f"{parsed.file_path}:{constant.lineno}")
         return tuple(found)
 
-    def lookup_reaching_family(self) -> str | None:
-        """Where an attribute lookup by a name that is not a constant may run on a
+    def lookups_reaching_family(self) -> tuple[str, ...]:
+        """Every attribute lookup by a name that is not a constant that may run on a
         family receiver; such a lookup can reach the member through any string that
         spells it. A lookup that only takes names, or whose receiver this proof
-        cannot type, may."""
+        cannot type, may. All of them at once, so one scan shows every site to answer."""
 
+        found: list[str] = []
         receivers: list[TypedReceiver] = []
         unbounded: list[TypedReceiver] = []
         namespaces: list[TypedReceiver] = []
         unbounded_namespaces: list[TypedReceiver] = []
-        reachable_paths = self._family_reachable_file_paths
-        for parsed in self.snapshot.parsed_modules:
-            if reachable_paths is not None and parsed.file_path not in reachable_paths:
-                continue
-            sites = parsed.fact(_DynamicAttributeLookupFact)
-            if sites.unconditional_where is not None:
-                return sites.unconditional_where
-            for site in sites.field_lookups:
-                if site.reaches_name(self):
-                    return site.receiver.where
+        for sites in self._reachable_lookup_sites():
+            found.extend(sites.unconditional_wheres)
+            found.extend(site.receiver.where for site in sites.field_lookups if site.reaches_name(self))
             for site in self.namespace_reads(sites):
                 if not site.reaches_name(self):
                     continue
@@ -1020,26 +1018,38 @@ class AnsweredMethod:
                     unbounded_namespaces.append(site.receiver)
                     continue
                 if next(CallExpression.within((site.receiver.expression,)), None) is not None:
-                    return site.receiver.where
+                    found.append(site.receiver.where)
+                    continue
                 namespaces.append(site.receiver)
             for site in sites.receivers:
-                if site.names.spells(self):
-                    receivers.append(site.receiver)
-                elif site.reaches_name(self):
-                    unbounded.append(site.receiver)
+                site.names.collect_receiver(self, site.receiver, receivers, unbounded)
         try:
-            reached = self.reaching(receivers)
-            classes = [
-                owner
+            found.extend(receiver.where for receiver, _binding in self.reaching(receivers))
+        except ValueError as error:
+            found.append(str(error))
+        try:
+            found.extend(
+                owner.where
                 for receiver, binding in self.reaching(namespaces)
                 for owner in binding.namespace_owners(receiver)
-            ]
+            )
         except ValueError as error:
-            return str(error)
-        found = [receiver for receiver, _binding in reached] + classes
-        if found:
-            return found[0].where
-        return self._unbounded_lookup_on_family(unbounded, unbounded_namespaces)
+            found.append(str(error))
+        return (*found, *self._unbounded_lookups_on_family(unbounded, unbounded_namespaces))
+
+    def _reachable_lookup_sites(self) -> Iterator[_DynamicAttributeLookupFact]:
+        """The dynamic lookup sites of every scanned module that can hold a family instance."""
+
+        reachable_paths = self._family_reachable_file_paths
+        for parsed in self.snapshot.parsed_modules:
+            if reachable_paths is None or parsed.file_path in reachable_paths:
+                yield parsed.fact(_DynamicAttributeLookupFact)
+
+    def collect_enumerated_lookup(self, receiver: TypedReceiver, unbounded: list[TypedReceiver]) -> None:
+        """Record a `getattr(x, f.name)` over `fields(x)` as blocking; a rename overrides this
+        because moving the field moves what the walk reads by construction."""
+
+        unbounded.append(receiver)
 
     def namespace_reads(self, sites: _DynamicAttributeLookupFact) -> tuple[_DynamicLookupSite, ...]:
         """The module's namespace reads by a name that is not a constant (`vars(x)[k]`) that
@@ -1047,21 +1057,23 @@ class AnsweredMethod:
 
         return sites.namespaces
 
-    def _unbounded_lookup_on_family(
+    def _unbounded_lookups_on_family(
         self, lookups: Sequence[TypedReceiver], namespaces: Sequence[TypedReceiver],
-    ) -> str | None:
+    ) -> tuple[str, ...]:
         """Where a lookup whose name is not bounded runs on a receiver declared to be the
         family (an instance for an attribute lookup, the class for a namespace read):
-        that one blocks. Any other is listed instead: nothing shows its name can be this
+        those block. Any other is listed instead: nothing shows its name can be this
         member, so typing its receiver (a whole-repository mypy build) would buy no
         proof of harm, and if it ever does spell the old name it fails loudly at
         runtime."""
 
+        blocking: list[str] = []
         unresolved: list[str] = []
         for lookup in lookups:
             try:
                 if self.declared_reach((lookup,)).reached:
-                    return lookup.where
+                    blocking.append(lookup.where)
+                    continue
             except ValueError:
                 pass
             unresolved.append(lookup.where)
@@ -1071,7 +1083,8 @@ class AnsweredMethod:
                     binding.namespace_owners(receiver)
                     for receiver, binding in self.declared_reach((namespace,)).reached
                 ):
-                    return namespace.where
+                    blocking.append(namespace.where)
+                    continue
             except ValueError:
                 pass
             unresolved.append(namespace.where)
@@ -1080,7 +1093,7 @@ class AnsweredMethod:
             CodemodProgress.phase(
                 f"dynamic lookups not bounded, not blocking ({len(unresolved)}): {shown}"
             )
-        return None
+        return tuple(blocking)
 
 
 @dataclass(frozen=True)
@@ -1135,6 +1148,21 @@ class _LookupNames(ABC):
         not bounded never spells it by this test; it only fails to rule it out."""
 
         return self.reaches(method)
+
+    def collect_receiver(
+        self,
+        method: AnsweredMethod,
+        receiver: TypedReceiver,
+        receivers: list[TypedReceiver],
+        unbounded: list[TypedReceiver],
+    ) -> None:
+        if self.spells(method):
+            receivers.append(receiver)
+        elif self.reaches(method):
+            unbounded.append(receiver)
+
+    def collect_followed_enumeration(self, method: AnsweredMethod, where: str, out: list[str]) -> None:
+        del method, where, out
 
     def judged_without_receiver(self, site: _DynamicLookupSite) -> _DynamicLookupSite | None:
         """The site, when its names alone decide it although its receiver is untyped;
@@ -1563,6 +1591,28 @@ class _DeclaredFieldName(_LookupNames):
         return method.is_dataclass_field
 
 
+class _EnumeratedFieldName(_DeclaredFieldName):
+    """The lookup of a `FieldWalk` whose names also leave the loop: `getattr(x, f.name)`
+    for `f` in `fields(x)` or `fields(type(x))`. It reads whatever the field is named now,
+    so a change that moves the field's name (a rename) moves what it reads by
+    construction; it reaches the member only for a change that does not."""
+
+    def collect_receiver(
+        self,
+        method: AnsweredMethod,
+        receiver: TypedReceiver,
+        receivers: list[TypedReceiver],
+        unbounded: list[TypedReceiver],
+    ) -> None:
+        del receivers
+        if self.reaches(method):
+            method.collect_enumerated_lookup(receiver, unbounded)
+
+    def collect_followed_enumeration(self, method: AnsweredMethod, where: str, out: list[str]) -> None:
+        if self.reaches(method):
+            out.append(where)
+
+
 class _ParsedStringName(_LookupNames):
     """A lookup by a name the function cuts from strings (a `qualname.split(".")` walk, a
     decoded key, `node.attr` of `ast.parse(text)`, an environment value), never a raw
@@ -1575,26 +1625,36 @@ class _ParsedStringName(_LookupNames):
 
 @dataclass(frozen=True)
 class FieldWalk:
-    """A loop over `dataclasses.fields(x)` whose target's name is read only as
-    `getattr(x, f.name)` (or hasattr/setattr/delattr) on that same `x`; its other
-    attributes (`f.metadata`, `f.type`) carry no name. Every name it hands out is one `x`
-    declares and goes straight back to `x`: a rename moves the declaration and the lookup
-    together, no name leaves the loop as a string, and a method is never a field."""
+    """A loop over `dataclasses.fields(x)` or `fields(type(x))` whose target's name is
+    read back as `getattr(x, f.name)` (or hasattr/setattr/delattr) on that same `x`; its
+    other attributes (`f.metadata`, `f.type`) carry no name. Each such lookup reads
+    whatever the field of `x` is named now, so a field rename moves the declaration and
+    the lookup together, and a method is never a field. A name the loop also hands on
+    (a dict key, a serialized form) `escapes`: it changes with the rename."""
 
     lookups: tuple[ast.AST, ...]
+    escapes: tuple[ast.AST, ...]
 
     FIELD_CALLS: ClassVar[frozenset[tuple[str, ...]]] = frozenset({("fields",), ("dataclasses", "fields")})
 
+    @property
+    def closed(self) -> bool:
+        """Whether no field name leaves the loop: every name it hands out goes straight
+        back to `x`."""
+
+        return not self.escapes
+
     @classmethod
     def of(cls, call: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> FieldWalk | None:
-        """The walk `call` drives, when `call` is `fields(x)` iterated by a loop whose
-        target never reaches anything but a lookup on `x`; None otherwise."""
+        """The walk `call` drives, when `call` is `fields(x)` (or `fields(type(x))`)
+        iterated by a loop whose target's name is looked up on `x` at least once; None
+        otherwise."""
 
         reference = ExpressionReference.decoded(call)
         loop = LoopIteration.decoded(parents.get(call))
         match reference.arguments:
-            case (receiver,) if reference.callee.attribute_chain in cls.FIELD_CALLS and not reference.keywords.entries:
-                pass
+            case (enumerated,) if reference.callee.attribute_chain in cls.FIELD_CALLS and not reference.keywords.entries:
+                receiver = cls._instance_of(enumerated)
             case _:
                 return None
         if loop is None or loop.iterable is not call:
@@ -1609,10 +1669,22 @@ class FieldWalk:
             if node is not loop.target and ExpressionReference.decoded(node).identifier == bound
         ]
         named = [use for use in uses if not cls._nameless_read(use, parents)]
-        lookups = tuple(cls._own_lookup(use, bound, ast.dump(receiver), parents) for use in named)
-        if not named or None in lookups:
+        found = [(use, cls._own_lookup(use, bound, ast.dump(receiver), parents)) for use in named]
+        lookups = tuple(lookup for _use, lookup in found if lookup is not None)
+        if not lookups:
             return None
-        return cls(tuple(lookup for lookup in lookups if lookup is not None))
+        return cls(lookups, tuple(use for use, lookup in found if lookup is None))
+
+    @staticmethod
+    def _instance_of(enumerated: ast.expr) -> ast.expr:
+        """The instance whose fields `fields(...)` enumerates: `x` of `type(x)`, else the
+        argument itself."""
+
+        reference = ExpressionReference.decoded(enumerated)
+        match reference.arguments:
+            case (instance,) if reference.callee.attribute_chain == ("type",) and not reference.keywords.entries:
+                return instance
+        return enumerated
 
     @staticmethod
     def _nameless_read(use: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
@@ -1677,7 +1749,7 @@ class _NamespaceSite:
 class _DynamicAttributeLookupFact(ParsedModuleFact):
     """Dynamic attribute and namespace lookup sites collected once per module."""
 
-    unconditional_where: str | None
+    unconditional_wheres: tuple[str, ...]
     namespaces: tuple[_DynamicLookupSite, ...]
     receivers: tuple[_DynamicLookupSite, ...]
     field_lookups: tuple[_DynamicLookupSite, ...] = ()
@@ -1707,12 +1779,12 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                         target_aliases.add(
                             ImportBoundNameProjection(statement).alias_bound_name(alias)
                         )
-        field_walk_lookups = frozenset(
-            lookup
-            for candidate in node_index.calls
+        walks = [
+            walk for candidate in node_index.calls
             if (walk := FieldWalk.of(candidate, node_index.parents)) is not None
-            for lookup in walk.lookups
-        )
+        ]
+        field_walk_lookups = frozenset(lookup for walk in walks if walk.closed for lookup in walk.lookups)
+        enumerating_lookups = frozenset(lookup for walk in walks if not walk.closed for lookup in walk.lookups)
         for _index, call in syntax_index.indexed_nodes_of_type(ast.Call):
             site = _NamespaceSite.of(module, call, node_index)
             if site is not None:
@@ -1731,7 +1803,9 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
             where = f"{module.file_path}:{call.lineno}"
             if call in field_walk_lookups:
                 continue
-            lookup_names = _LookupNames.of(module, names, node_index)
+            lookup_names = (
+                _EnumeratedFieldName() if call in enumerating_lookups else _LookupNames.of(module, names, node_index)
+            )
             if callee_name in AttributeLookup.NAME_LOOKUPS:
                 parent = node_index.parents.get(call)
                 if (
@@ -1754,7 +1828,7 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                 if judged is not None:
                     field_lookups.append(judged)
                     continue
-                return cls(where, (), ())
+                return cls((where,), (), ())
             for receiver in _literal_loop_values(call.args[0], node_index.parents) or (
                 call.args[0],
             ):
@@ -1764,7 +1838,7 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
                         lookup_names,
                     )
                 )
-        return cls(None, tuple(namespaces), tuple(receivers), tuple(field_lookups))
+        return cls((), tuple(namespaces), tuple(receivers), tuple(field_lookups))
 
 
 
@@ -2757,8 +2831,7 @@ class MroResolvedMember(NamedFamilyMember):
             return (str(unproved),)
         if reached:
             return (reached[0][0].where,)
-        lookup = self.lookup_reaching_family()
-        return () if lookup is None else (lookup,)
+        return self.lookups_reaching_family()
 
     def own_namespace_reads(self) -> tuple[str, ...]:
         """Where the member is read from a class's own namespace by its name: a string that

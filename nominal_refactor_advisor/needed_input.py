@@ -8,7 +8,7 @@ way owner picks already are.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from enum import StrEnum
 from typing import Self
 
@@ -125,6 +125,12 @@ class NeedsInput(ValueError):
                 check()
             except ValueError as error:
                 refused.append(error)
+        cls.refuse_all(refused)
+
+    @classmethod
+    def refuse_all(cls, refused: Sequence[ValueError]) -> None:
+        """Refuse once, naming every refusal in `refused`; nothing when it is empty."""
+
         if len(refused) == 1:
             raise refused[0]
         if refused:
