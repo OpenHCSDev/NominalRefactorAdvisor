@@ -45,7 +45,7 @@ from nominal_refactor_advisor.ast_annotation_types import (
     is_unresolved_any_type,
 )
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, SourceModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, SourceModule, suspend_cyclic_gc
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
@@ -1189,7 +1189,7 @@ class BuiltTypeChecker(TypeCheckerSession):
         )
 
 
-def _fine_grained_update_fits(delta_size: int, corpus: Mapping[str, str]) -> bool:
+def _fine_grained_update_fits(delta_size: int, corpus: Mapping[str, object]) -> bool:
     """Whether a delta of `delta_size` modules is one fine-grained update of `corpus`,
     rather than a different corpus that a fresh build serves better."""
 
@@ -1543,6 +1543,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._raw_by_file.clear()
         self._formatted_by_file.clear()
         self._split_typed_coords_by_file.clear()
+        self._failed = True
         del self._manager
         gc.collect()
         started = perf_counter()
@@ -1551,8 +1552,8 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 result = build.build(build_sources, self._options, fscache=self._fscache)
                 self._manager = update_mod.FineGrainedBuildManager(result)
         except errors.CompileError:
-            self._failed = True
             return False
+        self._failed = False
         self._state_by_path = {
             state.xpath: state for state in self._manager.graph.values()
         }
@@ -2244,7 +2245,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                     try:
                         touched_b = self._apply_delta_and_touched(group_b, [], shared)
                         if touched_b is None:
-                            sub_payload = pickle.dumps((False, None))
+                            sub_payload = pickle.dumps((False, traceback.format_exc()))
                         else:
                             new_deps_b: set[str] = set()
                             for mod, _p, _t in group_b:
@@ -3062,17 +3063,7 @@ class FineGrainedTypeErrors:
         update_mod = importlib.import_module("mypy.server.update")
         util_mod = importlib.import_module("mypy.util")
 
-        options = TypeCheckerSession.options()
-        options.incremental = True
-        options.fine_grained_incremental = True
-        options.use_fine_grained_cache = False
-        options.local_partial_types = True
-        options.cache_dir = os.devnull
-        options.export_types = False
-        options.preserve_asts = True
-        options.ignore_errors = False
-        options.native_parser = False
-
+        options = cls.options()
         unique, _shared = TypeCheckerSession.unique_sources(sources, options)
         fscache: FileSystemCache = fscache_mod.FileSystemCache()
         hash_digest: Callable[[bytes], str] = util_mod.hash_digest
@@ -3123,12 +3114,45 @@ class FineGrainedTypeErrors:
         )
         return engine, TypeErrors(dict(engine._errors_by_file))
 
-    def errors_for(self, sources: SourceState) -> TypeErrors | None:
-        if self._source_checker is not None:
-            if self._source_checker._failed or not self._source_checker._flush_deferred_split_delta():
-                self._failed = True
-                return None
-            self._mtime = self._source_checker._mtime
+    @staticmethod
+    def options() -> Options:
+        """The shared build's options: held in memory and updated fine-grained."""
+
+        options = TypeCheckerSession.options()
+        options.incremental = True
+        options.fine_grained_incremental = True
+        options.use_fine_grained_cache = False
+        options.local_partial_types = True
+        options.cache_dir = os.devnull
+        options.export_types = False
+        options.preserve_asts = True
+        options.ignore_errors = False
+        options.native_parser = False
+        return options
+
+    @property
+    def module_count(self) -> int:
+        """How many modules this build holds."""
+
+        return len(self._path_by_module)
+
+    @staticmethod
+    def update_fits(before: SourceState, after: SourceState) -> bool:
+        """Whether a build of `before` would answer `after` with one fine-grained update, by the
+        limit `errors_for` applies, counted before anything is built."""
+
+        known = {module: (path, text) for path, module, text in before.state}
+        wanted = {module: (path, text) for path, module, text in after.state}
+        changed = sum(1 for module, entry in wanted.items() if known.get(module) != entry)
+        removed = sum(1 for module in known if module not in wanted)
+        return _fine_grained_update_fits(changed + removed, known)
+
+    def _delta(
+        self, sources: SourceState
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]]]:
+        """The modules `sources` changes against this build, with their path and text, and the
+        modules it removes."""
+
         unique, _shared = TypeCheckerSession.unique_sources(sources, self._options)
         next_by_module = {
             source.module: (path, source.text or "") for path, source in unique
@@ -3144,6 +3168,15 @@ class FineGrainedTypeErrors:
             for module_name, path in self._path_by_module.items()
             if module_name not in next_by_module
         ]
+        return changed, removed
+
+    def errors_for(self, sources: SourceState) -> TypeErrors | None:
+        if self._source_checker is not None:
+            if self._source_checker._failed or not self._source_checker._flush_deferred_split_delta():
+                self._failed = True
+                return None
+            self._mtime = self._source_checker._mtime
+        changed, removed = self._delta(sources)
         if not changed and not removed:
             return TypeErrors(dict(self._errors_by_file))
         if not _fine_grained_update_fits(len(changed) + len(removed), self._path_by_module):
@@ -3151,6 +3184,20 @@ class FineGrainedTypeErrors:
         if sys.platform.startswith("linux") and len(self._path_by_module) >= 16:
             return self._errors_for_forked(changed, removed)
         return self._errors_for_in_place(changed, removed)
+
+    def forked_errors_for(self, sources: SourceState) -> tuple[int, TypeErrors | None]:
+        """How many modules `sources` changes or removes against this build, and the errors of
+        their build from one fine-grained update in a forked child, so this build stays exactly
+        as it was whatever the update does. The errors are None when the update failed or the
+        delta is past the limit `errors_for` applies."""
+
+        changed, removed = self._delta(sources)
+        delta = len(changed) + len(removed)
+        if not changed and not removed:
+            return delta, TypeErrors.from_errors_by_file(self._errors_by_file)
+        if not _fine_grained_update_fits(delta, self._path_by_module):
+            return delta, None
+        return delta, self._errors_for_forked(changed, removed)
 
     def _errors_for_forked(
         self,
@@ -3160,40 +3207,39 @@ class FineGrainedTypeErrors:
         """Evaluate one speculative delta in a COW child so the parent engine
         stays at its clean baseline (no revert work and no ICE corruption)."""
 
-        gc_was_enabled = gc.isenabled()
-        if gc_was_enabled:
-            gc.disable()
-        reader, writer = os.pipe()
-        pid = os.fork()
-        if pid == 0:
-            os.close(reader)
-            gc.disable()
-            try:
-                try:
-                    self._options.export_types = False
-                    self._manager.manager.options.export_types = False
-                    result = self._errors_for_in_place(changed, removed)
-                    payload = pickle.dumps((True, result))
-                except BaseException:  # noqa: BLE001
-                    payload = pickle.dumps((False, None))
-                with os.fdopen(writer, "wb") as out:
-                    out.write(payload)
-            finally:
-                os._exit(0)
-        os.close(writer)
         chunks: list[bytes] = []
-        try:
-            while chunk := os.read(reader, 1 << 20):
-                chunks.append(chunk)
-        finally:
-            os.close(reader)
-            ScanCache.defer_child_reap(pid)
-            if gc_was_enabled:
-                gc.enable()
+        with suspend_cyclic_gc():
+            reader, writer = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(reader)
+                gc.disable()
+                try:
+                    try:
+                        self._options.export_types = False
+                        self._manager.manager.options.export_types = False
+                        result = self._errors_for_in_place(changed, removed)
+                        payload = pickle.dumps((True, result))
+                    except BaseException:  # noqa: BLE001
+                        payload = pickle.dumps((False, None))
+                    with os.fdopen(writer, "wb") as out:
+                        out.write(payload)
+                finally:
+                    os._exit(0)
+            os.close(writer)
+            try:
+                while chunk := os.read(reader, 1 << 20):
+                    chunks.append(chunk)
+            finally:
+                os.close(reader)
+                ScanCache.defer_child_reap(pid)
         if not chunks:
             return None
         ok, result = pickle.loads(b"".join(chunks))
-        return result if ok else None
+        if not ok:
+            logging.getLogger(__name__).warning("fine-grained forked type check failed:\n%s", result)
+            return None
+        return result
 
     def _errors_for_in_place(
         self,
@@ -3318,6 +3364,12 @@ class TypeErrors:
     source does not. Lines are left out, since an edit moves the lines below it."""
 
     by_file: Mapping[str, tuple[str, ...]]
+
+    @classmethod
+    def from_errors_by_file(cls, by_file: Mapping[str, tuple[str, ...]]) -> TypeErrors:
+        """Snapshot a mutable per-file error map into an immutable `TypeErrors`."""
+
+        return cls(dict(by_file))
 
     @staticmethod
     def _parse_error_lines(lines: Iterable[str]) -> dict[str, tuple[str, ...]]:
