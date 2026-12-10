@@ -245,7 +245,7 @@ class Zygote[Request, Answer]:
                         ForkPointTypes.touch()
                         if not command.apply(self):
                             return
-                    elif ready in by_pipe:
+                    elif ready in by_pipe and by_pipe[ready].pid in self.admission.running:
                         ForkPointTypes.touch()
                         self._finish(by_pipe[ready])
                     else:
