@@ -30,8 +30,8 @@ from nominal_refactor_advisor.query_report_rows import CallSiteRow
 from nominal_refactor_advisor.query_records import (
     _CALLABLE_MEMBER_KINDS,
     CallSiteTuple,
-    _matches_subtrees,
-    _normalize_subtree_prefixes,
+    matches_subtrees,
+    normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_verbs.sinks import (
     _ProcSinkCategory,
@@ -582,7 +582,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             for target, scopes in resolved
         }
         limit: ResultLimit = args.limit
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         lines = [
             f"REACHERS {' '.join(targets)}{' --entry-points' if args.entry_points else ''}  "
             f"root={index.root}"
@@ -623,7 +623,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
                 (
                     (len(StaticCallers.chain(reachers, scope)), scope, edge)
                     for scope, edge in reachers.items()
-                    if _matches_subtrees(index.relpath(edge.src_path), subtrees)
+                    if matches_subtrees(index.relpath(edge.src_path), subtrees)
                 ),
                 key=lambda row: (row[0], row[1]),
             )
@@ -661,7 +661,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         entries_by_scope: dict[str, list[_EntryPoint]] = defaultdict(list)
         for kind in _EntryPointKind.__registry__.values():
             for entry in kind.found(index):
-                if _matches_subtrees(entry.location, subtrees):
+                if matches_subtrees(entry.location, subtrees):
                     entries_by_scope[entry.scope].append(entry)
         entries = tuple(
             _EntryPoint(
