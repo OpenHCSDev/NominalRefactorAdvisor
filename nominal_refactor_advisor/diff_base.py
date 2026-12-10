@@ -41,6 +41,7 @@ from nominal_refactor_advisor.ast_tools import (
     _replace_atomically,
 )
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
 from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -2398,13 +2399,20 @@ def _newly_orphaned_attribute_read_findings(
             if ancestor in index.classes_by_fqn
         )
 
+    base_families = base_modules.fact(ClassFamilyIndex)
+
     def stranded(receiver: str, name: str) -> tuple[str, ...]:
         """The deleting classes whose concrete members, among what `receiver`
-        can be at run time, no longer reach a concrete `name`."""
+        can be at run time, no longer reach a concrete `name`. Only a class that
+        was already `receiver` or one of its subclasses at the base can have lost
+        `name` for its readers: a class that joins the family in this diff without
+        the member deleted nothing from it."""
 
         owners: set[str] = set()
         for record in (index.classes_by_fqn[receiver], *index.all_subclasses(receiver)):
             if record.is_abstract:
+                continue
+            if record.fqn != receiver and receiver not in base_families.ancestor_symbols(record.fqn):
                 continue
             mro = index.c3_mro(record.fqn)
             lost = {
