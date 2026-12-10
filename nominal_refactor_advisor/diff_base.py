@@ -1736,7 +1736,7 @@ def _newly_introduced_top_level_cycle_findings(
     if not new_cycles:
         return ()
     cycle_module_names = frozenset(
-        name for _, _, _, cycle in new_cycles for name in cycle
+        name for item in new_cycles for name in item.cycle
     )
     edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
     type_aliases_by_mod: dict[str, frozenset[str]] = {}
@@ -1764,11 +1764,11 @@ def _newly_introduced_top_level_cycle_findings(
                 edge_imports_mut[(parsed.module_name, edge.target)].append(edge)
     edge_imports = {pair: tuple(items) for pair, items in edge_imports_mut.items()}
     findings: list[RefactorFinding] = []
-    for importer, file_path, lineno, cycle in new_cycles:
-        rel_path = _relative_posix(file_path, repo_root)
-        cycle_text = " -> ".join(cycle)
+    for item in new_cycles:
+        rel_path = _relative_posix(item.file_path, repo_root)
+        cycle_text = " -> ".join(item.cycle)
         cut_edges = rank_cycle_ring_cut_edges(
-            cycle=cycle,
+            cycle=item.cycle,
             edge_imports=edge_imports,
             type_aliases_by_module=type_aliases_by_mod,
             marker_classes_by_module=marker_classes_by_mod,
@@ -1783,8 +1783,8 @@ def _newly_introduced_top_level_cycle_findings(
         )
         findings.append(
             NewTopLevelImportCycle(
-                location=SourceLocation(rel_path, lineno, importer),
-                importer=importer,
+                location=SourceLocation(rel_path, item.lineno, item.importer),
+                importer=item.importer,
                 cycle_text=cycle_text,
                 cut_note=cut_note,
             ).finding()

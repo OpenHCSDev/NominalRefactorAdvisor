@@ -2025,6 +2025,13 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
                 stage.document_simulation.document for stage in stage_reports
             ),
         )
+        simulation = CodemodSimulationReport.from_sequential_reports(
+            (stage.document_simulation.simulation for stage in stage_reports),
+        )
+        active_snapshot.module_import_graph.require_no_newly_introduced_cycles(
+            snapshot.module_import_graph,
+            changed_file_paths=simulation.rewritten_sources,
+        )
         return CodemodPlanSequenceSimulation(
             sequence=materialized_sequence,
             preflight_report=CodemodPlanPreflightReport(tuple(
@@ -2034,9 +2041,7 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
             )),
             stage_reports=tuple(stage_reports),
             final_snapshot=active_snapshot,
-            simulation=CodemodSimulationReport.from_sequential_reports(
-                (stage.document_simulation.simulation for stage in stage_reports),
-            ),
+            simulation=simulation,
             architecture_guard_report=materialized_sequence.guard_suite.evaluate(
                 active_snapshot.source_index,
                 active_snapshot.sources_by_file_path,
@@ -5443,22 +5448,26 @@ class CurrentSnapshotRecipeBatchEvaluation:
                     ),
                 )
             )
-        if len(candidate_indices) > 1:
-            cycle = self.source_snapshot.module_import_graph.newly_introduced_cycle(
-                simulation.simulation.rewritten_sources,
-                simulation.simulation.deleted_file_paths,
+        new_cycles = simulation.required_after_snapshot.module_import_graph.newly_introduced_cycles_for_files(
+            self.source_snapshot.module_import_graph,
+            changed_file_paths=simulation.simulation.rewritten_sources,
+        )
+        if new_cycles:
+            disposition = (
+                FindingRecipeSetDisposition.CONFLICTING
+                if len(candidate_indices) > 1
+                else FindingRecipeSetDisposition.UNPROVED
             )
-            if cycle is not None:
-                return FindingRecipeSetSimulation(
-                    FindingRecipeSetAssessment(
-                        candidate_indices=candidate_indices,
-                        disposition=FindingRecipeSetDisposition.CONFLICTING,
-                        reason=(
-                            "recipe set closes a top-level import cycle: "
-                            + " -> ".join(cycle)
-                        ),
-                    )
+            return FindingRecipeSetSimulation(
+                FindingRecipeSetAssessment(
+                    candidate_indices=candidate_indices,
+                    disposition=disposition,
+                    reason=(
+                        "recipe set closes a top-level import cycle: "
+                        + " -> ".join(new_cycles[0].cycle)
+                    ),
                 )
+            )
         if len(candidate_indices) == 1:
             finding = self.candidates[candidate_indices[0]].record.finding
             evidence_paths = tuple(
