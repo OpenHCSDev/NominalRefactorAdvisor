@@ -962,18 +962,20 @@ class DeferredTypeChecker(TypeCheckerSession):
     sources: TypeCheckerSources
     _started: TypeCheckerSession | None = None
 
-    def prewarm(self, request: ScannedBuildRequest = WholeScanRequest()) -> None:
+    def prewarm(self, request: ScannedBuildRequest = WholeScanRequest()) -> TypeCheckerSession:
         """Start and bind this session once so forked workers share it copy-on-write;
         an in-memory build may hold only what `request` asks about, grown as more is."""
         if self._started is None:
             self._started = TypeCheckerSession.started(self.sources, request)
+        return self._started
 
     def receiver_types(
         self, spans: Iterable[ReceiverSpan]
     ) -> Mapping[ReceiverSpan, ReceiverType]:
         spans = tuple(spans)
-        self.prewarm(AskedFilesRequest(frozenset(span.file_path for span in spans)))
-        return self._started.receiver_types(spans)
+        return self.prewarm(
+            AskedFilesRequest(frozenset(span.file_path for span in spans))
+        ).receiver_types(spans)
 
     def stop(self) -> None:
         if self._started is not None:
