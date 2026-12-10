@@ -102,7 +102,7 @@ from nominal_refactor_advisor.class_references import (
     reads_as_type,
     subclass_test_subject,
 )
-from nominal_refactor_advisor.class_symbols import _referenced_bases
+from nominal_refactor_advisor.class_symbols import referenced_bases
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_declaration_source import (
@@ -398,6 +398,21 @@ class OverlapClass(ResolvedClassTarget):
     @property
     def symbol(self) -> str:
         return self.facts.symbol
+
+    @property
+    def header_line(self) -> int:
+        """First line of this class declaration, including any leading decorators."""
+
+        return min(
+            (decorator.lineno for decorator in self.node.decorator_list),
+            default=self.node.lineno,
+        )
+
+    def header_indentation(self, source: str) -> str:
+        """Leading whitespace of this class's first header line in `source`."""
+
+        header = source.splitlines(keepends=True)[self.header_line - 1]
+        return header[: len(header) - len(header.lstrip())]
 
     def declaration(
         self, snapshot: CodemodSourceSnapshot, name: str
@@ -2276,7 +2291,7 @@ class DescendantBaseDrop:
         return header.source_edits(
             header.with_base_items(
                 tuple(
-                    header.item_source(base)
+                    header.item_source_in(header.source, base)
                     for base in node.bases
                     if id(base) not in dropped
                 )
@@ -2424,7 +2439,7 @@ class ComposedAncestry:
         """Each direct base of the composer another of its bases, its owners first,
         already supplies, with that base (`DeclaredC3.restated_bases`)."""
 
-        referenced = tuple(_referenced_bases(self.composer.node))
+        referenced = tuple(referenced_bases(self.composer.node))
         if len(referenced) != len(self.composer.node.bases):
             return ()
         restated = self.c3.restated_bases(
@@ -2445,7 +2460,7 @@ class ComposedAncestry:
         dropped = frozenset(id(node) for node in self.redundant_bases)
         return (
             *(owner.name for owner in self.owners),
-            *(header.item_source(base) for base in self.composer.node.bases if id(base) not in dropped),
+            *(header.item_source_in(header.source, base) for base in self.composer.node.bases if id(base) not in dropped),
         )
 
     def rationale(self, rationale: str) -> str:
@@ -2509,7 +2524,7 @@ class ComposedAncestry:
             try:
                 after_d = self.c3.linearized_with(symbol, overrides)
             except NeedsInput:
-                referenced = tuple(_referenced_bases(descendant.node))
+                referenced = tuple(referenced_bases(descendant.node))
                 if len(referenced) != len(descendant.node.bases):
                     raise
                 listed = self.c3.bases(symbol)
@@ -3197,7 +3212,7 @@ class ClassComposition:
         )
 
     def owner_import_edits(self, rationale: str) -> tuple[ModuleImportMutation, ...]:
-        return _owner_import_edits(self.snapshot, self.owner, self.restating, rationale)
+        return owner_import(self.snapshot, self.owner, self.restating, rationale).edits()
 
 
 @dataclass(frozen=True)
@@ -3393,7 +3408,7 @@ class CoveringComposition:
                 ) in imported:
                     continue
                 imported.add((composer.file_path, owner.symbol))
-                edits.extend(_owner_import_edits(self.snapshot, owner, composer, rationale))
+                edits.extend(owner_import(self.snapshot, owner, composer, rationale).edits())
             edits.extend(
                 (
                     *header.source_edits(
@@ -3431,18 +3446,44 @@ class CoveringComposition:
         return tuple(edits)
 
 
-def _owner_import_edits(
+class OwnerImport(ABC):
+    """Whether a composer's file needs an import to bind an owner's name."""
+
+    @abstractmethod
+    def edits(self) -> tuple[ModuleImportMutation, ...]:
+        """The import edits to emit for this owner binding."""
+
+
+@dataclass(frozen=True)
+class OwnerAlreadyBound(OwnerImport):
+    """The owner's name already resolves to the owner in the composer's file."""
+
+    def edits(self) -> tuple[ModuleImportMutation, ...]:
+        return ()
+
+
+@dataclass(frozen=True)
+class OwnerImportNeeded(OwnerImport):
+    """The composer's file needs this import mutation to bind the owner's name."""
+
+    mutation: ModuleImportMutation
+
+    def edits(self) -> tuple[ModuleImportMutation, ...]:
+        return (self.mutation,)
+
+
+def owner_import(
     snapshot: CodemodSourceSnapshot,
     owner: OverlapClass,
     composer: OverlapClass,
     rationale: str,
-) -> tuple[ModuleImportMutation, ...]:
+) -> OwnerImport:
     """The import that binds the owner's name where the composer is declared."""
 
     name = owner.name
     resolver = snapshot.class_reference_resolver_for_source_path(composer.file_path)
     if resolver.symbol_for_reference(ast.Name(id=name, ctx=ast.Load())) == owner.symbol:
-        return ()
+        return OwnerAlreadyBound()
     introduced = snapshot.module_import_graph.introduced_external_roots(
         importing_file_path=composer.file_path,
         imported_file_path=owner.file_path,
@@ -3458,7 +3499,7 @@ def _owner_import_edits(
     )
     if name in bound:
         raise NeedsInput(f"`{name}` is bound to another declaration there", NeededInput.SOURCE_CHANGE)
-    return (
+    return OwnerImportNeeded(
         ModuleImportMutation.from_source(
             file_path=composer.file_path,
             import_source=snapshot.module_import_graph.required_import_source(
@@ -3467,7 +3508,7 @@ def _owner_import_edits(
                 imported_name=name,
             ),
             rationale=rationale,
-        ),
+        )
     )
 
 
@@ -4304,8 +4345,16 @@ class RelocationStep:
         raise NotImplementedError
 
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
-        relocation = self.relocation(context.execution_snapshot())
-        return () if relocation is None else relocation.source_file_creations(context)
+        """The files the relocation creates, read on the source it runs on: a
+        declaration an earlier step creates is there to move."""
+
+        snapshot = context.execution_snapshot()
+        relocation = self.relocation(snapshot)
+        return (
+            ()
+            if relocation is None
+            else relocation.source_file_creations(self.relocation_state(snapshot))
+        )
 
     def relocation_state(self, snapshot: CodemodSourceSnapshot) -> CodemodSourceSnapshot:
         """The source the relocation runs on: the operation's own, as it is the
@@ -5077,13 +5126,8 @@ class MixinCreation:
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         anchor = self.anchor
         source = self.snapshot.sources_by_file_path[anchor.file_path]
-        lines = source.splitlines(keepends=True)
-        first_line = min(
-            (decorator.lineno for decorator in anchor.node.decorator_list),
-            default=anchor.node.lineno,
-        )
-        header = lines[first_line - 1]
-        indentation = header[: len(header) - len(header.lstrip())]
+        first_line = anchor.header_line
+        indentation = anchor.header_indentation(source)
         member_indentation = indentation + "    "
         decorators = tuple(
             f"{indentation}@{self.decorator_source(source, decorator)}\n"
@@ -5516,7 +5560,15 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
         if self.home_module is None or not self.composers:
             return None
         mixin = self.declared(self.creation(snapshot))
-        return relocation_to(snapshot, mixin, self.home_module, (mixin.qualname,))
+        return relocation_to(snapshot, mixin, self.home_module, self.moved_with(snapshot, mixin))
+
+    def moved_with(
+        self, snapshot: CodemodSourceSnapshot, mixin: SourceRewriteTarget
+    ) -> tuple[str, ...]:
+        """The declarations the relocation moves: the mixin alone."""
+
+        del snapshot, mixin
+        return (self.mixin_name,)
 
     def relocation_state(self, snapshot: CodemodSourceSnapshot) -> CodemodSourceSnapshot:
         """The source the first step leaves, which declares the mixin the

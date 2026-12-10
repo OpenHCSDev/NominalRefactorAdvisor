@@ -20,7 +20,7 @@ from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjection,
 )
 from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase
-from nominal_refactor_advisor.class_symbols import _referenced_bases
+from nominal_refactor_advisor.class_symbols import referenced_bases
 from nominal_refactor_advisor.declared_c3 import DeclaredC3
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
@@ -984,7 +984,7 @@ class RepeatedLeafMixinHoistProof:
                 snapshot.sources_by_file_path[leaf.file_path],
             )
             kept_items = tuple(
-                leaf_header.item_source(base_node)
+                leaf_header.item_source_in(leaf_header.source, base_node)
                 for base_node in leaf.node.bases
                 if base_node is not dropped_base
             )
@@ -1116,7 +1116,7 @@ class RepeatedLeafMixinHoistProof:
                     f"`{leaf.qualname}` does not inherit `{base.qualname}`",
                     NeededInput.SOURCE_CHANGE,
                 )
-            referenced = tuple(_referenced_bases(leaf.node))
+            referenced = tuple(referenced_bases(leaf.node))
             if len(referenced) != len(leaf.node.bases):
                 raise NeedsInput(
                     f"`{leaf.qualname}` has a computed base",

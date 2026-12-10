@@ -20,6 +20,7 @@ from typing import (
     cast,
 )
 
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     FunctionDefinitionNode,
@@ -282,20 +283,35 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
     def end_line(self) -> int:
         return self.source_span.end_line
 
-    def item_source(self, node: ast.AST) -> str:
+    @staticmethod
+    def item_source_in(source: str, node: ast.AST) -> str:
         """A base or keyword as the header spells it, so a rewrite keeps its quotes
         and spacing; an item spanning lines is re-flowed onto the new header."""
 
-        written = ast.get_source_segment(self.source, node)
+        written = ast.get_source_segment(source, node)
         return written if written is not None and "\n" not in written else ast.unparse(node)
 
     @property
     def keyword_items(self) -> tuple[str, ...]:
-        return tuple(self.item_source(keyword) for keyword in self.node.keywords)
+        return tuple(self.item_source_in(self.source, keyword) for keyword in self.node.keywords)
 
     @property
     def base_items(self) -> tuple[str, ...]:
-        return tuple(self.item_source(base) for base in self.node.bases)
+        return tuple(self.item_source_in(self.source, base) for base in self.node.bases)
+
+    @classmethod
+    def require_rewritable(
+        cls,
+        node: ast.ClassDef,
+        source: str,
+        qualname: str,
+    ) -> ClassHeaderSpanSourceAuthority:
+        """Construct a header authority or refuse when the class header cannot be rewritten."""
+
+        header = cls(node, source)
+        if not header.can_rewrite:
+            raise NeedsInput(f"`{qualname}` has an unrewritable header", NeededInput.OPERATION)
+        return header
 
     @property
     def can_rewrite(self) -> bool:

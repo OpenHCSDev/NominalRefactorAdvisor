@@ -42,6 +42,8 @@ Every verb proves the whole change before writing anything: name binding, MRO an
 | Carve symbols out of a monolith | `nra codemod extract SRC DST --roots A,B` |
 | Delete a facade, retargeting its importers | `nra codemod dissolve SRC --successor DST` |
 | Give a family a shared base or mixin | `nra codemod hoist-base FILE Cls BASE_FILE Base` / `adopt-mixin` |
+| Members several classes declare identically, into a new mixin | `nra codemod extract-mixin --members a,b --from A,B --to FILE:Mixin` |
+| A base subset several classes list, as one composite base | `nra codemod compose-bases --bases X,Y --from A,B --to FILE:Composite` |
 | Swap one base class for another | `nra codemod rebase-class FILE:Cls --from a:Old --to b:New` |
 | Bind an argument every method takes first into the receiver | `nra codemod bind-leading-arg FILE Class param` |
 | Turn overrides that only return a constant into a ClassVar | `nra codemod method-to-classvar FILE Base method` |

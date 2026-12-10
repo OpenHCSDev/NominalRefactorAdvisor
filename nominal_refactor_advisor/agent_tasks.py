@@ -73,6 +73,8 @@ CHANGE = AgentTaskSection(
         AgentTask("Carve symbols out of a monolith", "nra codemod extract SRC DST --roots A,B"),
         AgentTask("Delete a facade, retarget its importers", "nra codemod dissolve SRC --successor DST"),
         AgentTask("Give a family a shared base or mixin", "nra codemod hoist-base FILE Cls BASE_FILE Base | adopt-mixin"),
+        AgentTask("Members several classes declare identically", "nra codemod extract-mixin --members a,b --from A,B --to FILE:Mixin"),
+        AgentTask("A base subset several classes list", "nra codemod compose-bases --bases X,Y --from A,B --to FILE:Composite"),
         AgentTask("Swap one base class for another", "nra codemod rebase-class FILE:Cls --from a:Old --to b:New"),
         AgentTask("An argument every method takes first", "nra codemod bind-leading-arg FILE Class param"),
         AgentTask("Overrides that only return a constant", "nra codemod method-to-classvar FILE Base method"),

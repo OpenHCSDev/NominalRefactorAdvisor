@@ -105,7 +105,7 @@ from nominal_refactor_advisor.class_references import (
 from nominal_refactor_advisor.class_symbols import (
     ClassSymbolResolutionAuthority,
     _UniqueKnownSymbolSuffixIndex,
-    _referenced_bases,
+    referenced_bases,
     _terminal_reference_name,
     _unique_known_symbol_by_suffix,
     followed_reexports,
@@ -5788,7 +5788,7 @@ def _compact_base_references(
 ) -> tuple[CompactNominalReference, ...]:
     return tuple(
         module_binding_snapshot.reference_for(parts)
-        for _base, parts in _referenced_bases(node)
+        for _base, parts in referenced_bases(node)
     )
 
 

@@ -42,7 +42,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.class_symbols import (
     ClassSymbolResolutionAuthority,
-    _referenced_bases,
+    referenced_bases,
     _terminal_reference_name,
     iter_class_definitions,
 )
@@ -221,7 +221,7 @@ def _compact_base_argument_sources(node: ast.ClassDef) -> tuple[tuple[str, ...],
     """The subscript arguments of each referenced base, aligned with its base references."""
 
     sources: list[tuple[str, ...]] = []
-    for base, _parts in _referenced_bases(node):
+    for base, _parts in referenced_bases(node):
         match base:
             case ast.Subscript(slice=ast.Tuple(elts=arguments)):
                 sources.append(tuple(ast.unparse(argument) for argument in arguments))
@@ -239,7 +239,7 @@ def _compact_base_key_type_names(node: ast.ClassDef) -> tuple[str | None, ...]:
         next(iter(annotation_type_names(base.slice)), None)
         if isinstance(base, ast.Subscript)
         else None
-        for base, _parts in _referenced_bases(node)
+        for base, _parts in referenced_bases(node)
     )
 
 
