@@ -14,6 +14,7 @@ from bisect import bisect_left, bisect_right
 import fcntl
 import gc
 import importlib
+import logging
 import importlib.util
 import io
 import os
@@ -1277,8 +1278,10 @@ class ScannedBuild(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def type_errors(self, checker: FineGrainedTypeChecker) -> FineGrainedTypeErrors | None:
-        """The whole-tree errors view `checker`'s build can back: one needs every module built."""
+    def whole_scan_errors(
+        self, checker: FineGrainedTypeChecker
+    ) -> FineGrainedTypeErrors | None:
+        """The whole-tree errors view `checker`'s build backs, growing a closure build on demand."""
         raise NotImplementedError
 
     @abstractmethod
@@ -1309,8 +1312,10 @@ class WholeScanBuild(ScannedBuild):
         del module_names
         return []
 
-    def type_errors(self, checker: FineGrainedTypeChecker) -> FineGrainedTypeErrors | None:
-        return FineGrainedTypeErrors.sharing(checker)
+    def whole_scan_errors(
+        self, checker: FineGrainedTypeChecker
+    ) -> FineGrainedTypeErrors | None:
+        return checker._type_errors
 
     def describe(self, scanned: int) -> str:
         return f"{scanned} module(s)"
@@ -1433,9 +1438,12 @@ class ImportClosureBuild(ScannedBuild):
     def unbuilt(self, module_names: Iterable[str]) -> list[str]:
         return sorted(set(module_names) - self.built)
 
-    def type_errors(self, checker: FineGrainedTypeChecker) -> FineGrainedTypeErrors | None:
-        del checker
-        return None
+    def whole_scan_errors(
+        self, checker: FineGrainedTypeChecker
+    ) -> FineGrainedTypeErrors | None:
+        if not checker._grow_to_whole_scan():
+            return None
+        return checker._type_errors
 
     def describe(self, scanned: int) -> str:
         return (
@@ -1518,11 +1526,64 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         )
         self._build_scope = build_scope
 
+    def _rebuild_whole_scan(self) -> bool:
+        """Replace a small closure build in place with a whole-scan build, freeing the closure
+        graph first so memory never holds two mypy builds at once."""
+        build = importlib.import_module("mypy.build")
+        errors = importlib.import_module("mypy.errors")
+        modulefinder = importlib.import_module("mypy.modulefinder")
+        update_mod = importlib.import_module("mypy.server.update")
+
+        build_sources = [
+            modulefinder.BuildSource(path, module_name, None)
+            for module_name, path in self._path_by_module.items()
+        ]
+        self._invalidate_shared_type_errors()
+        self._state_by_path.clear()
+        self._raw_by_file.clear()
+        self._formatted_by_file.clear()
+        self._split_typed_coords_by_file.clear()
+        del self._manager
+        gc.collect()
+        started = perf_counter()
+        try:
+            with _quiet_mypy():
+                result = build.build(build_sources, self._options, fscache=self._fscache)
+                self._manager = update_mod.FineGrainedBuildManager(result)
+        except errors.CompileError:
+            self._failed = True
+            return False
+        self._state_by_path = {
+            state.xpath: state for state in self._manager.graph.values()
+        }
+        self._build_scope = WholeScanBuild()
+        self._type_errors = FineGrainedTypeErrors.sharing(self)
+        TypeCheckerTimingLedger.active().record(
+            TypeCheckerTiming(build_seconds=perf_counter() - started)
+        )
+        return True
+
+    def _grow_to_whole_scan(self) -> bool:
+        if self._failed or not self._flush_deferred_split_delta():
+            return False
+        unbuilt = self._build_scope.unbuilt(self._path_by_module)
+        if not unbuilt:
+            self._build_scope = WholeScanBuild()
+            return not self._failed
+        if not _fine_grained_update_fits(len(unbuilt), self._path_by_module):
+            return self._rebuild_whole_scan()
+        if self._apply_delta_and_touched([], [], self._shared, unbuilt) is None:
+            return False
+        self._build_scope = WholeScanBuild()
+        return not self._failed
+
     def shared_type_errors(self) -> FineGrainedTypeErrors | None:
-        """The lockstep ``FineGrainedTypeErrors`` view backed by this engine, if active."""
-        if self._failed:
+        """The lockstep ``FineGrainedTypeErrors`` view backed by this engine, if active.
+        A closure build grows to the whole scan on demand so callers asking for whole-tree
+        errors share this engine instead of starting a second mypy build."""
+        if self._failed or self._type_errors is None:
             return None
-        return self._type_errors
+        return self._build_scope.whole_scan_errors(self)
 
     def file_version(self, file_path: str) -> int | None:
         return self._file_versions.get(file_path, 0)
@@ -1712,7 +1773,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             build_scope=build_scope,
         )
         if sys.platform.startswith("linux") and len(path_by_module) >= 16:
-            checker._type_errors = build_scope.type_errors(checker)
+            checker._type_errors = FineGrainedTypeErrors.sharing(checker)
         return checker
 
     def _invalidate_shared_type_errors(self) -> None:
@@ -1819,9 +1880,11 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 return None
             updated_modules = self._manager.updated_modules
             processed_targets = self._manager.processed_targets
-        if shared_errors is not None:
-            shared_errors._mtime = self._mtime
-            shared_errors._record_updated_errors(changed)
+            if shared_errors is not None:
+                shared_errors._mtime = self._mtime
+                shared_errors._record_updated_errors(
+                    [module_name for module_name, _path in built_changed]
+                )
         touched_modules: set[str] = (
             {module_name for module_name, _path, _text in changed}
             | {module_name for module_name, _path in removed}
@@ -3175,12 +3238,12 @@ class FineGrainedTypeErrors:
             self._failed = True
             return None
 
-        self._record_updated_errors(changed)
+        self._record_updated_errors([module_name for module_name, _path, _text in changed])
         return TypeErrors(dict(self._errors_by_file))
 
     def _record_updated_errors(
         self,
-        changed: list[tuple[str, str, str]],
+        changed_modules: Iterable[str],
     ) -> None:
         """Merge reprocessed target errors after ``self._manager.update``."""
 
@@ -3190,9 +3253,7 @@ class FineGrainedTypeErrors:
         proc_targets_by_mod = self._targets_by_module(self._manager.processed_targets)
         self._manager.previous_targets_with_errors = set()
 
-        whole_rechecked = {module_name for module_name, _path, _text in changed} | set(
-            self._manager.updated_modules
-        )
+        whole_rechecked = set(changed_modules) | set(self._manager.updated_modules)
         partial_rechecked = set(proc_targets_by_mod) - whole_rechecked
 
         handled_paths: set[str] = set()
