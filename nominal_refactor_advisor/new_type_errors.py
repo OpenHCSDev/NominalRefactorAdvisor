@@ -23,6 +23,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.fork_point_types import ForkPointKey, ForkPointTypes
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -76,13 +77,15 @@ def type_errors_written(
     base_modules: ParsedModuleSet,
     repo_root: Path,
     renamed: Mapping[str, str],
+    fork_point: ForkPointKey,
 ) -> tuple[TypeErrorsWritten, ...]:
     """The errors the head tree's build reports that the base tree's lacks, one finding per line.
     Each build covers the whole scanned tree, so an unchanged file a diff breaks reports too; a
-    file git pairs as moved (`renamed`, old to new relative path) is compared at its new path."""
+    file git pairs as moved (`renamed`, old to new relative path) is compared at its new path.
+    `fork_point` decides the base build, which the heavy-run server keeps warm between gates."""
 
-    head, built = TypeErrors.in_child(
-        (SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules)))
+    head, built = ForkPointTypes.compared(
+        fork_point, SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules))
     )
     head_key = {str(Path(path).resolve()): path for path in head.by_file}
     moved = {

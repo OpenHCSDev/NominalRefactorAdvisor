@@ -49,6 +49,7 @@ from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.heavy_run_server import code_identity
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
+from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
 from nominal_refactor_advisor.new_type_errors import type_errors_written
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.spelled_locations import spelled_locations_written
@@ -2466,14 +2467,15 @@ walk goes."""
 
 
 def _module_sources_digest(modules: ParsedModuleSet) -> str:
-    """Which modules a scan read and what each said: their paths and the source signatures the
-    parse cache computes for them."""
+    """Which modules a scan read and what each said: their paths (resolved, and as a build
+    names them), module names, and the source signatures the parse cache computes for them."""
 
     digest = hashlib.blake2s(digest_size=16)
-    for path, signature in sorted(
-        (module.resolved_file_path, module.source_signature) for module in modules
+    for entry in sorted(
+        (module.resolved_file_path, module.file_path, module.module_name, module.source_signature)
+        for module in modules
     ):
-        digest.update(f"{path}\0{signature}\n".encode())
+        digest.update(("\0".join(entry) + "\n").encode())
     return digest.hexdigest()
 
 
@@ -2497,7 +2499,7 @@ def _declaration_files_digest(modules: ParsedModuleSet) -> str:
 
 
 @dataclass(frozen=True)
-class DiffReportKey(ReuseKey[DiffBaseReport]):
+class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
     """What a `--diff-base` report reads, so an identical gate in the heavy-run server is
     answered again instead of run again: the checkout, the ref as written (the report prints
     it) and the fork point it resolves to now, what git says changed since then, the requested
@@ -2506,9 +2508,7 @@ class DiffReportKey(ReuseKey[DiffBaseReport]):
     is not part of it: the report reads HEAD only through the files it parsed and what git says
     changed, both of which the key holds."""
 
-    repo_root: str
     base_ref: str
-    fork_point: str
     requested_paths: tuple[str, ...]
     git_changes: tuple[tuple[str, ...], ...]
     untracked_paths: tuple[str, ...]
@@ -2522,7 +2522,6 @@ class DiffReportKey(ReuseKey[DiffBaseReport]):
     class_complete: bool
     class_complete_allow: tuple[str, ...]
     target_class_tokens: tuple[str, ...]
-    code: str
 
     def reused(self, value: DiffBaseReport) -> DiffBaseReport:
         print(
@@ -2869,7 +2868,16 @@ def run_diff_base_analysis(
                             DeclaredRoot.project_name(repo_root),
                         ),
                         *type_errors_written(
-                            head_modules, base_modules, repo_root, git_changes.renamed
+                            head_modules,
+                            base_modules,
+                            repo_root,
+                            git_changes.renamed,
+                            ForkPointKey.of(
+                                repo_root=str(repo_root),
+                                fork_point=base_commit,
+                                base_sources=_module_sources_digest(base_modules),
+                                code=code_identity(),
+                            ),
                         ),
                     )
                 )

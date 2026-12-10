@@ -57,6 +57,7 @@ from zmqruntime.runner import serve_forever
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
+from nominal_refactor_advisor.fork_point_types import ForkPointTypes
 from nominal_refactor_advisor.heavy_run_zygote import (
     InterruptJob,
     RunJob,
@@ -278,6 +279,7 @@ class HeavyRunServer(ExecutionServer):
         """Warm the CLI imports and result reuse in the zygote once before it forks workers."""
         import_module(".cli", __package__)
         ResultReuse.keep(reports=cls.kept_reports)
+        ForkPointTypes.keep_warm()
         gc.collect()
         gc.freeze()
 

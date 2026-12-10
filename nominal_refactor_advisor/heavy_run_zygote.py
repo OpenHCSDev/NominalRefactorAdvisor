@@ -33,6 +33,7 @@ from multiprocessing.connection import Connection, Pipe, wait
 from pathlib import Path
 from typing import ClassVar
 
+from nominal_refactor_advisor.fork_point_types import ForkPointSeed, ForkPointTypes
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.worker_plan import WorkerMemoryCost
 
@@ -223,6 +224,7 @@ class Zygote[Request, Answer]:
     failed: Callable[[str], Answer]
     """The answer for a worker that died without one."""
     admission: JobAdmission[Request] = field(default_factory=JobAdmission)
+    _pending_seed: ForkPointSeed | None = field(default=None, init=False)
 
     poll_seconds: ClassVar[float] = 1.0
     """How often waiting jobs are reconsidered while nothing arrives: memory frees on its own."""
@@ -242,6 +244,7 @@ class Zygote[Request, Answer]:
                 elif ready in by_pipe and by_pipe[ready].pid in self.admission.running:
                     self._finish(by_pipe[ready])
             self._start_admitted()
+            self._seed_between_jobs()
 
     def interrupt(self, job_id: str) -> None:
         """Cancel a waiting job or kill and reap a running worker for `job_id`."""
@@ -287,7 +290,7 @@ class Zygote[Request, Answer]:
                 running.answers.close()
             try:
                 answer = self.run(job.request)
-                sender.send((answer, ResultReuse.reports.produced()))
+                sender.send((answer, ResultReuse.reports.produced(), ForkPointTypes.wanted()))
             finally:
                 os._exit(0)
         sender.close()
@@ -295,7 +298,7 @@ class Zygote[Request, Answer]:
 
     def _finish(self, running: RunningJob[Request]) -> None:
         try:
-            answer, produced = running.answers.recv()
+            answer, produced, wanted = running.answers.recv()
         except EOFError:
             status = self._reap(running)
             self.server.send(
@@ -308,6 +311,17 @@ class Zygote[Request, Answer]:
         self._reap(running)
         ResultReuse.reports.absorb(produced)
         self.server.send((running.job.job_id, answer))
+        if wanted:
+            self._pending_seed = wanted[-1]
+
+    def _seed_between_jobs(self) -> None:
+        if self.admission.running or self.admission.waiting:
+            return
+        if self._pending_seed is None:
+            return
+        seed = self._pending_seed
+        self._pending_seed = None
+        ForkPointTypes.seed(seed)
 
     def _reap(self, running: RunningJob[Request]) -> int:
         running.answers.close()
