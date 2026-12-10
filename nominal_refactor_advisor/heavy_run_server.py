@@ -51,6 +51,7 @@ from zmqruntime.runner import serve_forever
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
+from nominal_refactor_advisor.result_reuse import ResultReuse
 
 
 class HeavyRun:
@@ -223,13 +224,16 @@ class HeavyRunConfig(ZMQConfig):
 
 class HeavyRunServer(ExecutionServer):
     """Runs queued heavy requests one at a time, and lingers `idle_seconds` after the last so a
-    burst of gates shares one warm process."""
+    burst of gates shares one warm process. It keeps the newest `kept_reports` gate reports
+    (`result_reuse`), so an identical gate is answered again instead of run again."""
 
     _server_type = "nra-heavy-run"
     idle_seconds: ClassVar[float] = 30.0
+    kept_reports: ClassVar[int] = 8
 
     def __init__(self) -> None:
         super().__init__(config=HeavyRunConfig())
+        ResultReuse.keep(reports=self.kept_reports)
         self._last_finished = time.monotonic()
         self._answers: dict[str, HeavyAnswer] = {}
 
