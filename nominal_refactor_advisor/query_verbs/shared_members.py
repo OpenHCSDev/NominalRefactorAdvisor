@@ -53,37 +53,68 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         return cast(type[SharedKind], cls.__registry__[text])
 
 
-class FieldKind(SharedKind):
-    """Class attributes and fields: equal when name, annotation and default are equal."""
+class _MemberDeclarations(SharedKind):
+    """Kinds that compare a class's own members: each names the member kinds it reads and how two
+    copies compare."""
 
-    label = "field"
-    command = "extract-mixin --members"
+    member_kinds: ClassVar[frozenset[str]]
 
     @classmethod
-    def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
-        for name, kind, _line, signature, _abstract, is_function in record.members:
-            if not is_function and kind != "slot" and not name.startswith("__"):
-                yield Declaration(name, signature)
+    @abstractmethod
+    def compares(cls, name: str, kind: str, abstract: bool) -> bool:
+        """Whether a member of this name, kind and abstractness is a declaration this kind reads."""
 
-
-class MethodKind(SharedKind):
-    """Concrete methods: equal when name, decorators, parameters and body are equal."""
-
-    label = "method"
-    command = "extract-mixin --members"
+    @classmethod
+    @abstractmethod
+    def text(cls, signature: str, body: str) -> str:
+        """What two copies of the member must agree on."""
 
     @classmethod
     def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
         bodies = dict(record.method_digests)
-        for name, _kind, _line, signature, abstract, is_function in record.members:
-            if is_function and not abstract and name in bodies:
-                yield Declaration(name, f"{signature} #{bodies[name]}")
+        for name, kind, _line, signature, abstract, _is_function in record.members:
+            if cls.compares(name, kind, abstract):
+                yield Declaration(name, cls.text(signature, bodies.get(name, "")))
 
 
-class MemberKind(FieldKind, MethodKind):
+class FieldKind(_MemberDeclarations):
+    """Class attributes and fields: equal when name, annotation and default are equal. Dunder
+    attributes (`__slots__`, registry keys) configure the class itself and are not compared."""
+
+    label = "field"
+    command = "extract-mixin --members"
+    member_kinds = frozenset({"field", "classvar", "attr"})
+
+    @classmethod
+    def compares(cls, name: str, kind: str, abstract: bool) -> bool:
+        return kind in cls.member_kinds and not name.startswith("__")
+
+    @classmethod
+    def text(cls, signature: str, body: str) -> str:
+        return signature
+
+
+class MethodKind(_MemberDeclarations):
+    """Concrete methods: equal when name, decorators, parameters and body are equal."""
+
+    label = "method"
+    command = "extract-mixin --members"
+    member_kinds = frozenset({"method", "property", "classmethod", "staticmethod"})
+
+    @classmethod
+    def compares(cls, name: str, kind: str, abstract: bool) -> bool:
+        return kind in cls.member_kinds and not abstract
+
+    @classmethod
+    def text(cls, signature: str, body: str) -> str:
+        return f"{signature} #{body}"
+
+
+class MemberKind(SharedKind):
     """Fields and methods together: what one mixin would carry."""
 
     label = "member"
+    command = "extract-mixin --members"
 
     @classmethod
     def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
