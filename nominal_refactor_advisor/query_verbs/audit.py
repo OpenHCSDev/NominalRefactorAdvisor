@@ -35,8 +35,8 @@ from nominal_refactor_advisor.query_records import (
     QueryClassRecord,
     QueryModuleRecord,
     _is_receiver_param_name,
-    _matches_subtrees,
-    _normalize_subtree_prefixes,
+    matches_subtrees,
+    normalize_subtree_prefixes,
     is_public_concrete_callable,
 )
 from nominal_refactor_advisor.query_report_rows import (
@@ -44,7 +44,8 @@ from nominal_refactor_advisor.query_report_rows import (
     QueryReportRow,
 )
 from nominal_refactor_advisor.query_verbs.structure import (
-    QueryVerb,
+    SubtreeScoped,
+    UnscopedQueryVerb,
     _BatchTargetQueryVerb,
     _OptionalTargetQueryVerb,
     _RootOnlyQueryVerb,
@@ -205,11 +206,12 @@ class CapabilityRestatements:
         return tuple(found)
 
 
-class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
+class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
     verb_name = "adoption-matrix"
     help_text = (
         "Capability x Consumer adoption skew matrix and 0-caller suitcase capability methods"
     )
+    unscoped_because = "Its consumers are chosen with `--consumer-subtree`, which says what each prefix means for this report."
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -828,7 +830,7 @@ def _return_annotation_names_type(signature: str, type_short_name: str) -> bool:
     return type_short_name in tokens
 
 
-class ProducersQueryVerb(QueryVerb):
+class ProducersQueryVerb(SubtreeScoped):
     verb_name = "producers"
     help_text = (
         "List every factory/sampler producing a domain type and group callers by consumer module"
@@ -843,14 +845,7 @@ class ProducersQueryVerb(QueryVerb):
             default=".",
             help="Repository root to query (default: .)",
         )
-        parser.add_argument(
-            "--in",
-            dest="in_subtrees",
-            action="append",
-            default=[],
-            metavar="SUBTREE",
-            help="Restrict caller/external-producer reporting to relative subtree prefix(es)",
-        )
+        cls.add_scope_argument(parser, "Restrict caller/external-producer reporting to relative subtree prefix(es)")
         ResultLimit.add_argument(parser, default=40, what="Max rows per section")
 
     @classmethod
@@ -873,7 +868,7 @@ class ProducersQueryVerb(QueryVerb):
             )
 
         target = matches[0]
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         classes_by_fqn = index.classes_by_fqn
         modules_by_name = index.modules_by_name
         subclasses = index.all_subclasses(target.fqn)
@@ -915,7 +910,7 @@ class ProducersQueryVerb(QueryVerb):
 
         for mod in index.modules:
             rel_path = index.relpath(mod.source_path)
-            if subtrees and not _matches_subtrees(rel_path, subtrees):
+            if subtrees and not matches_subtrees(rel_path, subtrees):
                 continue
             for callee_leaf, dotted, _ln, scope, _depth, _expr in calls_by_path.get(
                 mod.source_path, ()
@@ -969,7 +964,7 @@ class ProducersQueryVerb(QueryVerb):
         external_producers: list[ExternalProducerRow] = []
         for mod in index.modules:
             rel_path = index.relpath(mod.source_path)
-            if subtrees and not _matches_subtrees(rel_path, subtrees):
+            if subtrees and not matches_subtrees(rel_path, subtrees):
                 continue
             for sym in mod.symbols:
                 if not sym.declares(CallableDecl):
@@ -1740,14 +1735,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
             default="",
             help="Repository root override (unambiguous when target matches a local dir name)",
         )
-        parser.add_argument(
-            "--in",
-            dest="in_subtrees",
-            action="append",
-            default=[],
-            metavar="SUBTREE",
-            help="Restrict results to relative file/directory prefix (repeatable)",
-        )
+        cls.add_scope_argument(parser, "Restrict results to relative file/directory prefix (repeatable)")
         parser.add_argument(
             "--flag",
             dest="flags",
@@ -1909,7 +1897,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         args: argparse.Namespace,
     ) -> QueryResult:
         target, _root_path = cls._split_target_and_root(args)
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         req_flags = tuple(
             norm
             for raw in args.flags
@@ -1925,7 +1913,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                 scoped_cls = tuple(
                     item
                     for item in cls_matches
-                    if _matches_subtrees(
+                    if matches_subtrees(
                         index.relpath(index.module_source_path(item.owner_module)),
                         subtrees,
                     )
@@ -1947,7 +1935,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         hits: list[_ArgvBuilderHit] = []
         for mod in index.modules:
             mod_rel = index.relpath(mod.source_path)
-            if subtrees and not _matches_subtrees(mod_rel, subtrees):
+            if subtrees and not matches_subtrees(mod_rel, subtrees):
                 continue
             for lineno, scope, kind, flags, refs, preview in mod.argv_builders:
                 if len(flags) < min_flags:

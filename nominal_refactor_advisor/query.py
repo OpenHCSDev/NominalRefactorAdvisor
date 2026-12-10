@@ -19,6 +19,7 @@ from nominal_refactor_advisor.query_cross_repo import (
     with_sibling_uses,
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:
@@ -128,6 +129,33 @@ def parse_query_argv(
     return verb_cls, args
 
 
+def _scope_matching_nothing(
+    index: RepositoryQueryIndex, subtrees: Sequence[str]
+) -> QueryResult | None:
+    """`--in PREFIX` that names no indexed file, said instead of an empty answer.
+
+    `--in` filters by path from the repository root, so `--in toad` in a `src/` layout matches no
+    file and every verb answered "0 sites" as if nothing called the target (agy-toad-ui, #nra
+    31261). A prefix matching nothing says so, with the prefixes that end in the same path."""
+
+    paths = [index.relpath(module.source_path) for module in index.modules]
+    for prefix in normalize_subtree_prefixes(subtrees):
+        if any(matches_subtrees(path, (prefix,)) for path in paths):
+            continue
+        tail = f"/{prefix}/"
+        suggestions = sorted(
+            {
+                rooted[1 : rooted.index(tail) + len(tail) - 1]
+                for rooted in (f"/{path}" for path in paths)
+                if tail in rooted
+            }
+        )
+        return QueryResult.not_found(
+            "indexed file under --in", prefix, index.root, suggestions=suggestions[:5]
+        )
+    return None
+
+
 def execute_query_with_index(
     index: RepositoryQueryIndex,
     verb_cls: type[QueryVerb],
@@ -137,6 +165,9 @@ def execute_query_with_index(
     """Execute one parsed `QueryVerb` against a preloaded `RepositoryQueryIndex`,
     then report the named declarations' uses inside each sibling index."""
 
+    empty_scope = _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))
+    if empty_scope is not None:
+        return empty_scope
     result = with_sibling_uses(
         verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
     )

@@ -26,8 +26,8 @@ from nominal_refactor_advisor.query_records import (
     DataclassFieldTuple,
     QueryClassRecord,
     QuerySymbolRecord,
-    _matches_subtrees,
-    _normalize_subtree_prefixes,
+    matches_subtrees,
+    normalize_subtree_prefixes,
 )
 
 
@@ -69,6 +69,12 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
 
     @classmethod
     @abstractmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        """The `--in` prefixes this run asked for. `SubtreeScoped` answers for verbs that take
+        `--in`; a verb without it declares why, so no verb is unscoped by omission."""
+
+    @classmethod
+    @abstractmethod
     def execute(
         cls,
         index: RepositoryQueryIndex,
@@ -76,35 +82,65 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
     ) -> QueryResult: ...
 
 
-class SubtreeScopedQueryVerb(QueryVerb):
+class SubtreeScoped(QueryVerb):
+    """A verb whose report `--in PREFIX` narrows to repository subtrees: it declares `--in`, says
+    which prefixes a run asked for (so `nra query` can check they name indexed files), and keeps a
+    location by the same prefix rule that check uses."""
+
+    @staticmethod
+    def add_scope_argument(parser: argparse.ArgumentParser, help_text: str) -> None:
+        parser.add_argument(
+            "--in",
+            dest="in_subtrees",
+            action="append",
+            default=[],
+            metavar="SUBTREE",
+            help=help_text,
+        )
+
+    @classmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        return tuple(args.in_subtrees)
+
+    @classmethod
+    def in_scope(cls, args: argparse.Namespace, location: str) -> bool:
+        """Whether `location` (a path, or `path:line`) lies under a prefix this run asked for."""
+        prefixes = normalize_subtree_prefixes(cls.scoped_subtrees(args))
+        return matches_subtrees(location.partition(":")[0], prefixes)
+
+
+class UnscopedQueryVerb(QueryVerb):
+    """A verb that takes no `--in`, and says why in `unscoped_because`."""
+
+    unscoped_because: ClassVar[str]
+
+    @classmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        del args
+        return ()
+
+
+class SubtreeScopedQueryVerb(SubtreeScoped):
     """A whole-repository verb whose report `--in PATH` narrows to repository subtrees."""
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("root", nargs="?", default=".", help="Repository root (default: .)")
-        parser.add_argument(
-            "--in",
-            dest="subtrees",
-            action="append",
-            default=[],
-            help="Only report findings under this repository-relative path (repeatable)",
+        cls.add_scope_argument(
+            parser, "Only report findings under this repository-relative path (repeatable)"
         )
 
     @classmethod
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]:
         return [cls.verb_name, root, *(arg for target in targets for arg in ("--in", target))]
 
-    @staticmethod
-    def in_scope(args: argparse.Namespace, location: str) -> bool:
-        return not args.subtrees or location.startswith(tuple(args.subtrees))
-
     @classmethod
     def heading(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> str:
-        scope = f" in {', '.join(args.subtrees)}" if args.subtrees else ""
+        scope = f" in {', '.join(args.in_subtrees)}" if args.in_subtrees else ""
         return f"{cls.verb_name.upper()} {index.root}{scope}"
 
 
-class _BatchTargetQueryVerb(QueryVerb):
+class _BatchTargetQueryVerb(SubtreeScoped):
     """Shared batch-target CLI parsing (`target [target ...] [ROOT]`) for multi-target verbs."""
 
     target_help: ClassVar[str]
@@ -122,14 +158,7 @@ class _BatchTargetQueryVerb(QueryVerb):
             default="",
             help="Repository root to query (default: trailing directory arg or .)",
         )
-        parser.add_argument(
-            "--in",
-            dest="in_subtrees",
-            action="append",
-            default=[],
-            metavar="SUBTREE",
-            help="Restrict results to relative file/directory prefix (repeatable)",
-        )
+        cls.add_scope_argument(parser, "Restrict results to relative file/directory prefix (repeatable)")
         cls.configure_verb_arguments(parser)
 
     @classmethod
@@ -196,7 +225,7 @@ class _RootOnlyQueryVerb(QueryVerb):
         return [cls.verb_name, root]
 
 
-class _OptionalTargetQueryVerb(QueryVerb):
+class _OptionalTargetQueryVerb(SubtreeScoped):
     """Shared base for verbs accepting an optional `target [ROOT]` plus `--root`."""
 
     @classmethod
@@ -306,13 +335,13 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_classes(target_name)
         if subtrees and len(matches) > 1:
             scoped = tuple(
                 item
                 for item in matches
-                if _matches_subtrees(
+                if matches_subtrees(
                     index.relpath(index.module_source_path(item.owner_module)),
                     subtrees,
                 )
@@ -336,7 +365,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             subclasses = tuple(
                 sub
                 for sub in subclasses
-                if _matches_subtrees(
+                if matches_subtrees(
                     index.relpath(index.module_source_path(sub.owner_module)),
                     subtrees,
                 )
@@ -558,13 +587,13 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_symbols(target_name)
         if subtrees and len(matches) > 1:
             scoped = tuple(
                 sym
                 for sym in matches
-                if _matches_subtrees(
+                if matches_subtrees(
                     index.relpath(index.module_source_path(sym.owner_module)),
                     subtrees,
                 )
@@ -582,7 +611,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         refs = index.references_to(sym.fqn, short_name=sym.local_qualname)
         if subtrees:
             refs = tuple(
-                r for r in refs if _matches_subtrees(index.relpath(r[0]), subtrees)
+                r for r in refs if matches_subtrees(index.relpath(r[0]), subtrees)
             )
         by_role: dict[str, list[tuple[str, int, str, str, str]]] = defaultdict(list)
         for ref in refs:
@@ -765,7 +794,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]] = (),
     ) -> QueryResult:
         m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         mod_path = owner_source_path or index.module_source_path(owner_cls.owner_module)
         cls_file = mod_path if is_external_owner else index.relpath(mod_path)
         overrides = list(family_overrides)
@@ -776,7 +805,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             overrides = [
                 (ov_cls, ov_row)
                 for ov_cls, ov_row in overrides
-                if _matches_subtrees(
+                if matches_subtrees(
                     index.relpath(index.module_source_path(ov_cls.owner_module)),
                     subtrees,
                 )
@@ -801,7 +830,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     ref_list.append(r)
         if subtrees:
             ref_list = [
-                r for r in ref_list if _matches_subtrees(index.relpath(r[0]), subtrees)
+                r for r in ref_list if matches_subtrees(index.relpath(r[0]), subtrees)
             ]
         refs = tuple(ref_list)
         direct_keys = {(r[0], r[1]) for r in refs}
@@ -827,7 +856,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             _loop_depth,
             receiver_type,
         ) in index.accesses_by_name(UseAccess).get(m_name, ()):
-            if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
+            if subtrees and not matches_subtrees(index.relpath(src_path), subtrees):
                 continue
             if (src_path, lineno) not in direct_keys:
                 bucket = index.classify_receiver(
@@ -1053,14 +1082,14 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]] = (),
     ) -> QueryResult:
         m_name, m_kind, m_line, m_sig, _m_abs, _m_call = member_row
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         repo_subs = index.repo_subclasses_of_external_base(requested_ext_cls)
         overrides = list(family_overrides)
         if subtrees and overrides:
             overrides = [
                 (ov_cls, ov_row)
                 for ov_cls, ov_row in overrides
-                if _matches_subtrees(
+                if matches_subtrees(
                     index.relpath(index.module_source_path(ov_cls.owner_module)),
                     subtrees,
                 )
@@ -1094,7 +1123,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             _loop_depth,
             receiver_type,
         ) in index.accesses_by_name(UseAccess).get(m_name, ()):
-            if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
+            if subtrees and not matches_subtrees(index.relpath(src_path), subtrees):
                 continue
             bucket: type[_ReceiverClassification] = _TypedMatchReceiver
             if receiver_filter_data is not None:
@@ -1296,7 +1325,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         if "." in target_name:
             cls_query, method_name = target_name.rsplit(".", 1)
             cls_matches = index.find_classes(cls_query)
@@ -1304,7 +1333,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 scoped_cls = tuple(
                     item
                     for item in cls_matches
-                    if _matches_subtrees(
+                    if matches_subtrees(
                         index.relpath(index.module_source_path(item.owner_module)),
                         subtrees,
                     )
@@ -1409,7 +1438,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             scoped_direct = [
                 item
                 for item in direct_matches
-                if _matches_subtrees(
+                if matches_subtrees(
                     index.relpath(index.module_source_path(item[0].owner_module)),
                     subtrees,
                 )
@@ -1509,7 +1538,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
         field_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         in_loop_only = bool(args.in_loop)
         typed_only = bool(args.typed_only)
         receiver_query = str(args.receiver or "")
@@ -1530,7 +1559,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             loop_depth,
             receiver_type,
         ) in index.field_accesses_by_name.get(field_name, ()):
-            if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
+            if subtrees and not matches_subtrees(index.relpath(src_path), subtrees):
                 continue
             if in_loop_only and loop_depth <= 0:
                 continue
@@ -1705,13 +1734,13 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         target_name: str,
         args: argparse.Namespace,
     ) -> QueryResult:
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_classes(target_name)
         if subtrees and len(matches) > 1:
             scoped = tuple(
                 item
                 for item in matches
-                if _matches_subtrees(
+                if matches_subtrees(
                     index.relpath(index.module_source_path(item.owner_module)),
                     subtrees,
                 )
@@ -1763,7 +1792,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         ] = []
         for mod in index.modules:
             mod_rel = index.relpath(mod.source_path)
-            if subtrees and not _matches_subtrees(mod_rel, subtrees):
+            if subtrees and not matches_subtrees(mod_rel, subtrees):
                 continue
             for lineno, scope, kind, raw_keys in mod.rosters:
                 matched_wires: set[str] = set()
@@ -1821,7 +1850,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
                 cand_rel = index.relpath(
                     index.module_source_path(cand_cls.owner_module)
                 )
-                if subtrees and not _matches_subtrees(cand_rel, subtrees):
+                if subtrees and not matches_subtrees(cand_rel, subtrees):
                     continue
                 colliding_families.append(
                     (cand_fqn, cand_rel, cand_cls.start_line, overlap, len(cand_names))
