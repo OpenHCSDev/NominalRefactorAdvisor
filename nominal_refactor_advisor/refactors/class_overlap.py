@@ -3197,7 +3197,7 @@ class ClassComposition:
         )
 
     def owner_import_edits(self, rationale: str) -> tuple[ModuleImportMutation, ...]:
-        return _owner_import_edits(self.snapshot, self.owner, self.restating, rationale)
+        return owner_import(self.snapshot, self.owner, self.restating, rationale).edits()
 
 
 @dataclass(frozen=True)
@@ -3393,7 +3393,7 @@ class CoveringComposition:
                 ) in imported:
                     continue
                 imported.add((composer.file_path, owner.symbol))
-                edits.extend(_owner_import_edits(self.snapshot, owner, composer, rationale))
+                edits.extend(owner_import(self.snapshot, owner, composer, rationale).edits())
             edits.extend(
                 (
                     *header.source_edits(
@@ -3431,18 +3431,44 @@ class CoveringComposition:
         return tuple(edits)
 
 
-def _owner_import_edits(
+class OwnerImport(ABC):
+    """Whether a composer's file needs an import to bind an owner's name."""
+
+    @abstractmethod
+    def edits(self) -> tuple[ModuleImportMutation, ...]:
+        """The import edits to emit for this owner binding."""
+
+
+@dataclass(frozen=True)
+class OwnerAlreadyBound(OwnerImport):
+    """The owner's name already resolves to the owner in the composer's file."""
+
+    def edits(self) -> tuple[ModuleImportMutation, ...]:
+        return ()
+
+
+@dataclass(frozen=True)
+class OwnerImportNeeded(OwnerImport):
+    """The composer's file needs this import mutation to bind the owner's name."""
+
+    mutation: ModuleImportMutation
+
+    def edits(self) -> tuple[ModuleImportMutation, ...]:
+        return (self.mutation,)
+
+
+def owner_import(
     snapshot: CodemodSourceSnapshot,
     owner: OverlapClass,
     composer: OverlapClass,
     rationale: str,
-) -> tuple[ModuleImportMutation, ...]:
+) -> OwnerImport:
     """The import that binds the owner's name where the composer is declared."""
 
     name = owner.name
     resolver = snapshot.class_reference_resolver_for_source_path(composer.file_path)
     if resolver.symbol_for_reference(ast.Name(id=name, ctx=ast.Load())) == owner.symbol:
-        return ()
+        return OwnerAlreadyBound()
     introduced = snapshot.module_import_graph.introduced_external_roots(
         importing_file_path=composer.file_path,
         imported_file_path=owner.file_path,
@@ -3458,7 +3484,7 @@ def _owner_import_edits(
     )
     if name in bound:
         raise NeedsInput(f"`{name}` is bound to another declaration there", NeededInput.SOURCE_CHANGE)
-    return (
+    return OwnerImportNeeded(
         ModuleImportMutation.from_source(
             file_path=composer.file_path,
             import_source=snapshot.module_import_graph.required_import_source(
@@ -3467,7 +3493,7 @@ def _owner_import_edits(
                 imported_name=name,
             ),
             rationale=rationale,
-        ),
+        )
     )
 
 
@@ -4304,8 +4330,16 @@ class RelocationStep:
         raise NotImplementedError
 
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
-        relocation = self.relocation(context.execution_snapshot())
-        return () if relocation is None else relocation.source_file_creations(context)
+        """The files the relocation creates, read on the source it runs on: a
+        declaration an earlier step creates is there to move."""
+
+        snapshot = context.execution_snapshot()
+        relocation = self.relocation(snapshot)
+        return (
+            ()
+            if relocation is None
+            else relocation.source_file_creations(self.relocation_state(snapshot))
+        )
 
     def relocation_state(self, snapshot: CodemodSourceSnapshot) -> CodemodSourceSnapshot:
         """The source the relocation runs on: the operation's own, as it is the
@@ -5516,7 +5550,15 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
         if self.home_module is None or not self.composers:
             return None
         mixin = self.declared(self.creation(snapshot))
-        return relocation_to(snapshot, mixin, self.home_module, (mixin.qualname,))
+        return relocation_to(snapshot, mixin, self.home_module, self.moved_with(snapshot, mixin))
+
+    def moved_with(
+        self, snapshot: CodemodSourceSnapshot, mixin: SourceRewriteTarget
+    ) -> tuple[str, ...]:
+        """The declarations the relocation moves: the mixin alone."""
+
+        del snapshot, mixin
+        return (self.mixin_name,)
 
     def relocation_state(self, snapshot: CodemodSourceSnapshot) -> CodemodSourceSnapshot:
         """The source the first step leaves, which declares the mixin the

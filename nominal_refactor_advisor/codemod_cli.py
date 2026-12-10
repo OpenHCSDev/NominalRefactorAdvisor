@@ -53,6 +53,9 @@ from nominal_refactor_advisor.codemod_runtime import (
 )
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
+from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
+from nominal_refactor_advisor.refactors.extract_mixin import ExtractMixinOperation
+from nominal_refactor_advisor.refactors.compose_bases import ComposeBasesOperation
 from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
@@ -1849,6 +1852,181 @@ class AdoptMixinCodemodVerb(CodemodCliVerb):
                 raw_targets,
                 drop_methods=_split_symbol_list(args.drop_methods),
                 snapshot=snapshot,
+            ),
+        )
+
+
+def _resolve_class_reference(spec: str, snapshot: CodemodSourceSnapshot) -> SourceRewriteTarget:
+    """`file.py:Class`, `pkg.mod:Class`, `pkg.mod.Class`, or a bare class name
+    only one scanned class bears; an ambiguous name refuses naming each class."""
+
+    if ":" in spec:
+        return _resolve_class_spec(spec, snapshot)
+    class_index = snapshot.class_overlap_verdicts.class_index
+    symbols = (
+        (spec,)
+        if spec in class_index.classes_by_symbol
+        else class_index.symbols_by_simple_name.get(spec, ())
+    )
+    if len(symbols) != 1:
+        raise ValueError(
+            f"{spec!r} names {len(symbols)} scanned classes"
+            + (f" ({', '.join(symbols)})" if symbols else "")
+            + ": pass it as `path/to/file.py:Class` or `pkg.mod:Class`"
+        )
+    return source_rewrite_target(class_index.classes_by_symbol[symbols[0]])
+
+
+@dataclass(frozen=True)
+class NewClassDestination:
+    """`--to FILE:Class`: the module a new class is declared in, an existing
+    scanned module or a new one beside its package's `__init__.py`."""
+
+    file_path: str
+    class_name: str
+
+    @classmethod
+    def parsed(cls, spec: str) -> NewClassDestination:
+        location, _, class_name = (part.strip() for part in spec.rpartition(":"))
+        if not location or not class_name.isidentifier():
+            raise ValueError(f"Expected --to path/to/file.py:ClassName; got {spec!r}")
+        return cls(_resolved_posix(location), class_name)
+
+    def module_name(self, snapshot: CodemodSourceSnapshot) -> str:
+        graph = snapshot.module_import_graph
+        if self.file_path in snapshot.sources_by_file_path:
+            return graph.required_module_name_for_file_path(self.file_path)
+        package_init = (Path(self.file_path).parent / "__init__.py").as_posix()
+        if package_init not in snapshot.sources_by_file_path:
+            raise ValueError(
+                f"{self.file_path} would be a new module, but {Path(package_init).parent} "
+                "is no scanned package with an `__init__.py` to create it in"
+            )
+        return f"{graph.required_module_name_for_file_path(package_init)}.{Path(self.file_path).stem}"
+
+
+class ExtractMixinCodemodVerb(CodemodCliVerb):
+    verb_name = "extract-mixin"
+    help_text = (
+        "Declare members several classes declare identically once on a new mixin "
+        "(in a new or existing module) and make each class compose it, proving C3, "
+        "every member's owner, dataclass field order (kw_only) and imports"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--members", required=True, action="append",
+            help="Comma-separated member names every --from class declares identically",
+        )
+        parser.add_argument(
+            "--from", dest="sources", required=True, action="append",
+            help="Comma-separated classes (`Class` when unique, `pkg.mod.Class`, `pkg.mod:Class` "
+            "or `file.py:Class`); the first one's copy becomes the mixin's",
+        )
+        parser.add_argument(
+            "--to", dest="destination", required=True,
+            help="`path/to/module.py:Mixin`; the module is created when it does not exist",
+        )
+        parser.add_argument(
+            "--doc", default="",
+            help="The mixin's one-line docstring: what it owns (default names the members and classes)",
+        )
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        sources = tuple(
+            _resolve_class_reference(spec, snapshot) for spec in _split_symbol_list(args.sources)
+        )
+        if len(sources) < 2:
+            raise ValueError("extract-mixin needs at least two --from classes")
+        destination = NewClassDestination.parsed(args.destination)
+        home_module = destination.module_name(snapshot)
+        anchor_module = snapshot.module_import_graph.required_module_name_for_file_path(
+            ResolvedClassTarget.from_rewrite_target(snapshot, sources[0]).file_path
+        )
+        members = _split_symbol_list(args.members)
+        return (
+            ExtractMixinOperation(
+                target=sources[0],
+                member_names=members,
+                mixin_name=destination.class_name,
+                docstring=args.doc
+                or f"The {', '.join(members)} declarations "
+                + ", ".join(
+                    spec.rpartition(":")[2].rpartition(".")[2]
+                    for spec in _split_symbol_list(args.sources)
+                )
+                + " share.",
+                composers=sources,
+                extracted_from=sources,
+                home_module=None if home_module == anchor_module else home_module,
+            ),
+        )
+
+
+def _class_symbol(spec: str, snapshot: CodemodSourceSnapshot) -> str:
+    """A base's qualified name: `pkg.mod.Class` as written (an installed class
+    included), else resolved as `_resolve_class_reference` resolves it."""
+
+    if "." in spec and ":" not in spec:
+        return spec
+    return ResolvedClassTarget.from_rewrite_target(
+        snapshot, _resolve_class_reference(spec, snapshot)
+    ).required_symbol(snapshot)
+
+
+class ComposeBasesCodemodVerb(CodemodCliVerb):
+    verb_name = "compose-bases"
+    help_text = (
+        "Declare one class composing a base subset several classes list and put it in "
+        "each class's bases in the subset's place, proving every MRO lookup unchanged"
+    )
+
+    @classmethod
+    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "--bases", required=True, action="append",
+            help="Comma-separated bases every --from class lists (`Class`, `file.py:Class`, "
+            "`pkg.mod:Class` or `pkg.mod.Class`)",
+        )
+        parser.add_argument(
+            "--from", dest="sources", required=True, action="append",
+            help="Comma-separated classes listing every --bases class",
+        )
+        parser.add_argument(
+            "--to", dest="destination", required=True,
+            help="`path/to/module.py:Composite`; the module is created when it does not exist",
+        )
+        parser.add_argument(
+            "--doc", default="",
+            help="The composite's one-line docstring: what it is (default names the bases)",
+        )
+
+    @classmethod
+    def build_operations(
+        cls,
+        args: argparse.Namespace,
+        snapshot: CodemodSourceSnapshot,
+    ) -> tuple[RefactorRecipeOperation, ...]:
+        sources = tuple(
+            _resolve_class_reference(spec, snapshot) for spec in _split_symbol_list(args.sources)
+        )
+        destination = NewClassDestination.parsed(args.destination)
+        bases = tuple(_class_symbol(spec, snapshot) for spec in _split_symbol_list(args.bases))
+        return (
+            ComposeBasesOperation(
+                target=sources[0],
+                sources=sources,
+                bases=bases,
+                composite_name=destination.class_name,
+                docstring=args.doc
+                or "Composes " + ", ".join(base.rpartition(".")[2] for base in bases) + ".",
+                home_module=destination.module_name(snapshot),
             ),
         )
 
