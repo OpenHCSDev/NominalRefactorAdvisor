@@ -437,6 +437,9 @@ class QueryClassRecord(QueryDeclaration):
     enum_member_values: tuple[tuple[str, str], ...] = ()
     member_types: tuple[MemberTypeTuple, ...] = ()
     subclass_hook_computes: bool = False
+    method_digests: tuple[tuple[str, str], ...] = ()
+    """(method name, digest of its decorators, parameters and body without its docstring):
+    two methods with one digest are one implementation written twice."""
     """Whether its `__init_subclass__` binds a name no source spells on each subclass
     (`setattr(cls, f"{prefix}_flag", ...)`), as `CreatedClassStore` reads it."""
 
