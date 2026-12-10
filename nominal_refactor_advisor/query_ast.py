@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import hashlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -17,7 +18,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import BuiltinCall
 from nominal_refactor_advisor.class_creation_store import (
     CreatedClassStore,
@@ -219,6 +220,11 @@ def _is_initvar_annotation(annotation: ast.expr) -> bool:
     return probe.matched
 
 
+_DEFAULT_FACTORY_KEYWORD: str = dataclasses.Field.default_factory.__name__  # type: ignore[misc,union-attr]
+"""The `field(...)` keyword naming a default factory: the `dataclasses.Field` slot it fills (read
+off the class, where the slot is its member descriptor; mypy types only instance access)."""
+
+
 class _FieldDefaultProbe(ShallowAstNodeProbe):
     """A class-body default as text, and the keywords of the `field(...)` call it is, if any."""
 
@@ -256,7 +262,7 @@ class _FieldDefaultProbe(ShallowAstNodeProbe):
     def default_factories(self) -> tuple[ast.expr, ...]:
         """What the `field(...)` call passes as `default_factory`."""
 
-        return tuple(kw.value for kw in self.field_keywords if kw.arg == "default_factory")
+        return tuple(kw.value for kw in self.field_keywords if kw.arg == _DEFAULT_FACTORY_KEYWORD)
 
 
 def _extract_field_default(value: ast.expr) -> str:
@@ -267,10 +273,7 @@ def _factory_name(value: ast.expr) -> str:
     """A `default_factory=` value as the dotted name it calls, or '' for a lambda or any other
     expression."""
 
-    match value:
-        case ast.Name() | ast.Attribute():
-            return ast.unparse(value)
-    return ""
+    return ExpressionReference.decoded(value).qualified_name or ""
 
 
 class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
@@ -1279,7 +1282,7 @@ def parse_external_module_classes(
         )
         members = _extract_class_members(stmt)
         is_dc = any(_dataclass_decorator_flags(d)[0] for d in stmt.decorator_list)
-        dc_fields, dc_factories = _extract_dataclass_fields(stmt) if is_dc else ((), ())
+        dc_fields, _external_factories = _extract_dataclass_fields(stmt) if is_dc else ((), ())
         is_abs = any(m[4] for m in members) or any(
             b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
         )
@@ -1308,7 +1311,6 @@ def parse_external_module_classes(
             is_abstract=is_abs,
             members=members,
             dataclass_fields=dc_fields,
-            default_factories=dc_factories,
             family_key_spec=_extract_family_key_spec(stmt),
             enum_member_values=_extract_enum_member_values(stmt, raw_bases),
             member_types=member_type_rows,

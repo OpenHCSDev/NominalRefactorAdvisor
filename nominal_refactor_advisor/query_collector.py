@@ -15,7 +15,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.query_ast_probes import (
@@ -543,6 +543,23 @@ class _CalleeKeyProbe(ShallowAstNodeProbe):
             return
         owner_type, owner_chain = self._collector._receiver_type_and_chain(node.value)
         self.owner_key = f"@T:{owner_type}" if owner_type else owner_chain
+
+
+class _SuperMemberProbe(ShallowAstNodeProbe):
+    """The member a `super().member` callee names; any other callee names none."""
+
+    def __init__(self) -> None:
+        self.member = ""
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if ExpressionReference.decoded(node.value).called_name == super.__name__:
+            self.member = node.attr
+
+    @classmethod
+    def of(cls, func: ast.expr) -> str:
+        probe = cls()
+        probe.visit(func)
+        return probe.member
 
 
 class _RosterKeyProbe(ShallowAstNodeProbe):
@@ -1757,11 +1774,12 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         enclosing = self._current_class_fqn()
         if not enclosing:
             return
-        match node.func:
-            case ast.Name(id=name) if self._class_receiver_stack[-1:] == [name]:
-                self.receiver_constructions.append((self._scope(), node.lineno, enclosing))
-            case ast.Attribute(value=ast.Call(func=ast.Name(id="super")), attr=member):
-                self.super_calls.append((self._scope(), node.lineno, enclosing, member))
+        callee = ExpressionReference.decoded(node.func).identifier or ""
+        if callee and self._class_receiver_stack[-1:] == [callee]:
+            self.receiver_constructions.append((self._scope(), node.lineno, enclosing))
+        super_member = _SuperMemberProbe.of(node.func)
+        if super_member:
+            self.super_calls.append((self._scope(), node.lineno, enclosing, super_member))
 
     def _visit_function(
         self,

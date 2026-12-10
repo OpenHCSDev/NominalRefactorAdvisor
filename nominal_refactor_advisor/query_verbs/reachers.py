@@ -15,10 +15,18 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_tools import AstParentIndex
-from nominal_refactor_advisor.query_callers import CallerEdge, StaticCallers
+from nominal_refactor_advisor.ast_projection import CallNodeCollector, ExpressionReference
+from nominal_refactor_advisor.query_ast_probes import _constant_str_values
+from nominal_refactor_advisor.query_callers import (
+    CallerEdge,
+    DefaultFactoryEdge,
+    ReportedKind,
+    StaticCallers,
+    TypedReceiverEdge,
+)
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_report_rows import CallSiteRow
 from nominal_refactor_advisor.query_records import (
     _CALLABLE_MEMBER_KINDS,
     CallSiteTuple,
@@ -53,17 +61,22 @@ class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
     label: ClassVar[str]
 
     @classmethod
+    def found(cls, index: RepositoryQueryIndex) -> Iterator[_EntryPoint]:
+        """The entry points of this kind among the indexed modules under the queried root."""
+
+        own_modules = tuple(
+            (mod.import_name, Path(mod.source_path))
+            for mod in index.modules
+            if Path(mod.source_path).is_relative_to(index.root)
+        )
+        return cls.found_among(index, own_modules)
+
+    @classmethod
     @abstractmethod
-    def found(cls, index: RepositoryQueryIndex) -> Iterator[_EntryPoint]: ...
-
-    @staticmethod
-    def own_modules(index: RepositoryQueryIndex) -> Iterator[tuple[str, Path]]:
-        """`(import name, path)` of every indexed module under the queried root."""
-
-        for mod in index.modules:
-            path = Path(mod.source_path)
-            if path.is_relative_to(index.root):
-                yield mod.import_name, path
+    def found_among(
+        cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]
+    ) -> Iterator[_EntryPoint]:
+        """The entry points of this kind among `own_modules` (`(import name, path)`)."""
 
 
 class _MainGuardEntry(_EntryPointKind):
@@ -72,8 +85,10 @@ class _MainGuardEntry(_EntryPointKind):
     label = "main-guard"
 
     @classmethod
-    def found(cls, index: RepositoryQueryIndex) -> Iterator[_EntryPoint]:
-        for import_name, path in cls.own_modules(index):
+    def found_among(
+        cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]
+    ) -> Iterator[_EntryPoint]:
+        for import_name, path in own_modules:
             source = path.read_text(encoding="utf-8", errors="replace")
             if "__main__" not in source:
                 continue
@@ -92,8 +107,10 @@ class _PackageMainEntry(_EntryPointKind):
     label = "package-main"
 
     @classmethod
-    def found(cls, index: RepositoryQueryIndex) -> Iterator[_EntryPoint]:
-        for import_name, path in cls.own_modules(index):
+    def found_among(
+        cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]
+    ) -> Iterator[_EntryPoint]:
+        for import_name, path in own_modules:
             if path.name == "__main__.py":
                 yield _EntryPoint(import_name, "__main__.py", f"{index.relpath(str(path))}:1")
 
@@ -104,10 +121,12 @@ class _ProjectScriptEntry(_EntryPointKind):
     label = "project-script"
 
     @classmethod
-    def found(cls, index: RepositoryQueryIndex) -> Iterator[_EntryPoint]:
+    def found_among(
+        cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]
+    ) -> Iterator[_EntryPoint]:
         directories = {
             directory
-            for _name, path in cls.own_modules(index)
+            for _name, path in own_modules
             for directory in (path.parent, *path.parent.parents)
             if directory.is_relative_to(index.root)
         }
@@ -142,63 +161,44 @@ _FOREIGN_METHOD_NAMES: frozenset[str] = frozenset(
 that value's own method, not a repository method of the same name."""
 
 
-def _called_name(node: ast.AST) -> str:
-    match node:
-        case ast.Call(func=ast.Name(id=name)) | ast.Call(func=ast.Attribute(attr=name)):
-            return name
-    return ""
-
-
 def _string_argument(call: ast.Call, position: int) -> str:
     """The string literal `call` passes at `position`, or '' for any other argument."""
 
-    match call.args[position : position + 1]:
-        case [ast.Constant(value=str(text))]:
-            return text
-    return ""
+    return "".join(
+        text
+        for argument in ExpressionReference.decoded(call).arguments[position : position + 1]
+        for text in _constant_str_values(argument)
+    )
 
 
 @dataclass(frozen=True)
 class _SiteSyntax:
-    """The parsed source of call sites whose meaning depends on their arguments or on how
-    their value is used; each module is parsed once, on its first such site."""
+    """The calls of the modules whose call sites need their arguments read; each module is
+    parsed once, on its first such site."""
 
-    parents: dict[str, AstParentIndex] = field(default_factory=dict)
     calls_by_line: dict[str, dict[int, tuple[ast.Call, ...]]] = field(default_factory=dict)
-    called_names: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def calls(self, src_path: str, line: int, name: str) -> tuple[ast.Call, ...]:
-        if src_path not in self.parents:
-            tree = ast.parse(Path(src_path).read_text(encoding="utf-8", errors="replace"))
-            self.parents[src_path] = AstParentIndex.of(tree)
+        if src_path not in self.calls_by_line:
+            collector = CallNodeCollector()
+            collector.visit(ast.parse(Path(src_path).read_text(encoding="utf-8", errors="replace")))
             grouped: dict[int, list[ast.Call]] = defaultdict(list)
-            for node in ast.walk(tree):
-                match node:
-                    case ast.Call():
-                        grouped[node.lineno].append(node)
-            self.calls_by_line[src_path] = {lineno: tuple(nodes) for lineno, nodes in grouped.items()}
-            self.called_names[src_path] = frozenset(
-                _called_name(node) for nodes in grouped.values() for node in nodes
-            )
+            for call in collector.calls:
+                grouped[call.lineno].append(call)
+            self.calls_by_line[src_path] = {lineno: tuple(calls) for lineno, calls in grouped.items()}
         return tuple(
-            call for call in self.calls_by_line[src_path].get(line, ()) if _called_name(call) == name
+            call
+            for call in self.calls_by_line[src_path].get(line, ())
+            if ExpressionReference.decoded(call).called_name == name
         )
 
-    def may_run(self, src_path: str, call: ast.Call) -> bool:
-        """Whether the value `call` returns is itself called: on the spot, or through a name
-        it is bound to that the module calls."""
+    def called_on_the_spot(self, src_path: str, call: ast.Call) -> bool:
+        """Whether the value `call` returns is itself called where it is fetched."""
 
-        parent = self.parents[src_path].get(call, call)
-        match parent:
-            case ast.Call(func=func) if func is call:
-                return True
-            case (
-                ast.Assign(targets=[ast.Name(id=bound)])
-                | ast.AnnAssign(target=ast.Name(id=bound))
-                | ast.NamedExpr(target=ast.Name(id=bound))
-            ):
-                return bound in self.called_names[src_path]
-        return False
+        return any(
+            other.func is call
+            for other in self.calls_by_line[src_path].get(call.lineno, ())
+        )
 
 
 @dataclass(frozen=True)
@@ -255,13 +255,8 @@ class _TargetView:
     """Where a def that reaches the target is used as a value (passed, stored, returned)."""
 
 
-class _OpenEdgeKind(ABC, metaclass=AutoRegisterMeta):
+class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
     """Nominal family of call sites the static call graph cannot follow."""
-
-    __registry__: ClassVar[dict[str, type[_OpenEdgeKind]]]
-    __registry_key__: ClassVar[str] = "label"
-    label: ClassVar[str]
-    meaning: ClassVar[str]
 
     @classmethod
     @abstractmethod
@@ -281,14 +276,15 @@ class _OpenEdgeKind(ABC, metaclass=AutoRegisterMeta):
 class _GetattrOpen(_OpenEdgeKind):
     label = "getattr"
     meaning = (
-        "a member fetched by name and then called (on the spot, or through the name it is bound "
-        "to); a literal name counts only when it names a method that reaches the target"
+        "a member fetched by name and called where it is fetched (`getattr(obj, name)(...)`); a "
+        "literal name counts only when it names a method that reaches the target. A fetched "
+        "member bound to a name and called later is a callable-value site"
     )
 
     @classmethod
     def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
         return site[1] in {"getattr", "builtins.getattr"} and any(
-            probe.syntax.may_run(src_path, call)
+            probe.syntax.called_on_the_spot(src_path, call)
             for call in probe.syntax.calls(src_path, site[2], "getattr")
         )
 
@@ -372,21 +368,11 @@ class _UntypedReceiverOpen(_OpenEdgeKind):
 
 
 @dataclass(frozen=True)
-class _OpenSite:
-    kind: str
-    location: str
-    scope: str
-    expr: str
-    via: tuple[str, ...]
+class _OpenSite(CallSiteRow):
+    """A call site the static call graph cannot follow, and the chain to the scope it sits in."""
 
-    def to_payload(self) -> dict[str, object]:
-        return {
-            "kind": self.kind,
-            "location": self.location,
-            "scope": self.scope,
-            "expr": self.expr,
-            "via": list(self.via),
-        }
+    kind: str
+    via: tuple[str, ...]
 
 
 class _ReachStatus(ABC, metaclass=AutoRegisterMeta):
@@ -421,23 +407,6 @@ class _EntryVerdict:
     open_sites: tuple[_OpenSite, ...]
 
 
-def _hop_payload(index: RepositoryQueryIndex, edge: CallerEdge) -> dict[str, object]:
-    return {
-        "caller": edge.caller,
-        "callee": edge.callee,
-        "location": f"{index.relpath(edge.src_path)}:{edge.line}",
-        "edge": edge.kind.label,
-        "expr": edge.expr,
-    }
-
-
-def _hop_line(index: RepositoryQueryIndex, edge: CallerEdge) -> str:
-    return (
-        f"{index.relpath(edge.src_path)}:{edge.line}  {edge.caller} -> {edge.callee}  "
-        f"[{edge.kind.label}] :: {edge.expr}"
-    )
-
-
 @dataclass(frozen=True)
 class _EntryReach:
     """One entry point's forward static reach and the unresolved call sites inside it."""
@@ -458,7 +427,7 @@ class _EntryReach:
         unresolved: list[tuple[type[_OpenEdgeKind], str, CallSiteTuple]] = []
         for scope in (entry.scope, *reached_by):
             for src_path, site in sites_by_scope.get(scope, ()):
-                for kind in _OpenEdgeKind.__registry__.values():
+                for kind in _OpenEdgeKind.members():
                     if kind.matches(src_path, site, probe):
                         unresolved.append((kind, src_path, site))
                         break
@@ -496,7 +465,8 @@ class _EntryReach:
 @dataclass(frozen=True)
 class _ValueUses:
     """Where each def is used as a value rather than called: a direct reference that is not a
-    call, or a typed read of a method (not a property) at a line that does not call it."""
+    call that the default-factory edges do not model, or a typed read of a method (not a
+    property) at a line that does not call it."""
 
     locations: Mapping[str, tuple[str, ...]]
 
@@ -508,10 +478,8 @@ class _ValueUses:
             for site in sites
         }
         modelled = {
-            (edge.src_path, edge.line, callee)
-            for callee, edges in callers.edges_by_callee.items()
-            for edge in edges
-            if edge.kind.models_named_reference
+            (edge.src_path, edge.line, edge.callee)
+            for edge in callers.edges_by_kind.get(DefaultFactoryEdge, ())
         }
         grouped: dict[str, list[str]] = defaultdict(list)
         for src_path, refs in index.references_by_path.items():
@@ -524,13 +492,10 @@ class _ValueUses:
             for member in cls_rec.members
             if member[1] in _CALLABLE_MEMBER_KINDS
         )
-        for callee, edges in callers.edges_by_callee.items():
-            if callee not in methods:
-                continue
-            leaf = callee.rsplit(".", 1)[-1]
-            for edge in edges:
-                if edge.kind.reads_receiver_member and (edge.src_path, edge.line, leaf) not in called:
-                    grouped[callee].append(f"{index.relpath(edge.src_path)}:{edge.line}")
+        for edge in callers.edges_by_kind.get(TypedReceiverEdge, ()):
+            leaf = edge.callee.rsplit(".", 1)[-1]
+            if edge.callee in methods and (edge.src_path, edge.line, leaf) not in called:
+                grouped[edge.callee].append(edge.location(index))
         return cls({callee: tuple(locs) for callee, locs in grouped.items()})
 
     def of_defs(self, scopes: Sequence[str], defs: frozenset[str]) -> tuple[str, ...]:
@@ -589,12 +554,12 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         return cls._report(index, (target,), args)
 
     @classmethod
-    def execute(
+    def execute_targets(
         cls,
         index: RepositoryQueryIndex,
+        targets: Sequence[str],
         args: argparse.Namespace,
     ) -> QueryResult:
-        targets, _root = cls._split_targets_and_root(args)
         return cls._report(index, targets, args)
 
     @classmethod
@@ -665,7 +630,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             lines.append("")
             lines.append(f"[{target}] reached by {len(rows)} scope(s) (hops to target):")
             lines.extend(
-                f"  [{hops}] {scope}  first hop: {_hop_line(index, edge)}"
+                f"  [{hops}] {scope}  first hop: {edge.report_line(index)}"
                 for hops, scope, edge in limit.take(rows)
             )
             lines.extend(limit.more(len(rows), "  "))
@@ -673,7 +638,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
                 {
                     "target": target,
                     "reachers": [
-                        {"scope": scope, "hops": hops, "first_hop": _hop_payload(index, edge)}
+                        {"scope": scope, "hops": hops, "first_hop": edge.report_payload(index)}
                         for hops, scope, edge in rows
                     ],
                 }
@@ -726,7 +691,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         lines.append("  open call sites (not followed; an entry point with no static chain but")
         lines.append("  one of these in its static reach is OPEN, not DOES NOT REACH):")
         lines.extend(
-            f"    {kind.label}: {kind.meaning}" for kind in _OpenEdgeKind.__registry__.values()
+            f"    {kind.label}: {kind.meaning}" for kind in _OpenEdgeKind.members()
         )
         lines.append(
             "  caveat: a static over-approximation. REACHES names a chain the index sees; "
@@ -779,7 +744,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
                             "how": verdict.entry.how,
                             "location": verdict.entry.location,
                             "status": verdict.status.label,
-                            "chain": [_hop_payload(index, edge) for edge in verdict.chain],
+                            "chain": [edge.report_payload(index) for edge in verdict.chain],
                             "open_sites": [site.to_payload() for site in verdict.open_sites],
                         }
                         for verdict in verdicts
@@ -787,7 +752,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
                 }
             )
         payload["open_kinds"] = {
-            kind.label: kind.meaning for kind in _OpenEdgeKind.__registry__.values()
+            kind.label: kind.meaning for kind in _OpenEdgeKind.members()
         }
         payload["entry_point_reports"] = target_payloads
         return QueryResult.from_lines(lines, payload)
@@ -808,7 +773,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
                 lines.append(f"  [{label}] {entry.scope}  ({entry.how}; {entry.location})")
                 if verdict.chain:
                     lines.append(f"    chain ({len(verdict.chain)} hops):")
-                    lines.extend(f"      {_hop_line(index, edge)}" for edge in verdict.chain)
+                    lines.extend(f"      {edge.report_line(index)}" for edge in verdict.chain)
                 sites = verdict.open_sites
                 if sites:
                     lines.append(f"    open sites in its static reach ({len(sites)}):")
