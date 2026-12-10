@@ -390,7 +390,7 @@ class _IterElemTypeProbe(ShallowAstNodeProbe):
                     self.result = elem
                     return
             if attr in _FAMILY_ITER_METHOD_NAMES:
-                self.result = owner_type
+                self.result = self._collector._family_element_type(owner_type, node)
             elif attr in _MAPPING_VALUE_VIEWS:
                 self.result = mapping_value_type(self._collector._raw_elem_type(owner))
 
@@ -484,7 +484,7 @@ class _ExprChainProbe(ShallowAstNodeProbe):
             owner_type = self._collector._infer_expr_type(owner)
             if owner_type:
                 if attr in _FAMILY_ITER_METHOD_NAMES:
-                    self.chain = f"@E:{owner_type}"
+                    self.chain = f"@E:{self._collector._family_element_type(owner_type, node)}"
                 else:
                     self.chain = f"@T:{owner_type}|.{attr}()"
                 return
@@ -1218,6 +1218,17 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         probe = _IterElemTypeProbe(self)
         probe.visit(container)
         return probe.result
+
+    def _family_element_type(self, family: str, call: ast.Call) -> str:
+        """What iterating a family listing yields. `F.members_with(Cap, ...)` yields only members
+        that are also `Cap`, so the capability types them: every element is one, and reads of the
+        capability's members are what such a loop is for. A family member that lacks the
+        capability is never an element (pm-trainer-b-chat, #nra 31222:
+        `Stage0bParamGroup.members_with(PretrainedParamGroup)` was typed `Stage0bParamGroup`, so a
+        member deleted from a non-pretrained group stranded the loop's read)."""
+
+        capabilities = (self._infer_expr_type(arg) for arg in call.args)
+        return next((capability for capability in capabilities if capability), family)
 
     def _infer_iter_elem_type(self, iter_expr: ast.expr) -> str:
         """What iterating `iter_expr` yields: a mapping yields its keys, which carry no type."""

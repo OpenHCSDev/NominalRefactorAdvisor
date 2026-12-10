@@ -84,7 +84,7 @@ class SubtreeScopedQueryVerb(QueryVerb):
         parser.add_argument("root", nargs="?", default=".", help="Repository root (default: .)")
         parser.add_argument(
             "--in",
-            dest="subtrees",
+            dest="in_subtrees",
             action="append",
             default=[],
             help="Only report findings under this repository-relative path (repeatable)",
@@ -96,11 +96,11 @@ class SubtreeScopedQueryVerb(QueryVerb):
 
     @staticmethod
     def in_scope(args: argparse.Namespace, location: str) -> bool:
-        return not args.subtrees or location.startswith(tuple(args.subtrees))
+        return not args.in_subtrees or location.startswith(tuple(args.in_subtrees))
 
     @classmethod
     def heading(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> str:
-        scope = f" in {', '.join(args.subtrees)}" if args.subtrees else ""
+        scope = f" in {', '.join(args.in_subtrees)}" if args.in_subtrees else ""
         return f"{cls.verb_name.upper()} {index.root}{scope}"
 
 

@@ -242,7 +242,7 @@ class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
             lines,
             {
                 "root": str(index.root),
-                "in_subtrees": list(args.subtrees),
+                "in_subtrees": list(args.in_subtrees),
                 "families": [family.to_payload() for family in families],
             },
         )

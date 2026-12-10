@@ -198,7 +198,7 @@ class ConstructionProtocolsQueryVerb(SubtreeScopedQueryVerb):
             lines,
             {
                 "root": str(index.root),
-                "in_subtrees": list(args.subtrees),
+                "in_subtrees": list(args.in_subtrees),
                 "protocols": [protocol.to_payload() for protocol in protocols],
             },
         )

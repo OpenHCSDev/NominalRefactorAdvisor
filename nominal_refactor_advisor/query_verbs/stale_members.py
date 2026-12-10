@@ -365,7 +365,7 @@ class StaleMembersQueryVerb(SubtreeScopedQueryVerb):
             lines,
             {
                 "root": str(index.root),
-                "in_subtrees": list(args.subtrees),
+                "in_subtrees": list(args.in_subtrees),
                 "stale_reads": [read.to_payload() for read in reads],
                 "stale_keywords": [keyword.to_payload() for keyword in keywords],
             },
