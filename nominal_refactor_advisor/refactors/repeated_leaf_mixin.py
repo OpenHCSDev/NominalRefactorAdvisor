@@ -50,16 +50,14 @@ from nominal_refactor_advisor.models import (
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import RepeatedLeafMixinConcept
-from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
-from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
 from nominal_refactor_advisor.refactors.class_overlap import (
+    DirectBasesChange,
     OverlapClass,
     _has_super_call,
     _line_difference_edits,
     in_order_edits,
     obsolete_import_edits,
-    require_static_c3,
     source_rewrite_target,
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -1141,14 +1139,11 @@ class RepeatedLeafMixinHoistProof:
                     f"`{leaf.qualname}` has an unrewritable class header",
                     NeededInput.OPERATION,
                 )
-            ancestry = require_static_c3(snapshot, leaf.facts)
-            creation = ClassCreationProof.dropping(
-                snapshot, leaf.facts, ancestry, (mixin.symbol,)
-            )
-            creation.require_unchanged()
-            BasesReaders(snapshot).require_unread(
-                leaf.facts, (mixin.symbol,), creation.installed_packages()
-            )
+            DirectBasesChange(
+                leaf.facts,
+                listed,
+                tuple(base for index, base in enumerate(listed) if index != matching_indices[0]),
+            ).require_unobserved(snapshot)
             covered_overlaps.append(leaf)
             covered_entries.append((leaf, referenced[matching_indices[0]][0]))
 

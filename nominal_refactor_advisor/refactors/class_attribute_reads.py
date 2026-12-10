@@ -1,4 +1,5 @@
-"""Reads of class attributes (`__bases__`, `__orig_bases__`, `__dict__`, `vars()`)
+"""Reads of class attributes (`__bases__`, `__orig_bases__`, `__subclasses__`,
+`__dict__`, `vars()`)
 across the scanned repository and installed ancestor packages."""
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
+from typing import ClassVar, Self
 
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.audit.family import Family
@@ -89,6 +91,7 @@ class _TypingInitSubclassBasesReaderRule(
 
 
 BASES_ATTRIBUTES = frozenset(("__bases__", "__orig_bases__"))
+SUBCLASSES_ATTRIBUTE = "__subclasses__"
 _KEY_EXTRACTOR_ATTRIBUTE = "__key_extractor__"
 _AUTO_REGISTER_METACLASS_SYMBOLS = frozenset(
     (
@@ -341,18 +344,22 @@ class _KeyExtractorBindingChecker(ShallowAstNodeProbe):
 
 
 @dataclass(frozen=True)
-class BaseListReads(ParsedModuleSetFact):
-    """Every read of a class's `__bases__` or `__orig_bases__` in one state's
-    modules, found once for every drop proved over that state."""
+class ClassListReads(ParsedModuleSetFact):
+    """Every read of one of a class's listed relatives in one state's modules, found
+    once for every proof over that state. Each member names the attributes that
+    list them and what they list."""
+
+    attributes: ClassVar[frozenset[str]]
+    listed: ClassVar[str]
 
     reads: tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]
     """Each module, the read, and the node it is read in."""
 
     @classmethod
-    def derive(cls, modules: ParsedModuleSet) -> BaseListReads:
+    def derive(cls, modules: ParsedModuleSet) -> Self:
         found: list[tuple[ParsedModule, ast.expr, ast.AST | None]] = []
         for module in modules:
-            if not any(attribute in module.source for attribute in BASES_ATTRIBUTES):
+            if not any(attribute in module.source for attribute in cls.attributes):
                 continue
             reads = tuple(cls.found(module.module))
             if not reads:
@@ -361,35 +368,35 @@ class BaseListReads(ParsedModuleSetFact):
             found.extend((module, read, parents.get(read)) for read in reads)
         return cls(tuple(found))
 
-    @staticmethod
-    def found(tree: ast.AST) -> Iterator[ast.expr]:
+    @classmethod
+    def found(cls, tree: ast.AST) -> Iterator[ast.expr]:
         for node in ast.walk(tree):
             match node:
-                case ast.Attribute(attr=attr, ctx=ast.Load()) if attr in BASES_ATTRIBUTES:
+                case ast.Attribute(attr=attr, ctx=ast.Load()) if attr in cls.attributes:
                     yield node
                 case ast.Call(
                     func=ast.Attribute(attr="get"),
                     args=[ast.Constant(value=str() as key), *_],
-                ) if key in BASES_ATTRIBUTES:
+                ) if key in cls.attributes:
                     yield node
                 case ast.Subscript(
                     slice=ast.Constant(value=str() as key), ctx=ast.Load()
-                ) if key in BASES_ATTRIBUTES:
+                ) if key in cls.attributes:
                     yield node
 
-
-class InstalledPackageBaseReads:
-    """Every read of a class's `__bases__` or `__orig_bases__` in one installed
-    package's source, read and never run: found once for a run."""
-
-    @staticmethod
+    @classmethod
     @cache
-    def of(package: str) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]:
+    def installed(
+        cls, package: str
+    ) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]:
+        """The same reads in one installed package's source, read and never run:
+        found once for a run."""
+
         located = InstalledModule.source_path(package)
         if located is None:
             raise NeedsInput(
                 f"`{package}` declares a class of the ancestry and has no source NRA can read: "
-                "NRA needs a proof that it reads no class's bases",
+                f"NRA needs a proof that it reads no class's {cls.listed}",
                 NeededInput.PROOF,
             )
         root = located.parent
@@ -400,7 +407,7 @@ class InstalledPackageBaseReads:
         )
         found: list[tuple[ParsedModule, ast.expr, ast.AST | None]] = []
         for path in files:
-            if not any(attribute in path.read_text() for attribute in BASES_ATTRIBUTES):
+            if not any(attribute in path.read_text() for attribute in cls.attributes):
                 continue
             relative = path.relative_to(root).with_suffix("").parts
             parts = relative[:-1] if relative[-1] == "__init__" else relative
@@ -412,10 +419,10 @@ class InstalledPackageBaseReads:
             parsed = InstalledModule.parsed(module_name)
             if parsed is None:
                 raise NeedsInput(
-                    f"{path} names a class's bases and NRA cannot read it as `{module_name}`",
+                    f"{path} names a class's {cls.listed} and NRA cannot read it as `{module_name}`",
                     NeededInput.PROOF,
                 )
-            reads = tuple(BaseListReads.found(parsed.module))
+            reads = tuple(cls.found(parsed.module))
             if not reads:
                 continue
             parents = {
@@ -425,6 +432,33 @@ class InstalledPackageBaseReads:
             }
             found.extend((parsed, read, parents.get(read)) for read in reads)
         return tuple(found)
+
+    @classmethod
+    def everywhere(
+        cls, snapshot: CodemodSourceSnapshot, installed: frozenset[str]
+    ) -> tuple[tuple[ParsedModule, ast.expr, ast.AST | None], ...]:
+        """The reads in the repository and in each `installed` package."""
+
+        return (
+            *snapshot.module_set.fact(cls).reads,
+            *(read for package in sorted(installed) for read in cls.installed(package)),
+        )
+
+
+@dataclass(frozen=True)
+class BaseListReads(ClassListReads):
+    """Reads of a class's `__bases__` or `__orig_bases__`."""
+
+    attributes = BASES_ATTRIBUTES
+    listed = "bases"
+
+
+@dataclass(frozen=True)
+class SubclassListReads(ClassListReads):
+    """Reads of a class's `__subclasses__`: the classes that list it as a direct base."""
+
+    attributes = frozenset((SUBCLASSES_ATTRIBUTE,))
+    listed = "direct subclasses"
 
 
 class _BoundScope:
@@ -552,7 +586,7 @@ class ClassAttributeReaders:
         otherwise it is the nearest ancestor's."""
 
         match read:
-            case ast.Attribute(attr="__bases__" | "__dict__") | ast.Call():
+            case ast.Attribute(attr="__bases__" | "__dict__" | "__subclasses__") | ast.Call():
                 return True
             case ast.Attribute(attr="__orig_bases__"):
                 indexed = self.snapshot.class_overlap_verdicts.class_index.class_for(
@@ -2020,29 +2054,23 @@ class BasesReaders(ClassAttributeReaders):
     def require_unread(
         self,
         indexed: CompactIndexedClass,
-        dropped: tuple[str, ...],
+        changed: tuple[str, ...],
         installed: frozenset[str] = frozenset(),
     ) -> None:
-        """Each read either tests a named class none of `dropped` is, or keeps only
-        bases that subclass a named class none of `dropped` subclasses.
+        """Each read either tests a named class none of `changed` is, or keeps only
+        bases that subclass a named class none of `changed` subclasses: `changed`
+        holds every base `indexed` gains or loses, and every kept one whose place in
+        its bases moves.
 
         The reads are the repository's and those of each `installed` package: the
-        packages that declare a class or metaclass of the dropped class's ancestry.
+        packages that declare a class or metaclass of the class's ancestry.
         Their code runs as the class is created and holds it afterwards (a registry,
         a descendants walk), so a read of a class's bases anywhere in them may be a
         read of this class's."""
 
         verdicts = self.snapshot.class_overlap_verdicts
-        orders = {symbol: verdicts.linearized(symbol) for symbol in dropped}
-        reads = (
-            *self.snapshot.module_set.fact(BaseListReads).reads,
-            *(
-                read
-                for package in sorted(installed)
-                for read in InstalledPackageBaseReads.of(package)
-            ),
-        )
-        for module, read, parent in reads:
+        orders = {symbol: verdicts.linearized(symbol) for symbol in changed}
+        for module, read, parent in BaseListReads.everywhere(self.snapshot, installed):
             if not self.reaches(module, read, indexed):
                 continue
             if self._pydantic_v2_read_unaffected(module, indexed, orders):
@@ -2052,8 +2080,8 @@ class BasesReaders(ClassAttributeReaders):
             if not self.unaffected(module, read, parent, orders):
                 raise NeedsInput(
                     f"{module.file_path}:{read.lineno} `{ast.unparse(parent or read)}` "
-                    f"reads bases, and dropping {', '.join(f'`{symbol.rpartition(".")[2]}`' for symbol in dropped)} "
-                    f"from `{indexed.qualname}` could change what it sees",
+                    f"reads bases, and changing {', '.join(f'`{symbol.rpartition(".")[2]}`' for symbol in changed)} "
+                    f"in `{indexed.qualname}`'s bases could change what it sees",
                     NeededInput.PROOF,
                 )
 
@@ -2193,10 +2221,60 @@ class BasesReaders(ClassAttributeReaders):
         return False
 
 
+class SubclassesReaders(ClassAttributeReaders):
+    """Every read of a class's `__subclasses__()`: the classes that list it as a
+    direct base. A class moved to other bases leaves one base's list and joins
+    another's, while every order, lookup and `isinstance` the move proves stays."""
+
+    def require_unread(
+        self,
+        child: CompactIndexedClass,
+        parents: tuple[CompactIndexedClass, ...],
+        installed: frozenset[str] = frozenset(),
+    ) -> None:
+        """No read lists the direct subclasses of any of `parents`, each of which
+        `child` joins or leaves.
+
+        The reads are the repository's and those of each `installed` package: an
+        installed base's classmethod reading `cls.__subclasses__()` lists the
+        direct subclasses of every class it is called through."""
+
+        reads = SubclassListReads.everywhere(self.snapshot, installed)
+        NeedsInput.every(
+            *(
+                lambda module=module, read=read, node=node, parent=parent: self._require_unreached(
+                    module, read, node, parent, child
+                )
+                for parent in parents
+                for module, read, node in reads
+            )
+        )
+
+    def _require_unreached(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        node: ast.AST | None,
+        parent: CompactIndexedClass,
+        child: CompactIndexedClass,
+    ) -> None:
+        if self.reaches(module, read, parent):
+            raise NeedsInput(
+                f"{module.file_path}:{read.lineno} `{ast.unparse(node or read)}` lists "
+                f"`{parent.qualname}`'s direct subclasses, which `{child.qualname}` joins or "
+                "leaves: NRA needs a proof nothing relies on that list, or a change that keeps "
+                f"`{child.qualname}` a direct subclass of `{parent.qualname}`",
+                NeededInput.PROOF,
+            )
+
+
 __all__ = (
     "BASES_ATTRIBUTES",
+    "SUBCLASSES_ATTRIBUTE",
     "BaseListReads",
     "BasesReaders",
     "ClassAttributeReaders",
-    "InstalledPackageBaseReads",
+    "ClassListReads",
+    "SubclassListReads",
+    "SubclassesReaders",
 )

@@ -29,12 +29,10 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import RestatedBaseConcept
-from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
-from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
 from nominal_refactor_advisor.refactors.class_overlap import (
+    DirectBasesChange,
     OverlapClass,
     obsolete_import_edits,
-    require_static_c3,
     source_rewrite_target,
 )
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -67,15 +65,16 @@ class RestatedBaseDrop:
         )
         if not restated:
             raise NeedsInput(f"`{overlap.qualname}` lists no base another base supplies", NeededInput.SOURCE_CHANGE)
-        ancestry = require_static_c3(snapshot, overlap.facts)
         listed = verdicts.bases(overlap.symbol)
         dropped_symbols = tuple(listed[index] for index, _supplier in restated)
         header = ClassHeaderSpanSourceAuthority(node, snapshot.sources_by_file_path[overlap.file_path])
         if not header.can_rewrite:
             raise NeedsInput(f"`{overlap.qualname}` has an unrewritable header", NeededInput.OPERATION)
-        creation = ClassCreationProof.dropping(snapshot, overlap.facts, ancestry, dropped_symbols)
-        creation.require_unchanged()
-        BasesReaders(snapshot).require_unread(overlap.facts, dropped_symbols, creation.installed_packages())
+        DirectBasesChange(
+            overlap.facts,
+            listed,
+            tuple(base for base in listed if base not in dropped_symbols),
+        ).require_unobserved(snapshot)
         return cls(overlap, tuple((referenced[index][0], supplier) for index, supplier in restated))
 
     def header_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:

@@ -13,8 +13,7 @@ when no slot does, the refusal names, for each slot C3 allows, the member whose
 owner would change, or the order that would. Creating the composite runs its
 bases' creation code once more, so a bundle whose ancestry declares
 `__init_subclass__` or a metaclass other than `ABCMeta` refuses; a class whose
-creation code reads its own bases refuses (`ClassCreationProof.dropping`,
-`BasesReaders`), as dropping a restated base does.
+creation code reads its own bases refuses (`DirectBasesChange`), as dropping a restated base does.
 """
 
 from __future__ import annotations
@@ -45,13 +44,13 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.adopt_mixin import MemberResolver
-from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
 from nominal_refactor_advisor.refactors.module_move import (
     RelocateSymbolsToModuleOperation,
     RelocateSymbolsToNewModuleOperation,
 )
 from nominal_refactor_advisor.refactors.class_overlap import (
+    DirectBasesChange,
     MixinCreation,
     OverlapClass,
     RelocationStep,
@@ -317,13 +316,11 @@ class CompositeSlot:
     def require_creation_unchanged(self, snapshot: CodemodSourceSnapshot) -> None:
         """The class's creation code reads no base the composite now supplies."""
 
-        facts = self.listed.owner.facts
-        dropped = tuple(symbol for symbol in self.listed.symbols if symbol in self.bundle)
-        creation = ClassCreationProof.dropping(
-            snapshot, facts, require_static_c3(snapshot, facts), dropped
-        )
-        creation.require_unchanged()
-        BasesReaders(snapshot).require_unread(facts, dropped, creation.installed_packages())
+        DirectBasesChange(
+            self.listed.owner.facts,
+            self.listed.symbols,
+            tuple(symbol for symbol in self.listed.symbols if symbol not in self.bundle),
+        ).require_unobserved(snapshot)
 
 
 @dataclass(frozen=True, kw_only=True)

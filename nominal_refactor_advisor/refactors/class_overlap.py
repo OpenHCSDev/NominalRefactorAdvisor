@@ -40,7 +40,10 @@ from nominal_refactor_advisor.foreign_family import (
     NestedScope,
 )
 from nominal_refactor_advisor.probe_owner import ReceiverSpan
-from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
+from nominal_refactor_advisor.refactors.class_attribute_reads import (
+    BasesReaders,
+    SubclassesReaders,
+)
 from nominal_refactor_advisor.refactors.class_creation import (
     ClassCreationProof,
     MroWalk,
@@ -1782,7 +1785,7 @@ def require_static_c3(
             raise NeedsInput(f"`{current.qualname}` has unresolved bases", NeededInput.PROOF)
         for reference in current.base_references:
             qualified_name = ".".join(reference.resolved_parts)
-            if NativeMroBase.for_qualified_name(qualified_name) is not None or namespace_read_native(qualified_name):
+            if is_native_base(qualified_name):
                 continue
             base = verdicts.ancestor(qualified_name)
             if base is None:
@@ -1794,6 +1797,106 @@ def require_static_c3(
     ancestry = tuple(reached.values())
     verdicts.creation.require_order(ancestry)
     return ancestry
+
+
+def is_native_base(qualified_name: str) -> bool:
+    """Whether a base is one of type's own roots (`NativeMroBase`, or one whose
+    namespace NRA reads, `NAMESPACE_READ_NATIVES`), with no class declaration to
+    index."""
+
+    return NativeMroBase.for_qualified_name(qualified_name) is not None or namespace_read_native(
+        qualified_name
+    )
+
+
+@dataclass(frozen=True)
+class DirectBasesChange:
+    """A codemod giving `child` other direct bases. Three things read a direct base
+    list: `child`'s creation code, reading the bases it drops; any read of
+    `child.__bases__`; and any read of a moved base's `__subclasses__()`, which lists
+    `child` on one side of the change and not the other.
+
+    A base the codemod itself creates has no reader yet, so `after` leaves it out.
+    Type's own roots have no declaration to index; a read naming one reaches every
+    indexed class, so it is judged against the moved bases that are declared."""
+
+    child: CompactIndexedClass
+    before: tuple[str, ...]
+    after: tuple[str, ...]
+
+    @classmethod
+    def of(
+        cls,
+        verdicts: ClassOverlapVerdicts,
+        child: str,
+        before: tuple[str, ...],
+        after: tuple[str, ...],
+    ) -> DirectBasesChange:
+        """The change to the class `child` names."""
+
+        return cls(cls.declared(verdicts, child), before, after)
+
+    @staticmethod
+    def declared(verdicts: ClassOverlapVerdicts, symbol: str) -> CompactIndexedClass:
+        """The class `symbol` names, scanned or declared in an installed `.py` source."""
+
+        declared = verdicts.ancestor(symbol)
+        if declared is None:
+            raise NeedsInput(
+                f"`{symbol}` is neither scanned nor declared in an installed `.py` source",
+                NeededInput.PROOF,
+            )
+        return declared
+
+    def moved(self) -> tuple[str, ...]:
+        """The declared bases `child` joins or leaves as a direct subclass."""
+
+        return tuple(
+            sorted(
+                base
+                for base in frozenset(self.before).symmetric_difference(self.after)
+                if not is_native_base(base)
+            )
+        )
+
+    def touched(self) -> tuple[str, ...]:
+        """The declared bases a read of `child.__bases__` sees change: each one moved,
+        and every kept one once the kept bases change order."""
+
+        kept_before = tuple(base for base in self.before if base in self.after)
+        kept_after = tuple(base for base in self.after if base in self.before)
+        reordered = () if kept_before == kept_after else kept_before
+        return tuple(
+            sorted(
+                {*self.moved(), *(base for base in reordered if not is_native_base(base))}
+            )
+        )
+
+    def require_unobserved(self, snapshot: CodemodSourceSnapshot) -> None:
+        """No reader of a direct base list sees the change; every reader that may is
+        named at once."""
+
+        verdicts = snapshot.class_overlap_verdicts
+        parents = tuple(self.declared(verdicts, base) for base in self.moved())
+        creation = ClassCreationProof.dropping(
+            snapshot,
+            self.child,
+            require_static_c3(snapshot, self.child),
+            tuple(base for base in self.before if base not in self.after),
+        )
+        installed = creation.installed_packages().union(
+            *(
+                ClassCreationProof.constructing(
+                    snapshot, parent, require_static_c3(snapshot, parent)
+                ).installed_packages()
+                for parent in parents
+            )
+        )
+        NeedsInput.every(
+            creation.require_unchanged,
+            lambda: BasesReaders(snapshot).require_unread(self.child, self.touched(), installed),
+            lambda: SubclassesReaders(snapshot).require_unread(self.child, parents, installed),
+        )
 
 
 def _direct_pair_verdicts(
@@ -2451,6 +2554,21 @@ class ComposedAncestry:
     def redundant_bases(self) -> tuple[ast.expr, ...]:
         return tuple(node for node, _supplier in self.restated)
 
+    def require_dropped_bases_unobserved(self) -> None:
+        """No reader of a direct base list sees the composer stop listing the bases
+        an owner now supplies. The owners are new, so nothing reads their lists yet."""
+
+        if not self.redundant_bases:
+            return
+        dropped = frozenset(id(node) for node in self.redundant_bases)
+        listed = self.c3.bases(self.composer.symbol)
+        nodes = tuple(node for node, _parts in referenced_bases(self.composer.node))
+        DirectBasesChange(
+            self.composer.facts,
+            listed,
+            tuple(base for node, base in zip(nodes, listed, strict=True) if id(node) not in dropped),
+        ).require_unobserved(self.snapshot)
+
     def header_bases(self, header: ClassHeaderSpanSourceAuthority) -> tuple[str, ...]:
         """The composer's new base list: its owners first, then every base it
         lists that is not redundant, as the header spells it."""
@@ -2516,7 +2634,7 @@ class ComposedAncestry:
         drops: list[DescendantBaseDrop] = []
         for symbol in ordered:
             descendant = OverlapClass.for_symbol(self.snapshot, symbol)
-            d_ancestry = require_static_c3(self.snapshot, descendant.facts)
+            require_static_c3(self.snapshot, descendant.facts)
             before_d = self.c3.linearized(symbol)
             dropped_symbols: tuple[str, ...] = ()
             try:
@@ -2544,12 +2662,8 @@ class ComposedAncestry:
                 after_d = self.c3.linearized_with(symbol, {**overrides, symbol: new_d_bases})
                 require_rewritable_header(self.snapshot, descendant)
                 dropped_symbols = tuple(listed[index] for index in drop_indices)
-                creation = ClassCreationProof.dropping(
-                    self.snapshot, descendant.facts, d_ancestry, dropped_symbols
-                )
-                creation.require_unchanged()
-                BasesReaders(self.snapshot).require_unread(
-                    descendant.facts, dropped_symbols, creation.installed_packages()
+                DirectBasesChange(descendant.facts, listed, new_d_bases).require_unobserved(
+                    self.snapshot
                 )
                 if descendant.facts.dataclass_declaration.generates_construction and any(
                     owner.own_field_names
@@ -2776,6 +2890,7 @@ class ComposedAncestry:
         self.require_super_lookups(composer.qualname, before, after)
         self.require_slots_fit(kept_bases)
         self.descendant_drops
+        self.require_dropped_bases_unobserved()
         class_index = self.snapshot.class_overlap_verdicts.class_index
         ClassReferenceSites(self.snapshot, frozenset(gained)).require_no_identity_reads(
             {symbol: AnswersFor.gaining(symbol, (composer.symbol,), class_index) for symbol in gained}

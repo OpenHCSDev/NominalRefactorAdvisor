@@ -33,6 +33,7 @@ from nominal_refactor_advisor.refactors.import_pruning import (
     _RemainingNameReferenceCollector,
     prune_unused_imports_for_removed_nodes,
 )
+from nominal_refactor_advisor.refactors.class_overlap import DirectBasesChange
 from nominal_refactor_advisor.refactors.target_deletion import DeleteTargetOperation
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_declaration_source import (
@@ -865,16 +866,17 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
         pruned_targets: tuple[_PrunedDescendantTarget, ...],
         all_descendant_symbols: tuple[str, ...],
     ) -> frozenset[str]:
-        """Prove C3 linearization and Paper 1 Theorem 4.17 MRO lookup-winner preservation,
-        returning pruned descendant symbols that need `target` relocated into `hoisted`'s slot."""
+        """Prove C3 linearization, Paper 1 Theorem 4.17 MRO lookup-winner preservation,
+        and that no reader of a direct base list sees a class change bases (a
+        registry walking `HostInstall.__subclasses__()` loses every leaf the hoist
+        reparents), returning pruned descendant symbols that need `target` relocated
+        into `hoisted`'s slot. A class whose order NRA cannot compute refuses: its
+        lookups would change unproved."""
 
         verdicts = snapshot.class_overlap_verdicts
-        try:
-            current_target_bases = verdicts.bases(target_symbol)
-            before_target_mro = verdicts.linearized(target_symbol)
-            _ = verdicts.linearized(hoisted_symbol)
-        except NeedsInput:
-            return frozenset()
+        current_target_bases = verdicts.bases(target_symbol)
+        before_target_mro = verdicts.linearized(target_symbol)
+        verdicts.linearized(hoisted_symbol)
         kept_target_bases = tuple(
             base
             for base in current_target_bases
@@ -905,11 +907,8 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             )
         )
         for desc_symbol in ordered_descendants:
-            try:
-                before_mros[desc_symbol] = verdicts.linearized(desc_symbol)
-                desc_bases = verdicts.bases(desc_symbol)
-            except NeedsInput:
-                continue
+            before_mros[desc_symbol] = verdicts.linearized(desc_symbol)
+            desc_bases = verdicts.bases(desc_symbol)
             verifiable_descendants.append(desc_symbol)
             desc_bases_by_symbol[desc_symbol] = desc_bases
             if desc_symbol in pruned_by_symbol:
@@ -1011,6 +1010,16 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 f"Paper 1 Theorem 4.17).{action_hint}",
                 NeededInput.PROOF,
             )
+        before_bases = {target_symbol: current_target_bases, **desc_bases_by_symbol}
+        NeedsInput.every(
+            *(
+                lambda symbol=symbol, after=after: DirectBasesChange.of(
+                    verdicts, symbol, before_bases[symbol], after
+                ).require_unobserved(snapshot)
+                for symbol, after in overrides.items()
+                if after != before_bases[symbol]
+            )
+        )
         return frozenset(relocated_symbols)
 
     def _relocate_hoisted_above_target_edits(
