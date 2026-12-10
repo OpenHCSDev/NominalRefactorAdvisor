@@ -18,6 +18,7 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_tools import AstParentIndex
 from nominal_refactor_advisor.query_callers import CallerEdge, StaticCallers
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
+from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import (
     _CALLABLE_MEMBER_KINDS,
     CallSiteTuple,
@@ -560,11 +561,8 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
                 "[project.scripts]/entry-points target) as REACHES / OPEN / DOES NOT REACH"
             ),
         )
-        parser.add_argument(
-            "--limit",
-            type=int,
-            default=20,
-            help="Max rows per section and open sites per entry point (default: 20; 0=all)",
+        ResultLimit.add_argument(
+            parser, default=20, what="Max rows per section and open sites per entry point"
         )
 
     @classmethod
@@ -618,7 +616,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             target: callers.shortest_to(tuple(scope for scope, _rel, _line in scopes))
             for target, scopes in resolved
         }
-        limit = int(args.limit)
+        limit: ResultLimit = args.limit
         subtrees = _normalize_subtree_prefixes(args.in_subtrees)
         lines = [
             f"REACHERS {' '.join(targets)}{' --entry-points' if args.entry_points else ''}  "
@@ -666,13 +664,11 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
             )
             lines.append("")
             lines.append(f"[{target}] reached by {len(rows)} scope(s) (hops to target):")
-            shown = rows if limit <= 0 else rows[:limit]
             lines.extend(
                 f"  [{hops}] {scope}  first hop: {_hop_line(index, edge)}"
-                for hops, scope, edge in shown
+                for hops, scope, edge in limit.take(rows)
             )
-            if limit > 0 and len(rows) > limit:
-                lines.append(f"  ... +{len(rows) - limit} more (pass --limit 0 to expand)")
+            lines.extend(limit.more(len(rows), "  "))
             reacher_payloads.append(
                 {
                     "target": target,
@@ -693,7 +689,7 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         resolved: Sequence[tuple[str, tuple[tuple[str, str, int], ...]]],
         reachers_by_target: Mapping[str, Mapping[str, CallerEdge]],
         subtrees: tuple[str, ...],
-        limit: int,
+        limit: ResultLimit,
         lines: list[str],
         payload: dict[str, object],
     ) -> QueryResult:
@@ -800,34 +796,26 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
     def _append_verdicts(
         index: RepositoryQueryIndex,
         verdicts: Sequence[_EntryVerdict],
-        limit: int,
+        limit: ResultLimit,
         lines: list[str],
     ) -> None:
         by_status: dict[str, list[_EntryVerdict]] = defaultdict(list)
         for verdict in verdicts:
             by_status[verdict.status.label].append(verdict)
         for label, rows in by_status.items():
-            shown = rows if limit <= 0 else rows[:limit]
-            for verdict in shown:
+            for verdict in limit.take(rows):
                 entry = verdict.entry
                 lines.append(f"  [{label}] {entry.scope}  ({entry.how}; {entry.location})")
                 if verdict.chain:
                     lines.append(f"    chain ({len(verdict.chain)} hops):")
                     lines.extend(f"      {_hop_line(index, edge)}" for edge in verdict.chain)
                 sites = verdict.open_sites
-                shown_sites = sites if limit <= 0 else sites[:limit]
                 if sites:
                     lines.append(f"    open sites in its static reach ({len(sites)}):")
                 lines.extend(
                     f"      [{site.kind}] {site.location} in {site.scope} :: {site.expr}"
                     f"  (via {' -> '.join(site.via)})"
-                    for site in shown_sites
+                    for site in limit.take(sites)
                 )
-                if limit > 0 and len(sites) > limit:
-                    lines.append(
-                        f"      ... +{len(sites) - limit} more (pass --limit 0 to expand)"
-                    )
-            if limit > 0 and len(rows) > limit:
-                lines.append(
-                    f"  ... +{len(rows) - limit} more {label} (pass --limit 0 to expand)"
-                )
+                lines.extend(limit.more(len(sites), "      "))
+            lines.extend(limit.more(len(rows), "  "))
