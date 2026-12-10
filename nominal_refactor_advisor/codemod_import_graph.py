@@ -126,6 +126,33 @@ class _RuntimeStatementEdgesVisitor(ShallowAstNodeProbe):
             )
 
 
+
+@dataclass(frozen=True)
+class IntroducedImportCycle:
+    """One newly closed top-level runtime import cycle introduced by a codemod."""
+
+    importer: str
+    file_path: str
+    lineno: int
+    cycle: tuple[str, ...]
+
+    def summary(self) -> str:
+        return f"{self.file_path}:{self.lineno}: {' -> '.join(self.cycle)}"
+
+
+class CodemodImportCycleError(NeedsInput):
+    """Raised when a simulated codemod closes one or more new top-level import cycles."""
+
+    def __init__(
+        self,
+        message: str,
+        *needs: NeededInput,
+        cycles: tuple[IntroducedImportCycle, ...] = (),
+    ) -> None:
+        super().__init__(message, *(needs or (NeededInput.SOURCE_CHANGE,)))
+        self.cycles = cycles
+
+
 @dataclass(frozen=True)
 class SourceModuleImportGraph:
     """Source-index-local import graph for cycle-safe generated imports."""
@@ -839,6 +866,60 @@ class SourceModuleImportGraph:
                         cycle,
                     )
         return tuple(best_by_site[key] for key in sorted(best_by_site))
+
+
+    def newly_introduced_cycles_for_files(
+        self,
+        base_graph: SourceModuleImportGraph,
+        *,
+        changed_file_paths: Iterable[str],
+    ) -> tuple[IntroducedImportCycle, ...]:
+        """Return all new top-level runtime import cycles introduced by `changed_file_paths`."""
+
+        changed_modules = frozenset(
+            module_name
+            for file_path in changed_file_paths
+            if (module_name := self.module_name_for_file_path(file_path)) is not None
+        )
+        raw_cycles = self.newly_introduced_cycles_against(
+            base_graph,
+            changed_modules=changed_modules,
+        )
+        return tuple(
+            IntroducedImportCycle(
+                importer=importer,
+                file_path=file_path,
+                lineno=lineno,
+                cycle=cycle,
+            )
+            for importer, file_path, lineno, cycle in raw_cycles
+        )
+
+    def require_no_newly_introduced_cycles(
+        self,
+        base_graph: SourceModuleImportGraph,
+        *,
+        changed_file_paths: Iterable[str],
+    ) -> None:
+        """Refuse any simulated edit set that closes a new top-level import cycle."""
+
+        cycles = self.newly_introduced_cycles_for_files(
+            base_graph,
+            changed_file_paths=changed_file_paths,
+        )
+        if not cycles:
+            return
+        detail = "; ".join(item.summary() for item in cycles)
+        prefix = (
+            "codemod closes a top-level import cycle: "
+            if len(cycles) == 1
+            else f"codemod closes {len(cycles)} top-level import cycles: "
+        )
+        raise CodemodImportCycleError(
+            prefix + detail,
+            NeededInput.SOURCE_CHANGE,
+            cycles=cycles,
+        )
 
     def runtime_cycle_for_added_edge(
         self,
