@@ -1046,6 +1046,8 @@ class _MethodNameStrings:
         answered: AnsweredMethod,
     ) -> None:
         name = answered.name
+        lookups: tuple[str, ...] | None = None
+        refused: list[ValueError] = []
         for parsed in answered.snapshot.parsed_modules:
             if name not in parsed.source:
                 continue
@@ -1053,14 +1055,18 @@ class _MethodNameStrings:
             for node in index.string_constants:
                 if node.value != name or _MethodNameStrings.docstring(node, index.parents):
                     continue
-                lookups = answered.lookups_reaching_family()
-                if lookups:
-                    raise NeedsInput(
+                if lookups is None:
+                    lookups = answered.lookups_reaching_family()
+                    if not lookups:
+                        return
+                refused.append(
+                    NeedsInput(
                         f"{parsed.file_path!r}:{node.lineno} names {name!r} in a string, and "
                         f"{'; '.join(lookups)} look attributes up on the family by a name",
                         NeededInput.PROOF,
                     )
-                return
+                )
+        NeedsInput.refuse_all(refused)
 
     @staticmethod
     def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:

@@ -168,17 +168,37 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
                 NeededInput.SOURCE_CHANGE,
             )
         required = self._required_fields(snapshot, target, symbol, bundle, self.factory(source_type))
+        refused: list[ValueError] = []
         for site in constructions:
             if site.call.args or CallKeywords.of(site.call.keywords).entries != CallKeywords.of(site.call.keywords).named:
-                raise NeedsInput(
-                    f"Folding needs {site.where} to pass {symbol!r} keywords only", NeededInput.SOURCE_CHANGE
+                refused.append(
+                    NeedsInput(
+                        f"Folding needs {site.where} to pass {symbol!r} keywords only",
+                        NeededInput.SOURCE_CHANGE,
+                    )
                 )
+                continue
             unpassed = sorted(frozenset(required) - site.passes())
             if unpassed:
-                raise NeedsInput(
-                    f"Folding needs {site.where} to pass {', '.join(unpassed)}, which {symbol!r} requires",
-                    NeededInput.SOURCE_CHANGE,
+                refused.append(
+                    NeedsInput(
+                        f"Folding needs {site.where} to pass {', '.join(unpassed)}, which {symbol!r} requires",
+                        NeededInput.SOURCE_CHANGE,
+                    )
                 )
+                continue
+            source = snapshot.sources_by_file_path[site.parsed.file_path]
+            span = SourceTextGeometry(source).node_line_span(SourceNodeSpan(site.statement, Include))
+            text = "".join(source.splitlines(keepends=True)[span.start_line - 1 : span.end_line])
+            call_text = ast.get_source_segment(source, site.call)
+            if call_text is None or text.count(call_text) != 1:
+                refused.append(
+                    NeedsInput(
+                        f"{site.where} needs its construction on lines of its own",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                )
+        NeedsInput.refuse_all(refused)
         edits: list[NominalSourceEdit] = [
             self._factory_edit(snapshot, target, source_type, bundle, required),
             *self.required_import_mutations(
@@ -194,8 +214,7 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
             lines = source.splitlines(keepends=True)[span.start_line - 1 : span.end_line]
             text = "".join(lines)
             call_text = ast.get_source_segment(source, site.call)
-            if call_text is None or text.count(call_text) != 1:
-                raise NeedsInput(f"{site.where} needs its construction on lines of its own", NeededInput.SOURCE_CHANGE)
+            assert call_text is not None
             replaced = text.replace(
                 call_text,
                 site.replacement(

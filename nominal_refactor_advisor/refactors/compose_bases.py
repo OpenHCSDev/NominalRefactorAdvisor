@@ -130,13 +130,17 @@ class BaseBundle:
             )
         bundle = frozenset(bases)
         orders = tuple(ListedBases.of(snapshot, each).bundle_order(bundle) for each in classes)
-        for each, order in zip(classes, orders):
-            if order != orders[0]:
-                raise NeedsInput(
+        NeedsInput.refuse_all(
+            [
+                NeedsInput(
                     f"`{each.qualname}` lists {list(order)} but `{classes[0].qualname}` lists "
                     f"{list(orders[0])}: no one composite order keeps both classes' MROs",
                     NeededInput.SOURCE_CHANGE,
                 )
+                for each, order in zip(classes, orders)
+                if order != orders[0]
+            ]
+        )
         return cls(classes, orders[0])
 
     def require_inert_creation(self, snapshot: CodemodSourceSnapshot) -> None:

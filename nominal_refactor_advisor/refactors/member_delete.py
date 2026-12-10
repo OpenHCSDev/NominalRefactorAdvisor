@@ -312,16 +312,26 @@ class DeletedMember(FamilyMember):
         """Every span the deletion removes, by file."""
 
         spans: dict[str, list[SourceTextSpanReplacement]] = {}
+        refused: list[ValueError] = []
         for file_path, body in self.declaring_bodies:
             statements = self.deleted_statements[body]
             deletion = AttachedCommentDeletionSource(self.snapshot.sources_by_file_path[file_path], body, file_path)
             try:
                 spans.setdefault(file_path, []).extend(deletion.replacements_for_statements(statements))
             except ValueError as error:
-                raise NeedsInput(f"{self.where} needs {file_path}:{body.lineno} edited by hand: {error}", NeededInput.SOURCE_CHANGE) from error
+                refused.append(
+                    NeedsInput(
+                        f"{self.where} needs {file_path}:{body.lineno} edited by hand: {error}",
+                        NeededInput.SOURCE_CHANGE,
+                    )
+                )
         for passing, keywords in zip(self.field_calls, self.dropped_keywords, strict=True):
             if keywords:
-                spans.setdefault(passing.source.file_path, []).extend(self.dropping(passing, keywords))
+                try:
+                    spans.setdefault(passing.source.file_path, []).extend(self.dropping(passing, keywords))
+                except ValueError as error:
+                    refused.append(error)
+        NeedsInput.refuse_all(refused)
         return spans
 
     def dropping(self, passing: FieldPassingCall, keywords: tuple[ast.keyword, ...]) -> Iterator[SourceTextSpanReplacement]:
