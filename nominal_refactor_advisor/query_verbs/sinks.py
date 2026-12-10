@@ -599,6 +599,12 @@ class SinksQueryVerb(QueryVerb):
     )
 
     @classmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        """No `--in`. Where one value flows from its producer; the flow is followed wherever it goes, not filtered by path."""
+        del args
+        return ()
+
+    @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "target",

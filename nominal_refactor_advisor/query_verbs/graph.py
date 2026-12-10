@@ -56,6 +56,12 @@ class DepsQueryVerb(QueryVerb):
     help_text = "Direct/transitive upstream and downstream module dependencies & cycles"
 
     @classmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        """No `--in`. One module's import edges: there is no list of sites for a path prefix to narrow."""
+        del args
+        return ()
+
+    @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("target", help="Dotted module name or path")
         parser.add_argument(
@@ -201,6 +207,12 @@ class DepsQueryVerb(QueryVerb):
 class ExternalDepsQueryVerb(QueryVerb):
     verb_name = "external-deps"
     help_text = "Transitive third-party package roots and shortest import chains"
+
+    @classmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        """No `--in`. Third-party roots and the chains reaching them from one module or package; `--pkg` names what to trace."""
+        del args
+        return ()
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -630,6 +642,12 @@ class CallsQueryVerb(SubtreeScoped, QueryVerb):
 class SliceQueryVerb(QueryVerb):
     verb_name = "slice"
     help_text = "Intra-module declaration SCCs & extractable closures for monolith carving"
+
+    @classmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        """No `--in`. One module's own declarations: the module is the whole scope."""
+        del args
+        return ()
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:

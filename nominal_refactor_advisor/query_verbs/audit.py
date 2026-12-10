@@ -213,6 +213,12 @@ class AdoptionMatrixQueryVerb(_RootOnlyQueryVerb):
     )
 
     @classmethod
+    def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
+        """No `--in`. Its consumers are chosen with `--consumer-subtree`, which says what each prefix means for this report."""
+        del args
+        return ()
+
+    @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "root",

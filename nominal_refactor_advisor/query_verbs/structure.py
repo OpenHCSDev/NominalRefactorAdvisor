@@ -68,10 +68,10 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
         return [cls.verb_name, *targets, root]
 
     @classmethod
+    @abstractmethod
     def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
-        """The `--in` prefixes this run asked for; a verb without `--in` reports everywhere."""
-        del args
-        return ()
+        """The `--in` prefixes this run asked for. `SubtreeScoped` answers for verbs that take
+        `--in`; a verb without it declares why, so no verb is unscoped by omission."""
 
     @classmethod
     @abstractmethod
