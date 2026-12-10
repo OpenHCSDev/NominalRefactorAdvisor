@@ -230,21 +230,32 @@ class Zygote[Request, Answer]:
     """How often waiting jobs are reconsidered while nothing arrives: memory frees on its own."""
 
     def serve(self) -> None:
-        while True:
-            by_pipe = {running.answers: running for running in self.admission.running.values()}
-            for ready in wait([self.server, *by_pipe], timeout=self.poll_seconds):
-                if ready is self.server:
-                    try:
-                        command: ZygoteCommand[Request, Answer] = self.server.recv()
-                    except EOFError:
-                        self.stop_all()
-                        return
-                    if not command.apply(self):
-                        return
-                elif ready in by_pipe and by_pipe[ready].pid in self.admission.running:
-                    self._finish(by_pipe[ready])
-            self._start_admitted()
-            self._seed_between_jobs()
+        try:
+            while True:
+                by_pipe = {running.answers: running for running in self.admission.running.values()}
+                seed_pipes: list[Connection] = []
+                ForkPointTypes.append_waitables(seed_pipes)
+                for ready in wait([self.server, *by_pipe, *seed_pipes], timeout=self.poll_seconds):
+                    if ready is self.server:
+                        try:
+                            command: ZygoteCommand[Request, Answer] = self.server.recv()
+                        except EOFError:
+                            self.stop_all()
+                            return
+                        ForkPointTypes.touch()
+                        if not command.apply(self):
+                            return
+                    elif ready in by_pipe:
+                        ForkPointTypes.touch()
+                        self._finish(by_pipe[ready])
+                    else:
+                        ForkPointTypes.advance_ready()
+                self._start_admitted()
+                self._seed_between_jobs()
+                if not self.admission.running and not self.admission.waiting:
+                    ForkPointTypes.drop_if_idle()
+        finally:
+            ForkPointTypes.drop_idle()
 
     def interrupt(self, job_id: str) -> None:
         """Cancel a waiting job or kill and reap a running worker for `job_id`."""
@@ -261,10 +272,11 @@ class Zygote[Request, Answer]:
                 return
 
     def stop_all(self) -> None:
-        """Kill and reap every running worker so stopping the zygote orphans nothing."""
+        """Kill and reap every running worker and warm-build child so stopping orphans nothing."""
 
         for running in list(self.admission.running.values()):
             self._kill_and_reap(running)
+        ForkPointTypes.drop_idle()
 
     def _kill_and_reap(self, running: RunningJob[Request]) -> None:
         try:
@@ -321,7 +333,7 @@ class Zygote[Request, Answer]:
             return
         seed = self._pending_seed
         self._pending_seed = None
-        ForkPointTypes.seed(seed)
+        ForkPointTypes.seed(seed, close_in_child=(self.server,))
 
     def _reap(self, running: RunningJob[Request]) -> int:
         running.answers.close()

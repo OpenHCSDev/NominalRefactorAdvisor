@@ -258,7 +258,7 @@ class HeavyRunServer(ExecutionServer):
     reports (`result_reuse`), so an identical gate is answered again instead of run again."""
 
     _server_type = "nra-heavy-run"
-    idle_seconds: ClassVar[float] = 30.0
+    idle_seconds: ClassVar[float] = 180.0
     kept_reports: ClassVar[int] = 8
     queue_threads: ClassVar[int] = 8
 
@@ -305,6 +305,7 @@ class HeavyRunServer(ExecutionServer):
 
     def _interrupt_execution(self, execution_id: str) -> int:
         """Cancel one waiting or running job in the zygote."""
+        self._answers.pop(execution_id, None)
         return 1 if self._send_to_zygote(InterruptJob(execution_id)) else 0
 
     def stop(self) -> None:
@@ -347,7 +348,11 @@ class HeavyRunServer(ExecutionServer):
         if not self._send_to_zygote(RunJob(execution_id, heavy.cwd, heavy)):
             self._waiting.pop(execution_id, None)
             raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
-        self._answers[execution_id] = answer.result()
+        try:
+            self._answers[execution_id] = answer.result()
+        except BaseException:
+            self._waiting.pop(execution_id, None)
+            raise
         self._last_finished = time.monotonic()
         return {}
 

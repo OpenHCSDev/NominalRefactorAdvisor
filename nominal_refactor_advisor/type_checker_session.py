@@ -2245,7 +2245,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                     try:
                         touched_b = self._apply_delta_and_touched(group_b, [], shared)
                         if touched_b is None:
-                            sub_payload = pickle.dumps((False, None))
+                            sub_payload = pickle.dumps((False, traceback.format_exc()))
                         else:
                             new_deps_b: set[str] = set()
                             for mod, _p, _t in group_b:
@@ -3236,7 +3236,10 @@ class FineGrainedTypeErrors:
         if not chunks:
             return None
         ok, result = pickle.loads(b"".join(chunks))
-        return result if ok else None
+        if not ok:
+            logging.getLogger(__name__).warning("fine-grained forked type check failed:\n%s", result)
+            return None
+        return result
 
     def _errors_for_in_place(
         self,
