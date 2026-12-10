@@ -126,7 +126,6 @@ class _RuntimeStatementEdgesVisitor(ShallowAstNodeProbe):
             )
 
 
-
 @dataclass(frozen=True)
 class IntroducedImportCycle:
     """One newly closed top-level runtime import cycle introduced by a codemod."""
@@ -140,19 +139,6 @@ class IntroducedImportCycle:
         return f"{self.file_path}:{self.lineno}: {' -> '.join(self.cycle)}"
 
 
-class CodemodImportCycleError(NeedsInput):
-    """Raised when a simulated codemod closes one or more new top-level import cycles."""
-
-    def __init__(
-        self,
-        message: str,
-        *needs: NeededInput,
-        cycles: tuple[IntroducedImportCycle, ...] = (),
-    ) -> None:
-        super().__init__(message, *(needs or (NeededInput.SOURCE_CHANGE,)))
-        self.cycles = cycles
-
-
 @dataclass(frozen=True)
 class SourceModuleImportGraph:
     """Source-index-local import graph for cycle-safe generated imports."""
@@ -161,9 +147,6 @@ class SourceModuleImportGraph:
     module_nodes_by_file_path: Mapping[str, ast.Module] = field(default_factory=dict)
     imported_modules_by_module: Mapping[str, frozenset[str]] | None = None
     _known_targets_cache: dict[str, frozenset[str]] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
-    _parsed_edges_cache: dict[tuple[str, str], frozenset[str] | None] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
 
@@ -684,85 +667,6 @@ class SourceModuleImportGraph:
         extra = added - self.transitive_external_roots(importing_file.module_name)
         return tuple(sorted(extra))
 
-    def newly_introduced_cycle(
-        self,
-        rewritten_sources: Mapping[str, str],
-        deleted_file_paths: Iterable[str] = (),
-    ) -> tuple[str, ...] | None:
-        """Return a cycle path if rewritten modules collectively close a new top-level import cycle.
-
-        Each individual recipe checks acyclicity against the pre-batch graph; two
-        individually acyclic recipes in one batch can together close a multi-hop
-        top-level import cycle. Re-parsing only changed modules checks the combined
-        post-batch graph in ``O(|changed| + |E|)``.
-        """
-
-        if not rewritten_sources:
-            return None
-        old_edges = self.import_edges_by_module
-        deleted_set = frozenset(deleted_file_paths)
-        updated_edges: dict[str, frozenset[str]] = {}
-        new_directed_edges: list[tuple[str, str]] = []
-        for file_path, new_source in rewritten_sources.items():
-            if file_path in deleted_set:
-                continue
-            source_file = self.source_file_for_path(file_path)
-            if source_file is None:
-                continue
-            cache_key = (file_path, new_source)
-            if cache_key in self._parsed_edges_cache:
-                cached_edges = self._parsed_edges_cache[cache_key]
-                if cached_edges is None:
-                    continue
-                new_set = cached_edges
-            else:
-                try:
-                    module_node = ast.parse(new_source)
-                except SyntaxError:
-                    self._parsed_edges_cache[cache_key] = None
-                    continue
-                edges: set[str] = set()
-                for stmt in module_node.body:
-                    edges.update(self.statement_edges(source_file, stmt))
-                new_set = frozenset(edges)
-                self._parsed_edges_cache[cache_key] = new_set
-            old_set = old_edges.get(source_file.module_name, frozenset())
-            added = new_set - old_set
-            if added:
-                updated_edges[source_file.module_name] = new_set
-                for target in sorted(added):
-                    if target != source_file.module_name:
-                        new_directed_edges.append((source_file.module_name, target))
-            elif new_set != old_set:
-                updated_edges[source_file.module_name] = new_set
-        if not new_directed_edges:
-            return None
-        combined_edges = dict(old_edges)
-        for deleted_path in deleted_set:
-            deleted_file = self.source_file_for_path(deleted_path)
-            if deleted_file is not None:
-                combined_edges.pop(deleted_file.module_name, None)
-        combined_edges.update(updated_edges)
-        for importer, imported in new_directed_edges:
-            importer_ancestors = _strict_ancestor_packages(importer)
-            triggered = self._runtime_targets_for_reference(
-                importer_module=importer,
-                importer_ancestors=importer_ancestors,
-                target_module=imported,
-            )
-            existing_edges = old_edges.get(importer, frozenset())
-            for start in sorted(triggered):
-                if (
-                    start != imported
-                    and start in existing_edges
-                    and _shortest_directed_path(old_edges, start, importer) is not None
-                ):
-                    continue
-                path = _shortest_directed_path(combined_edges, start, importer)
-                if path is not None:
-                    return (importer, *path)
-        return None
-
     def _runtime_targets_for_reference(
         self,
         *,
@@ -823,8 +727,8 @@ class SourceModuleImportGraph:
         base_graph: SourceModuleImportGraph,
         *,
         changed_modules: frozenset[str],
-    ) -> tuple[tuple[str, str, int, tuple[str, ...]], ...]:
-        """Return `(importer, file_path, lineno, cycle)` for new top-level import cycles.
+    ) -> tuple[IntroducedImportCycle, ...]:
+        """Return newly closed top-level runtime import cycles in `changed_modules`.
 
         Inspects every top-level runtime edge added in `changed_modules` relative
         to `base_graph`, emitting at most one shortest cycle per offending import
@@ -836,7 +740,7 @@ class SourceModuleImportGraph:
             return ()
         head_edges, head_lines = self._runtime_edges_and_lines()
         base_edges, _ = base_graph._runtime_edges_and_lines()
-        best_by_site: dict[tuple[str, int], tuple[str, str, int, tuple[str, ...]]] = {}
+        best_by_site: dict[tuple[str, int], IntroducedImportCycle] = {}
         for importer in sorted(changed_modules):
             source_file = self.unique_source_file_for_module_name(importer)
             if source_file is None:
@@ -858,15 +762,14 @@ class SourceModuleImportGraph:
                 cycle = (importer, *path)
                 site_key = (importer, lineno)
                 previous = best_by_site.get(site_key)
-                if previous is None or len(cycle) < len(previous[3]):
-                    best_by_site[site_key] = (
-                        importer,
-                        source_file.file_path,
-                        lineno,
-                        cycle,
+                if previous is None or len(cycle) < len(previous.cycle):
+                    best_by_site[site_key] = IntroducedImportCycle(
+                        importer=importer,
+                        file_path=source_file.file_path,
+                        lineno=lineno,
+                        cycle=cycle,
                     )
         return tuple(best_by_site[key] for key in sorted(best_by_site))
-
 
     def newly_introduced_cycles_for_files(
         self,
@@ -881,18 +784,9 @@ class SourceModuleImportGraph:
             for file_path in changed_file_paths
             if (module_name := self.module_name_for_file_path(file_path)) is not None
         )
-        raw_cycles = self.newly_introduced_cycles_against(
+        return self.newly_introduced_cycles_against(
             base_graph,
             changed_modules=changed_modules,
-        )
-        return tuple(
-            IntroducedImportCycle(
-                importer=importer,
-                file_path=file_path,
-                lineno=lineno,
-                cycle=cycle,
-            )
-            for importer, file_path, lineno, cycle in raw_cycles
         )
 
     def require_no_newly_introduced_cycles(
@@ -915,11 +809,7 @@ class SourceModuleImportGraph:
             if len(cycles) == 1
             else f"codemod closes {len(cycles)} top-level import cycles: "
         )
-        raise CodemodImportCycleError(
-            prefix + detail,
-            NeededInput.SOURCE_CHANGE,
-            cycles=cycles,
-        )
+        raise NeedsInput(prefix + detail, NeededInput.SOURCE_CHANGE)
 
     def runtime_cycle_for_added_edge(
         self,
