@@ -287,7 +287,7 @@ class SharedMembersQueryVerb(SubtreeScopedQueryVerb):
             {
                 "root": str(index.root),
                 "kind": args.kind.label,
-                "in_subtrees": list(args.subtrees),
+                "in_subtrees": list(cls.scoped_subtrees(args)),
                 "blocks": [block.to_payload() for block in blocks],
             },
         )
