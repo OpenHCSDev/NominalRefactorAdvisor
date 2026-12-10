@@ -163,8 +163,24 @@ class DiffGate(LocalCheck):
             (line for line in completed.stdout.splitlines() if line.startswith("Changed Python files")),
             "diff gate passed",
         )
-        print(completed.stdout[-4000:] + completed.stderr[-2000:])
+        print(DiffGateReport(completed.stdout).shown() + completed.stderr[-2000:])
         return summary if completed.returncode == 0 else None
+
+
+@dataclass(frozen=True)
+class DiffGateReport:
+    """The gate's markdown, shown so its verdict survives: the summary before the first
+    section and the whole `## NEW` section print in full; every other section is named,
+    not printed (a long FAMILY CONTEXT used to push NEW out of the printed tail)."""
+
+    text: str
+
+    def shown(self) -> str:
+        preamble, *sections = self.text.split("\n## ")
+        new = [section for section in sections if section.startswith("NEW (")]
+        others = [section.splitlines()[0] for section in sections if not section.startswith("NEW (")]
+        named = f"\n(not printed: {'; '.join(others)})\n" if others else "\n"
+        return preamble + "".join(f"\n## {section}" for section in new) + named
 
 
 class DocsAndWheel(LocalCheck):
