@@ -1185,6 +1185,22 @@ class BuiltTypeChecker(TypeCheckerSession):
         )
 
 
+def _fine_grained_update_fits(delta_size: int, corpus: Mapping[str, str]) -> bool:
+    """Whether a delta of `delta_size` modules is one fine-grained update of `corpus`,
+    rather than a different corpus that a fresh build serves better."""
+
+    return delta_size <= max(32, len(corpus) // 2)
+
+
+ExpressionCoords = tuple[int, int, int | None, int | None]
+"""Where mypy places an expression: line, column, end line, end column. A node mypy
+made rather than parsed may carry no end, so it matches no receiver span."""
+
+
+def _expression_coords(expression: Expression) -> ExpressionCoords:
+    return (expression.line, expression.column, expression.end_line, expression.end_column)
+
+
 def _ancestor_modules(module_name: str) -> tuple[str, ...]:
     parts = module_name.split(".")
     return tuple(".".join(parts[:end]) for end in range(1, len(parts)))
@@ -1477,7 +1493,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             state.xpath: state for state in manager.graph.values()
         }
         self._shared = shared
-        self._raw_by_file: dict[str, dict[ReceiverSpan, Type]] = {}
+        self._raw_by_file: dict[str, dict[ExpressionCoords, Type]] = {}
         self._formatted_by_file: dict[str, dict[ReceiverSpan, InferredReceiverType]] = {}
         self._file_versions: dict[str, int] = {}
         self._mtime = mtime
@@ -2408,6 +2424,31 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         )
         return (True, (all_touched, formatted_by_file, typed_coords_by_file))
 
+    def _speculative_sync_pays(
+        self,
+        changed: list[tuple[str, str, str]],
+        removed: list[tuple[str, str]],
+    ) -> bool:
+        """A background child pays for an edit-only delta of three or more modules
+        that is still one fine-grained update."""
+
+        return (
+            not removed
+            and len(changed) >= 3
+            and _fine_grained_update_fits(len(changed), self._path_by_module)
+        )
+
+    @staticmethod
+    def _presync_awaits_followup(
+        owner_pid: int,
+        req_w: int | None,
+        sent_final_by_mod: dict[str, tuple[str, str]] | None,
+    ) -> bool:
+        """This process started the pending child, whose request pipe is still open
+        and which has not been sent its final delta."""
+
+        return owner_pid == os.getpid() and req_w is not None and sent_final_by_mod is None
+
     def start_speculative_sync(self, sources: SourceTexts) -> None:
         """Fork one child to typecheck ``sources`` delta against this live engine
         in the background and wait for any follow-up delta on a second pipe, so
@@ -2435,9 +2476,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             for module_name, path in self._path_by_module.items()
             if module_name not in next_by_module
         ]
-        if removed or len(changed) < 3 or len(changed) > max(
-            32, len(self._path_by_module) // 2
-        ):
+        if not self._speculative_sync_pays(changed, removed):
             return
         gc_was_enabled = gc.isenabled()
         if gc_was_enabled:
@@ -2492,7 +2531,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         if pending is None:
             return
         owner_pid, req_w, res_r, pid, stage0_by_mod, sent_final_by_mod = pending
-        if owner_pid != os.getpid() or req_w is None or sent_final_by_mod is not None:
+        if not self._presync_awaits_followup(owner_pid, req_w, sent_final_by_mod):
             return
         unique, shared = TypeCheckerSession.unique_sources(sources, self._options)
         final_by_mod = {
@@ -2639,6 +2678,20 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 return self
         return None
 
+    def _lone_edit_beside_split(
+        self,
+        changed: list[tuple[str, str, str]],
+        removed: list[tuple[str, str]],
+    ) -> bool:
+        """One edited module the deferred split delta did not touch: it can be
+        applied on top of the split without flushing it first."""
+
+        return (
+            not removed
+            and len(changed) == 1
+            and changed[0][0] not in self._split_touched_modules
+        )
+
     def sync_corpus(self, sources: SourceTexts) -> TypeCheckerSession | None:
         """Update this live engine to match a full corpus ``sources``.
 
@@ -2671,11 +2724,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             if consumed is not None:
                 return consumed
         if self._deferred_split_delta:
-            if (
-                not removed
-                and len(changed) == 1
-                and changed[0][0] not in self._split_touched_modules
-            ):
+            if self._lone_edit_beside_split(changed, removed):
                 touched = self._apply_delta_and_touched(changed, [], shared)
                 if touched is None:
                     return None
@@ -2688,7 +2737,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 return self
             if not self._flush_deferred_split_delta():
                 return None
-        if len(changed) + len(removed) > max(32, len(self._path_by_module) // 2):
+        if not _fine_grained_update_fits(len(changed) + len(removed), self._path_by_module):
             return None
         if not self._apply_delta(changed, removed, shared):
             return None
@@ -2719,33 +2768,21 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             return None
         return self
 
-    def _file_raw_types(self, file_path: str) -> dict[ReceiverSpan, Type]:
+    def _file_raw_types(self, file_path: str) -> dict[ExpressionCoords, Type]:
         cached = self._raw_by_file.get(file_path)
         if cached is not None:
             return cached
         state = self._state_by_path.get(file_path)
         if state is None or state.tree is None:
-            empty: dict[ReceiverSpan, Type] = {}
+            empty: dict[ExpressionCoords, Type] = {}
             self._raw_by_file[file_path] = empty
             return empty
         all_types = self._manager.manager.all_types
-        raw: dict[ReceiverSpan, Type] = {}
-        for expression in self._subexpressions(state.tree):
-            found = all_types.get(expression)
-            if (
-                found is not None
-                and expression.end_line is not None
-                and expression.end_column is not None
-            ):
-                raw[
-                    ReceiverSpan(
-                        state.xpath,
-                        expression.line,
-                        expression.column,
-                        expression.end_line,
-                        expression.end_column,
-                    )
-                ] = found
+        raw = {
+            _expression_coords(expression): all_types[expression]
+            for expression in self._subexpressions(state.tree)
+            if expression in all_types
+        }
         self._raw_by_file[file_path] = raw
         return raw
 
@@ -2766,7 +2803,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 )
             self._flush_deferred_split_delta()
         raw = self._file_raw_types(span.file_path)
-        found = raw.get(span)
+        found = raw.get((span.line, span.column, span.end_line, span.end_column))
         if found is not None:
             inferred = ExpressionExtractionScope._inferred_type(
                 found,
@@ -3054,7 +3091,7 @@ class FineGrainedTypeErrors:
         ]
         if not changed and not removed:
             return TypeErrors(dict(self._errors_by_file))
-        if len(changed) + len(removed) > max(32, len(self._path_by_module) // 2):
+        if not _fine_grained_update_fits(len(changed) + len(removed), self._path_by_module):
             return None
         if sys.platform.startswith("linux") and len(self._path_by_module) >= 16:
             return self._errors_for_forked(changed, removed)
