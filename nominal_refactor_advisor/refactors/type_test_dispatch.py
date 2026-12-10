@@ -50,7 +50,13 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     PythonSourcePathPolicy,
 )
-from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope
+from nominal_refactor_advisor.foreign_family import (
+    FunctionDefinition,
+    LiteralSequence,
+    NameExpression,
+    NestedScope,
+    ReturnStatement,
+)
 from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     ModuleNominalBindingWitness,
@@ -6238,6 +6244,58 @@ class ResolvedMethodAnnotations:
     param_annotations: tuple[tuple[str, ast.expr], ...] = ()
     return_annotation: ast.expr | None = None
     import_edits: tuple[ModuleImportMutation, ...] = ()
+    type_parameters: tuple[ast.type_param, ...] = ()
+
+    def preserving_tuple_item(
+        self,
+        parameters: tuple[str, ...],
+        bodies: Sequence[tuple[ast.stmt, ...]],
+    ) -> ResolvedMethodAnnotations:
+        """Keep the input type when every branch returns that item or an empty tuple."""
+
+        if self.return_annotation is not None:
+            return self
+        returned_names: set[str] = set()
+        for body in bodies:
+            returns = tuple(ReturnStatement.within(body))
+            if len(body) != 1 or len(returns) != 1:
+                return self
+            elements = LiteralSequence.decoded(returns[0].value).tuple_elements
+            if elements is None:
+                return self
+            if not elements:
+                continue
+            names = tuple(NameExpression.within(elements))
+            if len(elements) != 1 or len(names) != 1:
+                return self
+            returned_names.add(names[0].id)
+        if len(returned_names) != 1:
+            return self
+        item_name = returned_names.pop()
+        if item_name not in parameters:
+            return self
+        annotations = self.param_map
+        type_parameters = self.type_parameters
+        if item_name not in annotations:
+            occupied = set(parameters) | {
+                name.id
+                for node in (*self.annotation_nodes(), *(stmt for body in bodies for stmt in body))
+                for name in NameExpression.within(ast.walk(node))
+            }
+            type_name = "Item"
+            suffix = 0
+            while type_name in occupied:
+                suffix += 1
+                type_name = f"Item{suffix}"
+            annotations[item_name] = ast.Name(id=type_name, ctx=ast.Load())
+            type_parameters = (ast.TypeVar(name=type_name, bound=None),)
+        item_type = ast.unparse(annotations[item_name])
+        return replace(
+            self,
+            param_annotations=tuple(annotations.items()),
+            return_annotation=ast.parse(f"tuple[{item_type}, ...]", mode="eval").body,
+            type_parameters=type_parameters,
+        )
 
     @property
     def param_map(self) -> dict[str, ast.expr]:
@@ -6513,8 +6571,13 @@ def _render_method(
     docstring: str | None = None,
     param_annotations: Mapping[str, ast.expr] = {},
     return_annotation: ast.expr | None = None,
+    type_parameters: tuple[ast.type_param, ...] = (),
 ) -> str:
     prefix = "async def" if is_async else "def"
+    type_suffix = (
+        f"[{', '.join(ast.unparse(parameter) for parameter in type_parameters)}]"
+        if type_parameters else ""
+    )
     rendered_params = [kind.receiver]
     for name in params:
         ann = param_annotations.get(name)
@@ -6527,7 +6590,7 @@ def _render_method(
     )
     lines: list[str] = [
         *kind.decorators,
-        f"{prefix} {method_name}({sig_params}){ret_suffix}:",
+        f"{prefix} {method_name}{type_suffix}({sig_params}){ret_suffix}:",
     ]
     if docstring:
         lines.append(f'    """{docstring}"""')

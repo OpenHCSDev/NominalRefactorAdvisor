@@ -29,6 +29,12 @@ class LiteralSequence(ForeignAdapter):
 
         return None
 
+    @property
+    def tuple_elements(self) -> tuple[ast.expr, ...] | None:
+        """The elements only when this literal constructs a tuple."""
+
+        return None
+
     def holds(self, element: object) -> bool:
         """Whether `element` is one of the literal's own elements."""
 
@@ -66,6 +72,10 @@ class _SequenceDisplay(LiteralSequence):
 
 class _TupleSequence(_SequenceDisplay):
     adapts = ast.Tuple
+
+    @property
+    def tuple_elements(self) -> tuple[ast.expr, ...]:
+        return self.elements
 
 
 class _ListSequence(_SequenceDisplay):

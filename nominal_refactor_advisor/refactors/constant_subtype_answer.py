@@ -2567,6 +2567,9 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
             is_void_method=site.is_void_method,
             constant_bool_return=site.returns_constant_bool,
             rationale=rationale,
+        ).preserving_tuple_item(
+            tuple(arg.param_name for arg in self.captured_args),
+            (self.base_body, *(body for _target_cls, body in self.overrides)),
         )
 
     def appended_methods(
@@ -2608,6 +2611,7 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
             docstring=self.docstring,
             param_annotations=param_annotations,
             return_annotation=return_annotation,
+            type_parameters=method_annotations.type_parameters,
         )
         entries.append((self.family.base_symbol, self.family.base, base_method))
         for target_cls, override_body in self.overrides:
@@ -2619,6 +2623,7 @@ class ConstantAnswerPushProof(AnswerBranchPushProofABC):
                 is_async=self.is_async,
                 param_annotations=param_annotations,
                 return_annotation=return_annotation,
+                type_parameters=method_annotations.type_parameters,
             )
             entries.append((target_cls.required_symbol(snapshot), target_cls, override_method))
         return tuple(entries)
