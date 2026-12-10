@@ -7,6 +7,7 @@ from a target to the scopes, and the entry points, that reach it.
 
 from __future__ import annotations
 
+import math
 from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
@@ -386,13 +387,16 @@ class StaticCallers:
                 grouped[(edge.src_path, edge.line)].append(edge)
         return {site: tuple(edges) for site, edges in grouped.items()}
 
-    def shortest_from(self, start: str) -> dict[str, CallerEdge]:
-        """Forward BFS from `start`: each scope it reaches -> the edge that first reached it."""
+    def shortest_from(self, start: str, max_hops: float = math.inf) -> dict[str, CallerEdge]:
+        """Forward BFS from `start`, at most `max_hops` edges deep: each scope it reaches ->
+        the edge that first reached it."""
 
         reached_by: dict[str, CallerEdge] = {}
         frontier = [start]
         reached = {start}
-        while frontier:
+        hops = 0
+        while frontier and hops < max_hops:
+            hops += 1
             following: list[str] = []
             for caller in frontier:
                 for edge in self.edges_by_caller.get(caller, ()):
@@ -403,6 +407,18 @@ class StaticCallers:
                     following.append(edge.callee)
             frontier = following
         return reached_by
+
+    @staticmethod
+    def chain_from(reached_by: Mapping[str, CallerEdge], target: str) -> tuple[CallerEdge, ...]:
+        """The shortest chain of edges to `target` that `shortest_from` recorded, start first."""
+
+        hops: list[CallerEdge] = []
+        scope = target
+        while scope in reached_by:
+            edge = reached_by[scope]
+            hops.append(edge)
+            scope = edge.caller
+        return tuple(reversed(hops))
 
     def shortest_to(self, targets: Sequence[str]) -> dict[str, CallerEdge]:
         """Reverse BFS from `targets`: each scope that reaches one -> the first edge of a

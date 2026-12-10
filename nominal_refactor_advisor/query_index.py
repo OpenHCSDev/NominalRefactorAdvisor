@@ -25,6 +25,7 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import (
     _summarize_module,
+    _summarize_source,
     parse_external_module_classes,
 )
 from nominal_refactor_advisor.query_records import (
@@ -919,6 +920,55 @@ class RepositoryQueryIndex:
             _inline_refs=inline_refs,
             _inline_fields=inline_fields,
             _inline_calls=inline_calls,
+        )
+
+    @classmethod
+    def of_sources(
+        cls,
+        root: Path,
+        sources: Sequence[tuple[PythonModulePathIdentity, str]],
+    ) -> RepositoryQueryIndex:
+        """The index of exactly `sources`, as a run holds them. A module whose text is the
+        file's on disk reuses `root`'s cached record; any other (a `--diff-base` base
+        revision's text, which the file no longer has) is summarized from its text."""
+
+        t0 = time.perf_counter()
+        disk = cls.load(root, include_tests=True)
+        disk_by_path = {rec.source_path: rec for rec in disk.modules}
+        repo_roots = frozenset(identity.import_name.split(".", 1)[0] for identity, _ in sources)
+        modules: list[QueryModuleRecord] = []
+        refs: dict[str, tuple[ReferenceSiteTuple, ...]] = {}
+        fields: dict[str, tuple[FieldAccessTuple, ...]] = {}
+        calls: dict[str, tuple[CallSiteTuple, ...]] = {}
+        parsed_count = 0
+        for identity, text in sources:
+            path = identity.resolved_file_path
+            cached = disk_by_path.get(path)
+            if cached is not None and cached.import_name == identity.import_name:
+                if Path(path).read_text(encoding="utf-8", errors="replace") == text:
+                    modules.append(cached)
+                    refs[path] = disk.references_by_path.get(path, ())
+                    fields[path] = disk.field_accesses_by_path.get(path, ())
+                    calls[path] = disk.call_sites_by_path.get(path, ())
+                    continue
+            rec, refs[path], fields[path], calls[path] = _summarize_source(
+                identity, text, mtime_ns=0, byte_size=len(text), repo_roots=repo_roots
+            )
+            modules.append(rec)
+            parsed_count += 1
+        return cls(
+            root=disk.root,
+            modules=tuple(modules),
+            cache_hit_count=len(modules) - parsed_count,
+            parsed_count=parsed_count,
+            load_seconds=time.perf_counter() - t0,
+            include_tests=True,
+            refs_cache_path=disk.refs_cache_path,
+            fields_cache_path=disk.fields_cache_path,
+            calls_cache_path=disk.calls_cache_path,
+            _inline_refs=refs,
+            _inline_fields=fields,
+            _inline_calls=calls,
         )
 
     @cached_property
