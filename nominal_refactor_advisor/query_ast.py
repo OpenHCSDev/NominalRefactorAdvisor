@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import hashlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -17,7 +18,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import BuiltinCall
 from nominal_refactor_advisor.class_creation_store import (
     CreatedClassStore,
@@ -55,6 +56,7 @@ from nominal_refactor_advisor.query_records import (
     ClassDecl,
     ClassMemberTuple,
     DataclassFieldTuple,
+    DefaultFactoryTuple,
     FamilyKeySpecTuple,
     FieldAccessTuple,
     FunctionDecl,
@@ -218,33 +220,68 @@ def _is_initvar_annotation(annotation: ast.expr) -> bool:
     return probe.matched
 
 
+_DEFAULT_FACTORY_KEYWORD: str = dataclasses.Field.default_factory.__name__  # type: ignore[misc,union-attr]
+"""The `field(...)` keyword naming a default factory: the `dataclasses.Field` slot it fills (read
+off the class, where the slot is its member descriptor; mypy types only instance access)."""
+
+
 class _FieldDefaultProbe(ShallowAstNodeProbe):
+    """A class-body default as text, and the keywords of the `field(...)` call it is, if any."""
+
     def __init__(self) -> None:
         self.rendered = ""
+        self.field_keywords: tuple[ast.keyword, ...] = ()
 
     def visit_Call(self, node: ast.Call) -> None:
         if _name_or_attr_tail(node.func) == "field":
             parts = [f"{kw.arg}={ast.unparse(kw.value)}" for kw in node.keywords if kw.arg]
             self.rendered = ", ".join(parts) if parts else "field(...)"
+            self.field_keywords = tuple(node.keywords)
         else:
             self.rendered = ast.unparse(node)
 
     def generic_visit(self, node: ast.AST) -> None:
         self.rendered = ast.unparse(node)
 
+    @classmethod
+    def of(cls, value: ast.expr) -> _FieldDefaultProbe:
+        probe = cls()
+        probe.visit(value)
+        return probe
+
+    @property
+    def summary(self) -> str:
+        """The default as text, cut to 64 characters."""
+
+        rendered = self.rendered
+        if len(rendered) > 64:
+            return f"{rendered[:61]}..."
+        return rendered
+
+    @property
+    def default_factories(self) -> tuple[ast.expr, ...]:
+        """What the `field(...)` call passes as `default_factory`."""
+
+        return tuple(kw.value for kw in self.field_keywords if kw.arg == _DEFAULT_FACTORY_KEYWORD)
+
 
 def _extract_field_default(value: ast.expr) -> str:
-    probe = _FieldDefaultProbe()
-    probe.visit(value)
-    rendered = probe.rendered
-    if len(rendered) > 64:
-        return f"{rendered[:61]}..."
-    return rendered
+    return _FieldDefaultProbe.of(value).summary
+
+
+def _factory_name(value: ast.expr) -> str:
+    """A `default_factory=` value as the dotted name it calls, or '' for a lambda or any other
+    expression."""
+
+    return ExpressionReference.decoded(value).qualified_name or ""
 
 
 class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
-    def __init__(self, items: list[DataclassFieldTuple]) -> None:
+    def __init__(
+        self, items: list[DataclassFieldTuple], factories: list[DefaultFactoryTuple]
+    ) -> None:
         self._items = items
+        self._factories = factories
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         field_name = _bare_name_id(node.target)
@@ -254,17 +291,32 @@ class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
             node.annotation
         ):
             return
-        vals = optional_values(node)
-        default_src = _extract_field_default(vals[0]) if vals else ""
-        self._items.append((field_name, ast.unparse(node.annotation), default_src))
+        defaults = tuple(_FieldDefaultProbe.of(value) for value in optional_values(node))
+        self._items.append(
+            (
+                field_name,
+                ast.unparse(node.annotation),
+                "".join(default.summary for default in defaults),
+            )
+        )
+        self._factories.extend(
+            (field_name, factory.lineno, _factory_name(factory))
+            for default in defaults
+            for factory in default.default_factories
+        )
 
 
-def _extract_dataclass_fields(class_node: ast.ClassDef) -> tuple[DataclassFieldTuple, ...]:
+def _extract_dataclass_fields(
+    class_node: ast.ClassDef,
+) -> tuple[tuple[DataclassFieldTuple, ...], tuple[DefaultFactoryTuple, ...]]:
+    """A dataclass body's fields, and the `field(default_factory=...)` calls among them."""
+
     items: list[DataclassFieldTuple] = []
-    probe = _DataclassFieldStmtProbe(items)
+    factories: list[DefaultFactoryTuple] = []
+    probe = _DataclassFieldStmtProbe(items, factories)
     for stmt in class_node.body:
         probe.visit(stmt)
-    return tuple(items)
+    return tuple(items), tuple(factories)
 
 
 class _ClassMemberStmtProbe(ShallowAstNodeProbe):
@@ -1104,7 +1156,7 @@ def _summarize_module(
                     is_frozen = is_frozen or frz
                     kw_only = kw_only or kwo
             members = _extract_class_members(cls_node)
-            dc_fields = _extract_dataclass_fields(cls_node) if is_dc else ()
+            dc_fields, dc_factories = _extract_dataclass_fields(cls_node) if is_dc else ((), ())
             is_abs = any(m[4] for m in members) or any(
                 b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
             )
@@ -1128,6 +1180,7 @@ def _summarize_module(
                     is_abstract=is_abs,
                     members=members,
                     dataclass_fields=dc_fields,
+                    default_factories=dc_factories,
                     family_key_spec=_extract_family_key_spec(cls_node),
                     enum_member_values=_extract_enum_member_values(cls_node, raw_bases),
                     member_types=collector.class_member_type_rows(fqn),
@@ -1177,6 +1230,8 @@ def _summarize_module(
         signatures=tuple(collector.signatures),
         call_shapes=tuple(collector.call_shapes),
         constructions=tuple(collector.constructions),
+        receiver_constructions=tuple(collector.receiver_constructions),
+        super_calls=tuple(collector.super_calls),
         runtime_class_bases=tuple(
             _resolve_expr_to_symbol(base, top_bindings, module_name, local_top_level)
             for base in runtime_bases.bases
@@ -1227,7 +1282,7 @@ def parse_external_module_classes(
         )
         members = _extract_class_members(stmt)
         is_dc = any(_dataclass_decorator_flags(d)[0] for d in stmt.decorator_list)
-        dc_fields = _extract_dataclass_fields(stmt) if is_dc else ()
+        dc_fields, _external_factories = _extract_dataclass_fields(stmt) if is_dc else ((), ())
         is_abs = any(m[4] for m in members) or any(
             b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
         )

@@ -119,8 +119,9 @@ class ClosureQueryVerb(_BatchTargetQueryVerb):
         return cls.closure_result(index, (target,), args)
 
     @classmethod
-    def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        targets, _root = cls._split_targets_and_root(args)
+    def execute_targets(
+        cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace
+    ) -> QueryResult:
         return cls.closure_result(index, targets, args)
 
     @classmethod

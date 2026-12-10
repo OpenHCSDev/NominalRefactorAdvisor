@@ -15,6 +15,12 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.query_callers import (
+    DirectCallEdge,
+    StaticCallers,
+    SuperCallEdge,
+    TypedReceiverEdge,
+)
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
@@ -619,44 +625,6 @@ def _find_parallel_method_contracts(
     return clusters
 
 
-def _build_direct_callers_map(
-    index: RepositoryQueryIndex,
-    target_scopes: frozenset[str],
-) -> dict[str, set[str]]:
-    """Map clustered callable scope FQNs -> direct caller scopes across the index."""
-
-    target_methods = frozenset(scope.rsplit(".", 1)[-1] for scope in target_scopes)
-    callers: dict[str, set[str]] = defaultdict(set)
-    for _src_path, refs in index.references_by_path.items():
-        for target_sym, _line, caller_scope, role, _expr in refs:
-            if role == "call" and target_sym in target_scopes:
-                if caller_scope != target_sym:
-                    callers[target_sym].add(caller_scope)
-
-    fields_by_name = index.accesses_by_name(UseAccess)
-    for m_name in target_methods:
-        for (
-            _src_path,
-            _line,
-            caller_scope,
-            mode,
-            _owner_hint,
-            _loop_depth,
-            recv_type,
-        ) in fields_by_name.get(m_name, ()):
-            if not recv_type:
-                continue
-            resolved_cls = index._resolve_class_fqn(recv_type)
-            if not resolved_cls:
-                continue
-            owner = index.method_owner(resolved_cls, m_name)
-            if owner is not None:
-                target_scope = f"{owner[0].fqn}.{m_name}"
-                if target_scope in target_scopes and caller_scope != target_scope:
-                    callers[target_scope].add(caller_scope)
-    return callers
-
-
 def _disambiguate_cluster_convergence(
     index: RepositoryQueryIndex,
     members: Sequence[_ScopeMotifProfile],
@@ -965,7 +933,9 @@ def _find_parallel_motif_clusters(
         for _score, m_indices in raw_clusters
         for idx in m_indices
     )
-    callers_by_scope = _build_direct_callers_map(index, clustered_scopes)
+    callers_by_scope = StaticCallers.build(
+        index, (DirectCallEdge, TypedReceiverEdge, SuperCallEdge)
+    ).callers_by_scope(clustered_scopes)
     rows: list[_MotifClusterRow] = []
     for seed_score, member_indices in raw_clusters:
         member_profs = [profiles[idx] for idx in member_indices]

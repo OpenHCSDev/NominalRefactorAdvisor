@@ -210,6 +210,16 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         args: argparse.Namespace,
     ) -> QueryResult:
         targets, _root_path = cls._split_targets_and_root(args)
+        return cls.execute_targets(index, targets, args)
+
+    @classmethod
+    def execute_targets(
+        cls,
+        index: RepositoryQueryIndex,
+        targets: Sequence[str],
+        args: argparse.Namespace,
+    ) -> QueryResult:
+        """Each target's own result, batched; a verb reporting its targets together overrides this."""
         if len(targets) == 1:
             return cls.execute_one(index, targets[0], args)
         results = [cls.execute_one(index, target, args) for target in targets]

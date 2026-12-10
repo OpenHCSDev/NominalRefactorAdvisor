@@ -18,8 +18,8 @@ from nominal_refactor_advisor.query_records import (
     CallSiteTuple,
     UseAccess,
 )
-from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs.structure import UnscopedQueryVerb
+from nominal_refactor_advisor.query_report_rows import CallSiteRow
+from nominal_refactor_advisor.query_verbs.structure import QueryVerb, UnscopedQueryVerb
 
 _DISK_WRITE_MODE_MARKERS: tuple[str, ...] = (
     '"w',
@@ -342,14 +342,12 @@ class _AllSinkCategory(_SinkCategory):
 
 
 @dataclass(frozen=True)
-class _SinkHitRow(QueryReportRow):
+class _SinkHitRow(CallSiteRow):
     """One inter-procedural side-effect sink reached from an entrypoint."""
 
     category: str
     in_loop: bool
     callee: str
-    scope: str
-    expr: str
     depth: int
     chain: tuple[str, ...]
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import UseAccess
-from nominal_refactor_advisor.query_report_rows import QueryReportRow
+from nominal_refactor_advisor.query_report_rows import CallSiteRow
 
 
 @dataclass(frozen=True)
@@ -64,14 +64,12 @@ class ForeignTarget:
 
 
 @dataclass(frozen=True)
-class SiblingUse(QueryReportRow):
+class SiblingUse(CallSiteRow):
     """One use of a primary-repo declaration inside a sibling repository."""
 
     repo: str
     target: str
     kind: str
-    scope: str
-    expr: str
 
     def line_text(self) -> str:
         return f"    [{self.kind}] {self.repo}:{self.location}  in {self.scope}  :: {self.expr}"
