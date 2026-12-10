@@ -39,6 +39,12 @@ class CallerEdgeKind(ABC, metaclass=AutoRegisterMeta):
     __registry_key__: ClassVar[str] = "label"
     label: ClassVar[str]
     meaning: ClassVar[str]
+    reads_receiver_member: ClassVar[bool] = False
+    """Whether its edges come from reading a member off a receiver: such a read that does not
+    call the member at that line uses the method as a value."""
+    models_named_reference: ClassVar[bool] = False
+    """Whether its edges stand for a bare reference to the callee (not a call) whose running
+    the kind itself models, so the reference is no escape of the callee as a value."""
 
     @classmethod
     @abstractmethod
@@ -65,6 +71,7 @@ class DirectCallEdge(CallerEdgeKind):
 
 class TypedReceiverEdge(CallerEdgeKind):
     label = "typed-receiver"
+    reads_receiver_member = True
     meaning = (
         "a member access on a receiver whose class is known, resolved through the MRO "
         "(`self.m()`, `cls.m()`, `Sub.classmethod()`, `obj.m()` for a typed `obj`, property reads; "
@@ -187,6 +194,7 @@ class SuperCallEdge(CallerEdgeKind):
 
 class DefaultFactoryEdge(CallerEdgeKind):
     label = "default-factory"
+    models_named_reference = True
     meaning = (
         "constructing a dataclass runs every `field(default_factory=...)` its MRO declares: a "
         "named factory directly; a lambda's calls sit in its declaring class body, which "

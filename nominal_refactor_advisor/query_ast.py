@@ -217,27 +217,47 @@ def _is_initvar_annotation(annotation: ast.expr) -> bool:
 
 
 class _FieldDefaultProbe(ShallowAstNodeProbe):
+    """A class-body default as text, and the keywords of the `field(...)` call it is, if any."""
+
     def __init__(self) -> None:
         self.rendered = ""
+        self.field_keywords: tuple[ast.keyword, ...] = ()
 
     def visit_Call(self, node: ast.Call) -> None:
         if _name_or_attr_tail(node.func) == "field":
             parts = [f"{kw.arg}={ast.unparse(kw.value)}" for kw in node.keywords if kw.arg]
             self.rendered = ", ".join(parts) if parts else "field(...)"
+            self.field_keywords = tuple(node.keywords)
         else:
             self.rendered = ast.unparse(node)
 
     def generic_visit(self, node: ast.AST) -> None:
         self.rendered = ast.unparse(node)
 
+    @classmethod
+    def of(cls, value: ast.expr) -> _FieldDefaultProbe:
+        probe = cls()
+        probe.visit(value)
+        return probe
+
+    @property
+    def summary(self) -> str:
+        """The default as text, cut to 64 characters."""
+
+        rendered = self.rendered
+        if len(rendered) > 64:
+            return f"{rendered[:61]}..."
+        return rendered
+
+    @property
+    def default_factories(self) -> tuple[ast.expr, ...]:
+        """What the `field(...)` call passes as `default_factory`."""
+
+        return tuple(kw.value for kw in self.field_keywords if kw.arg == "default_factory")
+
 
 def _extract_field_default(value: ast.expr) -> str:
-    probe = _FieldDefaultProbe()
-    probe.visit(value)
-    rendered = probe.rendered
-    if len(rendered) > 64:
-        return f"{rendered[:61]}..."
-    return rendered
+    return _FieldDefaultProbe.of(value).summary
 
 
 def _factory_name(value: ast.expr) -> str:
@@ -265,16 +285,19 @@ class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
             node.annotation
         ):
             return
-        vals = optional_values(node)
-        default_src = _extract_field_default(vals[0]) if vals else ""
-        self._items.append((field_name, ast.unparse(node.annotation), default_src))
-        match vals:
-            case (ast.Call(func=func, keywords=keywords),) if _name_or_attr_tail(func) == "field":
-                self._factories.extend(
-                    (field_name, keyword.value.lineno, _factory_name(keyword.value))
-                    for keyword in keywords
-                    if keyword.arg == "default_factory"
-                )
+        defaults = tuple(_FieldDefaultProbe.of(value) for value in optional_values(node))
+        self._items.append(
+            (
+                field_name,
+                ast.unparse(node.annotation),
+                "".join(default.summary for default in defaults),
+            )
+        )
+        self._factories.extend(
+            (field_name, factory.lineno, _factory_name(factory))
+            for default in defaults
+            for factory in default.default_factories
+        )
 
 
 def _extract_dataclass_fields(

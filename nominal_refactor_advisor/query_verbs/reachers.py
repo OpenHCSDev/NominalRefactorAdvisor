@@ -16,12 +16,7 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_tools import AstParentIndex
-from nominal_refactor_advisor.query_callers import (
-    CallerEdge,
-    DefaultFactoryEdge,
-    StaticCallers,
-    TypedReceiverEdge,
-)
+from nominal_refactor_advisor.query_callers import CallerEdge, StaticCallers
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
     _CALLABLE_MEMBER_KINDS,
@@ -515,7 +510,7 @@ class _ValueUses:
             (edge.src_path, edge.line, callee)
             for callee, edges in callers.edges_by_callee.items()
             for edge in edges
-            if edge.kind is DefaultFactoryEdge
+            if edge.kind.models_named_reference
         }
         grouped: dict[str, list[str]] = defaultdict(list)
         for src_path, refs in index.references_by_path.items():
@@ -533,7 +528,7 @@ class _ValueUses:
                 continue
             leaf = callee.rsplit(".", 1)[-1]
             for edge in edges:
-                if edge.kind is TypedReceiverEdge and (edge.src_path, edge.line, leaf) not in called:
+                if edge.kind.reads_receiver_member and (edge.src_path, edge.line, leaf) not in called:
                     grouped[callee].append(f"{index.relpath(edge.src_path)}:{edge.line}")
         return cls({callee: tuple(locs) for callee, locs in grouped.items()})
 
