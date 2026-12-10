@@ -1,13 +1,17 @@
 """Results a warm process keeps between heavy runs, by what decides them.
 
 The host's heavy-run server (`heavy_run_server.HeavyRunServer`) answers every agent's heavy `nra`
-in one process. Two kinds of work repeat there (Tristan, #nra 30924/30982): the same gate asked
-again before anything changed, and the base side of `--diff-base` at a fork point several branches
-share. Each is kept under a `ReuseKey`: a record of everything that decides the result (commits,
-uncommitted content, arguments, NRA's code), never of how it was spelled. A second request for a
-key being computed waits for that computation instead of starting its own.
+from one warm zygote. Two kinds of work repeat there (Tristan, #nra 30924/30982): the same gate
+asked again before anything changed, and the base side of `--diff-base` at a fork point several
+branches share. Each is kept under a `ReuseKey`: a record of everything that decides the result
+(commits, uncommitted content, arguments, NRA's code), never of how it was spelled. A second
+request for a key being computed waits for that computation instead of starting its own.
 
-Only that server keeps anything, a few results deep, in memory: a one-shot `nra` exits after one
+Because each heavy job runs in a worker forked from the zygote, a worker records the entries it
+newly computed (`produced`) and hands them back to the zygote (`absorb`) when it finishes, so later
+workers inherit them copy-on-write.
+
+Only that zygote keeps anything, a few results deep, in memory: a one-shot `nra` exits after one
 answer, and the host has 16 GB for every agent's work.
 """
 
@@ -16,7 +20,7 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from typing import ClassVar, cast
 
@@ -36,12 +40,26 @@ class ResultMemo(ABC):
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         """The result for `key`: computed by `compute`, or one this memo already has."""
 
+    @abstractmethod
+    def produced(self) -> tuple[tuple[ReuseKey[object], object], ...]:
+        """Entries newly computed in this process since the last drain, to carry back to a parent."""
+
+    @abstractmethod
+    def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
+        """Keep `entries` computed in a child worker so later forks inherit them."""
+
 
 class ForgottenResults(ResultMemo):
     """A one-shot `nra` process: it answers once and exits, so it keeps nothing."""
 
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         return compute()
+
+    def produced(self) -> tuple[tuple[ReuseKey[object], object], ...]:
+        return ()
+
+    def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
+        return
 
 
 class KeptResults(ResultMemo):
@@ -53,6 +71,7 @@ class KeptResults(ResultMemo):
         self.capacity = capacity
         self._lock = threading.Lock()
         self._results: OrderedDict[ReuseKey[object], Future[object]] = OrderedDict()
+        self._produced: list[tuple[ReuseKey[object], object]] = []
 
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         stored = cast(ReuseKey[object], key)
@@ -78,14 +97,33 @@ class KeptResults(ResultMemo):
             raise
         result.set_result(value)
         with self._lock:
-            finished = [stored for stored, kept in self._results.items() if kept.done()]
-            for stale in finished[: max(0, len(finished) - self.capacity)]:
-                del self._results[stale]
+            self._produced.append((key, value))
+            self._trim_locked()
         return value
+
+    def _trim_locked(self) -> None:
+        finished = [stored for stored, kept in self._results.items() if kept.done()]
+        for stale in finished[: max(0, len(finished) - self.capacity)]:
+            del self._results[stale]
+
+    def produced(self) -> tuple[tuple[ReuseKey[object], object], ...]:
+        with self._lock:
+            entries = tuple(self._produced)
+            self._produced.clear()
+        return entries
+
+    def absorb(self, entries: Sequence[tuple[ReuseKey[object], object]]) -> None:
+        with self._lock:
+            for key, value in entries:
+                kept: Future[object] = Future()
+                kept.set_result(value)
+                self._results[key] = kept
+                self._results.move_to_end(key)
+            self._trim_locked()
 
 
 class ResultReuse:
-    """What this process keeps between heavy runs: nothing, until the heavy-run server declares
+    """What this process keeps between heavy runs: nothing, until the heavy-run zygote declares
     itself (`keep`) and keeps a few recent gate reports."""
 
     reports: ClassVar[ResultMemo] = ForgottenResults()
