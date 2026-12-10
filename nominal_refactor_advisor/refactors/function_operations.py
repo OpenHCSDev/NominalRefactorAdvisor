@@ -104,6 +104,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.product_flow import BareCallTargetReference
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.value_expression import LexicalValueReference
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1150,7 +1151,7 @@ def method_deletion_offsets(
     """A method's whole lines, decorators included, plus one blank line after it if there is one."""
 
     lines = geometry.source.splitlines(keepends=True)
-    first_line = min((decorator.lineno for decorator in method.decorator_list), default=method.lineno)
+    first_line = statement_start_line(method)
     start = sum(len(line) for line in lines[: first_line - 1])
     end_line = method.end_lineno or method.lineno
     if end_line < len(lines) and not lines[end_line].strip():

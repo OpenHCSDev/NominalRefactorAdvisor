@@ -69,6 +69,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 from nominal_refactor_advisor.refactors.module_move import (
     RelocateSymbolsToModuleOperation,
 )
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 _LIFECYCLE_MEMBER_NAMES = frozenset(
     (
@@ -669,14 +670,7 @@ def _statement_block_span(
                 f"statement at line {stmt.lineno} lacks an end line number",
                 NeededInput.OPERATION,
             )
-    start = stmt.lineno
-    match stmt:
-        case (
-            ast.ClassDef(decorator_list=decorators)
-            | ast.FunctionDef(decorator_list=decorators)
-            | ast.AsyncFunctionDef(decorator_list=decorators)
-        ) if decorators:
-            start = min((start, *(dec.lineno for dec in decorators)))
+    start = statement_start_line(stmt)
     floor = 1
     if index > 0:
         match body[index - 1]:

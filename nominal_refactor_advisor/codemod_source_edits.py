@@ -39,7 +39,10 @@ from typing import (
     cast,
 )
 
-from nominal_refactor_advisor.ast_field_decoders import declared_annotations
+from nominal_refactor_advisor.ast_field_decoders import (
+    declared_annotations,
+    statement_start_line,
+)
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.codemod_paths import (
@@ -262,12 +265,7 @@ class Include(SourceNodeDecoratorPolicy):
 
     @classmethod
     def start_line(cls, node: ast.stmt) -> int:
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            decorator_lines = tuple(
-                decorator.lineno for decorator in node.decorator_list
-            )
-            return min((*decorator_lines, node.lineno))
-        return node.lineno
+        return statement_start_line(node)
 
 
 @dataclass(frozen=True, kw_only=True)

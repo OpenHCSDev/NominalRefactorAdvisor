@@ -29,6 +29,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
 @dataclass(frozen=True)
@@ -222,7 +223,7 @@ def _whole_lines(geometry: SourceTextGeometry, method: ast.FunctionDef) -> tuple
     """A method's lines from its first decorator through its last, without the final newline."""
 
     lines = geometry.source.splitlines(keepends=True)
-    first = min((decorator.lineno for decorator in method.decorator_list), default=method.lineno)
+    first = statement_start_line(method)
     start = sum(len(line) for line in lines[: first - 1])
     end = sum(len(line) for line in lines[: method.end_lineno or method.lineno])
     return start, end - (1 if lines[(method.end_lineno or method.lineno) - 1].endswith("\n") else 0)

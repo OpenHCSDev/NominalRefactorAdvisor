@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
+    statement_start_line,
     declared_annotations,
     kwarg_parameters,
     optional_values,
@@ -475,16 +476,7 @@ def _statement_source_block(
 ) -> str:
     """Extract `statement`'s exact source lines, dedented and re-indented to `indent`."""
 
-    start_line = statement.lineno
-    if (
-        isinstance(
-            statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
-        )
-        and statement.decorator_list
-    ):
-        start_line = min(
-            start_line, *(dec.lineno for dec in statement.decorator_list)
-        )
+    start_line = statement_start_line(statement)
     end_line = statement.end_lineno or statement.lineno
     raw = "".join(source_lines[start_line - 1 : end_line])
     dedented = textwrap.dedent(raw)
@@ -587,16 +579,7 @@ def _method_header_signature(
         and method.body
     ):
         first_body = method.body[0]
-        body_start_line = first_body.lineno
-        if (
-            isinstance(
-                first_body, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
-            )
-            and first_body.decorator_list
-        ):
-            body_start_line = min(
-                body_start_line, *(dec.lineno for dec in first_body.decorator_list)
-            )
+        body_start_line = statement_start_line(first_body)
         if body_start_line > method.lineno:
             header_raw = "".join(source_lines[method.lineno - 1 : body_start_line - 1])
             header_stripped = textwrap.dedent(header_raw).rstrip()

@@ -56,6 +56,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_family_collection import (
     ClassFamilyCollectionFactory,
 )
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
 class IndexedClassGraph(Protocol):
@@ -632,10 +633,7 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
                     anchor_nodes.append(root_cls.node)
             if anchor_nodes:
                 first_anchor = min(anchor_nodes, key=lambda node: node.lineno)
-                first_line = min(
-                    (dec.lineno for dec in first_anchor.decorator_list),
-                    default=first_anchor.lineno,
-                )
+                first_line = statement_start_line(first_anchor)
                 lines = mixin_module.source.splitlines(keepends=True)
                 offset = sum(len(line) for line in lines[: first_line - 1])
                 replacements_by_file[mixin_path].append(

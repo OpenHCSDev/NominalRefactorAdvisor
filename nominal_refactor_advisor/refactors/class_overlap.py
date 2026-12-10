@@ -30,7 +30,10 @@ from importlib import import_module
 from pathlib import Path
 from typing import ClassVar, Self, cast
 
-from nominal_refactor_advisor.ast_field_decoders import optional_values
+from nominal_refactor_advisor.ast_field_decoders import (
+    optional_values,
+    statement_start_line,
+)
 from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
 from nominal_refactor_advisor.declared_receivers import TYPED_DECODE_METHODS
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -954,7 +957,7 @@ class RestatedDeclarations:
                 f"`{self.restating.qualname}.{statement.name}`'s docstring shares a line with "
                 "other source: put it on lines of its own", NeededInput.SOURCE_CHANGE
             )
-        first_line = min((decorator.lineno for decorator in statement.decorator_list), default=statement.lineno)
+        first_line = statement_start_line(statement)
         rendered = written.splitlines(keepends=True)
         start, end = docstring.lineno - first_line, cast(int, docstring.end_lineno) - first_line + 1
         while rest and end < len(rendered) and not rendered[end].strip():

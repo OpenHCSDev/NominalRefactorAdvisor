@@ -50,7 +50,6 @@ _LocatedAstType = (
     | ast.type_param
 )
 
-_DecoratedStmtType = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 
 
 class LocatedAstNode(ForeignAdapter):
@@ -90,31 +89,6 @@ class LocatedAliasNode(LocatedAstNode):
 
 class LocatedTypeParamNode(LocatedAstNode):
     adapts = ast.type_param
-
-
-class DecoratedStatementNode(ForeignAdapter):
-    """A class or function definition whose decorators precede its header line."""
-
-    __registry_key__ = "adapts"
-
-    @property
-    def start_line(self) -> int:
-        node = cast(_DecoratedStmtType, self.node)
-        if node.decorator_list:
-            return min((node.lineno, *(dec.lineno for dec in node.decorator_list)))
-        return node.lineno
-
-
-class DecoratedClassDefNode(DecoratedStatementNode):
-    adapts = ast.ClassDef
-
-
-class DecoratedFunctionDefNode(DecoratedStatementNode):
-    adapts = ast.FunctionDef
-
-
-class DecoratedAsyncFunctionDefNode(DecoratedStatementNode):
-    adapts = ast.AsyncFunctionDef
 
 
 def ast_line_span(node: ast.AST) -> tuple[int, int] | None:

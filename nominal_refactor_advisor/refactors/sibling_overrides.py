@@ -22,7 +22,11 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
-from nominal_refactor_advisor.ast_field_decoders import alias_names, optional_values
+from nominal_refactor_advisor.ast_field_decoders import (
+    alias_names,
+    optional_values,
+    statement_start_line,
+)
 from nominal_refactor_advisor.ast_projection import (
     CallKeywords,
     ExpressionReference,
@@ -2896,10 +2900,7 @@ class SameModuleBeforeFirstSibling(NewBasePlacement):
         return self.first_sibling
 
     def _placement_lines(self) -> tuple[int, int]:
-        first_line = min(
-            (dec.lineno for dec in self.first_sibling.node.decorator_list),
-            default=self.first_sibling.node.lineno,
-        )
+        first_line = statement_start_line(self.first_sibling.node)
         return first_line, first_line
 
     def _wrap_class_lines(self, class_lines: tuple[str, ...]) -> tuple[str, ...]:

@@ -58,6 +58,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     SharedAncestorBaseSelection,
 )
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
 @dataclass(frozen=True)
@@ -600,11 +601,7 @@ class OwnedSingleDispatchProof:
                 )
             )
         for fn_node in (self.dispatcher, *(arm.function for arm in self.arms)):
-            start_line = (
-                min(dec.lineno for dec in fn_node.decorator_list)
-                if fn_node.decorator_list
-                else fn_node.lineno
-            )
+            start_line = statement_start_line(fn_node)
             end_line = fn_node.end_lineno or fn_node.lineno
             edits.append(
                 SourceSpanDeletion(

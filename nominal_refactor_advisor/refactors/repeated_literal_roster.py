@@ -39,8 +39,8 @@ from typing import ClassVar
 
 from metaclass_registry.core import AutoRegisterMeta
 
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_projection import (
-    DecoratedStatementNode,
     ExpressionReference,
     ShallowAstNodeProbe,
 )
@@ -203,11 +203,6 @@ def _enclosing_top_level_stmt(
             return current
         current = parents.get(id(current))
     return None
-
-
-def _stmt_start_line(stmt: ast.stmt) -> int:
-    decorated = DecoratedStatementNode.decoded(stmt)
-    return stmt.lineno if decorated is None else decorated.start_line
 
 
 def _all_module_identifiers(module_node: ast.Module) -> set[str]:
@@ -1087,7 +1082,7 @@ class ExtractRepeatedLiteralRosterProof:
             source, site_file_path, module_node
         ).line_number
         earliest_stmt_line = min(
-            _stmt_start_line(stmt)
+            statement_start_line(stmt)
             for occ in all_replaced_nodes
             if (stmt := _enclosing_top_level_stmt(occ, parents, module_node))
             is not None

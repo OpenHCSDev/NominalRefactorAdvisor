@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
+    statement_start_line,
     capture_names,
     declared_annotations,
     end_line_numbers,
@@ -1042,7 +1043,7 @@ class _MemberSourceSpanVisitor(ast.NodeVisitor):
 
     def _check_decorated(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if not self._found and node.lineno == self._target_line:
-            start = min((d.lineno for d in node.decorator_list), default=node.lineno)
+            start = statement_start_line(node)
             self.span = (start, _node_end_line(node))
             self._found = True
             return

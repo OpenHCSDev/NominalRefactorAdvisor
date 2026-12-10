@@ -257,3 +257,19 @@ __all__ = (
     "vararg_parameters",
     "variadic_parameters",
 )
+
+
+def statement_start_line(statement: ast.stmt) -> int:
+    """First line of `statement`, including any decorators on a class or function."""
+
+    if not isinstance(
+        statement,
+        ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    ):
+        return statement.lineno
+    decorator_lines = tuple(
+        decorator.lineno
+        for decorator in statement.decorator_list
+        if decorator.lineno
+    )
+    return min((*decorator_lines, statement.lineno))

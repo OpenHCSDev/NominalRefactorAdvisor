@@ -35,6 +35,7 @@ from nominal_refactor_advisor.assignment_projection import (
     SingleAssignmentAndValueNameProjection,
 )
 from nominal_refactor_advisor.ast_field_decoders import (
+    statement_start_line,
     end_column_offsets,
     end_line_numbers,
 )
@@ -194,7 +195,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
             ),
         )
         source_lines = tuple(context.sources_by_file_path[module_path].splitlines())
-        insertion_line = cls.header_start(members[0].node)
+        insertion_line = statement_start_line(members[0].node)
         return cls(
             site=site,
             statement=statement,
@@ -294,10 +295,6 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
                             f"{path}:{node.lineno}, and the rebased members leave it",
                             NeededInput.SOURCE_CHANGE,
                         )
-
-    @staticmethod
-    def header_start(node: ast.ClassDef) -> int:
-        return min((decorator.lineno for decorator in node.decorator_list), default=node.lineno)
 
     @staticmethod
     def module_bindings(module: ast.Module) -> dict[str, int]:
@@ -436,7 +433,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
     def rebased_header(self, member: IndexedClass, base: ast.expr) -> tuple[int, int, tuple[str, ...]]:
         """The member's header lines, its authority base renamed to the new base."""
 
-        start = self.header_start(member.node)
+        start = statement_start_line(member.node)
         end = member.node.body[0].lineno - 1
         if not end < member.node.lineno:
             for end_line in end_line_numbers(base):
