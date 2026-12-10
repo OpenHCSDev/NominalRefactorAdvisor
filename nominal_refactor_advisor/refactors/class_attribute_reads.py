@@ -13,7 +13,14 @@ from dataclasses import dataclass
 from functools import cache
 from typing import ClassVar, Self
 
-from nominal_refactor_advisor.foreign_family import NestedScope
+from nominal_refactor_advisor.foreign_family import (
+    AttributeAccess,
+    CallExpression,
+    ConditionalBlock,
+    NameExpression,
+    NameRead,
+    NestedScope,
+)
 from nominal_refactor_advisor.audit.family import Family
 
 from nominal_refactor_advisor.ast_projection import (
@@ -1775,25 +1782,27 @@ class ClassAttributeReaders(ABC):
         is a subclass of `X`."""
 
         match self._single_assigned_local_rhs(module, scope, var_name):
-            case ast.Call(func=ast.Attribute(value=ast.Name(id=worklist), attr="pop")):
+            case CallExpression(func=AttributeAccess(value=NameExpression(id=worklist), attr="pop")):
                 pass
             case _:
                 return None
         match self._single_assigned_local_rhs(module, scope, worklist):
-            case ast.Call(func=ast.Name(id="list"), args=[seed], keywords=[]) if (
-                self._extends_with_subclasses_of(seed, None)
+            case CallExpression(func=NameExpression(id="list"), args=[seed], keywords=[]) if (
+                self._subclasses_receiver(seed) is not None
             ):
                 pass
             case _:
                 return None
         parents = module.syntax_index.parent_index
-        for node in ast.walk(scope):
-            if not (isinstance(node, ast.Name) and node.id == worklist and isinstance(node.ctx, ast.Load)):
+        for name in NameExpression.within(ast.walk(scope)):
+            if name.id != worklist or not isinstance(name.ctx, NameRead):
                 continue
-            match parents.get(node):
-                case ast.Attribute(attr="pop") | ast.While():
+            match parents.get(name):
+                case AttributeAccess(attr="pop"):
                     continue
-                case ast.Attribute(attr="extend") as extend if self._extends_with_subclasses_of(
+                case ConditionalBlock(test=test) if test is name:
+                    continue
+                case AttributeAccess(attr="extend") as extend if self._grows_by(
                     parents.get(extend), var_name
                 ):
                     continue
@@ -1801,15 +1810,24 @@ class ClassAttributeReaders(ABC):
         return seed
 
     @staticmethod
-    def _extends_with_subclasses_of(node: ast.AST | None, var_name: str | None) -> bool:
-        """Whether `node` is `R.__subclasses__()` (any `R` when `var_name` is `None`),
-        or a call whose one argument is `var_name.__subclasses__()`."""
+    def _subclasses_receiver(node: ast.AST | None) -> ast.expr | None:
+        """`R` when `node` is `R.__subclasses__()`."""
 
         match node:
-            case ast.Call(func=ast.Attribute(value=receiver, attr="__subclasses__"), args=[], keywords=[]):
-                return var_name is None or (isinstance(receiver, ast.Name) and receiver.id == var_name)
-            case ast.Call(args=[argument], keywords=[]) if var_name is not None:
-                return ClassAttributeReaders._extends_with_subclasses_of(argument, var_name)
+            case CallExpression(
+                func=AttributeAccess(value=receiver, attr="__subclasses__"), args=[], keywords=[]
+            ):
+                return receiver
+        return None
+
+    def _grows_by(self, call: ast.AST | None, var_name: str) -> bool:
+        """Whether `call` passes `var_name.__subclasses__()` as its one argument."""
+
+        match call:
+            case CallExpression(args=[grown], keywords=[]):
+                match self._subclasses_receiver(grown):
+                    case NameExpression(id=receiver):
+                        return receiver == var_name
         return False
 
     def _loop_iterable_for(
@@ -2107,8 +2125,11 @@ class ClassAttributeReaders(ABC):
 
 
 @dataclass(frozen=True)
-class BasesReaders(ClassAttributeReaders):
-    """Every read of a class's `__bases__` or `__orig_bases__` in the repository."""
+class ClassListReaders(ClassAttributeReaders):
+    """Readers of a list a class holds of its relatives (`ClassListReads`): every
+    read that reaches the class either provably misses the change, or is named."""
+
+    reads: ClassVar[type[ClassListReads]]
 
     def require_unread(
         self,
@@ -2116,33 +2137,86 @@ class BasesReaders(ClassAttributeReaders):
         changed: frozenset[str],
         installed: frozenset[str] = frozenset(),
     ) -> None:
-        """Each read either tests a named class none of `changed` is, or keeps only
-        bases that subclass a named class none of `changed` subclasses: `changed`
-        holds every base `indexed` gains or loses, and every kept one whose place in
-        its bases moves.
+        """The reads are the repository's and those of each `installed` package: the
+        packages that declare a class or metaclass of the ancestry. Their code runs
+        as a class is created and holds it afterwards (a registry, a descendants
+        walk, an installed base's classmethod called through this class), so a read
+        anywhere in them may be a read of this class's list."""
 
-        The reads are the repository's and those of each `installed` package: the
-        packages that declare a class or metaclass of the class's ancestry.
-        Their code runs as the class is created and holds it afterwards (a registry,
-        a descendants walk), so a read of a class's bases anywhere in them may be a
-        read of this class's."""
+        NeedsInput.refuse_all(
+            [
+                NeedsInput(self.seen(module, read, node, indexed, changed), NeededInput.PROOF)
+                for module, read, node in self.reads.everywhere(self.snapshot, installed)
+                if self.reaches(module, read, indexed)
+                and not self.misses(module, read, node, indexed, changed)
+            ]
+        )
+
+    def misses(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        node: ast.AST | None,
+        indexed: CompactIndexedClass,
+        changed: frozenset[str],
+    ) -> bool:
+        """Whether a read that reaches `indexed` provably does not see the change: a
+        read of the list itself may always see it."""
+
+        del module, read, node, indexed, changed
+        return False
+
+    @abstractmethod
+    def seen(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        node: ast.AST | None,
+        indexed: CompactIndexedClass,
+        changed: frozenset[str],
+    ) -> str:
+        """What the read may see, and what NRA needs to change the class anyway."""
+
+
+class BasesReaders(ClassListReaders):
+    """Every read of a class's `__bases__` or `__orig_bases__`. `changed` holds
+    every base the class gains or loses, and every kept one whose place moves."""
+
+    reads = BaseListReads
+
+    def misses(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        node: ast.AST | None,
+        indexed: CompactIndexedClass,
+        changed: frozenset[str],
+    ) -> bool:
+        """The read tests a named class none of `changed` is, keeps only bases that
+        subclass a named class none of `changed` subclasses, or is a pydantic or
+        stdlib reader the change leaves alone."""
 
         verdicts = self.snapshot.class_overlap_verdicts
         orders = {symbol: verdicts.linearized(symbol) for symbol in changed}
-        for module, read, parent in BaseListReads.everywhere(self.snapshot, installed):
-            if not self.reaches(module, read, indexed):
-                continue
-            if self._pydantic_v2_read_unaffected(module, indexed, orders):
-                continue
-            if self._stdlib_read_unaffected(module, read, orders):
-                continue
-            if not self.unaffected(module, read, parent, orders):
-                raise NeedsInput(
-                    f"{module.file_path}:{read.lineno} `{ast.unparse(parent or read)}` "
-                    f"reads bases, and changing {', '.join(f'`{symbol.rpartition(".")[2]}`' for symbol in sorted(changed))} "
-                    f"in `{indexed.qualname}`'s bases could change what it sees",
-                    NeededInput.PROOF,
-                )
+        return (
+            self._pydantic_v2_read_unaffected(module, indexed, orders)
+            or self._stdlib_read_unaffected(module, read, orders)
+            or self.unaffected(module, read, node, orders)
+        )
+
+    def seen(
+        self,
+        module: ParsedModule,
+        read: ast.expr,
+        node: ast.AST | None,
+        indexed: CompactIndexedClass,
+        changed: frozenset[str],
+    ) -> str:
+        return (
+            f"{module.file_path}:{read.lineno} `{ast.unparse(node or read)}` reads bases, and "
+            f"changing {', '.join(f'`{symbol.rpartition(".")[2]}`' for symbol in sorted(changed))} "
+            f"in `{indexed.qualname}`'s bases could change what it sees"
+        )
 
     def _pydantic_v2_read_unaffected(
         self,
@@ -2280,36 +2354,28 @@ class BasesReaders(ClassAttributeReaders):
         return False
 
 
-class SubclassesReaders(ClassAttributeReaders):
+class SubclassesReaders(ClassListReaders):
     """Every read of a class's `__subclasses__()`: the classes that list it as a
     direct base. A class moved to other bases leaves one base's list and joins
-    another's, while every order, lookup and `isinstance` the move proves stays."""
+    another's, while every order, lookup and `isinstance` the move proves stays.
+    `changed` holds the classes that join or leave `indexed`'s list."""
 
-    def require_unread(
+    reads = SubclassListReads
+
+    def seen(
         self,
+        module: ParsedModule,
+        read: ast.expr,
+        node: ast.AST | None,
         indexed: CompactIndexedClass,
         changed: frozenset[str],
-        installed: frozenset[str] = frozenset(),
-    ) -> None:
-        """No read lists the direct subclasses of `indexed`, which each class in
-        `changed` joins or leaves.
-
-        The reads are the repository's and those of each `installed` package: an
-        installed base's classmethod reading `cls.__subclasses__()` lists the
-        direct subclasses of every class it is called through."""
-
+    ) -> str:
         moved = ", ".join(f"`{symbol.rpartition('.')[2]}`" for symbol in sorted(changed))
-        refused = [
-            NeedsInput(
-                f"{module.file_path}:{read.lineno} `{ast.unparse(node or read)}` lists "
-                f"`{indexed.qualname}`'s direct subclasses, which {moved} would join or leave: "
-                "NRA needs a proof nothing relies on that list, or a change that keeps it",
-                NeededInput.PROOF,
-            )
-            for module, read, node in SubclassListReads.everywhere(self.snapshot, installed)
-            if self.reaches(module, read, indexed)
-        ]
-        NeedsInput.refuse_all(refused)
+        return (
+            f"{module.file_path}:{read.lineno} `{ast.unparse(node or read)}` lists "
+            f"`{indexed.qualname}`'s direct subclasses, which {moved} would join or leave: "
+            "NRA needs a proof nothing relies on that list, or a change that keeps it"
+        )
 
 
 __all__ = (
@@ -2318,6 +2384,7 @@ __all__ = (
     "BaseListReads",
     "BasesReaders",
     "ClassAttributeReaders",
+    "ClassListReaders",
     "ClassListReads",
     "SubclassListReads",
     "SubclassesReaders",
