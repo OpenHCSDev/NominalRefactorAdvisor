@@ -45,6 +45,7 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
+from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
@@ -224,6 +225,9 @@ class FamilyMember(NamedFamilyMember, ABC):
             else None
         )
 
+    def _skip_field_walk(self, walk: FieldWalk) -> bool:
+        return walk.closed
+
     def require_field_constructions(self) -> None:
         """For a dataclass field: the rows that store it migrate first, every family class
         takes the generated `__init__`, and every construction the scan cannot rewrite is shown."""
@@ -257,53 +261,90 @@ class FamilyMember(NamedFamilyMember, ABC):
     @cached_property
     def field_calls(self) -> tuple[FieldPassingCall, ...]:
         """Each proved call that binds a family class's fields: a construction, or a
-        `replace` of a family instance."""
+        `replace` of a family instance. Refuses once, naming every call it cannot prove."""
 
         if self._annotated_dataclass_field is None:
             return ()
         found: list[FieldPassingCall] = []
+        refused: list[ValueError] = []
         for site in ClassReferenceSites(self.snapshot, self.family).sites:
             if site.role.binds_fields:
                 match site.parent:
                     case ast.Call() as call:
                         found.append(FieldPassingCall(site.source, call, site.location))
                     case ast.MatchClass(kwd_attrs=names) if self.member_name in names:
-                        raise NeedsInput(
+                        refused.append(NeedsInput(
                             f"{self.where} needs the class pattern at {site.location} rewritten by hand",
                             NeededInput.OPERATION,
-                        )
+                        ))
             elif not (site.role.distinguishes_identity or site.is_annotation or site.is_base):
-                raise NeedsInput(
+                refused.append(NeedsInput(
                     f"{self.where} needs the constructions behind {site.location}, which passes "
                     f"`{ast.unparse(site.node)}` on as a value",
                     NeededInput.PROOF,
-                )
+                ))
         receivers: list[TypedReceiver] = []
         replaced: dict[ast.Call, ReadSource] = {}
+        copied: list[str] = []
         for parsed in self.snapshot.parsed_modules:
             index = parsed.fact(ModuleNodeIndex)
+            replaces = _DataclassReplace(parsed)
             for call in index.calls:
                 where = f"{parsed.file_path}:{call.lineno}"
                 callee = _callee(call.func)
-                if FieldWalk.of(call, index.parents) is not None:
+                walk = FieldWalk.of(call, index.parents)
+                if walk is not None and self._skip_field_walk(walk):
                     continue
-                if callee in self.FIELD_NAME_READERS | {"replace"} and call.args:
-                    receivers.append(TypedReceiver(parsed, call.args[0], call, where, None))
-                    if callee == "replace":
+                if replaces.calls(call):
+                    if self.replace_names_member(call):
+                        receivers.append(TypedReceiver(parsed, call.args[0], call, where, None))
                         replaced[call] = ModuleSource(parsed)
+                    else:
+                        copied.append(where)
+                elif callee in self.FIELD_NAME_READERS and call.args:
+                    receivers.append(TypedReceiver(parsed, call.args[0], call, where, None))
                 elif _constructs_own_class(call, parsed, index.parents, self):
                     found.append(FieldPassingCall(ModuleSource(parsed), call, where))
+        self.note_copying_replaces(copied)
         try:
             reached = self.reaching(receivers)
         except ValueError as error:
-            raise NeedsInput(f"{self.where} needs {error}", NeededInput.SOURCE_CHANGE) from error
+            refused.append(NeedsInput(f"{self.where} needs {error}", NeededInput.SOURCE_CHANGE))
+            reached = []
         for receiver, _binding in reached:
             call = receiver.anchor
             assert isinstance(call, ast.Call)
             if call not in replaced:
-                raise NeedsInput(f"{self.where} needs {receiver.where} shown: it reads the field names as strings", NeededInput.PROOF)
+                refused.append(NeedsInput(
+                    f"{self.where} needs {receiver.where} shown: it reads the field names as strings",
+                    NeededInput.PROOF,
+                ))
+                continue
             found.append(FieldReplacingCall(replaced[call], call, receiver.where))
+        NeedsInput.refuse_all(refused)
         return tuple(found)
+
+    def replace_names_member(self, call: ast.Call) -> bool:
+        """Whether `replace(x, ...)` may pass the member: a keyword spelling it, or a `**`
+        splat that could. Any other `replace` copies every field it is not given by the
+        field's current name, so it follows the member's change by construction."""
+
+        return any(keyword.arg == self.member_name for keyword in call.keywords) or bool(
+            CallKeywords.of(call.keywords).splats
+        )
+
+    def note_copying_replaces(self, copied: Sequence[str]) -> None:
+        """List the `dataclasses.replace` calls, in modules that can hold the family, that
+        pass no keyword for the member: whatever their receiver, they copy it by name."""
+
+        reachable = self._family_reachable_file_paths
+        shown = [where for where in copied if reachable is None or where.rsplit(":", 1)[0] in reachable]
+        if shown:
+            CodemodProgress.phase(
+                f"not blocking (replace copies by current name) ({len(shown)}): "
+                + ", ".join(shown[:12])
+                + (f" and {len(shown) - 12} more" if len(shown) > 12 else "")
+            )
 
     @cached_property
     def field_keywords(self) -> tuple[tuple[ReadSource, ast.keyword], ...]:
@@ -390,13 +431,16 @@ class RenamedMember(FamilyMember):
                 NeededInput.SOURCE_CHANGE,
             )
         renamed = cls(snapshot, source_class, declaration, member_name, new_name)
+        if (field_declaration := renamed._annotated_dataclass_field) is not None:
+            renamed = RenamedDataclassField(snapshot, source_class, field_declaration, member_name, new_name)
         CodemodProgress.phase(f"proving every lookup of {member_name!r} stays inside its family")
-        renamed.require_dispatch_inside_family()
-        CodemodProgress.phase(f"proving {new_name!r} is free across the family and its callers")
-        renamed.require_free_new_name()
-        CodemodProgress.phase(f"proving no string or reflective lookup spells {member_name!r}")
-        renamed.require_no_name_strings()
-        renamed.require_field_constructions()
+        NeedsInput.every(
+            renamed.require_dispatch_inside_family,
+            renamed.require_free_new_name,
+            renamed.require_no_name_strings,
+            renamed.require_field_constructions,
+            lambda: renamed.field_keywords,
+        )
         return renamed
 
     @property
@@ -406,6 +450,7 @@ class RenamedMember(FamilyMember):
     def require_free_new_name(self) -> None:
         """No class in the family's MRO binds the new name, and no read of it reaches the family."""
 
+        CodemodProgress.phase(f"proving {self.new_name!r} is free across the family and its callers")
         classes = self.index.classes_by_symbol
         for symbol in sorted(self.lineage):
             if symbol in classes and self.new_name in classes[symbol].member_binding_names:
@@ -444,16 +489,21 @@ class RenamedMember(FamilyMember):
     def require_no_name_strings(self) -> None:
         """No string spells the member where it reaches the family: a constant in a family
         class body (`__slots__`, `__match_args__`), a namespace key, an enum name; and no
-        lookup by a name that is not a constant runs on the family."""
+        lookup by a name that is not a constant runs on the family. Refuses once, naming
+        every site."""
 
+        CodemodProgress.phase(f"proving no string or reflective lookup spells {self.member_name!r}")
+        refused: list[ValueError] = []
         for _file_path, body in self.family_bodies:
-            for node in ast.walk(body):
-                if isinstance(node, ast.Constant) and node.value == self.member_name:
-                    raise NeedsInput(
-                        f"{self.where} needs the string {self.member_name!r} in the body of "
-                        f"{body.name!r} (line {node.lineno}) shown to be no read of the member",
-                        NeededInput.SOURCE_CHANGE,
-                    )
+            refused.extend(
+                NeedsInput(
+                    f"{self.where} needs the string {self.member_name!r} in the body of "
+                    f"{body.name!r} (line {node.lineno}) shown to be no read of the member",
+                    NeededInput.SOURCE_CHANGE,
+                )
+                for node in ast.walk(body)
+                if isinstance(node, ast.Constant) and node.value == self.member_name
+            )
         for parsed in self.snapshot.parsed_modules:
             if repr(self.member_name)[1:-1] not in parsed.source:
                 continue
@@ -461,14 +511,18 @@ class RenamedMember(FamilyMember):
                 if not (isinstance(node, ast.Constant) and node.value == self.member_name):
                     continue
                 if self.is_enum or namespace_object(node, parsed.fact(ModuleNodeIndex).parents) is not None:
-                    raise NeedsInput(
+                    refused.append(NeedsInput(
                         f"{self.where} needs {parsed.file_path}:{node.lineno} shown not to read the "
                         f"member by its name {self.member_name!r}",
                         NeededInput.SOURCE_CHANGE,
-                    )
-        lookup = self.lookup_reaching_family()
-        if lookup is not None:
-            raise NeedsInput(f"{self.where} needs {lookup} shown not to look the member up by name", NeededInput.PROOF)
+                    ))
+        lookups = self.lookups_reaching_family()
+        if lookups:
+            refused.append(NeedsInput(
+                f"{self.where} needs each lookup shown not to look the member up by name: {'; '.join(lookups)}",
+                NeededInput.PROOF,
+            ))
+        NeedsInput.refuse_all(refused)
 
     def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
         return AnsweredUse(site.file_path, site.attribute)
@@ -514,6 +568,39 @@ class RenamedMember(FamilyMember):
             ]
             for file_path, found in spans.items()
         }
+
+
+@dataclass(frozen=True)
+class RenamedDataclassField(RenamedMember):
+    """A renamed dataclass field. Renaming it renames what `getattr(x, f.name)` over
+    `fields(x)` reads, so that lookup follows by construction and can never break; what
+    the walk hands on (a key, a serialized form) changes, so each one is listed."""
+
+    def collect_enumerated_lookup(self, receiver: TypedReceiver, unbounded: list[TypedReceiver]) -> None:
+        del receiver, unbounded
+
+    def _skip_field_walk(self, walk: FieldWalk) -> bool:
+        del walk
+        return True
+
+    def followed_field_enumerations(self) -> tuple[str, ...]:
+        """Where a lookup reads the member by whatever it is named now, so this change moves
+        what it reads with no edit; what it hands on (a key, a serialized form) changes."""
+
+        followed: list[str] = []
+        for sites in self._reachable_lookup_sites():
+            for site in sites.receivers:
+                site.names.collect_followed_enumeration(self, site.receiver.where, followed)
+        return tuple(followed)
+
+    def require_no_name_strings(self) -> None:
+        super().require_no_name_strings()
+        followed = self.followed_field_enumerations()
+        if followed:
+            CodemodProgress.phase(
+                f"enumerates fields by current name, will see {self.new_name!r} "
+                f"(not blocking, {len(followed)}): {', '.join(followed)}"
+            )
 
 
 def declared_name(statement: ast.stmt) -> str | None:
@@ -577,6 +664,30 @@ def _declaration_offsets(geometry: SourceTextGeometry, body: ast.ClassDef, name:
             if isinstance(node.ctx, ast.Load) and (bound_at is None or node.lineno < bound_at):
                 continue
             yield geometry.required_node_offsets(node)[0]
+
+
+@dataclass(frozen=True)
+class _DataclassReplace:
+    """The calls in one module that its imports resolve to `dataclasses.replace`
+    (`from dataclasses import replace`, `dataclasses.replace`, an alias of either); a
+    `replace` bound to anything else (`str.replace`, a store's) is not one."""
+
+    parsed: ParsedModule
+
+    @cached_property
+    def bindings(self) -> ModuleNominalBindingAuthority:
+        return ModuleNominalBindingAuthority(self.parsed)
+
+    def calls(self, call: ast.Call) -> bool:
+        """Whether `call` is `dataclasses.replace(x, ...)`."""
+
+        chain = ExpressionReference.decoded(call.func).attribute_chain or ()
+        return (
+            bool(chain)
+            and bool(call.args)
+            and "dataclasses" in self.parsed.source
+            and self.bindings.snapshot_before(call.lineno).reference_for(chain).has_bound_name("dataclasses.replace")
+        )
 
 
 def _callee(func: ast.expr) -> str | None:

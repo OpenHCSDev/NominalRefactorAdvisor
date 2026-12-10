@@ -190,9 +190,12 @@ class DeletedMember(FamilyMember):
         """No attribute lookup by a name that is not a constant runs on the family: any string
         could spell the member there."""
 
-        lookup = self.lookup_reaching_family()
-        if lookup is not None:
-            raise NeedsInput(f"{self.where} needs {lookup} shown not to look the member up by name", NeededInput.PROOF)
+        lookups = self.lookups_reaching_family()
+        if lookups:
+            raise NeedsInput(
+                f"{self.where} needs each lookup shown not to look the member up by name: {'; '.join(lookups)}",
+                NeededInput.PROOF,
+            )
 
     def attribute_reads(self) -> Iterator[RemainingRead]:
         """References `x.member`, lookups naming it (`getattr(x, "member")`) and namespace keys

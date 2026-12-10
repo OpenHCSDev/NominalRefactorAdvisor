@@ -1052,11 +1052,11 @@ class _MethodNameStrings:
             for node in index.string_constants:
                 if node.value != name or _MethodNameStrings.docstring(node, index.parents):
                     continue
-                lookup = answered.lookup_reaching_family()
-                if lookup is not None:
+                lookups = answered.lookups_reaching_family()
+                if lookups:
                     raise NeedsInput(
                         f"{parsed.file_path!r}:{node.lineno} names {name!r} in a string, and "
-                        f"{lookup} looks attributes up on the family by a name",
+                        f"{'; '.join(lookups)} look attributes up on the family by a name",
                         NeededInput.PROOF,
                     )
                 return
