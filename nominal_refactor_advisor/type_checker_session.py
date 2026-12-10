@@ -44,7 +44,7 @@ from nominal_refactor_advisor.ast_annotation_types import (
     is_unresolved_any_type,
 )
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, SourceModule
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
@@ -52,6 +52,7 @@ from nominal_refactor_advisor.module_node_index import (
     ModuleImportStatements,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.probe_owner import (
@@ -1274,10 +1275,8 @@ class ScannedBuild(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def type_errors(
-        self, view: Callable[[], FineGrainedTypeErrors]
-    ) -> FineGrainedTypeErrors | None:
-        """The whole-tree errors view this build can back: one needs every module built."""
+    def type_errors(self, checker: FineGrainedTypeChecker) -> FineGrainedTypeErrors | None:
+        """The whole-tree errors view `checker`'s build can back: one needs every module built."""
         raise NotImplementedError
 
     @abstractmethod
@@ -1308,10 +1307,8 @@ class WholeScanBuild(ScannedBuild):
         del module_names
         return []
 
-    def type_errors(
-        self, view: Callable[[], FineGrainedTypeErrors]
-    ) -> FineGrainedTypeErrors | None:
-        return view()
+    def type_errors(self, checker: FineGrainedTypeChecker) -> FineGrainedTypeErrors | None:
+        return FineGrainedTypeErrors.sharing(checker)
 
     def describe(self, scanned: int) -> str:
         return f"{scanned} module(s)"
@@ -1327,15 +1324,14 @@ class ImportClosureBuild(ScannedBuild):
 
     def _reach(self, module_name: str, path: str, text: str) -> MypyImportReach:
         parsed = self.parsed_by_module.get(module_name)
-        if parsed is None or parsed.source != text or parsed.file_path != path:
+        if parsed is None or (parsed.file_path, parsed.source) != (path, text):
             try:
-                tree = ast.parse(text)
+                parsed = SourceModule.from_path_identity(
+                    PythonModulePathIdentity(Path(path), module_name), text
+                ).parse()
             except SyntaxError:
                 # mypy reports the file's syntax error once it builds it; it reads nothing.
                 return MypyImportReach(frozenset(), frozenset())
-            parsed = ParsedModule(
-                path=Path(path), module_name=module_name, module=tree, source=text
-            )
             self.parsed_by_module[module_name] = parsed
         return parsed.fact(MypyImportReach)
 
@@ -1435,10 +1431,8 @@ class ImportClosureBuild(ScannedBuild):
     def unbuilt(self, module_names: Iterable[str]) -> list[str]:
         return sorted(set(module_names) - self.built)
 
-    def type_errors(
-        self, view: Callable[[], FineGrainedTypeErrors]
-    ) -> FineGrainedTypeErrors | None:
-        del view
+    def type_errors(self, checker: FineGrainedTypeChecker) -> FineGrainedTypeErrors | None:
+        del checker
         return None
 
     def describe(self, scanned: int) -> str:
@@ -1716,22 +1710,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             build_scope=build_scope,
         )
         if sys.platform.startswith("linux") and len(path_by_module) >= 16:
-            checker._type_errors = build_scope.type_errors(
-                lambda: FineGrainedTypeErrors(
-                    manager=manager,
-                    fscache=fscache,
-                    options=options,
-                    module_prefix=update_mod.module_prefix,
-                    hash_digest=hash_digest,
-                    text_by_module=text_by_module,
-                    path_by_module=path_by_module,
-                    errors_by_file_target=FineGrainedTypeErrors._extract_errors_by_file_target(
-                        manager.manager.errors
-                    ),
-                    mtime=mtime,
-                    source_checker=checker,
-                )
-            )
+            checker._type_errors = build_scope.type_errors(checker)
         return checker
 
     def _invalidate_shared_type_errors(self) -> None:
@@ -1753,7 +1732,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         the changed built modules and the `asked` modules newly read."""
 
         asked = tuple(asked)
-        if not changed and not removed and not asked:
+        if not any((changed, removed, asked)):
             self._shared = shared
             return set()
         started = perf_counter()
@@ -2438,17 +2417,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             and _fine_grained_update_fits(len(changed), self._path_by_module)
         )
 
-    @staticmethod
-    def _presync_awaits_followup(
-        owner_pid: int,
-        req_w: int | None,
-        sent_final_by_mod: dict[str, tuple[str, str]] | None,
-    ) -> bool:
-        """This process started the pending child, whose request pipe is still open
-        and which has not been sent its final delta."""
-
-        return owner_pid == os.getpid() and req_w is not None and sent_final_by_mod is None
-
     def start_speculative_sync(self, sources: SourceTexts) -> None:
         """Fork one child to typecheck ``sources`` delta against this live engine
         in the background and wait for any follow-up delta on a second pipe, so
@@ -2531,7 +2499,10 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         if pending is None:
             return
         owner_pid, req_w, res_r, pid, stage0_by_mod, sent_final_by_mod = pending
-        if not self._presync_awaits_followup(owner_pid, req_w, sent_final_by_mod):
+        if owner_pid != os.getpid():
+            return
+        # The child's request pipe is closed, or it was sent its final delta already.
+        if req_w is None or sent_final_by_mod is not None:
             return
         unique, shared = TypeCheckerSession.unique_sources(sources, self._options)
         final_by_mod = {
@@ -2936,6 +2907,25 @@ class FineGrainedTypeErrors:
         self._mtime = mtime
         self._source_checker = source_checker
         self._failed: bool = False
+
+    @classmethod
+    def sharing(cls, checker: FineGrainedTypeChecker) -> FineGrainedTypeErrors:
+        """The errors view backed by `checker`'s live build, updated in lockstep with it."""
+
+        return cls(
+            manager=checker._manager,
+            fscache=checker._fscache,
+            options=checker._options,
+            module_prefix=checker._module_prefix,
+            hash_digest=checker._hash_digest,
+            text_by_module=checker._text_by_module,
+            path_by_module=checker._path_by_module,
+            errors_by_file_target=cls._extract_errors_by_file_target(
+                checker._manager.manager.errors
+            ),
+            mtime=checker._mtime,
+            source_checker=checker,
+        )
 
     @staticmethod
     def _flatten_targets(targets: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
