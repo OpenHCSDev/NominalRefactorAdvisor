@@ -23,8 +23,8 @@ from nominal_refactor_advisor.query_records import (
     ClassMemberTuple,
     QueryClassRecord,
     _is_receiver_param_name,
-    _matches_subtrees,
-    _normalize_subtree_prefixes,
+    matches_subtrees,
+    normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
@@ -40,6 +40,7 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
     find_value_type_restatements,
 )
 from nominal_refactor_advisor.query_verbs.structure import (
+    SubtreeScoped,
     MroQueryVerb,
     _OptionalTargetQueryVerb,
     _RootOnlyQueryVerb,
@@ -411,7 +412,7 @@ def _extract_scope_motifs(
     calls_by_scope: dict[str, list[tuple[str, CallSiteTuple]]] = defaultdict(list)
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
-        if subtrees and not _matches_subtrees(rel_file, subtrees):
+        if subtrees and not matches_subtrees(rel_file, subtrees):
             continue
         for site in index.call_sites_by_path.get(mod.source_path, ()):
             calls_by_scope[site[3]].append((rel_file, site))
@@ -489,7 +490,7 @@ def _find_parallel_method_contracts(
                 declarers[member[0]].add(cls_rec.fqn)
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
-        if subtrees and not _matches_subtrees(rel_file, subtrees):
+        if subtrees and not matches_subtrees(rel_file, subtrees):
             continue
         for cls_rec in mod.classes:
             for member in cls_rec.members:
@@ -547,7 +548,7 @@ def _find_parallel_method_contracts(
             _loop_depth,
             _recv_type,
         ) in index.accesses_by_name(UseAccess).get(m_name, ()):
-            if subtrees and not _matches_subtrees(index.relpath(src_path), subtrees):
+            if subtrees and not matches_subtrees(index.relpath(src_path), subtrees):
                 continue
             caller_cls = index.enclosing_class(caller_scope)
             if caller_cls in root_fqns and owner_hint in {"self", "cls"}:
@@ -1051,7 +1052,7 @@ def _find_parallel_motif_clusters(
     return rows
 
 
-class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
+class ParallelPathsQueryVerb(SubtreeScoped, _OptionalTargetQueryVerb):
     verb_name = "parallel-paths"
     help_text = (
         "Generic graph clusterer finding (A) unrooted parallel method contracts, "
@@ -1079,14 +1080,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             default="",
             help="Repository root to query (overrides positional ROOT)",
         )
-        parser.add_argument(
-            "--in",
-            dest="in_subtrees",
-            action="append",
-            default=[],
-            metavar="SUBTREE",
-            help="Restrict scan to relative subtree prefix (repeatable)",
-        )
+        cls.add_scope_argument(parser, "Restrict scan to relative subtree prefix (repeatable)")
         parser.add_argument(
             "--min-ops",
             type=int,
@@ -1167,7 +1161,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
         args: argparse.Namespace,
     ) -> QueryResult:
         target_filter, _root = cls._split_target_and_root(args)
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         min_ops = max(int(args.min_ops), 2)
         min_similarity = float(args.min_similarity)
         edge_scope: type[_MotifEdgeScope] = args.edge_scope
@@ -1338,7 +1332,7 @@ def _find_impl13_mro_bypasses(
             if not bypasses:
                 continue
             rel = index.relpath(index.module_source_path(sub.owner_module))
-            if subtrees and not _matches_subtrees(rel, subtrees):
+            if subtrees and not matches_subtrees(rel, subtrees):
                 continue
             ranked.append(
                 (
@@ -1365,7 +1359,7 @@ def _find_top_monoliths(
     ranked: list[tuple[int, int, str, str]] = []
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
-        if subtrees and not _matches_subtrees(rel_file, subtrees):
+        if subtrees and not matches_subtrees(rel_file, subtrees):
             continue
         max_line = max((sym.stop_line for sym in mod.symbols), default=0)
         if max_line < min_lines:
@@ -1376,7 +1370,7 @@ def _find_top_monoliths(
     return ranked
 
 
-class LeverageQueryVerb(_RootOnlyQueryVerb):
+class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
     verb_name = "leverage"
     help_text = (
         "First-contact sub-second meta-query ranking highest blast-radius levers: "
@@ -1391,14 +1385,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
             default=".",
             help="Repository root to query (default: .)",
         )
-        parser.add_argument(
-            "--in",
-            dest="in_subtrees",
-            action="append",
-            default=[],
-            metavar="SUBTREE",
-            help="Restrict leverage report to relative subtree prefix (repeatable)",
-        )
+        cls.add_scope_argument(parser, "Restrict leverage report to relative subtree prefix (repeatable)")
         parser.add_argument(
             "--min-lines",
             type=int,
@@ -1413,7 +1400,7 @@ class LeverageQueryVerb(_RootOnlyQueryVerb):
         index: RepositoryQueryIndex,
         args: argparse.Namespace,
     ) -> QueryResult:
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         min_lines = max(int(args.min_lines), 100)
         limit = args.limit
 

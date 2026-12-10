@@ -19,7 +19,7 @@ from nominal_refactor_advisor.query_cross_repo import (
     with_sibling_uses,
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import _matches_subtrees, _normalize_subtree_prefixes
+from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:
@@ -139,8 +139,8 @@ def _scope_matching_nothing(
     31261). A prefix matching nothing says so, with the prefixes that end in the same path."""
 
     paths = [index.relpath(module.source_path) for module in index.modules]
-    for prefix in _normalize_subtree_prefixes(subtrees):
-        if any(_matches_subtrees(path, (prefix,)) for path in paths):
+    for prefix in normalize_subtree_prefixes(subtrees):
+        if any(matches_subtrees(path, (prefix,)) for path in paths):
             continue
         tail = f"/{prefix}/"
         suggestions = sorted(
@@ -165,7 +165,7 @@ def execute_query_with_index(
     """Execute one parsed `QueryVerb` against a preloaded `RepositoryQueryIndex`,
     then report the named declarations' uses inside each sibling index."""
 
-    empty_scope = _scope_matching_nothing(index, vars(args).get("in_subtrees", ()))
+    empty_scope = _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))
     if empty_scope is not None:
         return empty_scope
     result = with_sibling_uses(

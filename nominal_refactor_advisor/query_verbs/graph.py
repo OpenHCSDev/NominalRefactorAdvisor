@@ -23,10 +23,10 @@ from nominal_refactor_advisor.query_records import (
     QuerySymbolRecord,
     ReadAccess,
     UseAccess,
-    _matches_subtrees,
-    _normalize_subtree_prefixes,
+    matches_subtrees,
+    normalize_subtree_prefixes,
 )
-from nominal_refactor_advisor.query_verbs.structure import QueryVerb
+from nominal_refactor_advisor.query_verbs.structure import SubtreeScoped, QueryVerb
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,7 +405,7 @@ class _TypedMemberTarget:
         return receiver_fqn == self.head or receiver_fqn.endswith(f".{self.head}")
 
 
-class CallsQueryVerb(QueryVerb):
+class CallsQueryVerb(SubtreeScoped, QueryVerb):
     verb_name = "calls"
     help_text = (
         "Cross-repo call sites (including external/tensor methods) & dotted attribute "
@@ -427,14 +427,7 @@ class CallsQueryVerb(QueryVerb):
             default=".",
             help="Repository root to query (default: .)",
         )
-        parser.add_argument(
-            "--in",
-            dest="in_subtrees",
-            action="append",
-            default=[],
-            metavar="SUBTREE",
-            help="Restrict results to relative file/directory prefix (repeatable)",
-        )
+        cls.add_scope_argument(parser, "Restrict results to relative file/directory prefix (repeatable)")
         parser.add_argument(
             "--in-loop",
             action="store_true",
@@ -470,7 +463,7 @@ class CallsQueryVerb(QueryVerb):
 
         bare_targets = frozenset(tok for tok in targets if "." not in tok)
         dotted_targets = tuple(tok for tok in targets if "." in tok)
-        subtrees = _normalize_subtree_prefixes(args.in_subtrees)
+        subtrees = normalize_subtree_prefixes(args.in_subtrees)
         in_loop_only = bool(args.in_loop)
 
         hits: list[tuple[str, int, str, str, str, int, str]] = []
@@ -480,7 +473,7 @@ class CallsQueryVerb(QueryVerb):
 
         for mod in index.modules:
             rel_path = index.relpath(mod.source_path)
-            if not _matches_subtrees(rel_path, subtrees):
+            if not matches_subtrees(rel_path, subtrees):
                 continue
             for callee_leaf, callee_dotted, lineno, scope, loop_depth, expr in calls_by_path.get(
                 mod.source_path, ()
@@ -549,7 +542,7 @@ class CallsQueryVerb(QueryVerb):
                 receiver_fqn,
             ) in index.accesses_by_name(ReadAccess).get(typed.member, ()):
                 rel_path = index.relpath(src_path)
-                if not _matches_subtrees(rel_path, subtrees):
+                if not matches_subtrees(rel_path, subtrees):
                     continue
                 if in_loop_only and loop_depth <= 0:
                     continue

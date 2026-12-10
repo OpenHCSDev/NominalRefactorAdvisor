@@ -378,7 +378,7 @@ def _suggest_close_names(
     return tuple(item[3] for item in scored[:limit])
 
 
-def _normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
+def normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
     normalized: list[str] = []
     for raw in subtrees:
         cleaned = raw.strip().replace("\\", "/")
@@ -390,7 +390,7 @@ def _normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(normalized))
 
 
-def _matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
+def matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
     if not subtrees:
         return True
     norm_rel = rel_path.replace("\\", "/")

@@ -28,7 +28,7 @@ from nominal_refactor_advisor.query_records import (
     DeclareAccess,
     ReadAccess,
     WriteAccess,
-    _matches_subtrees,
+    matches_subtrees,
 )
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 
@@ -337,7 +337,7 @@ class _SlotCollector:
     subtrees: tuple[str, ...]
 
     def _in_scope(self, src_path: str) -> bool:
-        return not self.subtrees or _matches_subtrees(self.index.relpath(src_path), self.subtrees)
+        return not self.subtrees or matches_subtrees(self.index.relpath(src_path), self.subtrees)
 
     def _ledger(self) -> _SlotLedger:
         ledger = _SlotLedger()
