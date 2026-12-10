@@ -16,7 +16,7 @@ import selectors
 import signal
 import sys
 import traceback
-from typing import TypeVar, cast
+from typing import Self, TypeVar, cast
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -227,8 +227,12 @@ class WorkerMemoryCost:
     _RECORD_DIRECTORY = "worker-peak"
 
     @classmethod
-    def here(cls) -> WorkerMemoryCost:
-        key = hashlib.sha1(os.getcwd().encode()).hexdigest()[:16]
+    def here(cls) -> Self:
+        return cls.at(os.getcwd())
+
+    @classmethod
+    def at(cls, directory: str) -> Self:
+        key = hashlib.sha1(directory.encode()).hexdigest()[:16]
         return cls(
             advisor_cache_layout.persistent_cache_home() / cls._RECORD_DIRECTORY / key
         )
@@ -251,7 +255,10 @@ class WorkerMemoryCost:
         )
 
     def remember(self) -> None:
-        peak = self._reaped_peak_kib()
+        self.remember_peak(self._reaped_peak_kib())
+
+    def remember_peak(self, peak: int) -> None:
+        """Keep `peak` KiB as this directory's measurement; a non-positive one says nothing."""
         if peak <= 0:
             return
         self.record.parent.mkdir(parents=True, exist_ok=True)
