@@ -91,10 +91,6 @@ class HostMemoryReservations:
             ))
             return True
 
-    def can_grow(self, available_kib: Callable[[], int]) -> bool:
-        with self._locked():
-            return available_kib() >= sum(item.remaining_kib for item in self._live())
-
     def delegate(self, execution_id: str, owner: ProcessIdentity) -> None:
         with self._locked():
             reservation = self._read(self._path(execution_id))
