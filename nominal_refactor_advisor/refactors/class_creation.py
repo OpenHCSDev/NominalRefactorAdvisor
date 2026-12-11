@@ -34,7 +34,16 @@ from importlib import import_module
 
 from metaclass_registry.core import AutoRegisterMeta
 
-from nominal_refactor_advisor.foreign_family import NestedScope
+from nominal_refactor_advisor.foreign_family import (
+    AssignmentStatement,
+    AttributeAccess,
+    ClassDefinition,
+    FunctionDefinition,
+    IfStatement,
+    NameExpression,
+    NameRead,
+    NestedScope,
+)
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import (
     SCOPE_DECLARATION_NODES,
@@ -2068,7 +2077,7 @@ class CreationReads:
         self.parents = {
             child: parent for parent in ast.walk(self.code.node) for child in ast.iter_child_nodes(parent)
         }
-        skipped = self.unmatched_prefix_namespace_nodes()
+        skipped = self.unmatched_prefix_namespace_nodes() | self._dead_init_subclass_branch_nodes()
         for node in ast.walk(self.code.node):
             if node in skipped:
                 continue
@@ -2107,6 +2116,146 @@ class CreationReads:
             if isinstance(node, ast.For) and self._is_unmatched_prefix_namespace_loop(node):
                 skipped.update(ast.walk(node))
         return frozenset(skipped)
+
+    def _constant_kwarg_entry(
+        self, expr: ast.expr, module: ParsedModule
+    ) -> tuple[str | None, bool, bool] | None:
+        """Return `(str_value_or_None, is_none_literal, truthy)` for a constant kwarg expression."""
+
+        text = resolve_constant_str_expr(self.proof.snapshot, module, expr)
+        if text is not None:
+            return (text, False, bool(text))
+        try:
+            value = ast.literal_eval(expr)
+        except (ValueError, TypeError, SyntaxError):
+            return None
+        if value is None:
+            return (None, True, False)
+        if value is True:
+            return (None, False, True)
+        if value is False:
+            return (None, False, False)
+        return None
+
+    def _init_subclass_kwarg_constants(self) -> dict[str, tuple[str | None, bool, bool]]:
+        """Constant keyword arguments bound for `self.proof.composer` when `self.code`
+        is an `__init_subclass__` hook running at top level."""
+
+        if self.depth != 0 or not self.code.is_method:
+            return {}
+        if self.code.owner is None or self.code.node.name != "__init_subclass__":
+            return {}
+        composer_node = self.proof.class_node(self.proof.composer)
+        explicit_keywords: dict[str, ast.expr] = {}
+        for keyword in composer_node.keywords:
+            match keyword.arg:
+                case None:
+                    return {}
+                case kw_name if kw_name != "metaclass":
+                    explicit_keywords[kw_name] = keyword.value
+        earlier_hooks: list[CreationCode] = []
+        for ancestor in self.proof.ancestry:
+            if ancestor.symbol == self.code.owner.symbol:
+                break
+            hook = self.proof.method(ancestor, "__init_subclass__")
+            if hook is not None:
+                earlier_hooks.append(hook)
+        if earlier_hooks:
+            return {}
+        reassigned: set[str] = set()
+        for ast_node in ast.walk(self.code.node):
+            for name_node in NameExpression.within((ast_node,)):
+                if self._in_own_function_scope(ast_node) and not any(
+                    NameRead.within(ast.iter_child_nodes(ast_node))
+                ):
+                    reassigned.add(name_node.id)
+        composer_mod = self.proof.module(self.proof.composer)
+        owner_mod = self.proof.module(self.code.owner)
+        args = self.code.node.args
+        bound: dict[str, tuple[str | None, bool, bool]] = {}
+        for kwarg, kw_default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+            name = kwarg.arg
+            if name in reassigned:
+                continue
+            if name in explicit_keywords:
+                entry = self._constant_kwarg_entry(explicit_keywords[name], composer_mod)
+            elif kw_default is not None:
+                entry = self._constant_kwarg_entry(kw_default, owner_mod)
+            else:
+                entry = None
+            if entry is not None:
+                bound[name] = entry
+        positional = (*args.posonlyargs, *args.args)
+        first_default_idx = len(positional) - len(args.defaults)
+        for idx, pos_arg in enumerate(positional[1:], start=1):
+            name = pos_arg.arg
+            if name in reassigned or name in bound:
+                continue
+            if name in explicit_keywords:
+                entry = self._constant_kwarg_entry(explicit_keywords[name], composer_mod)
+            elif idx >= first_default_idx:
+                entry = self._constant_kwarg_entry(
+                    args.defaults[idx - first_default_idx], owner_mod
+                )
+            else:
+                entry = None
+            if entry is not None:
+                bound[name] = entry
+        return bound
+
+    def _dead_init_subclass_branch_nodes(self) -> frozenset[ast.AST]:
+        """Nodes inside statically untaken branches guarded by known `__init_subclass__`
+        keyword arguments."""
+
+        constants = self._init_subclass_kwarg_constants()
+        if not constants:
+            return frozenset()
+        dead: set[ast.AST] = set()
+        for node in IfStatement.within(ast.walk(self.code.node)):
+            test_src = ast.unparse(node.test)
+            taken: bool | None = None
+            for name, (_str_val, is_none, truthy) in constants.items():
+                if test_src in (f"{name} is not None", f"None is not {name}"):
+                    taken = not is_none
+                    break
+                if test_src in (f"{name} is None", f"None is {name}"):
+                    taken = is_none
+                    break
+                if test_src == name:
+                    taken = truthy
+                    break
+                if test_src == f"not {name}":
+                    taken = not truthy
+                    break
+            if taken is None:
+                continue
+            untaken = node.orelse if taken else node.body
+            for stmt in untaken:
+                dead.update(ast.walk(stmt))
+        return frozenset(dead)
+
+    def _ancestry_class_constant_str(self, attr: str) -> str | None:
+        """Resolve `cls.<attr>` across `(composer, *ancestry)` in MRO order when the
+        winning concrete binding is a single constant string and `<attr>` is unmoved."""
+
+        if attr in self.proof.moved:
+            return None
+        for indexed in (self.proof.composer, *self.proof.ancestry):
+            mod = self.proof.module(indexed)
+            found = single_assigned_class_constant_str(mod, indexed.qualname, attr)
+            if found is not None:
+                return found
+            class_node = self.proof.class_node(indexed)
+            for stmt in class_node.body:
+                assignment = AssignmentStatement.decoded(stmt)
+                if assignment is not None and assignment.values:
+                    if any(t.id == attr for t in NameExpression.within(assignment.targets)):
+                        return None
+            if any(defn.name == attr for defn in FunctionDefinition.within(class_node.body)):
+                return None
+            if any(defn.name == attr for defn in ClassDefinition.within(class_node.body)):
+                return None
+        return None
 
     def _in_own_function_scope(self, node: ast.AST) -> bool:
         """Whether a `Store`/`Del` of a name at `node` binds `self.code.node`'s own
@@ -2174,6 +2323,12 @@ class CreationReads:
         text = self.text(expr)
         if text is not None:
             return text
+        for access in AttributeAccess.within((expr,)):
+            for receiver in NameExpression.within((access.value,)):
+                if self.roles.get(receiver.id) is NEW_CLASS:
+                    found = self._ancestry_class_constant_str(access.attr)
+                    if found is not None:
+                        return found
         match expr:
             case ast.Attribute(value=ast.Name(id=param), attr=attr) if (
                 self.code.is_method
@@ -2198,6 +2353,9 @@ class CreationReads:
                             return found
         if not isinstance(expr, ast.Name):
             return None
+        kwarg_entry = self._init_subclass_kwarg_constants().get(expr.id)
+        if kwarg_entry is not None and kwarg_entry[0] is not None:
+            return kwarg_entry[0]
         bound = self.single_local_value(expr.id)
         if isinstance(bound, ast.Constant) and isinstance(bound.value, str):
             return bound.value
@@ -2438,6 +2596,8 @@ class CreationReads:
         return False
 
     def require_namespace(self, node: ast.AST, parent: ast.AST | None) -> None:
+        if not self.proof.moved and not self.proof.abstract_moved:
+            return
         if (
             namespace_feeds_get_type_hints_localns(node, self.parents)
             and self.proof.moved.isdisjoint(self.proof.snapshot.module_set.fact(AnnotationNames).names)
