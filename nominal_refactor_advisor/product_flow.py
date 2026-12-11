@@ -2365,6 +2365,20 @@ class AttributeResultValue(
     receiver_use: CompactValueUse
     attribute_name: str
 
+    def matches_receiver_production(
+        self,
+        operation: SourceFlowOperation,
+        receiver_operation: SourceFlowOperation,
+        position: CompactFlowPosition,
+    ) -> bool:
+        """Match this attribute's receiver at its original source evaluation cut."""
+        return not (
+            not isinstance(operation.node, ast.Attribute)
+            or operation.node.attr != self.attribute_name
+            or receiver_operation.node is not operation.node.value
+            or not self.receiver_use.position.dominates(position)
+        )
+
     def resolve_value(
         self,
         resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],

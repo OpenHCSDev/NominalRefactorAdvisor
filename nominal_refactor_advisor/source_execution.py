@@ -2640,11 +2640,8 @@ class SourceExecutionKernel(
         receiver = CompactFlowValue(read.context, value.receiver_use)
         receiver_operation = source.value_operation(receiver)
         read.use.require_value_production(value)
-        if (
-            not isinstance(operation.node, ast.Attribute)
-            or operation.node.attr != value.attribute_name
-            or receiver_operation.node is not operation.node.value
-            or not value.receiver_use.position.dominates(read.use.position)
+        if not value.matches_receiver_production(
+            operation, receiver_operation, read.use.position,
         ):
             raise ValueError("Attribute access requires its original receiver production")
         resolution = self._read_use(value.receiver_use, read.context, pending)
