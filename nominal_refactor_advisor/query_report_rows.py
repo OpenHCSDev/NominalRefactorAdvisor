@@ -7,13 +7,18 @@ from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True)
-class QueryReportRow:
-    """Base for frozen dataclass report rows that serialize via `asdict`."""
-
-    location: str
+class QueryPayload:
+    """Dataclass query results carry their own field declarations to JSON."""
 
     def to_payload(self) -> dict[str, object]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class QueryReportRow(QueryPayload):
+    """A query result with a source location."""
+
+    location: str
 
 
 @dataclass(frozen=True)
