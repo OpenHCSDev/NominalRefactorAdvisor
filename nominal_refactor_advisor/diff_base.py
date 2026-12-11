@@ -21,11 +21,12 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.heavy_run_messages import code_identity
+from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedGitRef
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.analysis import (
-    AnalysisPathScope,
     DetectorConfig,
     ModuleSnapshotAnalysisCacheIdentity,
     analyze_detector_types,
@@ -48,7 +49,9 @@ from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGrap
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.diff_report_inputs import (
-    DiffInputReceipt, DiffInvocation, DiffSourceInput, ReportEnvironment,
+    DiffInputReceipt,
+    DiffSourceInput,
+    ReportEnvironment,
 )
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
@@ -120,6 +123,19 @@ def _run_git(repo_root: Path, args: Sequence[str]) -> str:
             f"git {' '.join(args)} failed (exit {completed.returncode}): {detail}"
         )
     return completed.stdout
+
+
+def capture_diff_ref(requested_paths: Sequence[Path], base_ref: str) -> SubmittedGitRef:
+    """Resolve distinct requested-tip, HEAD and fork-point identities."""
+    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
+    anchor_dir = anchor if anchor.is_dir() else anchor.parent
+    repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
+    requested_tip = _run_git(
+        repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")
+    ).strip()
+    head_commit = _run_git(repo_root, ("rev-parse", "--verify", "HEAD^{commit}")).strip()
+    merge_base = _run_git(repo_root, ("merge-base", requested_tip, head_commit)).strip()
+    return SubmittedGitRef(repo_root, base_ref, requested_tip, head_commit, merge_base)
 
 
 def _relative_posix(path_text: str, root: Path) -> str:
@@ -2599,15 +2615,9 @@ def run_diff_base_analysis(
     allow_specs = tuple(
         ClassCompleteAllowSpec.parse(raw) for raw in class_complete_allow
     )
-    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
-    anchor_dir = anchor if anchor.is_dir() else anchor.parent
-    repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
-    # The fork point, as `git diff BASE...HEAD` uses: a branch merely behind BASE would
-    # otherwise read BASE's newer work as its own deletions and additions.
-    base_commit = _run_git(
-        repo_root,
-        ("merge-base", _run_git(repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")).strip(), "HEAD"),
-    ).strip()
+    submitted_ref = capture_diff_ref(requested_paths, base_ref)
+    repo_root = submitted_ref.repo_root
+    base_commit = submitted_ref.merge_base
 
     git_changes = _GitPythonDiffChanges.from_repo(repo_root, base_commit)
     untracked_paths = _git_untracked_python_paths(repo_root)

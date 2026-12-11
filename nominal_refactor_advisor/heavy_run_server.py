@@ -160,7 +160,7 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
     sys.argv = ["nra", *request.argv]
     try:
         os.chdir(request.cwd)
-        with HeavyRun.entered():
+        with HeavyRun.entered(), ReceiptJournal.default().read_inputs(request.operation).activated():
             return HeavyAnswer.capture(request.invoke)
     finally:
         sys.argv = saved_argv
@@ -507,7 +507,7 @@ class RunsHere(HeavyOutcome):
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
         journal = ReceiptJournal.default()
         journal.change(self.request.operation, lambda receipt: receipt.submitted())
-        with HeavyRun.held():
+        with HeavyRun.held(), journal.read_inputs(self.request.operation).activated():
             answer = HeavyAnswer.capture(own)
         journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
         return answer.replay()

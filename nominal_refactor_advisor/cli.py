@@ -36,8 +36,9 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 from nominal_refactor_advisor.source_geometry import read_source_text
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope, SubmittedAnalysisPathScope
+from nominal_refactor_advisor.submission_inputs import DiffInvocation
 from nominal_refactor_advisor.analysis import (
-    AnalysisPathScope,
     AnalysisResultQuestion,
     CachedGraphDemand,
     CachedPathAnalysisRequest,
@@ -93,7 +94,7 @@ from nominal_refactor_advisor.cache_paths import (
     default_parse_cache_dir,
     maintain_default_cache,
 )
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, DiffAnalysisRequest
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
@@ -105,6 +106,7 @@ from nominal_refactor_advisor.diff_base import (
     DiffBaseArgumentError,
     DiffBaseReport,
     codemod_detector_ids,
+    capture_diff_ref,
     run_class_zero_audit,
     run_diff_base_analysis,
     write_clean_diff_base_receipt,
@@ -2610,6 +2612,11 @@ class CliArguments(AnalysisInvocation):
     def selected_command_type(self) -> type[CliCommand] | None:
         return CliCommand.selected_type(self.parser, self.args)
 
+    @property
+    def request_owner(self) -> AnalysisInvocation:
+        owner = self.selected_command_type
+        return self if owner is None else owner(self.parser, self.args, self.argv)
+
     @cached_property
     def execution_mode(self) -> CodemodExecutionMode:
         return CodemodExecutionMode.from_namespace(self.args, self.parser)
@@ -2636,6 +2643,9 @@ class CliArguments(AnalysisInvocation):
 
     @cached_property
     def path_scope(self) -> AnalysisPathScope:
+        return InvocationScope.current().resolve(self._live_path_scope)
+
+    def _live_path_scope(self) -> AnalysisPathScope:
         missing = [str(path) for path in self.requested_paths if not path.exists()]
         if missing:
             self.parser.error(f"scan paths do not exist: {', '.join(missing)}")
@@ -2668,6 +2678,10 @@ class CliArguments(AnalysisInvocation):
             )
         )
         return PythonSourcePathPolicy(include_tests=include_tests)
+
+    @property
+    def analysis_roots(self) -> tuple[Path, ...]:
+        return self.path_scope.analysis_roots
 
     @property
     def cache_root(self) -> Path:
@@ -2899,6 +2913,31 @@ class DiffBaseCliCommand(CliReportCommand):
     """Compare findings on changed Python files against a git base ref."""
 
     command_id = "diff_base"
+
+    @property
+    def diff_invocation(self) -> DiffInvocation:
+        cache_dir = self.configured_parse_cache_dir
+        return DiffInvocation(
+            requested_paths=tuple(str(path) for path in self.requested_paths),
+            working_directory=str(Path.cwd()),
+            context_roots=tuple(str(path) for path in self.args.context_roots),
+            auto_context_root=self.args.auto_context_root,
+            class_complete=self.args.class_complete,
+            class_complete_allow=tuple(self.args.class_complete_allow or ()),
+            target_class_tokens=tuple(self.args.target_classes or ()),
+            use_parse_cache=self.args.use_parse_cache,
+            cache_dir=str(cache_dir) if cache_dir is not None else None,
+            analysis_workers=self.args.analysis_workers,
+        )
+
+    def create_request(self) -> DiffAnalysisRequest:
+        return DiffAnalysisRequest(
+            argv=self.argv,
+            scope=SubmittedAnalysisPathScope.capture(self.path_scope),
+            reader_roots=self.reader_roots,
+            submitted_ref=capture_diff_ref(self.requested_paths, self.args.diff_base),
+            invocation=self.diff_invocation,
+        )
 
     @classmethod
     def requested(cls, args: argparse.Namespace) -> bool:

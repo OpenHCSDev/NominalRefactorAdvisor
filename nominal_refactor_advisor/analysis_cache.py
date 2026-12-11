@@ -22,6 +22,7 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     FileStat,
     ParsedModule,
+    PythonModuleInputs,
     PythonSourcePathPolicy,
     python_source_paths_for_roots,
     semantic_python_source_hash,
@@ -56,7 +57,6 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_descent import (
     SemanticDescentModuleFamilySignature,
 )
-from nominal_refactor_advisor.source_geometry import read_source_text
 from nominal_refactor_advisor.source_identity import python_source_cache_signature
 
 
@@ -520,7 +520,7 @@ class SourceFileSignature:
         return cls(
             path=str(lexical_absolute_path(path)),
             source_hash=hashlib.blake2s(
-                path.read_bytes(),
+                PythonModuleInputs.current().read_bytes(path),
                 digest_size=16,
             ).hexdigest(),
         )
@@ -534,7 +534,7 @@ class SourceFileSignature:
         return cls(
             path=checkout_relative_path(path, roots),
             source_hash=hashlib.blake2s(
-                path.read_bytes(),
+                PythonModuleInputs.current().read_bytes(path),
                 digest_size=16,
             ).hexdigest(),
         )
@@ -583,13 +583,13 @@ class CachedSourceFileSignature(FileStat):
     def from_path(
         cls,
         path: Path,
-        path_stat: os.stat_result,
+        path_stat: FileStat,
         source_hash: str,
     ) -> CachedSourceFileSignature:
         return cls(
             path=str(lexical_absolute_path(path)),
-            mtime_ns=path_stat.st_mtime_ns,
-            size=path_stat.st_size,
+            mtime_ns=path_stat.mtime_ns,
+            size=path_stat.size,
             source_hash=source_hash,
         )
 
@@ -598,16 +598,16 @@ class CachedSourceFileSignature(FileStat):
     ) -> CachedSourceFileSignature:
         """Derive lexical identity from the exact source this record identifies."""
         if source is None:
-            source = read_source_text(Path(self.path))
+            source = PythonModuleInputs.current().read_text(Path(self.path))
         if python_source_cache_signature(source) != self.source_hash:
             raise ValueError(f"Source changed during semantic preparation: {self.path}")
         return replace(self, semantic_hash=semantic_python_source_hash(source))
 
-    def matches(self, path: Path, path_stat: os.stat_result) -> bool:
+    def matches(self, path: Path, path_stat: FileStat) -> bool:
         return (
             self.path == str(lexical_absolute_path(path))
-            and self.mtime_ns == path_stat.st_mtime_ns
-            and self.size == path_stat.st_size
+            and self.mtime_ns == path_stat.mtime_ns
+            and self.size == path_stat.size
         )
 
     def source_file_signature(self) -> SourceFileSignature:
@@ -619,7 +619,7 @@ class CachedSourceFileSignature(FileStat):
             raise ValueError('Semantic preparation returned no lexical identity')
         path = Path(self.path)
         current = owner.entries_by_path[self.path]
-        if not self.matches(path, path.stat()) or replace(current, semantic_hash=self.semantic_hash) != self:
+        if not self.matches(path, PythonModuleInputs.current().file_stat(path)) or replace(current, semantic_hash=self.semantic_hash) != self:
             raise ValueError(f'Source changed before semantic publication: {path}')
         owner.entries_by_path[self.path] = self
         return self.semantic_hash
@@ -1945,12 +1945,12 @@ class SourceFileSignatureCache:
             self.store_if_dirty()
 
     def source_file_signature(self, path: Path) -> SourceFileSignature:
-        path_stat = path.stat()
+        path_stat = PythonModuleInputs.current().file_stat(path)
         cache_key = str(lexical_absolute_path(path))
         cached_signature = self.entries_by_path.get(cache_key)
         if cached_signature is not None and cached_signature.matches(path, path_stat):
             return cached_signature.source_file_signature()
-        source_hash = hashlib.blake2s(path.read_bytes(), digest_size=16).hexdigest()
+        source_hash = hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=16).hexdigest()
         updated_signature = CachedSourceFileSignature.from_path(
             path,
             path_stat,
