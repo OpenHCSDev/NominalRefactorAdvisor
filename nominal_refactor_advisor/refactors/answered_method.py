@@ -15,6 +15,8 @@ from abc import ABC, abstractmethod
 
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
+from nominal_refactor_advisor.call_binding import CompactFunctionSignature
+from nominal_refactor_advisor.product_flow import CompactCallArguments
 from nominal_refactor_advisor.foreign_family import (
     AssignmentStatement,
     AttributeAccess,
@@ -2721,6 +2723,11 @@ class TypedReceiver:
 
         return self.site is None or self.site.may_pass_keyword(name)
 
+    def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool:
+        """Keep unattached reads; otherwise let their call site answer binding."""
+
+        return self.site is None or self.site.may_bind_signatures(signatures)
+
 
 @dataclass(frozen=True)
 class MethodReference:
@@ -2743,6 +2750,29 @@ class MethodReference:
             return True
         keywords = CallKeywords.of(self.call.keywords)
         return bool(keywords.splats) or name in keywords.names
+
+    def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool:
+        """Whether any signature can answer this call in either descriptor form.
+
+        Uncalled references, unknown signatures, and unpacking need receiver proof.
+        """
+
+        if not signatures:
+            return True
+        if self.call is None:
+            return True
+        arguments = CompactCallArguments.from_call(self.call, lambda value: value)
+        if any(argument.is_unpacked for argument in arguments.positional) or any(
+            keyword.is_unpacked for keyword in arguments.keywords
+        ):
+            return True
+        return any(
+            signature.without_leading_parameters(receiver_count).bind(
+                arguments.positional, arguments.keywords,
+            ).is_exact
+            for signature in signatures
+            for receiver_count in (0, 1)
+        )
 
     def answer(self, owner, binding):
         """The reference as a use the method answers: a method is answered by a call
