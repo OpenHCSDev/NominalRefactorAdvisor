@@ -10,20 +10,22 @@ readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "OpenHCSDev" }]
 dependencies = [
-    "metaclass-registry>=0.5.0",
-    "pycodify>=0.2.1",
+    "metaclass-registry @ git+https://github.com/OpenHCSDev/metaclass-registry@main",
+    "pycodify @ git+https://github.com/OpenHCSDev/pycodify@main",
+    "mypy>=1.18",
     "ruff>=0.6",
     "tree-sitter>=0.26.1",
     "tree-sitter-python>=0.25",
     "typing_extensions",
-    "zmqruntime>=0.6.8",
+    "zmqruntime @ git+https://github.com/OpenHCSDev/ZMQRuntime@main",
 ]
 
 [project.scripts]
 nra = "nominal_refactor_advisor.nra_cli:process_main"
 nra-query = "nominal_refactor_advisor.query:process_main"
 nra-hook = "nominal_refactor_advisor.agent_hook:main"
-nra-mcp = "nominal_refactor_advisor.mcp_server:main"
+nra-mcp = "nominal_refactor_advisor.mcp_runtime:main"
+nra-mcp-worker = "nominal_refactor_advisor.mcp_server:main"
 nominal-refactor-advisor = "nominal_refactor_advisor.cli:process_main"
 nominal-refactor-benchmark = "nominal_refactor_advisor.benchmark:process_main"
 nra-census = "nominal_refactor_advisor.audit.census_cli:main"
@@ -36,15 +38,11 @@ nra-attribute-origin = "nominal_refactor_advisor.audit.attribute_origin:main"
 dev = [
     "black>=26.3",
     "build>=1.2",
-    "mypy>=1.18",
     "ruff>=0.6",
     "Sphinx>=8.0",
 ]
 docs = [
     "Sphinx>=8.0",
-]
-types = [
-    "mypy>=1.10",
 ]
 
 [tool.setuptools]

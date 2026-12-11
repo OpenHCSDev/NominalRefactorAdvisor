@@ -345,14 +345,7 @@ def _has_exported_body_effect(
             return True
         if receiver_names and _writes_receiver_attribute(node, receiver_names):
             return True
-        for field_name in node._fields:
-            child = getattr(node, field_name, None)
-            if isinstance(child, ast.AST):
-                stack.append(child)
-            elif isinstance(child, list):
-                for item in child:
-                    if isinstance(item, ast.AST):
-                        stack.append(item)
+        stack.extend(ast.iter_child_nodes(node))
     return False
 
 
@@ -3453,7 +3446,7 @@ class TypeErrors:
         cls.require_available()
         request = pickle.dumps(tuple(state.state for state in states))
         child = subprocess.run(
-            [sys.executable, "-P", "-c", _TYPE_ERRORS_CHILD],
+            ChildSearchPath.this_package().isolated_argv(_TYPE_ERRORS_CHILD),
             input=request,
             capture_output=True,
             check=False,

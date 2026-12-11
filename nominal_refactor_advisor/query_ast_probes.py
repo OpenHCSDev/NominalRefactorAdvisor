@@ -549,17 +549,23 @@ class _FirstUseProbe(ast.NodeVisitor):
             self._note(node, 0)
 
 
-def _first_use(statements: Sequence[ast.stmt], bound: str) -> tuple[str, bool, bool]:
-    """How `bound` is first used in `statements`, in source order: (the method called on it or
-    "", whether that call passes a literal, whether the object is handed on instead: returned,
-    passed or stored elsewhere, so whatever setup it needs moves with it). Reading an attribute
-    of it first is a use without the call. No later use at all is ("", False, False)."""
+def _first_use(statements: Sequence[ast.stmt], target: ast.expr) -> tuple[str, bool, bool]:
+    """The first local use of the object assigned to `target`.
 
-    probe = _FirstUseProbe(bound)
+    Return its first method, whether it passes a literal, and whether the object is handed on.
+    An unread local name stays local. An unread attribute, subscript or unpacking target stores
+    the object beyond this local binding: later consumption belongs to that storage owner.
+    """
+
+    probe = _FirstUseProbe(ast.unparse(target))
     for stmt in statements:
         probe.visit(stmt)
     if not probe.uses:
-        return "", False, False
+        match target:
+            case ast.Name():
+                return "", False, False
+            case _:
+                return "", False, True
     rank, member, literal = probe.uses[min(probe.uses)]
     return member, literal, rank == 0
 

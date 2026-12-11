@@ -20,6 +20,8 @@ from typing import ClassVar, Protocol, cast
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query import run_query_argv
+from nominal_refactor_advisor.runtime_install import run_bootstrap_argv, run_install_argv
+from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.verify import run_verify_argv
 
 
@@ -29,6 +31,10 @@ class _CliProcessMainModule(Protocol):
 
 class _CliFixModule(Protocol):
     def run_fix_argv(self, argv: tuple[str, ...]) -> int: ...
+
+
+class _CliRecoveryModule(Protocol):
+    def main(self, argv: Sequence[str]) -> int: ...
 
 
 class _FastSubcommand(ABC, metaclass=AutoRegisterMeta):
@@ -61,6 +67,45 @@ class _VerifySubcommand(_FastSubcommand):
         return run_verify_argv(argv)
 
 
+class _InstallSubcommand(_FastSubcommand):
+    name = "install"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        return run_install_argv(argv)
+
+
+class _BootstrapSubcommand(_FastSubcommand):
+    name = "bootstrap"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        return run_bootstrap_argv(argv)
+
+
+class _RuntimeSubcommand(_FastSubcommand):
+    name = "runtime"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        if argv and tuple(argv) != ("--json",):
+            raise SystemExit("usage: nra runtime [--json]")
+        print(RuntimeRef.running().manifest.to_json())
+        return 0
+
+
+class _OperationSubcommand(_FastSubcommand):
+    name = "operation"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        module = cast(
+            _CliRecoveryModule,
+            import_module(f"{__package__}.operation_recovery"),
+        )
+        return module.main(argv)
+
+
 class _FromCheckoutSubcommand(_FastSubcommand):
     """`nra --from CHECKOUT ARGS...`: ARGS run by CHECKOUT's NRA, in the current directory.
 
@@ -77,7 +122,7 @@ class _FromCheckoutSubcommand(_FastSubcommand):
         checkout = Path(argv[0]).resolve()
         if not (checkout / __package__ / "__init__.py").is_file():
             raise SystemExit(f"nra --from: {checkout} has no {__package__} package")
-        os.execv(sys.executable, [sys.executable, "-c", _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
+        os.execv(sys.executable, [sys.executable, "-I", "-c", _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
 
 
 # The child puts the checkout first on its path, drops it from argv, and checks the

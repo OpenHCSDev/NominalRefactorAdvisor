@@ -9,6 +9,28 @@ proof-gated codemods, and groups every remaining finding in
 `synthesis_report.action_frontier` by who moves next (`ready_to_apply`,
 `owner_picks`, `nra_backlog`, `source_overhaul`).
 
+## Independent runtime installation
+
+From an existing NRA CLI, build a committed source revision without editing the
+checkout or using its environment:
+
+```bash
+nra install /path/to/NominalRefactorAdvisor --revision HEAD
+nra runtime --json
+```
+
+The source can also be a Git URL; the default revision is `main`. The builder
+creates a fresh non-editable environment under the NRA runtime home, checks the
+installed native compiler, mypy and CLI, then atomically publishes `current`.
+Launchers come from the installed package's declared console scripts. Existing
+runtime directories are retained for work already using them.
+
+`nra bootstrap /path/to/runtime` validates and activates an already-built runtime.
+Both commands expose `--home`, `--bin-dir`, `--cache-home` and
+`--command-timeout`; install also exposes `--python` and `--revision`. Use isolated
+home, launcher and cache directories for a rehearsal. Production installation
+never borrows an editable development checkout or the comms environment.
+
 ## Run and apply (do not hand-edit proved codemods)
 
 ```bash
@@ -27,7 +49,7 @@ python -m nominal_refactor_advisor path/to/package \
 nominal-refactor-advisor path/to/package
 ```
 
-Build the Sphinx docs with:
+Build the Sphinx docs in a separate development environment with:
 
 ```bash
 pip install -e .[docs]

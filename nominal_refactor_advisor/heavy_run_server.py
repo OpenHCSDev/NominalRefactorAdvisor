@@ -24,7 +24,6 @@ from __future__ import annotations
 import fcntl
 import gc
 import hashlib
-import io
 import logging
 import os
 import subprocess
@@ -32,20 +31,19 @@ import sys
 import tempfile
 import threading
 import time
-import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from functools import cache, wraps
+from functools import wraps
 from importlib import import_module
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, cast
+from typing import ClassVar, Protocol, cast
 
-from pycodify import Assignment, generate_python_source
 from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionServer, ExecutionWaitResult
+from zmqruntime.execution.responses import ExecutionSubmissionResponse
 from zmqruntime.messages import (
     EndpointLaunch,
     EndpointLaunchMismatchError,
@@ -56,8 +54,12 @@ from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.fork_point_types import ForkPointTypes
+from nominal_refactor_advisor.heavy_run_messages import (
+    HeavyAnswer,
+    HeavyRequest,
+    code_identity,
+)
 from nominal_refactor_advisor.heavy_run_zygote import (
     InterruptJob,
     RunJob,
@@ -65,6 +67,8 @@ from nominal_refactor_advisor.heavy_run_zygote import (
     ZygoteCommand,
     start_zygote,
 )
+from nominal_refactor_advisor.operation_identity import OperationIdentity
+from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.result_reuse import ResultReuse
 
 
@@ -131,72 +135,8 @@ class HeavyRun:
                 yield
 
 
-@cache
-def code_identity() -> str:
-    """Which NRA code this process imported: its package directory and every source file's size
-    and modification time. The server answers only requests from the code it is running."""
-
-    package = Path(__file__).resolve().parent
-    digest = hashlib.sha256(str(package).encode())
-    for source in sorted(package.rglob("*.py")):
-        status = source.stat()
-        digest.update(f"{source.relative_to(package)}:{status.st_size}:{status.st_mtime_ns}".encode())
-    return digest.hexdigest()[:16]
-
-
-@dataclass(frozen=True)
-class HeavyRequest:
-    """One heavy `nra` invocation: its arguments after `nra`, where it ran, the code it expects."""
-
-    argv: tuple[str, ...]
-    cwd: str
-    code: str
-
-    @classmethod
-    def here(cls, argv: Sequence[str]) -> HeavyRequest:
-        return cls(tuple(argv), os.getcwd(), code_identity())
-
-    def source(self) -> str:
-        """This request as Python source, which the server executes to rebuild it."""
-        return generate_python_source(Assignment("request", self))
-
-    @classmethod
-    def from_source(cls, source: str) -> HeavyRequest:
-        namespace: dict[str, object] = {}
-        exec(compile(source, "<nra heavy request>", "exec"), namespace)
-        return cast(HeavyRequest, namespace["request"])
-
-
 class OtherNraCode(RuntimeError):
-    """The server's code is not the code a request expects, or its zygote is gone; the request's
-    run fails in the server and the caller runs it itself."""
-
-
-@dataclass(frozen=True)
-class HeavyAnswer:
-    """What a request printed and returned."""
-
-    exit_code: int
-    stdout: str
-    stderr: str
-
-    @classmethod
-    def failed(cls, reason: str) -> HeavyAnswer:
-        """The answer for a job whose worker died before answering."""
-        return cls(1, "", f"nra: the heavy-run worker failed: {reason}\n")
-
-    @classmethod
-    def of(cls, record: ExecutionRecord) -> HeavyAnswer:
-        """The answer a completed record carries: `finalize_execution_record` puts it there."""
-        return cls(**cast(dict[str, Any], record.results_summary))
-
-    def replay(self) -> int:
-        """Print the answer as the run would have, and return its exit code."""
-        sys.stdout.write(self.stdout)
-        sys.stderr.write(self.stderr)
-        sys.stdout.flush()
-        sys.stderr.flush()
-        return self.exit_code
+    """The admitted request failed its code/zygote proof; it is never run a second time."""
 
 
 class _Cli(Protocol):
@@ -211,31 +151,23 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
     captured."""
 
     cli = cast(_Cli, import_module(".cli", __package__))
-    out, err = io.StringIO(), io.StringIO()
     saved_argv, saved_cwd = sys.argv, os.getcwd()
     sys.argv = ["nra", *request.argv]
     try:
         os.chdir(request.cwd)
-        with redirect_stdout(out), redirect_stderr(err), HeavyRun.entered():
-            try:
-                exit_code = cli.main(hard_exit_on_deadline=False)
-            except SystemExit as exit:
-                exit_code = ExitStatus.of(exit)
-            except Exception:
-                traceback.print_exc()
-                exit_code = 1
+        with HeavyRun.entered():
+            return HeavyAnswer.capture(lambda: cli.main(hard_exit_on_deadline=False))
     finally:
         sys.argv = saved_argv
         os.chdir(saved_cwd)
-    return HeavyAnswer(exit_code, out.getvalue(), err.getvalue())
 
 
 @dataclass(frozen=True)
 class HeavyRunConfig(ZMQConfig):
-    """The server's address, one per cache home, apart from OpenHCS's.
+    """The server's address, one per code/environment and cache home, apart from OpenHCS's.
 
     Its sockets live in the user's runtime directory (`$XDG_RUNTIME_DIR`, else the temporary
-    directory), in a directory named for a digest of the cache home. Not under the cache home:
+    directory), in a directory named for the cache home and loaded runtime. Not under the cache home:
     a Unix socket path holds at most 107 bytes, and a cache home a user chooses can be longer,
     which killed the server at startup (nra-forge, #nra 31189); and the cache sweep evicts
     directories there, which removed a live server's sockets."""
@@ -244,7 +176,7 @@ class HeavyRunConfig(ZMQConfig):
 
     def socket_root(self) -> Path:
         cache_home = str(advisor_cache_layout.persistent_cache_home().resolve())
-        digest = hashlib.sha256(cache_home.encode()).hexdigest()[:12]
+        digest = hashlib.sha256(f"{cache_home}:{code_identity()}".encode()).hexdigest()[:12]
         runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
         return Path(runtime) / f"nra-heavy-run-{digest}"
 
@@ -263,6 +195,7 @@ class HeavyRunServer(ExecutionServer):
     queue_threads: ClassVar[int] = 8
 
     def __init__(self) -> None:
+        code_identity()
         self._zygote_pid, self._zygote = start_zygote(
             _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
         )
@@ -336,8 +269,27 @@ class HeavyRunServer(ExecutionServer):
                     waiting.set_exception(gone)
             self.request_shutdown()
 
+    def _handle_execute(self, message: dict[str, object]) -> dict[str, object]:
+        request, error = self._validate_and_parse(message, ExecuteRequest)
+        if error:
+            return error
+        operation = OperationIdentity.parse(request.subject_id)
+        journal = ReceiptJournal.default()
+        journal.change(operation, lambda receipt: receipt.submitted())
+        response = super()._handle_execute(message)
+        accepted = ExecutionSubmissionResponse.from_wire(response)
+        execution_id = accepted.require_execution_id('Durable NRA admission')
+        journal.change(operation, lambda receipt: receipt.admitted(execution_id))
+        return response
+
+    def _publish_terminal_record(self, record: ExecutionRecord) -> None:
+        operation = OperationIdentity.parse(record.subject_id)
+        ReceiptJournal.default().change(operation, lambda receipt: receipt.completed(record))
+        super()._publish_terminal_record(record)
+
     def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:
         heavy = HeavyRequest.from_source(request.pipeline_code)
+        ReceiptJournal.default().change(heavy.operation, lambda receipt: receipt.admitted(execution_id))
         if heavy.code != code_identity():
             raise OtherNraCode(
                 "it imported NRA code whose files have changed since it started; "
@@ -376,7 +328,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         super().__init__(config.default_port, persistent=True, config=config)
 
     def serialize_task(self, task: HeavyRequest, config: None) -> ExecuteRequest:
-        return ExecuteRequest(subject_id=task.cwd, pipeline_code=task.source(), config_params={})
+        return ExecuteRequest(subject_id=task.operation.hex, pipeline_code=task.source(), config_params={})
 
     def send_data(self, data: object) -> None:
         """Heavy runs travel on the control channel only."""
@@ -389,14 +341,10 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
         with self.log_path().open("ab") as output:
             return subprocess.Popen(
-                [
-                    sys.executable,
-                    "-P",
-                    "-c",
+                ChildSearchPath.this_package().isolated_argv(
                     f"from {main.__module__} import {main.__name__}; {main.__name__}()",
-                    "--launch",
-                    self.launch().to_argument(),
-                ],
+                    "--launch", self.launch().to_argument(),
+                ),
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
@@ -406,12 +354,22 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
 
     @classmethod
     def outcome(cls, request: HeavyRequest) -> HeavyOutcome:
-        """The server's answer to `request`, or why this process must run it."""
+        """Use local execution only when connection failed before submission.
 
+        A failed or disconnected admitted execution never becomes a second local run.
+        """
+
+        journal = ReceiptJournal.default()
+        journal.prepare(request)
+        print(f'nra: operation {request.operation.hex}; recover with nra operation {request.operation.hex}', file=sys.stderr, flush=True)
         client = cls()
         try:
-            if not client.connect(timeout=cls.connect_seconds):
-                return RunsHere(f"the host's heavy NRA server did not start; see {cls.log_path()}")
+            try:
+                connected = client.connect(timeout=cls.connect_seconds)
+            except EndpointLaunchMismatchError as refusal:
+                return RunsHere(f"the host's heavy NRA server runs other NRA code: {refusal}", request)
+            if not connected:
+                return RunsHere(f"the host's heavy NRA server did not start; see {cls.log_path()}", request)
             print(
                 "nra: running this in the host's heavy NRA server (a slot per repository, more "
                 "while memory allows)",
@@ -423,10 +381,6 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 "the host's heavy NRA server could not answer",
                 expected_execution_id=str(waited.execution_id),
             )
-        except EndpointLaunchMismatchError as refusal:
-            return RunsHere(f"the host's heavy NRA server runs other NRA code: {refusal}")
-        except RuntimeError as failure:
-            return RunsHere(str(failure))
         finally:
             client.disconnect()
         return ServerAnswered(HeavyAnswer.of(record))
@@ -455,11 +409,16 @@ class RunsHere(HeavyOutcome):
     in its own 1-3 GB process."""
 
     reason: str
+    request: HeavyRequest
 
     def result(self, own: Callable[[], int]) -> int:
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
+        journal = ReceiptJournal.default()
+        journal.change(self.request.operation, lambda receipt: receipt.submitted())
         with HeavyRun.held():
-            return own()
+            answer = HeavyAnswer.capture(own)
+        journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
+        return answer.replay()
 
 
 def heavy_run[**Params](
