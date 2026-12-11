@@ -7,8 +7,8 @@ import json
 import math
 import subprocess
 import sys
-from collections.abc import Sequence
-from functools import partial
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from zmqruntime.execution.responses import WireResponse
@@ -75,7 +75,8 @@ class OriginalOperationClient(HeavyRunClient):
         return self.original_record(response, execution_id)
 
     @classmethod
-    def read_terminal(cls, request: HeavyRequest, seconds: float, execution_id: str) -> ExecutionRecord:
+    @contextmanager
+    def read_terminal(cls, request: HeavyRequest, seconds: float, execution_id: str) -> Iterator[ExecutionRecord]:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'observe original execution {execution_id}')
         # Old requests retain the endpoint fingerprint but not the original launch root.
         # One read of that endpoint supplies the root; cwd and the source archive do not.
@@ -90,7 +91,7 @@ class OriginalOperationClient(HeavyRunClient):
             )
         client = cls.for_operation(request, code_root=Path(endpoints[0].launch.code_root))
         try:
-            return client.terminal_record(execution_id, deadline)
+            yield client.terminal_record(execution_id, deadline)
         finally:
             client.disconnect()
 
@@ -127,17 +128,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         command[0] = str(owner.python)
         return subprocess.run(command).returncode
     receipt = journal.read(args.operation)
-    observer_exit = 0
-    if args.wait is not None:
-        try:
-            receipt = receipt.wait_for_terminal(partial(OriginalOperationClient.read_terminal, receipt.request, args.wait))
-        except TimeoutError as error:
-            print(f'nra: {error}', file=sys.stderr, flush=True)
-            observer_exit = 124
-    if args.show_output and observer_exit == 0:
-        return receipt.answer().replay()
-    print(json.dumps({**receipt.summary(), 'runtime': str(owner.root), 'source_directory': str(source)}, sort_keys=True))
-    return observer_exit
+    with ExitStack() as observation:
+        observer_exit = 0
+        if args.wait is not None:
+            try:
+                receipt = receipt.wait_for_terminal(
+                    lambda execution_id: observation.enter_context(
+                        OriginalOperationClient.read_terminal(receipt.request, args.wait, execution_id)
+                    )
+                )
+            except TimeoutError as error:
+                print(f'nra: {error}', file=sys.stderr, flush=True)
+                observer_exit = 124
+        # A remote terminal record remains authoritative if observer cleanup fails.
+        # Present that record first; cleanup errors still fail this observer command.
+        if args.show_output and observer_exit == 0:
+            return receipt.answer().replay()
+        print(json.dumps({
+            **receipt.summary(),
+            'runtime': str(owner.root),
+            'source_directory': str(source),
+            'observer_source_directory': str(ChildSearchPath.package_directory()),
+        }, sort_keys=True), flush=True)
+        return observer_exit
 
 
 if __name__ == '__main__':
