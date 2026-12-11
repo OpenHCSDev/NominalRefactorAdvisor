@@ -32,6 +32,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceNodeSpan,
     SourceSpanEdit,
     SourceTextGeometry,
+    SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -49,7 +50,8 @@ from nominal_refactor_advisor.semantic_descent import (
 class RebaseClassOperation(RepositorySourceReprovedOperation):
     """Replace base `old_base` of the target class with `new_base` (both qualified
     class names, scanned or installed), import the new base, and drop the old
-    import when nothing else reads it.
+    import when nothing else reads it. A subscripted base keeps its type arguments;
+    only the bound class reference changes.
 
     Proved before writing: C3 holds for the class and every descendant, every
     member the old base's MRO answered is answered by the new base's MRO, and
@@ -108,7 +110,9 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         positions = tuple(
             index
             for index, base in enumerate(target_class.node.bases)
-            if (witness := proof.reference_or_builtin_witness_at(parsed, base, line=base.lineno))
+            if (witness := proof.reference_or_builtin_witness_at(
+                parsed, ExpressionReference.decoded(base).referenced, line=base.lineno
+            ))
             is not None
             and witness.qualified_name == self.old_base
         )
@@ -119,7 +123,9 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
                 NeededInput.PROOF,
             )
         new_name = self.new_base.rpartition(".")[2]
-        old_node = target_class.node.bases[positions[0]]
+        old_node = ExpressionReference.decoded(
+            target_class.node.bases[positions[0]]
+        ).referenced
         bound_name = ExpressionReference.decoded(old_node).identifier
         if bound_name == new_name:
             return self._retarget_shared_name_import(snapshot, target_class, old_node, new_name)
@@ -139,11 +145,16 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
                 f"{target_class.file_path!r}",
                 NeededInput.PROOF,
             )
-        items = list(header.base_items)
-        items[positions[0]] = new_name
-        header_edits = header.source_edits(
-            header.with_base_items(tuple(items)),
+        start, end = header.geometry.required_node_offsets(old_node)
+        header_edits = header.geometry.physical_edits(
             file_path=target_class.file_path,
+            replacements=(
+                SourceTextSpanReplacement.from_offsets(
+                    start_offset=start,
+                    end_offset=end,
+                    replacement_source=new_name,
+                ),
+            ),
             rationale=self.rationale_text(
                 f"Rebase {target_class.qualname!r} from {self.old_base!r} onto {self.new_base!r}."
             ),
@@ -157,7 +168,7 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
                 default_rationale=f"Import new base {new_name!r}.",
             )
         )
-        old_name = self.old_base.rpartition(".")[2]
+        old_name = bound_name or self.old_base.rpartition(".")[2]
         cleanup = prune_unused_imports_for_removed_nodes(
             snapshot,
             removed_root_names_by_file={target_class.file_path: {old_name}},
@@ -247,13 +258,17 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         missing: list[str] = []
         moved: list[str] = []
         for member in sorted(offered):
-            before = resolver.answer(member, old_order, own)
-            after = resolver.answer(member, new_order, own)
-            if before in old_lineage - kept_lineage:
-                if after is None or after not in new_lineage:
-                    missing.append(member)
-            elif before != after and not (before is None and after in new_lineage):
-                moved.append(member)
+            dropped = resolver.answer(member, old_order, own) in old_lineage - kept_lineage
+            if not resolver.preserves(
+                member,
+                old_order=old_order,
+                new_order=new_order,
+                own_before=own,
+                own_after=own,
+                dropped=dropped,
+                mixin_lineage=new_lineage,
+            ):
+                (missing if dropped else moved).append(member)
         if missing or moved:
             raise NeedsInput(
                 f"Rebasing {target_symbol!r} from {self.old_base!r} onto {self.new_base!r} "
