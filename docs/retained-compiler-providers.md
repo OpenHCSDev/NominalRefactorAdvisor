@@ -31,7 +31,7 @@ Two further actual applications qualify the moved seam:
 
 `TypeErrors.in_child` now includes the **same active `PythonModuleInputs` authority once** alongside all candidate text states in its existing pickle request. The existing child entry point activates that authority before entering its isolated scan and compiling the states. This preserves candidate source overlays and retained outside-provider bytes together; it does not build another provider map or discovery mechanism. Ordinary filesystem inputs use the same protocol.
 
-`SubmittedSourceCorpus.__getstate__` transports only its existing `root_sources` and `files`, not its derived parser/query caches. Captured identity records, bytes and stats remain the original records. This prevents warming the parent parser from shipping its AST cache into the compiler child.
+`SubmittedSourceCorpus.__getstate__` derives its transported fields from the dataclass declaration, excluding derived parser/query caches. Captured identity records, bytes and stats remain the original records. This prevents warming the parent parser from shipping its AST cache into the compiler child. Compiler directory entries are merged once per directory, rather than searched once per provider.
 
 Actual qualification source and fixtures are preserved under the owned `/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor` checkout, **not a temporary directory**:
 
@@ -40,6 +40,10 @@ Actual qualification source and fixtures are preserved under the owned `/home/ts
 - Repaired application: `.verification/compiler-provider-child-v2.log`, SHA256 `8a5195405f961d49dd00c98f90efe990520cda3656a4f9857103ee173f7d1620`, exit0. Its `compiler-provider-child-v2/` directory retains original and candidate client text, original and mutated provider text, live files and the actual 55-file captured corpus pickle (`04c9c7550285a5300b687f1bfc08d06660d515f53d89dcf267ac08e49b914d63`).
 
 The repaired actual `TypeErrors.in_child((original, candidate))` reports **no original error and a genuine candidate assignment error** under the retained `int` provider. A fresh child under the primary-only corpus sees the live `str` provider and reports the opposite: **original error, no candidate error**. The parent input context is restored, primary bytes remain unchanged, the original corpus still contains one file, and the retained corpus still reads its old provider bytes. The application warms the primary parser before serializing and verifies the restored corpus has no derived AST cache. A further actual child with the default filesystem authority reports a genuine overlay error. No compiler mock, admission grant, old receipt rewrite, SDK request or queued scan is involved.
+
+## Integration qualification
+
+On fresh main plus the three provider commits and the field/directory cleanups, Forge ran the same actual child application in its own checkout. Run `sol-nra-forge-7c778c22` exited 0: retained `int` provider gave a clean original and a genuine candidate error; live `str` provider gave the opposite. The 55-file corpus excluded derived AST caches, and default filesystem inputs and candidate overlays passed. Source and fixtures remain at `.verification/compiler_provider_child_application.py` and `.verification/forge-provider-child-v1/` in the Forge checkout; log `/home/ts/.agent-comms/logs/sol-nra-forge-7c778c22.log`. This qualifies the integration's child transport, not fresh import closure or an installed runtime.
 
 ## Pre-admission boundary — still unsupported
 

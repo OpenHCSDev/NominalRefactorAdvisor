@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -584,7 +584,7 @@ class SubmittedSourceCorpus(PythonModuleInputs):
 
     def __getstate__(self) -> dict[str, object]:
         """Transport retained inputs, not derived parser/query caches, to children."""
-        return {'root_sources': self.root_sources, 'files': self.files}
+        return {item.name: self.__dict__[item.name] for item in fields(self)}
 
     @classmethod
     def capture(cls, roots: Iterable[Path]) -> SubmittedSourceCorpus:

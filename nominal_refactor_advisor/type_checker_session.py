@@ -900,6 +900,7 @@ class TypeCheckerSession(ABC):
         """
         filesystem = importlib.import_module('mypy.fscache').FileSystemCache()
         hash_digest = importlib.import_module('mypy.util').hash_digest
+        directory_leaves: dict[str, list[str]] = defaultdict(list)
         for path, content, observed in PythonModuleInputs.current().compiler_sources():
             name = str(path)
             filesystem.read_cache[name] = content
@@ -912,11 +913,12 @@ class TypeCheckerSession(ABC):
             ))
             filesystem.isfile_case_cache[name] = True
             filesystem.exists_case_cache[name] = True
-            parent = os.path.dirname(name)
+            directory_leaves[os.path.dirname(name)].append(os.path.basename(name))
+        for parent, leaves in directory_leaves.items():
             FineGrainedTypeChecker._ensure_virtual_dir(filesystem, parent, 1)
-            leaf = os.path.basename(name)
-            if leaf not in filesystem.listdir_cache[parent]:
-                filesystem.listdir_cache[parent].append(leaf)
+            filesystem.listdir_cache[parent] = list(dict.fromkeys((
+                *filesystem.listdir_cache[parent], *leaves,
+            )))
         return filesystem
 
     @staticmethod
