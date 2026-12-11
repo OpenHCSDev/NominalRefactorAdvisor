@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import keyword
 import tomllib
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from importlib.util import resolve_name
 from functools import cached_property, lru_cache
@@ -16,8 +17,35 @@ from nominal_refactor_advisor.source_identity import (
 )
 
 
+class PythonImportNamespace(ABC):
+    """Import names and relative-import scope, without a source checkout path."""
+
+    import_name: str
+
+    @property
+    @abstractmethod
+    def package_name(self) -> str:
+        """The package against which this module's relative imports resolve."""
+
+    def resolve_import_from_module(
+        self,
+        *,
+        imported_module: str | None,
+        level: int,
+    ) -> str | None:
+        """Use Python's package-boundary rules without importing analysed modules."""
+        if level == 0:
+            return imported_module
+        try:
+            return resolve_name(
+                "." * level + (imported_module or ""), self.package_name
+            )
+        except ImportError:
+            return None
+
+
 @dataclass(frozen=True)
-class PythonModulePathIdentity(SourceFileIdentity):
+class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
     """Module import identity derived from one source path and analysis root."""
 
     path: Path
@@ -57,22 +85,6 @@ class PythonModulePathIdentity(SourceFileIdentity):
 
         import_root = Path(path.anchor) if path.anchor else Path.cwd()
         return cls.from_import_root(path, import_root)
-
-    def resolve_import_from_module(
-        self,
-        *,
-        imported_module: str | None,
-        level: int,
-    ) -> str | None:
-        """Use Python's package-boundary rules without importing analysed modules."""
-        if level == 0:
-            return imported_module
-        try:
-            return resolve_name(
-                "." * level + (imported_module or ""), self.package_name
-            )
-        except ImportError:
-            return None
 
     @property
     def package_parts(self) -> tuple[str, ...]:
