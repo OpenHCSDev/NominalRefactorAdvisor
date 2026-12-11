@@ -10,6 +10,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, cast
 
+from nominal_refactor_advisor.call_binding import (
+    CompactCallArgument,
+    CompactFunctionSignature,
+    CompactKeywordArgument,
+)
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -34,7 +39,13 @@ from nominal_refactor_advisor.foreign_family import (
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse, FamilySuperReads
+from nominal_refactor_advisor.refactors.answered_method import (
+    AnsweredMethod,
+    AnsweredUse,
+    FamilySuperReads,
+    TypedReceiver,
+)
+from nominal_refactor_advisor.refactors.zero_one_tuple import _SIGNATURE_PRESERVING_DECORATORS
 
 BINDER = "at"
 """The method the base gains: `h.at(root)` is a copy of `h` carrying the root."""
@@ -336,6 +347,36 @@ class _AboveTheBase:
         )[:1]
 
 
+@dataclass(frozen=True)
+class _BindingShapeReads(FamilySuperReads):
+    """Only skip a homonym when every old and new declaration rejects its call.
+
+    Unknown decorators or unpacking keep the receiver proof: neither supplies an
+    exact signature. Check both bound and unbound lookup forms conservatively.
+    """
+
+    signatures: tuple[CompactFunctionSignature, ...] = ()
+
+    def references(self) -> list[TypedReceiver]:
+        return [receiver for receiver in super().references() if self.may_bind(receiver)]
+
+    def may_bind(self, receiver: TypedReceiver) -> bool:
+        if not self.signatures or receiver.site is None or receiver.site.call is None:
+            return True
+        call = receiver.site.call
+        if next(StarredArgument.within(call.args), None) is not None or any(
+            keyword.arg is None for keyword in call.keywords
+        ):
+            return True
+        positional = tuple(CompactCallArgument(argument) for argument in call.args)
+        keywords = tuple(CompactKeywordArgument(keyword.arg, keyword.value) for keyword in call.keywords)
+        return any(
+            signature.without_leading_parameters(receiver_count).bind(positional, keywords).is_exact
+            for signature in self.signatures
+            for receiver_count in (0, 1)
+        )
+
+
 @dataclass(frozen=True, kw_only=True)
 class BindLeadingArgOperation(RepositorySourceReprovedOperation):
     """A family whose methods take one value right after their receiver (`dataset_root`)
@@ -386,7 +427,7 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
             declaration.edit(
                 edits_for(declaration.file_path), SourceTextGeometry(snapshot.sources_by_file_path[declaration.file_path])
             )
-        topmost = tuple(self._topmost(snapshot, members, {method.name for method in bound}))
+        topmost = tuple(self._topmost(snapshot, members, bound))
         uses: list[AnsweredUse] = []
         NeedsInput.every(
             *(lambda above=above: above.require_none() for above, _ in topmost),
@@ -455,12 +496,35 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         )
 
     def _topmost(
-        self, snapshot: CodemodSourceSnapshot, members: tuple[_Member, ...], names: set[str]
+        self,
+        snapshot: CodemodSourceSnapshot,
+        members: tuple[_Member, ...],
+        bound: Mapping[Method, _BoundMethod],
     ) -> Iterator[tuple[_AboveTheBase, AnsweredMethod]]:
         """For each bound name, the declarations no family ancestor also declares: their
         families' calls are every call that reaches the name. Each comes with what it may
         override above the base, for the caller to check beside every other declaration."""
 
+        names = {method.name for method in bound}
+        signatures: dict[str, list[CompactFunctionSignature]] = {name: [] for name in names}
+        uncertain: set[str] = set()
+        for member in members:
+            for method in _methods(member.node.body):
+                if method.name not in names:
+                    continue
+                if any(
+                    ExpressionReference.decoded(decorator).terminal_name not in _SIGNATURE_PRESERVING_DECORATORS
+                    for decorator in method.decorator_list
+                ):
+                    uncertain.add(method.name)
+                before = CompactFunctionSignature.from_arguments(method.args)
+                signatures[method.name].append(before)
+                if method in bound:
+                    signatures[method.name].append(
+                        CompactFunctionSignature(tuple(
+                            parameter for parameter in before.parameters if parameter.name != self.parameter
+                        ))
+                    )
         for member in members:
             ancestors = set(snapshot.required_class_family_index.ancestor_symbols(member.target.required_symbol(snapshot)))
             for method in _methods(member.node.body):
@@ -474,7 +538,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
                     continue
                 yield (
                     _AboveTheBase(snapshot, member, method, self.parameter),
-                    FamilySuperReads(snapshot, member.target, method),
+                    _BindingShapeReads(
+                        snapshot, member.target, method,
+                        () if method.name in uncertain else tuple(signatures[method.name]),
+                    ),
                 )
 
     def _rewrite_call(
