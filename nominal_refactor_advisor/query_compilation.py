@@ -7,7 +7,8 @@ import hashlib
 import pickle
 import sys
 from dataclasses import astuple, dataclass
-from functools import cached_property, partial
+from functools import cache, cached_property, partial
+from pathlib import Path
 
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
 from nominal_refactor_advisor.query_records import (
@@ -19,9 +20,10 @@ from nominal_refactor_advisor.query_records import (
 )
 
 
+@cache
 def query_runtime_identity() -> tuple[str, str, str]:
-    """Keep reuse inside the same immutable interpreter environment."""
-    return sys.executable, sys.prefix, sys.version
+    """Pin environment paths once; mutable launcher aliases are not identities."""
+    return str(Path(sys.executable).resolve()), str(Path(sys.prefix).resolve()), sys.version
 
 
 @dataclass(frozen=True)
