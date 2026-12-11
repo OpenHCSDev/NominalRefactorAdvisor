@@ -1,11 +1,11 @@
 ---
 name: nra-refactoring
-description: "Use NRA (`nra query`, `nra codemod`, `nra verify`, `nra --diff-base`; warm via `nra-mcp`) BEFORE reading, grepping or editing any Python: it answers structure questions (MRO, callers, fields, imports, which tests a change reaches, whether an owner already exists) in under a second without importing anything, changes every site of a rename/move/hoist/fold in one proved step, and gates a diff to NEW: 0."
+description: "Use NRA before reading, grepping or editing Python: query owners, MROs, callers, fields and imports; preview admitted migrations; rank projected refactors with bounded search; and inspect new findings plus actual consumer behavior. Keep source discovery, native proof, search scores and apply authority distinct."
 ---
 
-# NRA: understand, change and gate Python without reading it line by line
+# NRA: understand, change and check Python without reading it line by line
 
-NRA is a cached static compiler for Python repositories. It never imports the code, so a torch- or Qt-heavy repository answers in under a second (milliseconds through `nra-mcp`). Use it **first**: open a file or grep only for what NRA cannot answer (string contents, comments, non-Python files, live runtime values).
+NRA's structural queries parse target source without importing it. Warm queries reuse the index; a cold load must build it. Use `--timing` for the running build's actual load/cache measurements, not a blanket sub-second promise. Native proof and real runtime values are separate evidence. Use NRA **first**: open a file or grep for what its structural answers do not establish (string contents, comments, non-Python files, live state).
 
 Use `nra query --help` and `nra codemod --help` for the complete inventory of the **running build**. These lists come from registered command declarations; the tables below are selected workflow recipes, not a second verb roster. Use each verb's `--help` for its actual arguments and output options.
 
@@ -20,13 +20,19 @@ Use `nra query --help` and `nra codemod --help` for the complete inventory of th
 | Who reads or writes this field? | `nra query field name --receiver ClassName` |
 | Does something already do this? | `nra query owners "group items by twin key"` |
 | Which tests can my change reach? | `nra query affected . --diff-base origin/main --include-tests --in tests` |
-| What does this module drag in? | `nra query closure pkg.mod`, `deps pkg.mod`, `external-deps --pkg torch` |
+| What does this module drag in? | `nra query closure pkg.mod`, `nra query deps pkg.mod`, `nra query external-deps --pkg torch` |
 | Reads of members that no longer exist | `nra query stale-members .` |
 | Where is the biggest payoff in this repo? | `nra query leverage .` |
 | Hot loops calling `.item()`/`.cpu()` | `nra query calls item,cpu . --in-loop` |
 | How do I carve this monolith? | `nra query slice pkg.monolith` |
 
-Batch targets in one call (`nra query mro A B C`), add `--include-tests` to index tests, and `--in SUBTREE` to filter. With `nra-mcp` attached, call `nra_query` / `nra_query_batch` instead of the CLI.
+Batch targets in one call (`nra query mro A B C`), add `--include-tests` to index tests, and use `--in SUBTREE` where the verb's help offers filtering. Every query accepts `--root ROOT` before or after its verb; conflicting named roots fail. Use `--root FILE` for a single-file root: symbolic batch queries do not infer it from a positional file. `file-context` and `closure` accept files as targets. An explicit root keeps directory-shaped batch tokens as targets. With `nra-mcp` attached, call `nra_query` / `nra_query_batch` instead of the CLI.
+
+## Rank possible next moves without writing source
+
+`nra path/to/small/package --search-refactors --search-depth 1 --search-width 1 --search-max-targets 8 --search-workers 1 --json` runs bounded lookahead over projected states. These are example bounds, not defaults or a cost guarantee. Inspect the running help for budget controls derived from `SearchBudget`; this can still be memory-intensive.
+
+Search rankings, evidence-cluster/frontier slices and native executable evaluations are different products. Scores and preview commands never grant permission to apply. Read [search and frontier evidence](references/search-and-frontier.md) before using the result as a work plan.
 
 ## Change every site at once, proved first
 
@@ -43,6 +49,7 @@ Read each operation's configured proof and every resulting diff before applying 
 | Move a module or package, rewriting importers | `nra codemod move SRC DST` / `move-package SRC_DIR DST_DIR` |
 | Carve symbols out of a monolith | `nra codemod extract SRC DST --roots A,B` |
 | Delete a facade, retargeting its importers | `nra codemod dissolve SRC --successor DST` |
+| Delete a whole top-level declaration, including decorators | Native `DeleteTargetOperation` + `SourceRewriteTarget`; see the [catalog](docs/source/api/codemod_catalog.rst). `delete-member` selects a class member instead. |
 | Give a family a shared base or mixin | `nra codemod hoist-base FILE Cls BASE_FILE Base` / `adopt-mixin` |
 | Members several classes declare identically, into a new mixin | `nra codemod extract-mixin --members a,b --from A,B --to FILE:Mixin` |
 | A base subset several classes list, as one composite base | `nra codemod compose-bases --bases X,Y --from A,B --to FILE:Composite` |
@@ -73,6 +80,8 @@ Keep the full, untruncated caller cohort. `--entry-points` is an additional endp
 2. **Migration preview:** inspect every original construction site, including direct and inherited keyword calls, against the proposed signature and diff.
 3. **Binding:** prove those original sites bind to the changed declaration, and exercise the actual constructors with their required inputs.
 
+Decorator labels in source/query output are nominal syntax, not proof of the native descriptor constructor actually invoked: a class-local alias can select a different constructor. Use the actual binding evidence and its owned receiver count; do not recreate a zero/one count from the decorator's spelling.
+
 **Known OPEN boundary:** `add-param` and `rename-param` can return a clean preview while missing ordinary class constructions, including direct or inherited keyword callers. Do not treat a clean preview or exit0 as complete constructor migration. Keep the unproved sites OPEN and report the missing caller evidence to `#nra`; do not add a default to hide a missing migration. The constructor/caller repair owns this gap; reachability alone does not repair it.
 
 ### Batch against the right source state
@@ -81,32 +90,39 @@ Several steps over one parse, atomically:
 
 ```python
 from nominal_refactor_advisor.codemod import run_codemod, extract_symbol_closure_operation, relocate_module_operation
-run_codemod([
+result = run_codemod([
     extract_symbol_closure_operation("pkg/big.py", "pkg/wire.py", ("WireCodec",)),
     relocate_module_operation("pkg/wire.py", "pkg/sub/wire.py"),
-], paths=".", apply=True)
+], paths=".", apply=False)
+print(result.unified_diff())
 ```
 
+Inspect the returned patch, not the result's count-only repr. This example previews without writing; select `apply=True` only for the admitted source and reviewed operations. Record the actual imported SDK/engine `__file__`, its code revision and the input revision beside a native proof: an installed engine's result does not prove a different edited checkout.
+
 A `CodemodPlanDocument` applies its ordered operations against one source index. Use a reindexed `CodemodPlanSequence` when a later selector must see a declaration or alias inserted by an earlier stage; insertion order is not a substitute for reindexing. See the maintained [batching guide](references/batching.md).
+
+Check cold family registration after an extraction or move. Rewriting a consumer's only import of a module can also remove the initialization that registered a different family member. Lexically clean callers do not prove that effect survives. Preserve the required initialization edge; neither an alias nor a blanket old-import insertion proves it.
 
 **When a codemod needs input, read its `file:line` explanation.** Supply the missing evidence rather than guessing:
 
 - *"a receiver typed by no declaration"*: annotate that parameter or variable (the fix belongs in the code; it makes the next refactor provable too).
 - *"lies outside the scanned roots … add `--root DIR`"*: rerun with that root.
-- *"shown not to look the member up by name"*: a reflective lookup whose name could spell the member; narrow it or annotate its receiver.
+- *"shown not to look the member up by name"*: inspect the reported text surface before choosing its admission. A matching docstring is not evidence of reflective lookup; keep documentation, comments, annotations, exports and actual lookups distinct. Keep an unclassified surface OPEN rather than blindly rewriting strings.
 
-If the refusal is wrong, or NRA lacks the verb you need, post a short repro in `#nra`; don't route around the tool.
+If the explanation is wrong or the operation is unsupported, retain the exact original source/recipe and post a short repro in `#nra`. Keep the missing proof OPEN. A separately authorized targeted product edit is not an applied codemod receipt and does not prove the original transformation; do not fabricate a shim or another refactoring engine.
 
-## Prove it before you merge
+## Check new findings and actual behavior
 
 | You want to know | Run |
 |---|---|
-| Can I merge? (must say `NEW: 0`) | `nra PATHS --diff-base origin/main --fail-on-new` |
+| Which new findings does this diff introduce? | `nra PATHS --diff-base origin/main --fail-on-new` |
 | Fix one finding (every gate `fix:` line points here) | `nra fix FILE:LINE` (dry run; `--apply` writes; `--pick NAME=VALUE` supplies an owner pick it asks for) |
 | Did my refactor change behaviour? | `nra verify --diff-base origin/main --probe probe.py` |
 | Clear a whole pattern class at once | `nra PATHS --class P37 --expect-zero` |
-| Apply every finding NRA can prove | `nra PKG --codemod-synthesize-plan --codemod-apply` |
+| Preview executable finding-backed recipes | `nra PKG --codemod-synthesize-plan` (inspect actual evaluations before selecting `--codemod-apply`) |
 | Every finding, cached | `nra PATHS --raw-findings [--json]` |
+
+Admission, a completed result and process exit are separate observations. If a client times out, recover its existing `nra operation ID`; do not replay an uncertain request. `UNKNOWN` is not `NEW: 0`. A structural receipt does not replace actual consumer use, and a real run does not invent a missing structural receipt.
 
 `--diff-base` also catches what a test run misses: names that would raise `NameError`/`UnboundLocalError` (F821/F823), strings standing in for declared types, reads of members no class declares, and construction protocols a new caller skips. Its `FAMILY CONTEXT` lines name the family you touched so a fix lands on the owner, not a leaf.
 
@@ -125,4 +141,5 @@ Design to two rules: consumers never switch on kinds (`isinstance`, kind strings
 - [Action-dispatch batching example](references/action-batch.md)
 - [String dispatch → whole plan](references/source-backed-dispatch-planning.md)
 - [Heuristic leads → trajectory](references/heuristic-to-trajectory.md)
+- [Bounded search, frontier evidence and existing action discovery](references/search-and-frontier.md)
 - [Getting started](docs/source/api/getting_started.rst), [codemod catalog](docs/source/api/codemod_catalog.rst), [public API](docs/source/api/public_api.rst), and [semantic derivation protocol](docs/source/development/semantic_derivation_protocol.rst) ship with the installed guide. The build includes the maintained source files, not another authored copy.
