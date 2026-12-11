@@ -198,10 +198,6 @@ class TopLevelBindingRenameTarget:
         modules_by_path = {module.file_path: module for module in parsed_modules}
         if len(modules_by_path) != len(parsed_modules):
             raise ValueError("Declaration rename requires unique source modules")
-        if len({module.module_name for module in parsed_modules}) != len(
-            parsed_modules
-        ):
-            raise ValueError("Declaration rename requires unique module identities")
         source_module = modules_by_path.get(source_path)
         if source_module is None:
             raise ValueError(f"Source module {source_path!r} is unavailable")
@@ -281,37 +277,40 @@ class DeclarationAuthorityImportReference:
 
 
 @dataclass(frozen=True)
-class DeclarationAuthorityRenameBindingClosure:
-    """Import-propagated repository bindings changed by one declaration rename."""
+class DeclarationAuthorityRenameBindingClosure(RepositoryModuleBindingProof):
+    """Repository bindings and the import closure changed by one declaration rename."""
 
     target: TopLevelBindingRenameTarget
-    import_references: tuple[DeclarationAuthorityImportReference, ...]
-    renamed_module_names: frozenset[str]
 
-    @classmethod
-    def from_modules(
-        cls,
-        parsed_modules: tuple[ParsedModule, ...],
-        target: TopLevelBindingRenameTarget,
-    ) -> DeclarationAuthorityRenameBindingClosure:
-        import_references = tuple(
-            reference
-            for module in parsed_modules
-            for reference in DeclarationAuthorityImportReference.for_name(
-                module,
-                target.declaration.name,
+    @cached_property
+    def _imports_by_module(
+        self,
+    ) -> dict[str, tuple[DeclarationAuthorityImportReference, ...]]:
+        return {
+            module.file_path: DeclarationAuthorityImportReference.for_name(
+                module, self.target.declaration.name
             )
-        )
+            for module in self.modules
+        }
+
+    @cached_property
+    def renamed_module_names(self) -> frozenset[str]:
         consumers_by_origin: dict[str, list[DeclarationAuthorityImportReference]] = (
             defaultdict(list)
         )
-        for reference in import_references:
-            consumers_by_origin[reference.imported_module_name].append(reference)
+        for references in self._imports_by_module.values():
+            for reference in references:
+                consumers_by_origin[reference.imported_module_name].append(reference)
 
-        renamed_module_names = {target.source_module.module_name}
-        pending_module_names = deque((target.source_module.module_name,))
+        renamed_module_names = {self.target.source_module.module_name}
+        pending_module_names = deque((self.target.source_module.module_name,))
         while pending_module_names:
             origin_module_name = pending_module_names.popleft()
+            if not self.contains_module(origin_module_name):
+                raise NeedsInput(
+                    f"Declaration rename reaches ambiguous module identity {origin_module_name!r}",
+                    NeededInput.PROOF,
+                )
             for reference in consumers_by_origin[origin_module_name]:
                 importing_module_name = reference.importing_module.module_name
                 if (
@@ -321,11 +320,7 @@ class DeclarationAuthorityRenameBindingClosure:
                     continue
                 renamed_module_names.add(importing_module_name)
                 pending_module_names.append(importing_module_name)
-        return cls(
-            target=target,
-            import_references=import_references,
-            renamed_module_names=frozenset(renamed_module_names),
-        )
+        return frozenset(renamed_module_names)
 
     @cached_property
     def renamed_symbols(self) -> frozenset[str]:
@@ -338,11 +333,11 @@ class DeclarationAuthorityRenameBindingClosure:
         self,
         module: ParsedModule,
     ) -> tuple[DeclarationAuthorityImportReference, ...]:
+        renamed_module_names = self.renamed_module_names
         return tuple(
             reference
-            for reference in self.import_references
-            if reference.importing_module is module
-            and reference.imported_module_name in self.renamed_module_names
+            for reference in self._imports_by_module[module.file_path]
+            if reference.imported_module_name in renamed_module_names
         )
 
 
@@ -513,7 +508,6 @@ class DeclarationAuthorityModuleRenameProof:
         module: ParsedModule,
         new_name: str,
         binding_closure: DeclarationAuthorityRenameBindingClosure,
-        repository_bindings: RepositoryModuleBindingProof,
     ) -> Self:
         target = binding_closure.target
         imports = binding_closure.imports_for(module)
@@ -604,7 +598,6 @@ class DeclarationAuthorityModuleRenameProof:
             target,
             new_name,
             binding_closure,
-            repository_bindings,
         )
         return cls(
             module=module,
@@ -681,14 +674,13 @@ class DeclarationAuthorityModuleRenameProof:
         target: TopLevelBindingRenameTarget,
         new_name: str,
         binding_closure: DeclarationAuthorityRenameBindingClosure,
-        repository_bindings: RepositoryModuleBindingProof,
     ) -> None:
         target_name = target.declaration.name
         for origin in module_star_import_origins(module):
             if not origin.within(binding_closure.renamed_module_names):
                 continue
             exposures = tuple(
-                origin.exposure_in(repository_bindings, name)
+                origin.exposure_in(binding_closure, name)
                 for name in (target_name, new_name)
             )
             if any(exposure.introduces_uncertainty for exposure in exposures):
@@ -907,9 +899,8 @@ class DeclarationAuthorityModuleRedirectProof(DeclarationAuthorityModuleRenamePr
         module: ParsedModule,
         new_name: str,
         binding_closure: DeclarationAuthorityRenameBindingClosure,
-        repository_bindings: RepositoryModuleBindingProof,
     ) -> Self:
-        proof = super().require(module, new_name, binding_closure, repository_bindings)
+        proof = super().require(module, new_name, binding_closure)
         return replace(
             proof,
             redirected_imports_are_removed=module.file_path
@@ -961,9 +952,8 @@ class DeclarationAuthorityModuleBuiltinRedirectProof(DeclarationAuthorityModuleR
         module: ParsedModule,
         new_name: str,
         binding_closure: DeclarationAuthorityRenameBindingClosure,
-        repository_bindings: RepositoryModuleBindingProof,
     ) -> Self:
-        proof = super().require(module, new_name, binding_closure, repository_bindings)
+        proof = super().require(module, new_name, binding_closure)
         if not (
             ModuleNominalBindingAuthority(module)
             .snapshot_before()
@@ -1050,17 +1040,15 @@ class DeclarationAuthorityRenameProof:
         *,
         new_name: str,
     ) -> DeclarationAuthorityRenameProof:
-        binding_closure = DeclarationAuthorityRenameBindingClosure.from_modules(
+        binding_closure = DeclarationAuthorityRenameBindingClosure(
             parsed_modules,
             rename_target,
         )
-        repository_bindings = RepositoryModuleBindingProof(parsed_modules)
         modules = tuple(
             cls.module_proof_type.require(
                 module,
                 new_name,
                 binding_closure,
-                repository_bindings,
             )
             for module in parsed_modules
             if cls._reaches(module, rename_target, binding_closure)
