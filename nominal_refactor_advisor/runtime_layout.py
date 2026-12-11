@@ -72,7 +72,7 @@ class RuntimeRef:
         return self.script("python")
 
     def script(self, name: str) -> Path:
-        if not name or name in (".", "..") or Path(name).name != name:
+        if Path(name).parts != (name,) or name == "..":
             raise ValueError(f"Expected a script name, got {name!r}")
         return self.root / "bin" / name
 

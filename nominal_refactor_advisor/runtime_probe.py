@@ -32,6 +32,12 @@ def process_main() -> int:
     if not Path(str(package.locate_file(""))).resolve().is_relative_to(ref.root):
         raise ValueError(f"Distribution {args.package} is outside {ref.root}")
 
+    for entry in package.entry_points:
+        if entry.group == "console_scripts":
+            if not callable(entry.load()):
+                raise TypeError(f"Declared script {entry.name} has no callable target")
+            print(f"Loaded declared script {entry.name}: {entry.value}", file=sys.stderr)
+
     implementation = RuntimeManifest.to_json
     if not isinstance(implementation, FunctionType):
         raise TypeError("Manifest serialization has no native Python implementation")
