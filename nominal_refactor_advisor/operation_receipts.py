@@ -38,7 +38,23 @@ class RunReceipt:
             raise ValueError('The terminal record belongs to another NRA operation')
         if not ExecutionStatus(record.status).is_terminal:
             raise ValueError('An NRA terminal receipt needs a terminal execution record')
+        if ExecutionStatus(record.status) is ExecutionStatus.CANCELLED:
+            return CancelledRun(self.request, record)
         return TerminalRun(self.request, record)
+
+    def reaped(self, record: ExecutionRecord) -> RunReceipt:
+        completed = self.completed(record)
+        return ReapedRun(completed.request, record)
+
+    @property
+    def execution_reaped(self) -> bool:
+        return False
+
+    def require_reaped(self) -> None:
+        raise RuntimeError('The original server has not confirmed queued removal or worker reaping')
+
+    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+        raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
         raise RuntimeError(
@@ -50,13 +66,25 @@ class RunReceipt:
         return LocalCompletedRun(self.request, answer)
 
     def summary(self) -> dict[str, object]:
-        return {'state': type(self).__name__, 'outcome': 'UNKNOWN', 'request_source': self.request.source()}
+        return {'state': type(self).__name__, 'outcome': 'UNKNOWN', 'request_source': self.request.source(),
+                'execution_reaped': self.execution_reaped}
 
     def answer(self) -> HeavyAnswer:
         raise RuntimeError(
             f'Operation {self.request.operation.hex} has no recorded terminal exit; '
             'its outcome remains UNKNOWN and must not be replayed'
         )
+
+
+class ReapedExecution(RunReceipt):
+    """The execution owner confirmed queued removal or active-worker reaping."""
+
+    @property
+    def execution_reaped(self) -> bool:
+        return True
+
+    def require_reaped(self) -> None:
+        return None
 
 
 @dataclass(frozen=True)
@@ -91,6 +119,9 @@ class AdmittedRun(SubmittedRun):
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
         return self.completed(wait(self.execution_id))
 
+    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+        return cancel(self.execution_id)
+
     def summary(self) -> dict[str, object]:
         return {
             **super().summary(),
@@ -103,6 +134,9 @@ class AnsweredRun(RunReceipt):
     """A retained answer needs no server connection or further observation."""
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
+        return self
+
+    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
         return self
 
 
@@ -125,6 +159,17 @@ class TerminalRun(AnsweredRun):
 
     def answer(self) -> HeavyAnswer:
         return HeavyAnswer.of(self.record)
+
+
+class CancelledRun(TerminalRun):
+    """Cancellation is terminal, but only the execution owner can confirm source release."""
+
+    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+        return cancel(self.record.execution_id)
+
+
+class ReapedRun(TerminalRun, ReapedExecution):
+    """The zygote removed the queued job or reaped its active worker."""
 
 
 @dataclass(frozen=True)

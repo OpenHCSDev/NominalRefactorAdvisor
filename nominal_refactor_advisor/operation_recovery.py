@@ -13,6 +13,8 @@ from pathlib import Path
 
 from zmqruntime.execution.responses import WireResponse
 from zmqruntime.messages import (
+    CancelRequest,
+    CancelResponse,
     ExecutionRecord,
     ExecutionStatus,
     ExecutionStatusSnapshot,
@@ -25,7 +27,7 @@ from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, HeavyRunConfig
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RunReceipt
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
@@ -76,8 +78,9 @@ class OriginalOperationClient(HeavyRunClient):
 
     @classmethod
     @contextmanager
-    def read_terminal(cls, request: HeavyRequest, seconds: float, execution_id: str) -> Iterator[ExecutionRecord]:
-        deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'observe original execution {execution_id}')
+    def at_original_endpoint(
+        cls, request: HeavyRequest, deadline: OperationDeadline,
+    ) -> Iterator[OriginalOperationClient]:
         # Old requests retain the endpoint fingerprint but not the original launch root.
         # One read of that endpoint supplies the root; cwd and the source archive do not.
         config = HeavyRunConfig(code=request.code)
@@ -91,9 +94,34 @@ class OriginalOperationClient(HeavyRunClient):
             )
         client = cls.for_operation(request, code_root=Path(endpoints[0].launch.code_root))
         try:
-            yield client.terminal_record(execution_id, deadline)
+            yield client
         finally:
             client.disconnect()
+
+    @classmethod
+    @contextmanager
+    def read_terminal(cls, request: HeavyRequest, seconds: float, execution_id: str) -> Iterator[ExecutionRecord]:
+        deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'observe original execution {execution_id}')
+        with cls.at_original_endpoint(request, deadline) as client:
+            yield client.terminal_record(execution_id, deadline)
+
+    @classmethod
+    def cancel_original(
+        cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float, execution_id: str,
+    ) -> RunReceipt:
+        deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'cancel original execution {execution_id}')
+        with cls.at_original_endpoint(request, deadline) as client:
+            if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
+                raise ConnectionError('The original cancellation endpoint is unavailable; no server will be started')
+            response = CancelResponse.from_dict(client._send_control_request(
+                CancelRequest(execution_id=execution_id).to_dict(),
+                timeout_ms=deadline.remaining_milliseconds(),
+            ))
+            if response.status is not ResponseType.OK:
+                raise RuntimeError(f'The original cancellation failed: {response.error}')
+            retained = journal.read(request.operation)
+            retained.require_reaped()
+            return retained
 
 
 def _wait_seconds(value: str) -> float:
@@ -107,7 +135,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', type=OperationIdentity.parse)
     parser.add_argument('--receipt-home', type=Path, default=ReceiptJournal.default().home)
-    parser.add_argument('--show-output', action='store_true', help='Print the recorded CLI output and return its exit code; execute nothing')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--show-output', action='store_true', help='Print the recorded CLI output and return its exit code; execute nothing')
+    action.add_argument('--cancel', action='store_true', help='Cancel the original execution and return only with removal/reaping proof; never resubmit')
     parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Wait up to SECONDS for the original terminal subscription; never submit a request')
     args = parser.parse_args(argv)
     journal = ReceiptJournal(args.receipt_home)
@@ -117,6 +147,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
         if args.show_output:
             arguments.append('--show-output')
+        if args.cancel:
+            arguments.append('--cancel')
         if args.wait is not None:
             arguments.extend(('--wait', str(args.wait)))
         # Keep the current observer, but use the interpreter that owns the original receipt.
@@ -130,16 +162,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     receipt = journal.read(args.operation)
     with ExitStack() as observation:
         observer_exit = 0
-        if args.wait is not None:
-            try:
+        try:
+            if args.cancel:
+                receipt = receipt.cancel(lambda execution_id: OriginalOperationClient.cancel_original(
+                    receipt.request, journal,
+                    args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
+                    execution_id,
+                ))
+                receipt.require_reaped()
+            elif args.wait is not None:
                 receipt = receipt.wait_for_terminal(
                     lambda execution_id: observation.enter_context(
                         OriginalOperationClient.read_terminal(receipt.request, args.wait, execution_id)
                     )
                 )
-            except TimeoutError as error:
-                print(f'nra: {error}', file=sys.stderr, flush=True)
-                observer_exit = 124
+        except TimeoutError as error:
+            print(f'nra: {error}', file=sys.stderr, flush=True)
+            observer_exit = 124
         # A remote terminal record remains authoritative if observer cleanup fails.
         # Present that record first; cleanup errors still fail this observer command.
         if args.show_output and observer_exit == 0:

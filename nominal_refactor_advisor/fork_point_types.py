@@ -28,6 +28,8 @@ from time import monotonic, perf_counter
 import traceback
 from typing import ClassVar
 
+from zmqruntime.messages import ProcessIdentity
+
 from nominal_refactor_advisor.type_checker_session import (
     FineGrainedTypeErrors,
     SourceState,
@@ -35,7 +37,7 @@ from nominal_refactor_advisor.type_checker_session import (
     TypeErrors,
 )
 
-from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
+from nominal_refactor_advisor.worker_plan import OwnedProcessGroup, ProcessTreeMemory
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +115,7 @@ class _WarmQuery:
 
     key: ForkPointKey
     head: TextState
+    child_group: OwnedProcessGroup
 
 
 class _WarmReply(ABC):
@@ -290,7 +293,7 @@ def _serve_warm_child(
                 if query.key != seed.key:
                     _send_framed(conn, _WarmMiss(0, "fork point key changed"))
                     continue
-                delta, head_errors = engine.forked_errors_for(query.head)
+                delta, head_errors = engine.forked_errors_for(query.head, query.child_group)
                 if head_errors is None:
                     _send_framed(conn, _WarmMiss(delta, "past the update limit, or mypy failed"))
                 else:
@@ -523,7 +526,7 @@ class ReadyWarmBuild(_ChildWarmBuild):
                 sock.settimeout(_CONNECT_TIMEOUT_SECONDS)
                 sock.connect(str(self.socket_path))
                 sock.settimeout(None)
-                _send_framed(sock, _WarmQuery(key, TextState(head.state)))
+                _send_framed(sock, _WarmQuery(key, TextState(head.state), OwnedProcessGroup(ProcessIdentity.current())))
                 reply = _recv_framed(sock)
                 if not isinstance(reply, _WarmReply):
                     raise TypeError(f'expected _WarmReply, got {type(reply).__name__}')
