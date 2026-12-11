@@ -251,10 +251,32 @@ Review the diff, apply with ``--codemod-apply``, and test the resulting class:
    assert Visitor.visit_alias is Visitor.visit
    assert Visitor().visit_alias() == "updated"
 
-Keep the dependent insertions together. Passing them separately to
-``CodemodPlanSequence.from_operations`` recalculates the insertion point before
-the current first method at each stage; the alias can end up above its method
-and capture a same-named global instead. Simulation does not execute the class.
+For the Python SDK, import ``build_plan`` from the downloaded example and pass
+the plan itself, preserving its recipe and stage boundaries:
+
+.. code-block:: python
+
+   from cohesive_class_members import build_plan
+   from nominal_refactor_advisor.codemod import run_codemod
+
+   result = run_codemod(
+       build_plan("package/visitor.py"), paths="package", apply=False
+   )
+   print(result.unified_diff())
+
+Keep the dependent insertions together. Passing a list or tuple of operations
+to ``run_codemod`` creates one separate, reindexed stage per operation, just like
+``CodemodPlanSequence.from_operations``. To apply one recipe against one snapshot,
+keep its operations in ``RefactorRecipe`` and pass the containing
+``CodemodPlanDocument``; passing ``recipe.operations`` instead changes the grouping.
+Application is transactional in either form, but the forms do not have identical
+lookup or insertion effects.
+
+Separate stages recalculate the insertion point before the current first method;
+the alias can end up above its method and capture a same-named global instead.
+Simulation does not execute the class. Likewise, sequential expression edits do
+not exercise same-recipe token-span coalescence, even when the final text matches.
+Use the actual same-recipe document to check that behavior.
 
 If the method already exists, ``InsertAfterTargetOperation`` can anchor the
 alias directly after it. Supply the class indentation in that operation's
