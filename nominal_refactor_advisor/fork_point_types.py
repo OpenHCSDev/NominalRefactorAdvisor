@@ -8,7 +8,7 @@ during a comparison. Idle baselines can be released for another repository's adm
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 import gc
 import hashlib
@@ -605,20 +605,25 @@ class WarmBuildPool:
             ready.update((channel, slot) for channel in channels)
         return ready
 
-    def evict_idle(self, *, expired_only: bool) -> bool:
+    def evict_idle(
+        self, *, expired_only: bool, before_drop: Callable[[WarmBuildSlot], None],
+    ) -> bool:
         idle = (slot for slot in self.slots.values() if not slot.users)
         slot = min(idle, key=lambda item: item.last_used, default=None)
         if slot is None:
             return False
         if expired_only and monotonic() - slot.last_used < _WARM_IDLE_SECONDS:
             return False
-        slot.build.dropped("idle baseline released for memory admission")
+        # Revoke the host's credits before freeing pages: doing it afterwards
+        # would briefly count both the freed memory and its old credit as spare.
+        before_drop(slot)
+        slot.build = slot.build.dropped("idle baseline released for memory admission")
         del self.slots[slot.seed.key]
         return True
 
     def close(self) -> None:
         for slot in self.slots.values():
-            slot.build.dropped("the zygote stopped")
+            slot.build = slot.build.dropped("the zygote stopped")
         self.slots.clear()
 
 
