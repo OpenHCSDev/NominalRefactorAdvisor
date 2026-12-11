@@ -656,12 +656,13 @@ class _NestedImportCollector(AstNodeVisitor):
         self._recorder.record_import_from(node, top_level=False)
 
 
-class _ImportStatementCollector(ShallowAstNodeProbe):
+class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
+    """Module bindings, including conditional imports, without scanning nested scopes."""
+
     def __init__(self, identity: PythonImportNamespace) -> None:
         self._identity = identity
         self.edges: list[ImportEdgeTuple] = []
         self.top_bindings: dict[str, str] = {}
-        self._nested = _NestedImportCollector(self)
 
     def record_import(self, stmt: ast.Import, *, top_level: bool) -> None:
         for alias in stmt.names:
@@ -710,6 +711,14 @@ class _ImportStatementCollector(ShallowAstNodeProbe):
             self.walk_top_level(handler.body)
         self.walk_top_level(node.orelse)
         self.walk_top_level(node.finalbody)
+
+
+class _ImportStatementCollector(_TopLevelImportStatementCollector):
+    """The same module bindings plus import edges inside nested scopes."""
+
+    def __init__(self, identity: PythonImportNamespace) -> None:
+        super().__init__(identity)
+        self._nested = _NestedImportCollector(self)
 
     def generic_visit(self, node: ast.AST) -> None:
         self._nested.visit(node)
@@ -1303,7 +1312,9 @@ def parse_external_module_classes(
         path=src_path,
         import_name=module_name,
     )
-    _edges, top_bindings = _collect_imports(tree, identity)
+    imports = _TopLevelImportStatementCollector(identity)
+    imports.walk_top_level(tree.body)
+    top_bindings = imports.top_bindings
     cls_probe = _ClassDefListProbe()
     for stmt in tree.body:
         cls_probe.visit(stmt)
