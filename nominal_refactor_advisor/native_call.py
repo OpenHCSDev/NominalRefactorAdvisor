@@ -186,6 +186,12 @@ class SignatureCallAuthorityABC(CallAuthority):
 class NativeCallAuthority(SignatureCallAuthorityABC, NativeDeclarationFamily):
     """One native invocation, retaining its canonical original operation only."""
 
+    def require_signature_binding(self) -> tuple[CompactFunctionDeclaration, ...]:
+        """Close the actual native protocol, not a nonexistent project-source ABI."""
+        self.require_original_operation()
+        self.require_closed()
+        return self.source_signature_declarations
+
     @property
     def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
         return ()
