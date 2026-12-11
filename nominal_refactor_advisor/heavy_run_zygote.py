@@ -30,7 +30,7 @@ from threading import RLock
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from multiprocessing.connection import Connection, Pipe, wait
 from pathlib import Path
 from typing import ClassVar
@@ -144,13 +144,38 @@ class QueuedJob[Request]:
 
 @dataclass(frozen=True)
 class WarmBuildLease:
-    """Growth caused by this job beyond the already-resident shared baseline."""
+    """A job's baseline memory contribution, retained after its borrow ends.
+
+    Ending a borrow permits eviction; it does not free resident baseline pages.
+    The slot's build owns those pages until its dropped transition releases them.
+    """
 
     slot: WarmBuildSlot
     initial_kib: int
+    capacity_credit_kib: int = 0
 
-    def growth_kib(self) -> int:
-        return max(0, self.slot.build.memory_kib() - self.initial_kib)
+    def growth_kib(self, baseline_kib: int) -> int:
+        return max(0, baseline_kib - self.initial_kib)
+
+    def borrowed(self, slot: WarmBuildSlot) -> WarmBuildLease:
+        initial = self.initial_kib if slot is self.slot else slot.build.memory_kib()
+        credit = self.capacity_credit_kib if slot is self.slot else 0
+        return BorrowedWarmBuildLease(slot, initial, credit)
+
+    def released(self, pid: int) -> WarmBuildLease:
+        return self
+
+
+class BorrowedWarmBuildLease(WarmBuildLease):
+    """A live borrow also prevents the pool from evicting its baseline."""
+
+    def released(self, pid: int) -> WarmBuildLease:
+        self.slot.release(pid)
+        return ReleasedWarmBuildLease(self.slot, self.initial_kib, self.capacity_credit_kib)
+
+
+class ReleasedWarmBuildLease(WarmBuildLease):
+    """Only memory attribution remains; the pool may evict this baseline."""
 
 
 @dataclass
@@ -169,21 +194,84 @@ class RunningJob[Request]:
     def pid(self) -> int:
         return self.owner.pid
 
-    def observe(self) -> None:
-        self.current_kib = ProcessTreeMemory.read(self.pid).proportional_kib + sum(
-            lease.growth_kib() for lease in self.leases.values()
-        )
-        self.peak_kib = max(self.peak_kib, self.current_kib)
+    def observe(
+        self, peak_sample_kib: int, own_kib: int, shared_credits: dict[ForkPointKey, int],
+    ) -> None:
+        """Keep conservative job peaks separate from uniquely charged shared pages."""
+        self.current_kib = own_kib
+        for key, credit in shared_credits.items():
+            self.leases[key] = replace(self.leases[key], capacity_credit_kib=credit)
+            self.current_kib += credit
+        self.peak_kib = max(self.peak_kib, peak_sample_kib)
         self.forecast_kib = max(
             self.forecast_kib,
-            self.job.memory_cost.forecast_kib(self.current_kib),
+            self.job.memory_cost.forecast_kib(peak_sample_kib),
         )
 
     def remaining_growth_kib(self) -> int:
         return max(0, self.forecast_kib - self.current_kib)
 
+    def borrow_baseline(self, slot: WarmBuildSlot) -> None:
+        key = slot.seed.key
+        if key not in self.leases:
+            self.leases[key] = BorrowedWarmBuildLease(slot, slot.build.memory_kib())
+        else:
+            previous = self.leases[key]
+            self.leases[key] = previous.borrowed(slot)
+            self.current_kib += self.leases[key].capacity_credit_kib - previous.capacity_credit_kib
+
+    def revoke_baseline(self, slot: WarmBuildSlot) -> None:
+        """Revoke only this slot's last credit before its physical pages are freed."""
+        key = slot.seed.key
+        if key in self.leases and self.leases[key].slot is slot:
+            self.current_kib -= self.leases[key].capacity_credit_kib
+            del self.leases[key]
+
     def release_baseline(self, key: ForkPointKey) -> None:
-        self.leases.pop(key).slot.release(self.pid)
+        self.leases[key] = self.leases[key].released(self.pid)
+
+
+@dataclass
+class JobMemoryObservation[Request]:
+    """One sample's distinct peak and host-capacity projections for a job."""
+
+    running: RunningJob[Request]
+    own_kib: int
+    shared_growth_kib: int = 0
+    shared_credits: dict[ForkPointKey, int] = field(default_factory=dict)
+
+    def apply(self) -> None:
+        self.running.observe(
+            self.own_kib + self.shared_growth_kib, self.own_kib, self.shared_credits,
+        )
+
+
+@dataclass(frozen=True)
+class BaselineMemoryClaim[Request]:
+    job: JobMemoryObservation[Request]
+    key: ForkPointKey
+    growth_kib: int
+
+    def allocate(self, credited_kib: int, requested_kib: int) -> None:
+        self.job.shared_credits[self.key] = self.growth_kib * credited_kib // max(1, requested_kib)
+
+
+@dataclass
+class BaselineMemoryObservation[Request]:
+    """Sample each shared process tree once; never credit its pages twice."""
+
+    current_kib: int
+    claims: list[BaselineMemoryClaim[Request]] = field(default_factory=list)
+
+    def claim(self, job: JobMemoryObservation[Request], key: ForkPointKey, growth_kib: int) -> None:
+        job.shared_growth_kib += growth_kib
+        self.claims.append(BaselineMemoryClaim(job, key, growth_kib))
+
+    def apply(self) -> None:
+        requested = sum(claim.growth_kib for claim in self.claims)
+        credited = min(self.current_kib, requested)
+        for claim in self.claims:
+            claim.allocate(credited, requested)
 
 
 @dataclass
@@ -201,6 +289,24 @@ class JobAdmission[Request]:
     def slot_limit(cls) -> int:
         """Cap extra concurrent jobs by both `max_jobs` and available cores (leaving one free)."""
         return max(1, min(cls.max_jobs, (os.cpu_count() or 2) - 1))
+
+    def observe(self) -> None:
+        """Linear in running jobs and their baseline claims, including released borrows."""
+        baselines: dict[int, BaselineMemoryObservation[Request]] = {}
+        jobs: list[JobMemoryObservation[Request]] = []
+        for running in self.running.values():
+            job = JobMemoryObservation(running, ProcessTreeMemory.read(running.pid).proportional_kib)
+            jobs.append(job)
+            for key, lease in running.leases.items():
+                identity = id(lease.slot)
+                if identity not in baselines:
+                    baselines[identity] = BaselineMemoryObservation(lease.slot.build.memory_kib())
+                baseline = baselines[identity]
+                baseline.claim(job, key, lease.growth_kib(baseline.current_kib))
+        for baseline in baselines.values():
+            baseline.apply()
+        for job in jobs:
+            job.apply()
 
     def busy(self, repository: str) -> bool:
         return any(job.job.repository == repository for job in self.running.values())
@@ -339,8 +445,7 @@ class RequestedWarmBuild[Answer](WorkerEvent[Answer]):
 
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         slot = zygote.warm_builds.request(self.seed, running.pid, running.answers)
-        if self.seed.key not in running.leases:
-            running.leases[self.seed.key] = WarmBuildLease(slot, slot.build.memory_kib())
+        running.borrow_baseline(slot)
         zygote.server.send(ProgressedJob[Answer](
             running.job.job_id, WaitingOnSeedProgress(self.seed.key.fork_point),
         ))
@@ -354,7 +459,7 @@ class ReleasedWarmBuild[Answer](WorkerEvent[Answer]):
     key: ForkPointKey
 
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
-        running.observe()
+        zygote.admission.observe()
         running.release_baseline(self.key)
 
 
@@ -420,14 +525,14 @@ class Zygote[Request, Answer]:
                         self._deliver(slot)
                     else:
                         raise RuntimeError('The zygote received readiness from an unregistered channel')
+                self.admission.observe()
                 for running in self.admission.running.values():
-                    running.observe()
                     self.reservations.observe(
                         running.job.job_id, running.owner, running.remaining_growth_kib(),
                     )
                 self._start_seeds()
                 self._start_admitted()
-                while self.warm_builds.evict_idle(expired_only=True):
+                while self.warm_builds.evict_idle(expired_only=True, before_drop=self._revoke_baseline):
                     pass
         finally:
             self.stop_all()
@@ -471,8 +576,15 @@ class Zygote[Request, Answer]:
                 continue
             if not any(self.admission.has_slot(job) for job in self.admission.waiting):
                 return
-            if not self.warm_builds.evict_idle(expired_only=False):
+            if not self.warm_builds.evict_idle(expired_only=False, before_drop=self._revoke_baseline):
                 return
+
+    def _revoke_baseline(self, slot: WarmBuildSlot) -> None:
+        for running in self.admission.running.values():
+            running.revoke_baseline(slot)
+            self.reservations.observe(
+                running.job.job_id, running.owner, running.remaining_growth_kib(),
+            )
 
     def _reserve(self, job: QueuedJob[Request], forecast_kib: int) -> bool:
         return self.reservations.claim(
