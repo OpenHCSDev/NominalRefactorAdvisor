@@ -39,7 +39,7 @@ from zmqruntime.messages import ProcessIdentity
 
 from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations
 from nominal_refactor_advisor.heavy_run_progress import (
-    HeavyRunProgress, QueuedProgress, RunningProgress, WaitingOnSeedProgress,
+    HeavyRunProgress, QueuedMemoryProgress, RunningProgress, WaitingOnSeedProgress,
 )
 
 from nominal_refactor_advisor.fork_point_types import (
@@ -389,8 +389,15 @@ class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
     request: Request
 
     def apply(self, zygote: Zygote[Request, Answer]) -> bool:
-        zygote.admission.waiting.append(QueuedJob(self.job_id, self.directory, self.request))
-        zygote.server.send(ProgressedJob[Answer](self.job_id, QueuedProgress()))
+        job = QueuedJob(self.job_id, self.directory, self.request)
+        zygote.admission.waiting.append(job)
+        reservations = zygote.reservations.snapshot()
+        progress = QueuedMemoryProgress(
+            forecast_kib=zygote._forecast(job),
+            host_budget_kib=HostMemory.available_budget(),
+            reserved_growth_kib=sum(item.remaining_kib for item in reservations),
+        )
+        zygote.server.send(ProgressedJob[Answer](self.job_id, progress))
         return True
 
 

@@ -30,6 +30,27 @@ class QueuedProgress(HeavyRunProgress):
 
 
 @dataclass(frozen=True)
+class QueuedMemoryProgress(QueuedProgress):
+    """The scheduler's capacity snapshot when this job entered its queue."""
+
+    forecast_kib: int
+    host_budget_kib: int
+    reserved_growth_kib: int
+
+    @property
+    def description(self) -> str:
+        shortfall_kib = max(
+            0, self.forecast_kib + self.reserved_growth_kib - self.host_budget_kib,
+        )
+        return (
+            f'{super().description}; at queue entry: forecast {self.forecast_kib} KiB '
+            f'(including initial-fork floor), host budget {self.host_budget_kib} KiB '
+            f'(after reserve), remaining reservations {self.reserved_growth_kib} KiB, '
+            f'memory shortfall {shortfall_kib} KiB'
+        )
+
+
+@dataclass(frozen=True)
 class RunningProgress(HeavyRunProgress):
     label = 'RUNNING'
 
