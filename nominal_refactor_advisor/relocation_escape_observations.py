@@ -53,7 +53,7 @@ def local_base_names(node: ast.ClassDef) -> tuple[str, ...]:
     return tuple(
         chain[0]
         for base in node.bases
-        if len(chain := ExpressionReference.decoded(base).attribute_chain) == 1
+        if (chain := ExpressionReference.decoded(base).attribute_chain) is not None and len(chain) == 1
     )
 
 
