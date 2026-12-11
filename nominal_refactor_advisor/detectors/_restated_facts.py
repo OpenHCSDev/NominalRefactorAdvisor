@@ -128,6 +128,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
     is_dunder,
 )
 from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
+from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
     CompactModuleProjectionDetectorMixin,
@@ -231,6 +233,22 @@ class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT]):
     ) -> tuple[SourceLocation, ...]:
         return tuple(site.location for site in sites)
 
+    def compression_certificate(
+        self, sites: Sequence[SiteT], context: ContextT
+    ) -> CompressionCertificate | None:
+        """Before/after MDL certificate for compressing multi-site restated facts."""
+
+        del context
+        if len(sites) < 2:
+            return None
+        return CompressionCertificate.from_object_family(
+            manual_object_count=len(sites),
+            replacement_shape=ObjectFamilyShape(
+                shared_objects=("restated_fact_owner",),
+            ),
+            semantic_axes=(self.effective_detector_id(),),
+        )
+
     def finding_context(
         self, sites: Sequence[SiteT], context: ContextT
     ) -> dict[str, object]:
@@ -265,7 +283,12 @@ class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT]):
                 self.build_finding(
                     summary,
                     self.evidence(ordered, context),
-                    **self.finding_context(ordered, context),
+                    **{
+                        "compression_certificate": self.compression_certificate(
+                            ordered, context
+                        ),
+                        **self.finding_context(ordered, context),
+                    },
                 )
             )
         return findings

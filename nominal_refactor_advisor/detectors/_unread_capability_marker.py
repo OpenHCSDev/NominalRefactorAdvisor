@@ -18,6 +18,8 @@ from nominal_refactor_advisor.refactors.class_base import (
     UnreadCapabilityMarkerFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule
+from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
+from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.unread_marker_observations import (
     MemberlessClassSiteFamily,
@@ -111,6 +113,17 @@ class UnreadCapabilityMarkerDetector(
         )
         return (
             f"{len(sites)} class(es) with no members are named only in base lists: {named}."
+        )
+
+    def compression_certificate(
+        self, sites: Sequence[RestatingSite], context: ClassNameUses
+    ) -> CompressionCertificate:
+        return CompressionCertificate.from_object_family(
+            manual_object_count=sum(
+                1 + context.inheritors[site.group] for site in sites
+            ),
+            replacement_shape=ObjectFamilyShape(shared_objects=()),
+            semantic_axes=tuple(site.group for site in sites),
         )
 
 

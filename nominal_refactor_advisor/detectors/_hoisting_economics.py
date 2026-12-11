@@ -60,6 +60,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
     RestatingSiteModule,
 )
+from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
+from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _MIN_BASE_LEAVES = 2
@@ -78,6 +80,16 @@ class PartialSiblingCapabilityCandidate:
     with_mixin_leaves: tuple[CompactIndexedClass, ...]
     omitted_leaves: tuple[CompactIndexedClass, ...]
     attachment_sites: tuple[CompactIndexedClass, ...]
+
+    @property
+    def compression_certificate(self) -> CompressionCertificate:
+        return CompressionCertificate.from_object_family(
+            manual_object_count=len(self.attachment_sites),
+            replacement_shape=ObjectFamilyShape(
+                shared_objects=("hoisted_capability_base",),
+            ),
+            semantic_axes=(self.mixin.simple_name,),
+        )
 
     def summary(self) -> str:
         total = len(self.with_mixin_leaves) + len(self.omitted_leaves)
@@ -409,6 +421,7 @@ class PartialSiblingCapabilityInheritanceDetector(
     finding_renderer = CandidateFindingRenderer(
         summary=lambda candidate: candidate.summary(),
         evidence=lambda candidate: candidate.evidence,
+        compression_certificate=lambda candidate: candidate.compression_certificate,
     )
 
     def _candidates_from_compact_context(
@@ -442,6 +455,7 @@ class ForgottenCapabilityMixinDetector(
     finding_renderer = CandidateFindingRenderer(
         summary=lambda candidate: candidate.summary(),
         evidence=lambda candidate: candidate.evidence,
+        compression_certificate=lambda candidate: candidate.compression_certificate,
     )
 
     def _candidates_from_compact_context(
