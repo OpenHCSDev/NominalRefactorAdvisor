@@ -141,8 +141,8 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
         if self.is_package_init:
             module_parts = tuple(self.import_name.split("."))
             if module_parts == ("__init__",):
-                return Path(PACKAGE_INIT_FILE_NAME)
-            return Path(*module_parts, PACKAGE_INIT_FILE_NAME)
+                return Path(self.path.name)
+            return Path(*module_parts, self.path.name)
         stem = self.path.stem
         if "." in stem:
             if self.import_name == stem:
@@ -152,7 +152,7 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
                 prefix = self.import_name[: -len(suffix)]
                 return Path(*prefix.split("."), self.path.name)
         module_parts = tuple(self.import_name.split("."))
-        return Path(*module_parts[:-1], f"{module_parts[-1]}.py")
+        return Path(*module_parts[:-1], f"{module_parts[-1]}{self.path.suffix}")
 
     @cached_property
     def resolved_path(self) -> Path:

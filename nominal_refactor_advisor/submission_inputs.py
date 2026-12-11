@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -36,6 +36,10 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_repo
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+
+if TYPE_CHECKING:
+    from mypy.build import State
+    from mypy.fscache import FileSystemCache
 
 
 @dataclass(frozen=True)
@@ -605,6 +609,65 @@ class SubmittedSourceCorpus(PythonModuleInputs):
                     files[identity.resolved_path] = SubmittedModule.capture(identity)
         return cls(root_sources, tuple(files.values()))
 
+    def with_compiler_providers(
+        self, graph: Mapping[str, State], filesystem: FileSystemCache,
+    ) -> SubmittedSourceCorpus:
+        """Capture a successor corpus from actual, still-current compiler reads.
+
+        This does not mutate a submitted receipt or certify fresh resolution.
+        Unseen providers, negative lookups and generative readers stay OPEN.
+        """
+        files = dict(self._files_by_resolved_path)
+        for module_name, state in graph.items():
+            if state.path is None:
+                continue
+            path = Path(state.path)
+            if path.suffix not in ('.py', '.pyi'):
+                raise ValueError(f'Compiler provider is not retained Python source: {path}')
+            if state.path not in filesystem.read_cache:
+                raise ValueError(f'Compiler provider has no original byte observation: {path}')
+            observed = filesystem.read_cache[state.path]
+            if filesystem.hash_cache.get(state.path) != state.source_hash:
+                raise ValueError(f'Compiler provider hash differs from its graph state: {path}')
+            identity = PythonModulePathIdentity(path, module_name)
+            resolved = identity.resolved_path
+            _ = identity.declared_import_root
+            _ = identity.declared_resolved_path
+            if resolved in files:
+                if files[resolved].content != observed:
+                    raise ValueError(f'Compiler provider differs from retained source: {path}')
+                continue
+            # This is a NEW capture, not retroactive evidence about an old import.
+            # Revalidate live bytes against the actual compiler observation first.
+            status = path.stat()
+            content = path.read_bytes()
+            after = path.stat()
+            before_signature = (
+                status.st_dev, status.st_ino, status.st_mode,
+                status.st_size, status.st_mtime_ns, status.st_ctime_ns,
+            )
+            after_signature = (
+                after.st_dev, after.st_ino, after.st_mode,
+                after.st_size, after.st_mtime_ns, after.st_ctime_ns,
+            )
+            if (
+                before_signature != after_signature
+                or content != observed
+                or len(content) != status.st_size
+            ):
+                raise ValueError(f'Compiler provider changed since its observed read: {path}')
+            if path.resolve() != resolved:
+                raise ValueError(f'Compiler provider association changed during capture: {path}')
+            files[resolved] = SubmittedModule(
+                identity, content,
+                FileStat(path=str(path), mtime_ns=status.st_mtime_ns, size=status.st_size),
+            )
+        return SubmittedSourceCorpus(self.root_sources, tuple(files.values()))
+
+    def compiler_sources(self) -> Iterator[tuple[Path, bytes, FileStat]]:
+        for source in self.files:
+            yield source.identity.path, source.content, source.stat
+
     @property
     def roots(self) -> tuple[Path, ...]:
         return tuple(source.root for source in self.root_sources)
@@ -653,11 +716,13 @@ class SubmittedSourceCorpus(PythonModuleInputs):
 
     @cached_property
     def _identities_by_logical_path(self) -> dict[Path, PythonModulePathIdentity]:
-        return {
+        identities = {source.identity.path: source.identity for source in self.files}
+        identities.update({
             identity.path: identity
             for source in self.root_sources
             for identity in source.identities
-        }
+        })
+        return identities
 
     def context_roots(self, live: Callable[[], tuple[Path, ...]]) -> tuple[Path, ...]:
         return self.roots
