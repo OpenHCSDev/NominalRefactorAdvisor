@@ -156,7 +156,9 @@ class RuntimePublication:
         for name in self.ref.command_names:
             launcher = self.layout.launcher_dir / name
             temporary = launcher.with_name(f".{name}-{uuid4().hex}")
-            temporary.symlink_to(self.layout.current / "bin" / name)
+            temporary.symlink_to(
+                self.layout.current / self.ref.script(name).relative_to(self.ref.root)
+            )
             os.replace(temporary, launcher)
         print(self.ref.manifest.to_json())
 
