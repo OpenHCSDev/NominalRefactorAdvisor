@@ -53,6 +53,11 @@ class RunReceipt:
     def require_reaped(self) -> None:
         raise RuntimeError('The original server has not confirmed queued removal or worker reaping')
 
+    def inspect_execution[Result](
+        self, active: Callable[[str], Result], terminal: Callable[[ExecutionRecord], Result],
+    ) -> Result:
+        raise RuntimeError('This operation has no admitted execution to inspect; nothing will be submitted')
+
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
         raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
 
@@ -119,6 +124,11 @@ class AdmittedRun(SubmittedRun):
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
         return self.completed(wait(self.execution_id))
 
+    def inspect_execution[Result](
+        self, active: Callable[[str], Result], terminal: Callable[[ExecutionRecord], Result],
+    ) -> Result:
+        return active(self.execution_id)
+
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
         return cancel(self.execution_id)
 
@@ -156,6 +166,11 @@ class TerminalRun(AnsweredRun):
 
     def summary(self) -> dict[str, object]:
         return {**super().summary(), 'outcome': self.record.status, 'execution': self.record.to_dict()}
+
+    def inspect_execution[Result](
+        self, active: Callable[[str], Result], terminal: Callable[[ExecutionRecord], Result],
+    ) -> Result:
+        return terminal(self.record)
 
     def answer(self) -> HeavyAnswer:
         return HeavyAnswer.of(self.record)
