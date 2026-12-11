@@ -1904,7 +1904,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                 ):
                     continue
                 bound = ast.unparse(target)
-                member, literal, handed_on = _first_use(block[position + 1 :], bound)
+                member, literal, handed_on = _first_use(block[position + 1 :], target)
                 self.constructions.append(
                     (constructed, self._scope(), stmt.lineno, bound, member, literal, handed_on)
                 )
