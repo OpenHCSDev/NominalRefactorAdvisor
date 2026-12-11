@@ -3232,8 +3232,10 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
             for node in ast.walk(module.module):
                 match node:
                     case ast.ClassDef(bases=declared_bases):
-                        for base in declared_bases:
-                            bases[(module.file_path, SourceByteSpan.require_node(base))] = base
+                        for declared_base in declared_bases:
+                            bases[
+                                (module.file_path, SourceByteSpan.require_node(declared_base))
+                            ] = declared_base
         for escape in self.callable_escapes:
             if not escape.target_resolution.candidate_symbols_within(symbols):
                 continue

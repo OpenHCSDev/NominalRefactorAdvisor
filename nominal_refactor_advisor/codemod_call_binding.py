@@ -19,6 +19,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     CallableSignatureAuthority,
     CompactFunctionCallIdentity,
     ProductFlowRepository,
+    SourceProductFlowRepository,
 )
 
 
@@ -121,7 +122,7 @@ class ComposedCallBindings(DataclassJsonReport):
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
     before: ProductFlowRepository
-    after: ProductFlowRepository
+    after: SourceProductFlowRepository
     modules: tuple[ParsedModule, ...]
     before_modules: tuple[ParsedModule, ...]
 
