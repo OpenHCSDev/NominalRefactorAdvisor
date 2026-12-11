@@ -46,6 +46,7 @@ from nominal_refactor_advisor.native_compilation import (
     NativeImportValue,
 )
 from nominal_refactor_advisor.native_declarations import (
+    NativeDeclaration,
     NativeDeclarationFamily,
     NativeLanguageFeature,
     NativeDictionaryKey,
@@ -67,6 +68,18 @@ def _native_exec_bootstrap_binding() -> str:
     if len(namespace) != 1:
         raise ValueError("Native source entry has an unproved bootstrap convention")
     return next(iter(namespace))
+
+
+class SourceImportEffects(NativeDeclarationFamily):
+    """Supplied builtin-import effect contract at one original invocation.
+
+    Effects are confined to the separately admitted imported activation and its
+    import registration work. Other admitted namespaces, retained inputs and
+    native associations do not change. Loader shape never supplies this contract;
+    callbacks with effects outside these obligations remain unsupported.
+    """
+
+    native_declarations = (NativeDeclaration(builtins.__import__),)
 
 
 @dataclass(frozen=True)
@@ -162,6 +175,13 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
     ) -> None:
         raise NotImplementedError
 
+    def require_protocol_behavior(
+        self,
+        authority: SourceActivationAuthorityABC,
+        protocol: type[NativeDeclarationFamily],
+    ) -> None:
+        raise ValueError("Source activation has no declared protocol behavior")
+
     def require_import_namespace(
         self,
         authority: SourceActivationAuthorityABC,
@@ -225,7 +245,14 @@ class SourceModuleEntryPremise(
 
     def require_native_behavior(self, authority: SourceActivationAuthorityABC) -> None:
         """Consume the actual invocation's explicitly selected native effect contract."""
-        self._operation_condition(authority).require_native_behavior(type(authority))
+        self.require_protocol_behavior(authority, type(authority))
+
+    def require_protocol_behavior(
+        self,
+        authority: SourceActivationAuthorityABC,
+        protocol: type[NativeDeclarationFamily],
+    ) -> None:
+        self._operation_condition(authority).require_native_behavior(protocol)
 
     def require_operation_completion(
         self, authority: SourceActivationAuthorityABC

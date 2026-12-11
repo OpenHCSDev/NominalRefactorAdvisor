@@ -181,8 +181,10 @@ from nominal_refactor_advisor.product_flow import (
 )
 from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthority
 from nominal_refactor_advisor.source_entry import (
+    DeclaredNativeOperationBehavior,
     DeclaredOperationCompletion,
     ImportedSourceModuleEntryPremise,
+    SourceImportEffects,
     SourceExecutionEntryABC,
     SourceModuleEntryPremise,
 )
@@ -1974,6 +1976,27 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
     def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
         raise NotImplementedError
 
+    def require_native_importer(self) -> None:
+        """Authenticate the original builtin slot without admitting its effects."""
+        self.require_original_operation()
+        prefix = self.native_frame_prefix
+        importer = self.execution.kernel._slot(
+            prefix.endpoint.frame.builtins,
+            self.execution.native_import.declaration.__name__,
+            self.native_frame_context,
+            self.activation_position,
+            frozenset(),
+        )
+        if importer is None:
+            raise ValueError("Native import slot is absent")
+        importer.require_native_identity(self.execution.native_import)
+
+    def require_declared_effects(self) -> None:
+        """Consume this import's effect premise, independently of its result."""
+        self.require_native_importer()
+        self.require_original_request(self.production)
+        self.execution.entry.require_protocol_behavior(self, SourceImportEffects)
+
     @property
     def declared_result_namespace(self) -> NamespaceEvidenceABC:
         """Consume an explicit result relation at the original native import cut.
@@ -3737,7 +3760,7 @@ class SourceExecutionABC(
     source = AliasProperty[SourceProductFlowProjection]("entry.source")
     initial = AliasProperty[InitialNativeIsland]("entry.initial")
 
-    native_import: ClassVar[NativeDeclaration] = NativeDeclaration(builtins.__import__)
+    native_import: ClassVar[NativeDeclaration] = SourceImportEffects.native_declarations[0]
 
     @property
     def fast_local_bindings(self) -> tuple[NativeBindingTransfer, ...]:
@@ -3830,28 +3853,28 @@ class SourceExecutionABC(
         self._require_storage_operation(operation)
         return self.kernel.assignment_value(context, mutation)
 
-    def require_import_operation(self, operation: SourceFlowOperation) -> None:
+    def import_store(self, operation: SourceFlowOperation) -> SourceImportStoreABC:
+        """Select the existing original import owner, never a second resolver."""
         mutation = operation.event
         if not isinstance(mutation, CompactMutation) or not isinstance(
             mutation.target, CompactImportTarget
         ):
             raise ValueError("Import proof requires an actual import binding operation")
-        context = self.context_for_owner(operation.owner)
-        if self.source_operation(context, mutation) is not operation:
+        authority = SourceCompletionResolver(self).resolve(mutation)
+        if (
+            not isinstance(authority, SourceImportStoreABC)
+            or authority.operation is not operation
+        ):
             raise ValueError("Import proof requires the original source operation")
-        prefix = self.required_prefix(context, operation.position)
-        importer = self.kernel._slot(
-            prefix.endpoint.frame.builtins,
-            self.native_import.declaration.__name__,
-            context,
-            operation.position,
-            frozenset(),
-        )
-        if importer is None:
-            raise ValueError("Native import slot is absent")
-        importer.require_native_identity(self.native_import)
-        mutation.target.origin.resolve(
-            self.kernel, (context, mutation, frozenset())
+        authority.require_original_operation()
+        return authority
+
+    def require_import_operation(self, operation: SourceFlowOperation) -> None:
+        authority = self.import_store(operation)
+        authority.require_native_importer()
+        authority.origin.resolve(
+            self.kernel,
+            (authority.native_frame_context, authority.binding, frozenset()),
         ).require_closed()
         self._require_binding_operation(operation)
 
@@ -4293,6 +4316,15 @@ class SourceFunctionEntry(
     ) -> None:
         self.activation.callee.execution.entry.require_operation_completion(authority)
 
+    def require_protocol_behavior(
+        self,
+        authority: SourceActivationAuthorityABC,
+        protocol: type[NativeDeclarationFamily],
+    ) -> None:
+        self.activation.callee.execution.entry.require_protocol_behavior(
+            authority, protocol
+        )
+
     def require_import_namespace(
         self,
         authority: SourceActivationAuthorityABC,
@@ -4565,6 +4597,13 @@ class DeclaredSourceModuleImportResult(DeclaredOperationCompletion):
             raise ValueError("Import result condition belongs to another native island")
         self.completion.require_closed()
         return self.completion.execution.entry
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportBehavior(
+    DeclaredSourceModuleImportResult, DeclaredNativeOperationBehavior
+):
+    """Explicit result and effect premises composed; neither derives the other."""
 
 
 @dataclass(eq=False)
