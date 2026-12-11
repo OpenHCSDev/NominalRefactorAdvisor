@@ -18,7 +18,8 @@ Admission (`JobAdmission`) decides in this one place:
   expected from running jobs, covers its forecast peak, up to `slot_limit()` at once;
 - waiting jobs are served round-robin by repository, so the busiest channel cannot starve the rest.
 
-A job's forecast is the repository's retained high-water mark (`HeavyJobMemoryCost`).
+A supported exact workload retains its own high-water mark; unsupported reader
+ domains keep the repository high-water fallback (`HeavyJobMemoryCost`).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from multiprocessing.connection import Connection, Pipe, wait
 from pathlib import Path
 from typing import ClassVar
@@ -68,6 +70,25 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
     def remember_peak(self, peak: int) -> None:
         """A tiny request must not erase a repository's measured audit peak."""
         super().remember_peak(max(peak, self._remembered_kib()))
+
+
+@dataclass(frozen=True)
+class WorkloadMemoryCost(HeavyJobMemoryCost):
+    """One supported exact workload, without erasing repository-wide history."""
+
+    repository_cost: HeavyJobMemoryCost
+
+    @classmethod
+    def for_workload(cls, repository: str, identity: str) -> WorkloadMemoryCost:
+        repository_cost = HeavyJobMemoryCost.at(repository)
+        record = HeavyJobMemoryCost.at(
+            f'nra-workload-v1:{repository}:{identity}'
+        ).record
+        return cls(record, repository_cost)
+
+    def remember_peak(self, peak: int) -> None:
+        super().remember_peak(peak)
+        self.repository_cost.remember_peak(peak)
 
 
 @dataclass(frozen=True)
@@ -133,12 +154,20 @@ class QueuedJob[Request]:
     directory: str
     request: Request
 
-    @property
+    @cached_property
     def repository(self) -> str:
         return repository_of(self.directory)
 
-    @property
+    @cached_property
     def memory_cost(self) -> HeavyJobMemoryCost:
+        # The normalized request owner must explicitly support its reader domain.
+        # Compute this once on enqueue, not once per queue/capacity observation.
+        from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
+
+        if isinstance(self.request, HeavyRequest):
+            identity = self.request.memory_workload_identity()
+            if identity is not None:
+                return WorkloadMemoryCost.for_workload(self.repository, identity)
         return HeavyJobMemoryCost.at(self.repository)
 
 
