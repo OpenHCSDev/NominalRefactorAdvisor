@@ -12,7 +12,7 @@ import builtins
 import dataclasses
 import typing
 
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import (
     Iterable,
     Mapping,
@@ -109,14 +109,33 @@ class NativeImportResolution:
         authority.require_initial_registration(prefix)
 
 
+class SourceDefinitionAvailabilityABC(ABC):
+    """The original definition's active-frame availability obligation."""
+
+    @abstractmethod
+    def require_available_in(self, prefix: AdmittedExecutionPrefixABC) -> None:
+        raise NotImplementedError
+
+
 @dataclass(frozen=True)
-class DeclaredOperationCompletion(NativeImportResolution):
-    """Supplied successful completion, without a restriction on callback effects."""
+class DeclaredOperationCondition(NativeImportResolution):
+    """One supplied operation relation, without successful completion or effects."""
 
     operation: SourceFlowOperation
 
+    def require_completion(self) -> None:
+        raise ValueError("Operation condition has no successful completion premise")
+
+    def require_definition_available(
+        self,
+        authority: SourceActivationAuthorityABC,
+        value: SourceDefinitionAvailabilityABC,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        value.require_available_in(prefix)
+
     def require_native_behavior(self, protocol: type[NativeDeclarationFamily]) -> None:
-        raise ValueError("Completion alone does not establish native effect behavior")
+        raise ValueError("Operation condition has no declared native effect behavior")
 
     def require_import_namespace(
         self,
@@ -140,6 +159,17 @@ class DeclaredOperationCompletion(NativeImportResolution):
     ) -> CapturedReferenceResolution:
         """A returned namespace does not determine IMPORT_FROM semantics."""
         raise ValueError("Operation condition has no declared import member read")
+
+
+@dataclass(frozen=True)
+class DeclaredOperationCompletion(DeclaredOperationCondition):
+    """Supplied successful completion, without a restriction on callback effects."""
+
+    def require_completion(self) -> None:
+        pass
+
+    def require_native_behavior(self, protocol: type[NativeDeclarationFamily]) -> None:
+        raise ValueError("Completion alone does not establish native effect behavior")
 
 
 @dataclass(frozen=True)
@@ -215,6 +245,14 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
         self, authority: SourceActivationAuthorityABC
     ) -> None:
         raise NotImplementedError
+
+    def require_definition_available(
+        self,
+        authority: SourceActivationAuthorityABC,
+        value: SourceDefinitionAvailabilityABC,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        value.require_available_in(prefix)
 
     def require_protocol_behavior(
         self,
@@ -298,10 +336,10 @@ class SourceModuleEntryPremise(
 
     context = AliasProperty[CompactFlowContext]("source.module_context")
 
-    declared_operation_conditions: InitVar[Iterable[DeclaredOperationCompletion]] = (
+    declared_operation_conditions: InitVar[Iterable[DeclaredOperationCondition]] = (
         field(default=(), kw_only=True)
     )
-    operation_conditions: Mapping[SourceFlowOperation, DeclaredOperationCompletion] = (
+    operation_conditions: Mapping[SourceFlowOperation, DeclaredOperationCondition] = (
         field(init=False, repr=False)
     )
 
@@ -326,7 +364,19 @@ class SourceModuleEntryPremise(
         self, authority: SourceActivationAuthorityABC
     ) -> None:
         """Require successful completion without upgrading it to an effect contract."""
-        self._operation_condition(authority)
+        self._operation_condition(authority).require_completion()
+
+    def require_definition_available(
+        self,
+        authority: SourceActivationAuthorityABC,
+        value: SourceDefinitionAvailabilityABC,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        authority.require_condition_activation(self)
+        condition = self.operation_conditions.get(
+            authority.operation, DeclaredOperationCondition(authority.operation)
+        )
+        condition.require_definition_available(authority, value, prefix)
 
     def require_import_namespace(
         self,
@@ -379,7 +429,7 @@ class SourceModuleEntryPremise(
 
     def _operation_condition(
         self, authority: SourceActivationAuthorityABC
-    ) -> DeclaredOperationCompletion:
+    ) -> DeclaredOperationCondition:
         """Resolve one condition after validating its canonical source activation cut."""
         authority.require_condition_activation(self)
         try:
@@ -392,11 +442,11 @@ class SourceModuleEntryPremise(
     def __post_init__(
         self,
         bindings: dict[NativeDictionaryKey, CapturedReferenceResolution],
-        declared_operation_conditions: Iterable[DeclaredOperationCompletion],
+        declared_operation_conditions: Iterable[DeclaredOperationCondition],
     ) -> None:
         conditions = tuple(declared_operation_conditions)
         for condition in conditions:
-            if not isinstance(condition, DeclaredOperationCompletion):
+            if not isinstance(condition, DeclaredOperationCondition):
                 raise TypeError(
                     "Operation conditions require nominal premise declarations"
                 )
@@ -476,7 +526,7 @@ class RegisteredSourceModuleEntryPremise(SourceModuleEntryPremise):
     def __post_init__(
         self,
         bindings: dict[NativeDictionaryKey, CapturedReferenceResolution],
-        declared_operation_conditions: Iterable[DeclaredOperationCompletion],
+        declared_operation_conditions: Iterable[DeclaredOperationCondition],
     ) -> None:
         super().__post_init__(bindings, declared_operation_conditions)
         if self.registration_name in self.initial.modules_by_name:

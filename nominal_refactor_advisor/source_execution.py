@@ -184,6 +184,8 @@ from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthorit
 from nominal_refactor_advisor.source_entry import (
     DeclaredNativeOperationBehavior,
     DeclaredOperationCompletion,
+    DeclaredOperationCondition,
+    SourceDefinitionAvailabilityABC,
     ImportedSourceModuleEntryPremise,
     SourceImportEffects,
     SourceMemberImportAuthorityABC,
@@ -435,7 +437,9 @@ class SourceDefinitionEntry(
         raise ValueError("Definition result application chain remains unproved")
 
 
-class SourceDefinitionResultABC(CapturedReferenceResolution, SourceInstalledReturnABC):
+class SourceDefinitionResultABC(
+    CapturedReferenceResolution, SourceInstalledReturnABC, SourceDefinitionAvailabilityABC
+):
     """Availability of a definition result, independent of raw object identity."""
 
     creation: SourceDefinitionEntry
@@ -468,6 +472,15 @@ class SourceDefinitionResultABC(CapturedReferenceResolution, SourceInstalledRetu
         if isinstance(prefix, OpenCapturedReference):
             prefix.require_closed()
         self.require_available_in(prefix)
+        return prefix
+
+    def require_available_for(self, authority: CallAuthority) -> AdmittedExecutionPrefixABC:
+        """Consume the original caller's bounded definition-use relation."""
+        environment = authority.environment
+        if not isinstance(environment, SourceExecutionABC):
+            raise TypeError("Definition use requires its original source execution")
+        prefix = authority.prefix
+        environment.entry.require_definition_available(authority, self, prefix)
         return prefix
 
     def require_installation_name(
@@ -717,7 +730,7 @@ class SourceFunctionActivationABC(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def activation_prefix(
+    def callee_prefix(
         self, child: AdmittedExecutionPrefixABC
     ) -> AdmittedExecutionPrefixABC:
         """Join the actual invocation cut to a fresh callee interval."""
@@ -791,9 +804,7 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
     @property
     def caller_prefix(self) -> AdmittedExecutionPrefixABC:
         function = self.callee
-        prefix = function.require_available_at(
-            self.environment.kernel, self.context, self.call.position
-        )
+        prefix = function.require_available_for(self)
         function.execution.entry.require_external_noninterference(prefix)
         return prefix
 
@@ -817,7 +828,7 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
     def require_argument_value(self, value: CapturedReferenceResolution) -> None:
         value.require_closed()
 
-    def activation_prefix(
+    def callee_prefix(
         self, child: AdmittedExecutionPrefixABC
     ) -> AdmittedExecutionPrefixABC:
         return FunctionInvocationPrefix(
@@ -1098,7 +1109,7 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
             )
         value.require_definition_application_argument()
 
-    def activation_prefix(
+    def callee_prefix(
         self, child: AdmittedExecutionPrefixABC
     ) -> AdmittedExecutionPrefixABC:
         _ = self.caller_prefix
@@ -1257,6 +1268,10 @@ class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectCons
     @property
     def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
         return (self.initializer.declaration,)
+
+    def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
+        self.callee.require_available_for(self)
+        self.callee.entry.require_absent_native_hooks(hooks)
 
     @cached_property
     def callee(self) -> SourceCreatedClassCapture:
@@ -4331,7 +4346,7 @@ class SourceFunctionEntry(
         self, position: CompactFlowPosition | None, kernel: CapturedReferenceKernel
     ) -> AdmittedExecutionPrefixABC:
         self.require_admitted(kernel.initial)
-        return self.activation.activation_prefix(
+        return self.activation.callee_prefix(
             CapturedFlowPrefix(self.context, self.frame, position, kernel=kernel)
         )
 
@@ -4352,6 +4367,16 @@ class SourceFunctionEntry(
         self, authority: SourceActivationAuthorityABC
     ) -> None:
         self.activation.callee.execution.entry.require_operation_completion(authority)
+
+    def require_definition_available(
+        self,
+        authority: SourceActivationAuthorityABC,
+        value: SourceDefinitionAvailabilityABC,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        self.activation.callee.execution.entry.require_definition_available(
+            authority, value, prefix
+        )
 
     def require_protocol_behavior(
         self,
@@ -4775,6 +4800,86 @@ class DeclaredSourceModuleImportBehavior(
     DeclaredSourceModuleImportResult, DeclaredNativeOperationBehavior
 ):
     """Explicit result and effect premises composed; neither derives the other."""
+
+
+@dataclass(frozen=True)
+class SourceDefinitionUseInventory(SourceNativeOperandInventoryABC, SourceNativeFrameResolver):
+    """The original caller's operand inventory at its canonical pre-call cut."""
+
+    execution: SourceExecutionABC
+    prefix: AdmittedExecutionPrefixABC
+    continuation: NativeReturn
+
+    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC]("prefix")
+    native_frame_prefix = AliasProperty[AdmittedExecutionPrefixABC]("prefix")
+    native_frame_context = AliasProperty[CompactFlowContext](
+        "source_completion_prefix.endpoint.context"
+    )
+
+    def _require_native_production(self, value: NativeProducedValue) -> None:
+        self.continuation.require_value(value)
+
+
+@dataclass(frozen=True)
+class DeclaredImportedDefinitionUse(DeclaredOperationCondition):
+    """Supplied retention of one imported definition through one original call cut.
+
+    The target input asserts the installed imported definition remains the same
+    unmodified definition/protocol input through this invocation's native cut.
+    Association validates the completed export, original import installation and
+    actual native callable operand. It does not observe this target law, promise
+    successful invocation, constrain callbacks or retain later global storage.
+    """
+
+    import_operation: SourceFlowOperation
+    continuation: NativeReturn
+    invocation: NativeCallValue
+
+    def require_definition_available(
+        self,
+        authority: SourceActivationAuthorityABC,
+        value: SourceDefinitionAvailabilityABC,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        if not isinstance(authority, CallAuthority) or not isinstance(
+            value, SourceDefinitionResultABC
+        ):
+            raise TypeError("Imported definition use requires its original source call")
+        execution = authority.environment
+        if not isinstance(execution, SourceExecutionABC):
+            raise TypeError("Imported definition use requires its source execution")
+        authority.require_original_operation()
+        if authority.operation is not self.operation or authority.prefix is not prefix:
+            raise ValueError("Imported definition use belongs to another original cut")
+        event = self.import_operation.event
+        if (
+            execution.source.event_operation(event) is not self.import_operation
+            or not isinstance(event, CompactMutation)
+        ):
+            raise ValueError("Definition retention requires its original import operation")
+        imported = SourceCompletionResolver(execution).resolve(event)
+        if not isinstance(imported, SourceMemberImportStore):
+            raise ValueError("Definition retention requires a member import")
+        execution.require_import_operation(imported.operation)
+        installed = imported.require_native_installation(prefix)
+        imported.native_completion_offset(prefix)
+        if imported.production.require_return() is not self.continuation:
+            raise ValueError("Definition use belongs to another native continuation")
+        self.continuation.require_value(self.invocation)
+        if (
+            self.invocation.source_span != SourceByteSpan.require_node(authority.node)
+            or self.invocation.instruction_offset <= installed.instruction_offset
+        ):
+            raise ValueError("Definition use has a different original native invocation")
+        inventory = SourceDefinitionUseInventory(execution, prefix, self.continuation)
+        self.continuation.frame.resolve(inventory)
+        read = execution.source.reference_reads_by_node[authority.node.func]
+        actual = SourceNativeOperandJoin(inventory, read).require_join(
+            self.invocation.callee
+        )
+        exported = execution.entry.require_import_member(imported)
+        if not actual.proves_same_object(value) or not exported.proves_same_object(value):
+            raise ValueError("Retained definition differs from its imported callable")
 
 
 @dataclass(frozen=True)
