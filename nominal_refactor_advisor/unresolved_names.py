@@ -15,9 +15,11 @@ the run raises, rather than passing the gate.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -25,6 +27,8 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.audit.checkers import CheckerSite, LintFindings
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -46,29 +50,71 @@ class RuffNameSite(CheckerSite):
         return (self.path, self.message, self.line_text)
 
 
-def ruff_unresolved_names(root: Path, relative_paths: Sequence[str]) -> list[RuffNameSite]:
-    """F821/F823 findings for `relative_paths` under `root`, in ruff's isolated mode."""
+@dataclass(frozen=True)
+class RuffInvocation:
+    """Ruff's interpreter and project directory for settings and isolated diagnostics."""
+
+    root: Path
+
+    def run(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            (sys.executable, "-I", "-m", "ruff", *arguments),
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    def target_version(self, relative_path: str) -> str:
+        """Let Ruff interpret the source project's requires-python in an isolated project."""
+        requirement: str | None = None
+        project = DeclaredRoot.nearest_pyproject(self.root / relative_path)
+        if project is not None:
+            match tomllib.loads(project.read_text()):
+                case {"project": {"requires-python": str(value)}}:
+                    requirement = value
+                case {"project": {"requires-python": _}}:
+                    raise ValueError(f"{project}: requires-python must be a string")
+        cache_home = advisor_cache_layout.persistent_cache_home()
+        cache_home.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="nra-python-target-", dir=cache_home) as scratch:
+            policy_root = Path(scratch)
+            policy = "[tool.ruff]\n"
+            if requirement is not None:
+                policy += "\n[project]\nrequires-python = " + json.dumps(requirement) + "\n"
+            (policy_root / "pyproject.toml").write_text(policy)
+            settings = RuffInvocation(policy_root).run(
+                "check", "--show-settings", "pyproject.toml"
+            )
+        prefix = "linter.unresolved_target_version = "
+        versions = tuple(
+            line.removeprefix(prefix).strip()
+            for line in settings.stdout.splitlines()
+            if line.startswith(prefix)
+        )
+        if len(versions) != 1:
+            raise ValueError(f"{self.root}: Ruff did not report one project Python target")
+        return "py" + versions[0].replace(".", "")
+
+
+def ruff_unresolved_names(
+    root: Path, relative_paths: Sequence[str], *, target_version: str
+) -> list[RuffNameSite]:
+    """F821/F823 with isolated rules and the source project's resolved language target."""
     if not relative_paths:
         return []
-    completed = subprocess.run(
-        (
-            sys.executable,
-            "-m",
-            "ruff",
-            "check",
-            "--isolated",
-            "--no-cache",
-            "--exit-zero",
-            "--select",
-            ",".join(UNRESOLVED_NAME_RULES),
-            "--output-format",
-            "concise",
-            *relative_paths,
-        ),
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=True,
+    completed = RuffInvocation(root).run(
+        "check",
+        "--isolated",
+        "--target-version",
+        target_version,
+        "--no-cache",
+        "--exit-zero",
+        "--select",
+        ",".join(UNRESOLVED_NAME_RULES),
+        "--output-format",
+        "concise",
+        *relative_paths,
     )
     lines = {path: (root / path).read_text().splitlines() for path in relative_paths}
     return [
@@ -116,21 +162,41 @@ class UnresolvedNameWritten(DiffGateFinding):
 def unresolved_names_written(
     repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]
 ) -> tuple[UnresolvedNameWritten, ...]:
-    """The F821/F823 diagnostics in the changed files that their base copies lack.
+    """New F821/F823 diagnostics under each source project's current language policy.
 
-    `base_sources` maps a changed file's repository-relative path to its base source; a file
-    absent from it is new, and every diagnostic in it is this diff's."""
-
-    head_paths = [
+    The same policy checks head and base text; the base snapshot must not accidentally
+    acquire Ruff's default target when it loses its original project directory.
+    """
+    head_paths = frozenset(
         path for path in changed_files if path.endswith(".py") and (repo_root / path).is_file()
-    ]
-    head = ruff_unresolved_names(repo_root, head_paths)
-    with tempfile.TemporaryDirectory(prefix="nra-base-names-") as scratch:
+    )
+    projects: dict[Path | None, list[str]] = {}
+    for path in sorted(head_paths | base_sources.keys()):
+        project = DeclaredRoot.nearest_pyproject(repo_root / path)
+        projects.setdefault(project, []).append(path)
+    if not projects:
+        return ()
+    head: list[RuffNameSite] = []
+    base: Counter[tuple[str, str, str]] = Counter()
+    cache_home = advisor_cache_layout.persistent_cache_home()
+    cache_home.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="nra-base-names-", dir=cache_home) as scratch:
         base_root = Path(scratch)
         for path, source in base_sources.items():
             (base_root / path).parent.mkdir(parents=True, exist_ok=True)
             (base_root / path).write_text(source)
-        base = Counter(site.key for site in ruff_unresolved_names(base_root, sorted(base_sources)))
+        for paths in projects.values():
+            target_version = RuffInvocation(repo_root).target_version(paths[0])
+            head.extend(ruff_unresolved_names(
+                repo_root, tuple(path for path in paths if path in head_paths),
+                target_version=target_version,
+            ))
+            base.update(
+                site.key for site in ruff_unresolved_names(
+                    base_root, tuple(path for path in paths if path in base_sources),
+                    target_version=target_version,
+                )
+            )
     written = []
     for diagnostic in head:
         if base[diagnostic.key]:

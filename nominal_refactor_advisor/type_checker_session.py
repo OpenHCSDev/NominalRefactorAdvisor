@@ -719,7 +719,7 @@ class TypeCheckerSession(ABC):
         return TypeCheckerSession._active_incremental() is not None
 
     @staticmethod
-    def start_speculative_sync(sources: SourceTexts) -> None:
+    def start_active_speculative_sync(sources: SourceTexts) -> None:
         """Start an asynchronous copy-on-write mypy delta sync in a child process
         so subsequent ``started(sources)`` can merge its results if unchanged."""
 
@@ -728,7 +728,7 @@ class TypeCheckerSession(ABC):
             existing.start_speculative_sync(sources)
 
     @staticmethod
-    def send_speculative_followup(sources: SourceTexts) -> None:
+    def send_active_speculative_followup(sources: SourceTexts) -> None:
         """Send a follow-up stage delta to an already-running speculative mypy sync
         so it finishes syncing and extracting before settlement arrives."""
 
@@ -737,7 +737,7 @@ class TypeCheckerSession(ABC):
             existing.send_speculative_followup(sources)
 
     @staticmethod
-    def cancel_speculative_sync() -> None:
+    def cancel_active_speculative_sync() -> None:
         """Abort and reap any in-flight speculative mypy sync owned by this process."""
 
         existing = TypeCheckerSession._active_incremental()
