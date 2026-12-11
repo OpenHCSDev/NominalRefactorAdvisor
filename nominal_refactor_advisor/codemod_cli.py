@@ -2539,7 +2539,8 @@ def _add_shared_codemod_flags(
         default=_default([]),
         help=(
             "Select source file(s) or directory root(s) to read (repeatable; default: .). "
-            "Automatic context may widen these paths to enclosing package roots. "
+            "Automatic context may widen these paths to enclosing package roots; "
+            "admission also includes enclosing repositories as reader inputs. "
             "Selection is not proof of complete observer/member coverage or a capacity guarantee."
         ),
     )
@@ -2579,6 +2580,7 @@ def _add_shared_codemod_flags(
         default=_default(False),
         help=(
             "Disable automatic widening of selected --root read paths to enclosing package roots. "
+            "Admission still includes enclosing repositories as reader inputs. "
             "This does not discharge outside-observer, member or C3 proof obligations, "
             "or guarantee lower capacity requirements."
         ),
