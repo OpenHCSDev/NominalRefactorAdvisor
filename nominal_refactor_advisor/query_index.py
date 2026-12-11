@@ -20,7 +20,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, PythonModuleInputs
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -933,6 +933,33 @@ class RepositoryQueryIndex:
         stamps.sources = {path: stamp for path, stamp in stamps.sources.items() if path in sources}
         summaries.save_root_stamps(resolved_root, include_tests, stamps)
         return index
+
+    @classmethod
+    def from_inputs(
+        cls,
+        root: Path,
+        *,
+        include_tests: bool = False,
+        use_cache: bool = True,
+        cache_dir: Path | None = None,
+        parsed_modules: Sequence[ParsedModule] = (),
+    ) -> RepositoryQueryIndex:
+        """Use the active source authority, never live-discover over a retained corpus."""
+        def captured(modules: ParsedModuleSet, bases: tuple[Path, ...]) -> RepositoryQueryIndex:
+            return cls.from_reader_snapshot(
+                PythonModuleInputs.current().normalized_path(root), modules.modules,
+                include_tests=include_tests, use_cache=use_cache, cache_dir=cache_dir,
+                source_bases=bases,
+            ).with_parsed_modules(parsed_modules)
+
+        return PythonModuleInputs.current().query_reader(
+            root, PythonSourcePathPolicy(include_tests=include_tests),
+            lambda: cls.load(
+                root, include_tests=include_tests, use_cache=use_cache,
+                cache_dir=cache_dir, parsed_modules=parsed_modules,
+            ),
+            captured,
+        )
 
     @staticmethod
     def _summary_store(use_cache: bool, cache_dir: Path | None) -> _ModuleSummaries:

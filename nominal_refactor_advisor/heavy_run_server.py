@@ -160,7 +160,7 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
     sys.argv = ["nra", *request.argv]
     try:
         os.chdir(request.cwd)
-        with HeavyRun.entered():
+        with HeavyRun.entered(), ReceiptJournal.default().read_inputs(request.operation).activated():
             return HeavyAnswer.capture(request.invoke)
     finally:
         sys.argv = saved_argv
@@ -343,12 +343,17 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 "it imported NRA code whose files have changed since it started; "
                 "it answers when it next starts"
             )
+        memory_identity = heavy.memory_workload_identity(
+            lambda: ReceiptJournal.default().read_inputs(heavy.operation),
+        )
         with self._sending:
             if ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
                 return {}
             answer: Future[HeavyAnswer] = Future()
             self._waiting[execution_id] = answer
-            if not self._send_to_zygote(RunJob(execution_id, heavy.resource_directory, heavy)):
+            if not self._send_to_zygote(RunJob(
+                execution_id, heavy.resource_directory, heavy, memory_identity,
+            )):
                 self._waiting.pop(execution_id, None)
                 raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
         try:
@@ -507,7 +512,7 @@ class RunsHere(HeavyOutcome):
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
         journal = ReceiptJournal.default()
         journal.change(self.request.operation, lambda receipt: receipt.submitted())
-        with HeavyRun.held():
+        with HeavyRun.held(), journal.read_inputs(self.request.operation).activated():
             answer = HeavyAnswer.capture(own)
         journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
         return answer.replay()

@@ -72,6 +72,14 @@ class RefactorRecipeOperation(
         CodemodSourceDependencyScope.EXPLICIT_TARGETS
     )
 
+    def resolve_for_context(
+        self,
+        context: CodemodSelectorContext,
+    ) -> RefactorRecipeOperation:
+        """Bind automatic choices to this stage's source state before planning edits."""
+        del context
+        return self
+
     def simulation_reports(
         self,
         simulation: CodemodPlanDocumentSimulation,
