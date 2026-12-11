@@ -824,7 +824,11 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                 (scope, module_name),
                 frozenset(),
             )
-            if removed_names and any(alias.name == "*" for alias in statement.names):
+            if (
+                removed_names
+                and "*" not in removed_names
+                and any(alias.name == "*" for alias in statement.names)
+            ):
                 raise ValueError(
                     f"Cannot remove named imports from star import {module_name.source!r}"
                 )
