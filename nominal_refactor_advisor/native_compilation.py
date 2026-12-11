@@ -4186,11 +4186,21 @@ class EagerAnnotationOrderBackend(NativeCreationBackend):
                 compilation.identity,
                 NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
             )
-        function = ast.parse(compilation.source).body[0]
+        match ast.parse(compilation.source).body:
+            case [ast.FunctionDef() as function]:
+                pass
+            case _:
+                return OpenNativeAnnotationOrder(
+                    compilation.identity,
+                    NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
+                )
         parameters = FunctionArgumentSource.from_arguments(function.args)
-        roots = tuple(parameter.argument.annotation for parameter in parameters) + (
-            function.returns,
-        )
+        roots = FunctionArgumentSource.annotation_roots(parameters, function)
+        if len(roots) != len(parameters) + 1:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
+            )
         offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
             (
                 instruction
