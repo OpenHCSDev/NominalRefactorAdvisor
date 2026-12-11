@@ -74,6 +74,7 @@ from nominal_refactor_advisor.collection_algebra import (
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
+from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.native_compilation import (
     NativeFunctionExecutionMode,
     NativePythonCompilation,
@@ -942,6 +943,62 @@ class ProductFlowRepository(
     CompactBindingResolverABC[CompactCallTargetResolution],
 ):
     """Derived query authority over product flows and nominal class declarations."""
+
+    @dataclass(frozen=True)
+    class ScopedBindingWrites:
+        """Exact cross-scope writes and the nonlocal cells still needing a binder."""
+        known: frozenset[tuple[str, str]]
+        unproved_nonlocals: frozenset[tuple[str, str]]
+
+        def require_nonlocal_owner(self, context: CompactFlowContext, name: str) -> None:
+            if (context.module_name, name) not in self.unproved_nonlocals:
+                return
+            if not context.flow.owner.kind.is_function_scope:
+                return
+            if name in context.flow.global_binding_names:
+                return
+            if context.flow.local_binding_hides_outer_lookup(name):
+                return
+            raise NeedsInput(
+                f'{context.file_path} needs the nonlocal binder of {name!r}',
+                NeededInput.PROOF,
+            )
+
+    @cached_property
+    def _cross_scope_binding_writes(self) -> ProductFlowRepository.ScopedBindingWrites:
+        """Actual binding stores in another activation invalidate exact lookup."""
+        writes: set[tuple[str, str]] = set()
+        unproved_nonlocals: set[tuple[str, str]] = set()
+        for writer in self.flow_contexts:
+            global_names = frozenset(writer.flow.global_binding_names)
+            nonlocal_names = frozenset(writer.flow.nonlocal_binding_names)
+            if not global_names and not nonlocal_names:
+                continue
+            for mutation in writer.flow.mutations:
+                name = mutation.target.bound_name
+                if name is None:
+                    continue
+                if name in global_names:
+                    writes.add((writer.module_name, name))
+                    continue
+                if name not in nonlocal_names:
+                    continue
+                for qualname in writer.flow.lexical_scope_qualnames:
+                    owner_symbol = (
+                        f'{writer.module_name}.{qualname}'
+                        if qualname else writer.module_name
+                    )
+                    if owner_symbol == writer.owner_symbol:
+                        continue
+                    enclosing = self.flow_context_for_symbol(owner_symbol)
+                    if enclosing is None:
+                        continue
+                    if enclosing.flow.local_binding_hides_outer_lookup(name):
+                        writes.add((owner_symbol, name))
+                        break
+                else:
+                    unproved_nonlocals.add((writer.module_name, name))
+        return self.ScopedBindingWrites(frozenset(writes), frozenset(unproved_nonlocals))
 
     def iter_product_projections(self) -> Iterator[CompactProductFlowModuleProjection]:
         """Visit retained projections; source repositories supply their original demand."""
@@ -2210,6 +2267,13 @@ class ProductFlowRepository(
         ] = frozenset(),
     ) -> CompactCallTargetResolution | None:
         root_name = reference.root_name
+        writes = self._cross_scope_binding_writes
+        writes.require_nonlocal_owner(context, root_name)
+        if (context.owner_symbol, root_name) in writes.known:
+            return OpenCompactFunctionTarget(
+                (".".join((context.owner_symbol, *reference.parts)),),
+                CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION,
+            )
         origins = self.star_import_origins_for(context.module_name)
         if (
             context.flow.owner.kind.is_module_scope

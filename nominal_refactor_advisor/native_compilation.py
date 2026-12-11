@@ -64,6 +64,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     FunctionArgumentSource,
 )
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
+from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
 from nominal_refactor_advisor.native_declarations import (
     NativeDeclaration,
     NativeDictionaryKey,
@@ -3680,6 +3681,10 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Require a supported native wrapper over independently proved metadata."""
         raise ValueError("Native descriptor wrapping remains unproved")
 
+    def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
+        """Require fresh descriptor construction and owner-independent name installation."""
+        raise ValueError("Native cached descriptor construction remains unproved")
+
     def require_owner_independent_wrapping(self, declaration: NativeDeclaration) -> None:
         """Require a wrapper whose application writes only onto the function it returns."""
         raise ValueError("Native owner-independent wrapping remains unproved")
@@ -4687,6 +4692,21 @@ class CPythonClassConstruction(NativeCreationBackend):
         if declaration not in self.descriptor_wrappers:
             raise ValueError("Descriptor wrapping has no supported native contract")
         self.require_static_type_mro(declaration.declaration)
+
+    def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
+        if declaration not in CachedPropertyDescriptor.native_declarations:
+            raise ValueError("Cached wrapping has no supported descriptor declaration")
+        CachedPropertyDescriptor.require_current_source()
+        for name in ("__init__", "__set_name__"):
+            function = type.__getattribute__(declaration.declaration, name)
+            compilation = NativePythonCompilation.from_function(function)
+            NativeDeclaration(function).require_source_matches(
+                compilation.function_definition(function)
+            )
+        # The certificate fixes the heap class's Python methods and ordinary
+        # instance slots; their allocation/metadata access uses these primitives.
+        self.require_static_type_mro(type)
+        self.require_static_type_release(object)
 
     def require_owner_independent_wrapping(self, declaration: NativeDeclaration) -> None:
         # Applying the wrapper constructs a native partial over update_wrapper and calls

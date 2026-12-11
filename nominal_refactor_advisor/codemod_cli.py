@@ -21,6 +21,7 @@ from typing import ClassVar, cast
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis import AnalysisPathScope
 from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
     PythonSourcePathPolicy,
@@ -306,6 +307,7 @@ def _undefined_name_import_hints(
     return "\n".join(hints)
 
 
+@ScanCache.scope()
 def run_codemod(
     plan_or_operations: (
         CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation]
