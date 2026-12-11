@@ -2599,6 +2599,24 @@ class SourceExecutionKernel(
             )
         return result
 
+    def _evaluated_callable_value_resolution(
+        self, value: CompactValueUse, context: ValueQuery,
+    ) -> CapturedReferenceResolution:
+        read, pending = context
+        if (
+            not isinstance(read.use, CompactCallableReferenceUse)
+            or read.use.evaluated_use is not value
+        ):
+            raise ValueError("Computed callee requires its original captured operand")
+        reference = self.effects.source.source_operation(read.context, read.use)
+        evaluated = self.effects.source.value_operation(CompactFlowValue(read.context, value))
+        if (
+            reference.node is not evaluated.node
+            or not value.position.dominates(read.use.position)
+        ):
+            raise ValueError("Computed callee evaluation differs from its original reference")
+        return self._read_use(value, read.context, pending)
+
     def _unproved_value_resolution(
         self,
         context: ValueQuery,

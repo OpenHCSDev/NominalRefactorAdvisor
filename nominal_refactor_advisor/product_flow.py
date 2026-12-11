@@ -2256,6 +2256,12 @@ class CompactValueResolverABC(
         """Retained operands do not establish the subscription's native result."""
         return self._unproved_value_resolution(context)
 
+    def _evaluated_callable_value_resolution(
+        self, value: CompactValueUse, context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        """A captured callee still needs its original evaluation/activation witness."""
+        return self._unproved_value_resolution(context)
+
     def _tuple_value_resolution(
         self,
         value: CompactTupleValue,
@@ -2502,6 +2508,7 @@ class CompactCallableReferenceUse(CompactPositionedReference):
     target: CompactCallTargetReference
     position: CompactFlowPosition
     source_span: SourceByteSpan
+    evaluated_use: CompactValueUse | None = None
 
     line = AliasProperty[int]("source_span.start_line")
     lexical_reference = AliasProperty[LexicalValueReference | None](
@@ -2513,8 +2520,9 @@ class CompactCallableReferenceUse(CompactPositionedReference):
         resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
         context: ResolutionContextT,
     ) -> TargetResolutionT:
-        # Computed callable targets have no retained evaluated object here. A source
-        # declaration candidate would not repair that missing captured identity.
+        if self.evaluated_use is not None:
+            return resolver._evaluated_callable_value_resolution(self.evaluated_use, context)
+        # Legacy/computed reference metadata is not an evaluated object identity.
         reference = self.lexical_reference
         return (
             resolver._unproved_value_resolution(context)
@@ -4328,13 +4336,30 @@ class _CompactFlowCollector(
 
     visit_annotation = _capture_definition_input
 
-    def _capture_value(self, expression: ValueExpressionNode) -> CompactValueUse:
-        value = self.visit(expression)
-        if value is None:
-            value = CompactValueExpression.project(expression)
+    def _capture_evaluated_value(
+        self, expression: ValueExpressionNode,
+        value: CompactValueExpression | CompactResolvableValue,
+    ) -> CompactValueUse:
         use = CompactValueUse(value, self._position())
         self._record_operation(expression, use)
         return use
+
+    def _capture_value(self, expression: ValueExpressionNode) -> CompactValueUse:
+        value = self.visit(expression)
+        return self._capture_evaluated_value(
+            expression,
+            CompactValueExpression.project(expression) if value is None else value,
+        )
+
+    def _capture_callable_value(self, expression: ast.expr) -> CompactValueUse:
+        if isinstance(expression, ast.Attribute):
+            # The terminal callable reference is recorded by visit_Call. Evaluate
+            # its receiver once, without adding a duplicate reference for this node.
+            self._visit_reference_evaluation(expression)
+            return self._capture_evaluated_value(
+                expression, CompactValueExpression.project(expression),
+            )
+        return self._capture_value(expression)
 
     def __init__(
         self,
@@ -4490,18 +4515,25 @@ class _CompactFlowCollector(
             )
         return QualifiedCallTargetReference(reference)
 
-    def _callable_reference_use(self, node: ast.expr) -> CompactCallableReferenceUse:
+    def _callable_reference_use(
+        self, node: ast.expr, *, evaluated_use: CompactValueUse | None = None,
+    ) -> CompactCallableReferenceUse:
         use = CompactCallableReferenceUse(
             target=self._call_target(node),
             position=self._position(),
             source_span=SourceByteSpan.require_node(node),
+            evaluated_use=evaluated_use,
         )
         self._record_operation(node, use)
         return use
 
     def visit_Call(self, node: ast.Call) -> CallResultValue:
-        self._visit_reference_evaluation(node.func)
-        target_use = self._callable_reference_use(node.func)
+        evaluated_use = None
+        if self._call_target(node.func).lexical_reference is None:
+            evaluated_use = self._capture_callable_value(node.func)
+        else:
+            self._visit_reference_evaluation(node.func)
+        target_use = self._callable_reference_use(node.func, evaluated_use=evaluated_use)
         arguments = CompactCallArguments[CompactValueUse].from_call(
             node, self._capture_value
         )
