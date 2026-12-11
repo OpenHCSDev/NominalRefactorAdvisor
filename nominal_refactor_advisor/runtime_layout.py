@@ -6,7 +6,7 @@ read the same identity without importing the analysis engine.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 from functools import cached_property
 from importlib.metadata import Distribution, distributions
 import json
@@ -28,19 +28,13 @@ class RuntimeManifest:
 
     @classmethod
     def read(cls, path: Path) -> RuntimeManifest:
-        raw: object = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise ValueError(f"{path}: expected a runtime manifest object")
-        names = {field.name for field in fields(cls)}
-        if set(raw) != names:
-            raise ValueError(f"{path}: runtime manifest fields differ from {sorted(names)}")
-        values: dict[str, str] = {}
-        for name in names:
-            value = raw[name]
+        # Python's keyword expansion and the generated constructor already reject
+        # non-mappings, missing fields and unknown fields. Do not copy that schema.
+        record = cls(**json.loads(path.read_text(encoding="utf-8")))
+        for name, value in asdict(record).items():
             if not isinstance(value, str) or not value:
                 raise ValueError(f"{path}: {name} must be a nonempty string")
-            values[name] = value
-        return cls(**values)
+        return record
 
     def write(self, path: Path) -> None:
         with path.open("x", encoding="utf-8") as output:
