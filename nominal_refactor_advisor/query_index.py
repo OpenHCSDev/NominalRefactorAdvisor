@@ -699,6 +699,17 @@ class _ShardCacheBundle:
 
 
 @dataclass(frozen=True)
+class _CapturedSummaryMatch:
+    """A cold summary matched this exact captured module before projection."""
+
+    module: ParsedModule
+    repo_roots: frozenset[str]
+
+    def matches(self, module: ParsedModule, repo_roots: frozenset[str]) -> bool:
+        return self.module is module and self.repo_roots == repo_roots
+
+
+@dataclass(frozen=True)
 class RepositoryQueryIndex:
     """Incrementally cached static repository index backing all `nra query` verbs."""
 
@@ -714,6 +725,7 @@ class RepositoryQueryIndex:
     _inline_refs: Mapping[str, tuple[ReferenceSiteTuple, ...]] | None = None
     _inline_fields: Mapping[str, tuple[FieldAccessTuple, ...]] | None = None
     _inline_calls: Mapping[str, tuple[CallSiteTuple, ...]] | None = None
+    _fresh_summary_matches: tuple[_CapturedSummaryMatch, ...] = ()
 
     @staticmethod
     def vendored_import_bases(root: Path) -> tuple[Path, ...]:
@@ -769,8 +781,17 @@ class RepositoryQueryIndex:
         include_tests: bool = False,
         use_cache: bool = True,
         cache_dir: Path | None = None,
+        parsed_modules: Sequence[ParsedModule] = (),
     ) -> RepositoryQueryIndex:
+        """Load every root reader, then apply the supplied captured sources.
+
+        Reuse cold summaries only for matching positioned ASTs, module identity
+        and repository context. Matches are consumed by the inline projection;
+        neither captured sources nor their matches enter the disk cache.
+        """
         t0 = time.perf_counter()
+        captured_by_path = {module.resolved_file_path: module for module in parsed_modules}
+        fresh_matches: list[_CapturedSummaryMatch] = []
         resolved_root = root.resolve()
         active_cache_dir = cache_dir if cache_dir else default_query_index_cache_dir()
         shard_paths = _ShardCachePaths.for_root(
@@ -879,15 +900,28 @@ class RepositoryQueryIndex:
                 for identity, mtime_ns, byte_size in miss_identities:
                     try:
                         text = identity.path.read_text(encoding="utf-8", errors="replace")
+                        tree = ast.parse(text, filename=identity.resolved_file_path)
+                        captured = captured_by_path.get(identity.resolved_file_path)
+                        capture_match = (
+                            _CapturedSummaryMatch(captured, repo_roots)
+                            if captured is not None
+                            and identity
+                            == PythonModulePathIdentity(captured.path, captured.module_name)
+                            and ast.dump(tree, include_attributes=True)
+                            == ast.dump(captured.module, include_attributes=True)
+                            else None
+                        )
                         rec, refs, f_accesses, c_sites = _summarize_module(
                             identity,
-                            ast.parse(text, filename=identity.resolved_file_path),
+                            tree,
                             mtime_ns=mtime_ns,
                             byte_size=byte_size,
                             repo_roots=repo_roots,
                         )
                     except SyntaxError:
                         continue
+                    if capture_match is not None:
+                        fresh_matches.append(capture_match)
                     modules.append(rec)
                     bundle.record_module(rec.source_path, refs, f_accesses, c_sites)
                     parsed_count += 1
@@ -910,7 +944,7 @@ class RepositoryQueryIndex:
                 inline_fields = pruned_fields
                 inline_calls = pruned_calls
 
-        return cls(
+        index = cls(
             root=resolved_root,
             modules=tuple(modules),
             cache_hit_count=cache_hits,
@@ -923,7 +957,9 @@ class RepositoryQueryIndex:
             _inline_refs=inline_refs,
             _inline_fields=inline_fields,
             _inline_calls=inline_calls,
+            _fresh_summary_matches=tuple(fresh_matches),
         )
+        return index.with_parsed_modules(parsed_modules) if parsed_modules else index
 
     def with_parsed_modules(self, modules: Sequence[ParsedModule]) -> RepositoryQueryIndex:
         """Overlay a parsed source snapshot without rereading its files.
@@ -943,24 +979,35 @@ class RepositoryQueryIndex:
                 *(module.module_name for module in modules),
             )
         )
+        fresh_matches = {
+            match.module.resolved_file_path: match for match in self._fresh_summary_matches
+        }
         for module in modules:
-            record, refs, accesses, call_sites = _summarize_module(
-                PythonModulePathIdentity(module.path, module.module_name),
-                module.module,
-                mtime_ns=0,
-                byte_size=len(module.source.encode("utf-8")),
-                repo_roots=repo_roots,
-            )
+            source_path = module.resolved_file_path
+            match = fresh_matches.get(source_path)
+            mtime_ns = 0
+            byte_size = len(module.source.encode("utf-8"))
+            if match is not None and match.matches(module, repo_roots):
+                record = replace(records[source_path], mtime_ns=mtime_ns, byte_size=byte_size)
+            else:
+                record, refs, accesses, call_sites = _summarize_module(
+                    PythonModulePathIdentity(module.path, module.module_name),
+                    module.module,
+                    mtime_ns=mtime_ns,
+                    byte_size=byte_size,
+                    repo_roots=repo_roots,
+                )
+                references[source_path] = refs
+                fields[source_path] = accesses
+                calls[source_path] = call_sites
             records[record.source_path] = record
-            references[record.source_path] = refs
-            fields[record.source_path] = accesses
-            calls[record.source_path] = call_sites
         return replace(
             self,
             modules=tuple(records.values()),
             _inline_refs=references,
             _inline_fields=fields,
             _inline_calls=calls,
+            _fresh_summary_matches=(),
         )
 
     @cached_property

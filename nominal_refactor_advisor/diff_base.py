@@ -2868,8 +2868,8 @@ def run_diff_base_analysis(
                     changed_files=changed_files,
                 )
                 head_query_index = RepositoryQueryIndex.load(
-                    repo_root, include_tests=True
-                ).with_parsed_modules(head_modules.modules)
+                    repo_root, include_tests=True, parsed_modules=head_modules.modules
+                )
                 orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
                     head_modules,
                     base_modules,
