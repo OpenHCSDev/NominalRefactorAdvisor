@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import sys
@@ -10,7 +11,7 @@ import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import cache
 from importlib import import_module
 from pathlib import Path
@@ -19,9 +20,14 @@ from typing import Protocol, cast
 from pycodify import Assignment, generate_python_source
 from zmqruntime.messages import ExecutionRecord
 
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.operation_identity import OperationIdentity
+from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
+from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from nominal_refactor_advisor.sdk_environment import SdkEnvironment
 
 
 class _Cli(Protocol):
@@ -45,7 +51,7 @@ def code_identity() -> str:
 
 
 @dataclass(frozen=True)
-class HeavyRequest:
+class HeavyRequest(ABC):
     """One heavy `nra` invocation: its arguments after `nra`, where it ran, the code it expects."""
 
     argv: tuple[str, ...]
@@ -57,6 +63,17 @@ class HeavyRequest:
     def resource_directory(self) -> str:
         """The execution directory owns an invocation without a declared analysis scope."""
         return self.cwd
+
+    @abstractmethod
+    def capture_inputs(self) -> SubmittedSourceCorpus:
+        """Capture this request's declared consumer input domain before enqueueing."""
+        raise NotImplementedError
+
+    def memory_workload_identity(
+        self, corpus: Callable[[], SubmittedSourceCorpus],
+    ) -> str | None:
+        """Unsupported domains never load the retained corpus for admission."""
+        return None
 
     def invoke(self) -> int:
         """Execute this request once inside its admitted worker."""
@@ -77,15 +94,93 @@ class HeavyRequest:
         return request
 
 
+class ExecutionOptions(ABC):
+    """Resolved options execute through their original command-line owner."""
+
+    def memory_workload_identity(self) -> str | None:
+        """Select a memory-forecast cohort, or keep repository-wide history.
+
+        This key never authorizes compiler-result reuse or narrower reader scope.
+        Unstructured/generated/SDK requests retain the repository fallback.
+        """
+        return None
+
+    @abstractmethod
+    def invoke(self) -> int: ...
+
+
+class NativeExecutionOptions(ExecutionOptions):
+    """Normalized native requests forecast against their own retained workload."""
+
+    def memory_workload_identity(self) -> str:
+        return generate_python_source(Assignment("environment", (
+            RuntimeRef.running().manifest, SdkEnvironment.running(),
+        )))
+
+
 @dataclass(frozen=True, kw_only=True)
-class AnalysisRequest(HeavyRequest):
+class CapturedSourceRequest(HeavyRequest):
+    """A request captures its declared reader roots before entering the queue."""
+
+    reader_roots: tuple[Path, ...]
+
+    def capture_inputs(self) -> SubmittedSourceCorpus:
+        return SubmittedSourceCorpus.capture(self.reader_roots)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AnalysisRequest(CapturedSourceRequest):
     """An analysis belongs to its resolved input root, independently of launch cwd."""
 
-    analysis_root: Path
+    scope: SubmittedAnalysisPathScope
+    execution_options: ExecutionOptions
+
+    def invoke(self) -> int:
+        with self.scope.activated():
+            return self.execution_options.invoke()
+
+    def memory_workload_identity(
+        self, corpus: Callable[[], SubmittedSourceCorpus],
+    ) -> str | None:
+        domain = self.execution_options.memory_workload_identity()
+        if not domain:
+            return None
+        return self._captured_memory_identity(domain, corpus())
+
+    def _captured_memory_identity(
+        self, domain: str, corpus: SubmittedSourceCorpus,
+    ) -> str:
+        """Fingerprint retained inputs, without visiting the live filesystem."""
+        request_inputs = tuple(
+            (item.name, getattr(self, item.name))
+            for item in fields(self)
+            if item.name != 'operation'
+        )
+        digest = hashlib.sha256(b'nra-memory-workload-v1\0')
+        digest.update(generate_python_source(Assignment('inputs', (
+            domain, request_inputs, corpus.root_sources,
+        ))).encode())
+        for module in corpus.files:
+            digest.update(generate_python_source(Assignment('module', (
+                module.identity, module.stat, len(module.content),
+            ))).encode())
+            digest.update(hashlib.sha256(module.content).digest())
+        return digest.hexdigest()
 
     @property
     def resource_directory(self) -> str:
-        return str(self.analysis_root)
+        return str(self.scope.primary_analysis_root)
+
+
+@dataclass(frozen=True, kw_only=True)
+class DiffAnalysisRequest(AnalysisRequest):
+    """A diff request retains its submitted Git identities, not just a ref spelling."""
+
+    diff_inputs: SubmittedDiffInputs
+
+    def invoke(self) -> int:
+        with self.diff_inputs.activated():
+            return super().invoke()
 
 
 class AnalysisInvocation(ABC):
@@ -94,12 +189,58 @@ class AnalysisInvocation(ABC):
     argv: tuple[str, ...]
 
     @property
+    def cache_root(self) -> Path:
+        return self.path_scope.primary_analysis_root
+
+    @property
     @abstractmethod
-    def cache_root(self) -> Path: ...
+    def path_scope(self) -> AnalysisPathScope:
+        """The selected analysis and reporting roles, resolved before enqueue."""
+        raise NotImplementedError
+
+    @property
+    def analysis_roots(self) -> tuple[Path, ...]:
+        """The complete resolved analysis scope, before report filtering."""
+        return self.path_scope.analysis_roots
+
+    @property
+    def reader_roots(self) -> tuple[Path, ...]:
+        """Repository readers beside primary and external context modules."""
+        return tuple(dict.fromkeys((
+            *self.analysis_roots,
+            *self.path_scope.report_roots,
+            *(DeclaredRoot.enclosing_repo_root(root) or root for root in self.analysis_roots),
+        )))
+
+    @property
+    @abstractmethod
+    def execution_options(self) -> ExecutionOptions:
+        """The options already resolved by this invocation's declared owner."""
+        raise NotImplementedError
+
+    @property
+    def request_owner(self) -> AnalysisInvocation:
+        return self
+
+    def create_request(self) -> AnalysisRequest:
+        return AnalysisRequest(
+            argv=self.argv,
+            scope=SubmittedAnalysisPathScope.capture(self.path_scope),
+            reader_roots=self.reader_roots,
+            execution_options=self.execution_options,
+        )
 
     @property
     def heavy_request(self) -> AnalysisRequest:
-        return AnalysisRequest(argv=self.argv, analysis_root=self.cache_root)
+        return self.request_owner.create_request()
+
+
+@dataclass(frozen=True, kw_only=True)
+class ParsedAnalysisInvocation(AnalysisInvocation):
+    """Parser output and its original argument vector belong to one invocation."""
+
+    args: argparse.Namespace
+    argv: tuple[str, ...]
 
 
 @dataclass(frozen=True)

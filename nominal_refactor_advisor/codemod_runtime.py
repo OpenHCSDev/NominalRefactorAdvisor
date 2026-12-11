@@ -1350,7 +1350,7 @@ class RefactorRecipe(SourceRewriteBatchContainer):
         prove its source edits once under that resolved rationale."""
 
         recipe = self.with_operation(operation)
-        recipe.operations[-1].source_edits(context)
+        recipe.operations[-1].resolve_for_context(context).source_edits(context)
         return recipe
 
     def source_rewrite_batch(
@@ -1768,6 +1768,19 @@ class CodemodPlanDocumentPreflight:
         document: CodemodPlanDocument,
         snapshot: CodemodSourceSnapshot,
     ) -> CodemodPlanDocumentPreflight:
+        document = replace(
+            document,
+            recipes=tuple(
+                replace(
+                    recipe,
+                    operations=tuple(
+                        operation.resolve_for_context(snapshot)
+                        for operation in recipe.operations
+                    ),
+                )
+                for recipe in document.recipes
+            ),
+        )
         rewrite_snapshot = document.rewrite_snapshot(snapshot)
         report = document.preflight_rewrite_snapshot(rewrite_snapshot)
         edit_batch = None

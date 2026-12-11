@@ -4292,6 +4292,9 @@ class _CompactFlowCollector(
     declaration_collector_type: ClassVar[type[_DeclarationCollector]] = (
         _DeclarationCollector
     )
+    event_index: int
+    evaluation_path: tuple[CompactEvaluationBranch, ...]
+    mutation_targets: _CompactMutationTargetCollector
 
     def visit_Tuple(self, node: ast.Tuple) -> CompactTupleValue | None:
         if not isinstance(node.ctx, ast.Load) or any(

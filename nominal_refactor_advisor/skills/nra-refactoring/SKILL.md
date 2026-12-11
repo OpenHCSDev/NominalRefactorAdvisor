@@ -16,6 +16,7 @@ Use `nra query --help` and `nra codemod --help` for the complete inventory of th
 | Before editing a file: its classes, MROs, duplicated siblings | `nra query file-context path/to/file.py` |
 | What is this class? MRO, overrides, subclasses | `nra query mro ClassName` |
 | Where is X, who calls it, show its source | `nra query symbol Class.method --source` |
+| Show a known declaration without indexing the whole repository (references are file-scoped) | `nra query symbol EnvironmentStep.apply --root tools/live_training_vm.py --source` |
 | Which entry points (`__main__`, `__main__.py`, pyproject scripts) reach X, by which chain? | `nra query reachers Class.method --entry-points` |
 | Who reads or writes this field? | `nra query field name --receiver ClassName` |
 | Does something already do this? | `nra query owners "group items by twin key"` |
@@ -63,7 +64,11 @@ Read each operation's configured proof and every resulting diff before applying 
 | Make `if TYPE_CHECKING:` imports real | `nra codemod promote-guarded-import FILE` |
 | Rewrite an expression shape everywhere | `nra codemod replace-pattern 'json.dumps($X)' 'dump($X)'` |
 
-`extract-mixin` accepts one real source. It proves that the selected declarations can move, creates the provider, proves any relocation/import changes, then proves composition into every selected source. Additional sources must declare the selected members identically. The SDK uses the same selection constructor:
+### Select read paths; keep proof coverage separate
+
+Shared codemod `--root` selects source files or directory roots to read (repeatable; default `.`). Automatic context can expand those selections to enclosing package roots; `--no-auto-context` disables that widening. Admission separately includes enclosing repositories as reader inputs, even with `--no-auto-context`; selected paths are not the final reader scope. These controls do not establish the complete set of observers whose behavior must survive. Neither a single-file root nor disabled widening certifies complete observer/member coverage or guarantees lower capacity requirements. Include the context needed by the operation's proof and keep missing evidence OPEN.
+
+`extract-mixin` accepts one real source. It proves that the selected declarations can move, creates the provider, proves any relocation/import changes, then proves composition into every selected source. Additional sources must declare the selected members identically. When `--to FILE:Mixin` names the anchor's existing module, it skips relocation only: outside-observer obligations and member/C3/dataclass composition proofs remain. A same-file destination does not establish narrow completeness or capacity relief. The SDK uses the same selection constructor:
 
 ```python
 from nominal_refactor_advisor.codemod_cli import run_codemod
@@ -120,6 +125,8 @@ print(result.unified_diff())
 Inspect the returned patch, not the result's count-only repr. This example previews without writing; select `apply=True` only for the admitted source and reviewed operations. Record the actual imported SDK/engine `__file__`, its code revision and the input revision beside a native proof: an installed engine's result does not prove a different edited checkout.
 
 To keep operations in one recipe against the same source index, put them in `RefactorRecipe(recipe_id=..., operations=...)`, wrap it in `CodemodPlanDocument(recipes=(recipe,))`, and pass that document to `run_codemod`. Passing `recipe.operations` instead makes separate stages. Use the list/sequence form when a later selector must see an earlier projected declaration or alias. Stage boundaries affect name lookup and insertion positions, not just performance; a sequential run does not prove same-recipe edit coalescence. See the maintained [batching guide](references/batching.md).
+
+For a focused change on an owned copy of frozen source, select the destination's qualified declaration with `PatchTargetOperation`; do not trust a textual hunk to choose between identical sibling methods. The [qualified-transplant recipe](references/qualified-transplant.md) retains the archive and unrelated peer bytes and exercises the actual consumer. A successful apply is not a class-ownership or arbitrary behavior-preservation certificate.
 
 Check cold family registration after an extraction or move. Rewriting a consumer's only import of a module can also remove the initialization that registered a different family member. Lexically clean callers do not prove that effect survives. Preserve the required initialization edge; neither an alias nor a blanket old-import insertion proves it.
 

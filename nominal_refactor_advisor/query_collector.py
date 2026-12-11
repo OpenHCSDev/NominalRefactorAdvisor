@@ -16,7 +16,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.query_ast_probes import (
@@ -369,7 +369,7 @@ class _CallCalleeTypeProbe(ShallowAstNodeProbe):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         owner_type = self._collector._infer_expr_type(node.value)
         if owner_type:
-            member_val = self._collector._lookup_local_class_member_val(
+            member_val = self._collector._lookup_local_class_member_call_val(
                 owner_type, node.attr
             )
             if member_val:
@@ -413,7 +413,7 @@ class _IterElemTypeProbe(ShallowAstNodeProbe):
         for owner, attr in attr_probe.matches:
             owner_type = self._collector._infer_expr_type(owner)
             if owner_type:
-                elem = self._collector._lookup_local_class_member_elem(owner_type, attr)
+                elem = self._collector._lookup_local_class_member_call_elem(owner_type, attr)
                 if elem:
                     self.result = elem
                     return
@@ -673,6 +673,9 @@ class _ClassBodyPrecollectProbe(ShallowAstNodeProbe):
             self._member_types[field_name] = (val_t, elem_t)
 
     def _record_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._collector._class_method_declarations.setdefault(
+            self._collector._current_class_fqn(), {}
+        )[node.name] = node
         for ret_ann in declared_annotations(node):
             val_t = self._collector._type_from_annotation(ret_ann)
             elem_t = self._collector._elem_type_from_annotation(ret_ann)
@@ -1028,7 +1031,7 @@ class _FormattedPartProbe(ShallowAstNodeProbe):
                 self.refs.append(key)
 
 
-class _ReferenceAndFieldCollector(ast.NodeVisitor):
+class _ReferenceAndFieldCollector(AstNodeVisitor):
     """Single-pass AST collector for cross-module refs, typed field accesses, calls, rosters, and argv builders."""
 
     def __init__(
@@ -1059,6 +1062,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._var_elem_type_stack: list[dict[str, str]] = [{}]
         self._var_chain_stack: list[dict[str, str]] = [{}]
         self._class_member_types: dict[str, dict[str, tuple[str, str]]] = {}
+        self._class_method_declarations: dict[
+            str, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
+        ] = {}
         self._local_return_types: dict[str, tuple[str, str]] = {}
         self._lambda_arg_hints: dict[int, tuple[str, str]] = {}
         self._covered_ref_node_ids: set[int] = set()
@@ -1140,15 +1146,57 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         }
         return next(iter(types)) if len(types) == 1 else ""
 
+    def _local_method_value_types(
+        self, cls_fqn: str, attr: str
+    ) -> tuple[str, str]:
+        """Apply the declaration's decorators inside out, without calling the method.
+
+        An undecorated method is a callable, not its annotated return. Binding
+        descriptors retain the inner value; properties read the getter result.
+        A locally annotated decorator can name its wrapper class. Unknown
+        decorator results keep the expression's deferred callable chain instead
+        of inventing a receiver from the function's return annotation.
+        """
+        node = self._class_method_declarations[cls_fqn][attr]
+        value_types = ("", "")
+        invocation_types = self._class_member_types.get(cls_fqn, {}).get(
+            attr, ("", "")
+        )
+        for decorator in reversed(node.decorator_list):
+            if _is_property_decorator(decorator):
+                value_types = invocation_types
+            elif _name_or_attr_tail(decorator) in _SIGNATURE_KEEPING_DECORATORS:
+                continue
+            else:
+                applied = ast.Call(func=decorator, args=[], keywords=[])
+                value_types = (
+                    self._infer_expr_type(applied),
+                    self._raw_elem_type(applied),
+                )
+                invocation_types = self._class_member_types.get(
+                    value_types[0], {}
+                ).get("__call__", ("", ""))
+        return value_types
+
     def _lookup_local_class_member_val(self, cls_fqn: str, attr: str) -> str:
-        """The type a read of `attr` yields: a descriptor's `__get__` return for a member whose
-        class defines one in this module, as `RepositoryQueryIndex.descriptor_value_type`
-        answers across modules."""
-        value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
-        bound = self._class_member_types.get(value, {}).get("__get__", ("", ""))[0]
+        """The value read from a field, descriptor, property or decorated callable."""
+        if attr in self._class_method_declarations.get(cls_fqn, {}):
+            value = self._local_method_value_types(cls_fqn, attr)[0]
+        else:
+            value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
+        bound = self._lookup_local_class_member_call_val(value, "__get__")
         return bound or value
 
     def _lookup_local_class_member_elem(self, cls_fqn: str, attr: str) -> str:
+        if attr in self._class_method_declarations.get(cls_fqn, {}):
+            return self._local_method_value_types(cls_fqn, attr)[1]
+        return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]
+
+    def _lookup_local_class_member_call_val(self, cls_fqn: str, attr: str) -> str:
+        """Only an invocation consumes the method's return annotation."""
+        return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
+
+    def _lookup_local_class_member_call_elem(self, cls_fqn: str, attr: str) -> str:
         return self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]
 
     def _resolve_head(self, name: str) -> str:

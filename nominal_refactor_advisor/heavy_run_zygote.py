@@ -18,7 +18,8 @@ Admission (`JobAdmission`) decides in this one place:
   expected from running jobs, covers its forecast peak, up to `slot_limit()` at once;
 - waiting jobs are served round-robin by repository, so the busiest channel cannot starve the rest.
 
-A job's forecast is the repository's retained high-water mark (`HeavyJobMemoryCost`).
+A supported exact workload retains its own high-water mark; unsupported reader
+ domains keep the repository high-water fallback (`HeavyJobMemoryCost`).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from multiprocessing.connection import Connection, Pipe, wait
 from pathlib import Path
 from typing import ClassVar
@@ -39,7 +41,7 @@ from zmqruntime.messages import ProcessIdentity
 
 from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations
 from nominal_refactor_advisor.heavy_run_progress import (
-    HeavyRunProgress, QueuedProgress, RunningProgress, WaitingOnSeedProgress,
+    HeavyRunProgress, QueuedMemoryProgress, RunningProgress, WaitingOnSeedProgress,
 )
 
 from nominal_refactor_advisor.fork_point_types import (
@@ -68,6 +70,25 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
     def remember_peak(self, peak: int) -> None:
         """A tiny request must not erase a repository's measured audit peak."""
         super().remember_peak(max(peak, self._remembered_kib()))
+
+
+@dataclass(frozen=True)
+class WorkloadMemoryCost(HeavyJobMemoryCost):
+    """One supported exact workload, without erasing repository-wide history."""
+
+    repository_cost: HeavyJobMemoryCost
+
+    @classmethod
+    def for_workload(cls, repository: str, identity: str) -> WorkloadMemoryCost:
+        repository_cost = HeavyJobMemoryCost.at(repository)
+        record = HeavyJobMemoryCost.at(
+            f'nra-workload-v1:{repository}:{identity}'
+        ).record
+        return cls(record, repository_cost)
+
+    def remember_peak(self, peak: int) -> None:
+        super().remember_peak(peak)
+        self.repository_cost.remember_peak(peak)
 
 
 @dataclass(frozen=True)
@@ -132,13 +153,20 @@ class QueuedJob[Request]:
     job_id: str
     directory: str
     request: Request
+    memory_workload_identity: str | None = None
 
-    @property
+    @cached_property
     def repository(self) -> str:
         return repository_of(self.directory)
 
-    @property
+    @cached_property
     def memory_cost(self) -> HeavyJobMemoryCost:
+        # The server derives this once through the original request authority.
+        # The generic zygote never imports a concrete request or reads its corpus.
+        if self.memory_workload_identity is not None:
+            return WorkloadMemoryCost.for_workload(
+                self.repository, self.memory_workload_identity,
+            )
         return HeavyJobMemoryCost.at(self.repository)
 
 
@@ -387,10 +415,20 @@ class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
     job_id: str
     directory: str
     request: Request
+    memory_workload_identity: str | None = None
 
     def apply(self, zygote: Zygote[Request, Answer]) -> bool:
-        zygote.admission.waiting.append(QueuedJob(self.job_id, self.directory, self.request))
-        zygote.server.send(ProgressedJob[Answer](self.job_id, QueuedProgress()))
+        job = QueuedJob(
+            self.job_id, self.directory, self.request, self.memory_workload_identity,
+        )
+        zygote.admission.waiting.append(job)
+        reservations = zygote.reservations.snapshot()
+        progress = QueuedMemoryProgress(
+            forecast_kib=zygote._forecast(job),
+            host_budget_kib=HostMemory.available_budget(),
+            reserved_growth_kib=sum(item.remaining_kib for item in reservations),
+        )
+        zygote.server.send(ProgressedJob[Answer](self.job_id, progress))
         return True
 
 

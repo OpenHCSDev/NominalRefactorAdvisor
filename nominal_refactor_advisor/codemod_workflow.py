@@ -22,11 +22,11 @@ import time
 import traceback
 from typing import ClassVar, Generic, Self, TextIO, TypeVar, cast
 
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.analysis import (
-    AnalysisPathScope,
     EvidenceLocalFindingReuseAuthority,
     EvidenceLocalPartialDetectorSelection,
     SemanticDescentGraphAnalysisSource,

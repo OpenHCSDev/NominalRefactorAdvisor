@@ -7,6 +7,7 @@ import dataclasses
 import hashlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import ClassVar
 
@@ -19,7 +20,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import BuiltinCall
 from nominal_refactor_advisor.class_creation_store import (
     CreatedClassStore,
@@ -28,7 +29,11 @@ from nominal_refactor_advisor.class_creation_store import (
 from nominal_refactor_advisor.import_cycle_cuts import (
     collect_module_lightweight_declarations,
 )
-from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.python_module_identity import (
+    PythonImportNamespace,
+    PythonModulePathIdentity,
+)
+from nominal_refactor_advisor.query_compilation import ModuleSummary, ModuleSummaryInput
 from nominal_refactor_advisor.query_ast_probes import (
     _bare_name_id,
     _CallFuncUnwrapProbe,
@@ -55,19 +60,16 @@ from nominal_refactor_advisor.query_records import (
     _STDLIB_ROOTS,
     AssignmentDecl,
     AsyncFunctionDecl,
-    CallSiteTuple,
     ClassDecl,
     ClassMemberTuple,
     DataclassFieldTuple,
     DefaultFactoryTuple,
     FamilyKeySpecTuple,
-    FieldAccessTuple,
     FunctionDecl,
     ImportEdgeTuple,
     QueryClassRecord,
     QueryModuleRecord,
     QuerySymbolRecord,
-    ReferenceSiteTuple,
     TypeAliasDecl,
 )
 
@@ -532,7 +534,7 @@ def _resolve_expr_to_symbol(
     return dotted
 
 
-class _FreeNameCollector(ast.NodeVisitor):
+class _FreeNameCollector(AstNodeVisitor):
     """Pure-visitor lexical free-name collector for one top-level declaration."""
 
     def __init__(
@@ -637,7 +639,7 @@ class _DeclarationFreeNames:
         return self._declarations[node]
 
 
-class _NestedImportCollector(ast.NodeVisitor):
+class _NestedImportCollector(AstNodeVisitor):
     def __init__(self, recorder: _ImportStatementCollector) -> None:
         self._recorder = recorder
 
@@ -654,12 +656,13 @@ class _NestedImportCollector(ast.NodeVisitor):
         self._recorder.record_import_from(node, top_level=False)
 
 
-class _ImportStatementCollector(ShallowAstNodeProbe):
-    def __init__(self, identity: PythonModulePathIdentity) -> None:
+class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
+    """Module bindings, including conditional imports, without scanning nested scopes."""
+
+    def __init__(self, identity: PythonImportNamespace) -> None:
         self._identity = identity
         self.edges: list[ImportEdgeTuple] = []
         self.top_bindings: dict[str, str] = {}
-        self._nested = _NestedImportCollector(self)
 
     def record_import(self, stmt: ast.Import, *, top_level: bool) -> None:
         for alias in stmt.names:
@@ -709,13 +712,21 @@ class _ImportStatementCollector(ShallowAstNodeProbe):
         self.walk_top_level(node.orelse)
         self.walk_top_level(node.finalbody)
 
+
+class _ImportStatementCollector(_TopLevelImportStatementCollector):
+    """The same module bindings plus import edges inside nested scopes."""
+
+    def __init__(self, identity: PythonImportNamespace) -> None:
+        super().__init__(identity)
+        self._nested = _NestedImportCollector(self)
+
     def generic_visit(self, node: ast.AST) -> None:
         self._nested.visit(node)
 
 
 def _collect_imports(
     tree: ast.Module,
-    identity: PythonModulePathIdentity,
+    identity: PythonImportNamespace,
 ) -> tuple[tuple[ImportEdgeTuple, ...], dict[str, str]]:
     """Collect top-level and local import edges plus top-level local-name bindings."""
 
@@ -1074,7 +1085,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
             )
 
 
-class _MemberSourceSpanVisitor(ast.NodeVisitor):
+class _MemberSourceSpanVisitor(AstNodeVisitor):
     """Locate the exact `(start_line, end_line)` for a class member declaration."""
 
     def __init__(self, target_line: int) -> None:
@@ -1139,23 +1150,12 @@ class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
 
 
 def _summarize_module(
-    identity: PythonModulePathIdentity,
-    tree: ast.Module,
-    *,
-    mtime_ns: int,
-    byte_size: int,
-    repo_roots: frozenset[str],
-) -> tuple[
-    QueryModuleRecord,
-    tuple[ReferenceSiteTuple, ...],
-    tuple[FieldAccessTuple, ...],
-    tuple[CallSiteTuple, ...],
-]:
-    source_path = identity.resolved_file_path
-    module_name = identity.import_name
-    import_edges, top_bindings = _collect_imports(tree, identity)
+    inputs: ModuleSummaryInput, tree: ast.Module,
+) -> ModuleSummary:
+    module_name = inputs.import_name
+    import_edges, top_bindings = _collect_imports(tree, inputs)
     top_internal, all_internal, top_external, all_external = _classify_import_roots(
-        import_edges, repo_roots
+        import_edges, inputs.repo_roots
     )
 
     free_name_facts = _DeclarationFreeNames()
@@ -1259,11 +1259,9 @@ def _summarize_module(
         symbol_probe.visit_stmt(stmt, guard_free_names)
 
     lightweight = collect_module_lightweight_declarations(tree)
-    record = QueryModuleRecord(
+    record_factory = partial(
+        QueryModuleRecord,
         import_name=module_name,
-        source_path=source_path,
-        mtime_ns=mtime_ns,
-        byte_size=byte_size,
         import_edges=import_edges,
         internal_imports=top_internal,
         all_internal_imports=all_internal,
@@ -1290,11 +1288,12 @@ def _summarize_module(
         ),
         docstrings=tuple(collector.docstrings),
     )
-    return (
-        record,
-        tuple(collector.references),
-        tuple(collector.field_accesses),
-        tuple(collector.call_sites),
+    return ModuleSummary(
+        inputs=inputs,
+        record_factory=record_factory,
+        references=tuple(collector.references),
+        field_accesses=tuple(collector.field_accesses),
+        call_sites=tuple(collector.call_sites),
     )
 
 
@@ -1313,7 +1312,9 @@ def parse_external_module_classes(
         path=src_path,
         import_name=module_name,
     )
-    _edges, top_bindings = _collect_imports(tree, identity)
+    imports = _TopLevelImportStatementCollector(identity)
+    imports.walk_top_level(tree.body)
+    top_bindings = imports.top_bindings
     cls_probe = _ClassDefListProbe()
     for stmt in tree.body:
         cls_probe.visit(stmt)

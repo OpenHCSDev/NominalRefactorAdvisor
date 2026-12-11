@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import keyword
 import tomllib
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from importlib.util import resolve_name
 from functools import cached_property, lru_cache
@@ -16,12 +17,61 @@ from nominal_refactor_advisor.source_identity import (
 )
 
 
+class PythonImportNamespace(ABC):
+    """Import names and relative-import scope, without a source checkout path."""
+
+    import_name: str
+
+    @property
+    @abstractmethod
+    def package_name(self) -> str:
+        """The package against which this module's relative imports resolve."""
+
+    def resolve_import_from_module(
+        self,
+        *,
+        imported_module: str | None,
+        level: int,
+    ) -> str | None:
+        """Use Python's package-boundary rules without importing analysed modules."""
+        if level == 0:
+            return imported_module
+        try:
+            return resolve_name(
+                "." * level + (imported_module or ""), self.package_name
+            )
+        except ImportError:
+            return None
+
+
 @dataclass(frozen=True)
-class PythonModulePathIdentity(SourceFileIdentity):
+class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
     """Module import identity derived from one source path and analysis root."""
 
     path: Path
     import_name: str
+
+    @classmethod
+    def from_retained_name(
+        cls, path: Path, import_name: str,
+    ) -> PythonModulePathIdentity:
+        """Keep a captured import name without rediscovering live path geometry."""
+
+        return cls(path=path, import_name=import_name)
+
+    @classmethod
+    def from_compiler_path(
+        cls, path: Path, import_name: str,
+    ) -> PythonModulePathIdentity:
+        """Decode a compiler provider's native or PEP 561 stub-package path."""
+        stub_identity = PythonStubPackageModulePathIdentity(path=path, import_name=import_name)
+        relative = stub_identity.declared_source_relative_path
+        if (
+            path.suffix == ".pyi"
+            and stub_identity.resolved_path.parts[-len(relative.parts):] == relative.parts
+        ):
+            return stub_identity
+        return cls(path=path, import_name=import_name)
 
     @classmethod
     def from_path(
@@ -57,22 +107,6 @@ class PythonModulePathIdentity(SourceFileIdentity):
 
         import_root = Path(path.anchor) if path.anchor else Path.cwd()
         return cls.from_import_root(path, import_root)
-
-    def resolve_import_from_module(
-        self,
-        *,
-        imported_module: str | None,
-        level: int,
-    ) -> str | None:
-        """Use Python's package-boundary rules without importing analysed modules."""
-        if level == 0:
-            return imported_module
-        try:
-            return resolve_name(
-                "." * level + (imported_module or ""), self.package_name
-            )
-        except ImportError:
-            return None
 
     @property
     def package_parts(self) -> tuple[str, ...]:
@@ -121,8 +155,8 @@ class PythonModulePathIdentity(SourceFileIdentity):
         if self.is_package_init:
             module_parts = tuple(self.import_name.split("."))
             if module_parts == ("__init__",):
-                return Path(PACKAGE_INIT_FILE_NAME)
-            return Path(*module_parts, PACKAGE_INIT_FILE_NAME)
+                return Path(self.path.name)
+            return Path(*module_parts, self.path.name)
         stem = self.path.stem
         if "." in stem:
             if self.import_name == stem:
@@ -132,7 +166,7 @@ class PythonModulePathIdentity(SourceFileIdentity):
                 prefix = self.import_name[: -len(suffix)]
                 return Path(*prefix.split("."), self.path.name)
         module_parts = tuple(self.import_name.split("."))
-        return Path(*module_parts[:-1], f"{module_parts[-1]}.py")
+        return Path(*module_parts[:-1], f"{module_parts[-1]}{self.path.suffix}")
 
     @cached_property
     def resolved_path(self) -> Path:
@@ -160,6 +194,15 @@ class PythonModulePathIdentity(SourceFileIdentity):
     @property
     def is_importable(self) -> bool:
         return python_module_name_is_importable(self.import_name)
+
+
+class PythonStubPackageModulePathIdentity(PythonModulePathIdentity):
+    """A PEP 561 provider whose top-level physical package ends in ``-stubs``."""
+
+    @property
+    def declared_source_relative_path(self) -> Path:
+        relative = super().declared_source_relative_path
+        return Path(f"{relative.parts[0]}-stubs", *relative.parts[1:])
 
 
 _PROJECT_ROOT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", ".git")

@@ -50,6 +50,23 @@ class RuffNameSite(CheckerSite):
         return (self.path, self.message, self.line_text)
 
 
+class RuffTargetVersion:
+    """An unresolved Ruff target deliberately leaves its own default in force."""
+
+    @property
+    def arguments(self) -> tuple[str, ...]:
+        return ()
+
+
+@dataclass(frozen=True)
+class ExplicitRuffTargetVersion(RuffTargetVersion):
+    version: str
+
+    @property
+    def arguments(self) -> tuple[str, ...]:
+        return ('--target-version', self.version)
+
+
 @dataclass(frozen=True)
 class RuffInvocation:
     """Ruff's interpreter and project directory for settings and isolated diagnostics."""
@@ -65,7 +82,7 @@ class RuffInvocation:
             check=True,
         )
 
-    def target_version(self, relative_path: str) -> str:
+    def target_version(self, relative_path: str) -> RuffTargetVersion:
         """Let Ruff interpret the source project's requires-python in an isolated project."""
         requirement: str | None = None
         project = DeclaredRoot.nearest_pyproject(self.root / relative_path)
@@ -94,11 +111,13 @@ class RuffInvocation:
         )
         if len(versions) != 1:
             raise ValueError(f"{self.root}: Ruff did not report one project Python target")
-        return "py" + versions[0].replace(".", "")
+        if versions[0] == 'none':
+            return RuffTargetVersion()
+        return ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
 
 
 def ruff_unresolved_names(
-    root: Path, relative_paths: Sequence[str], *, target_version: str
+    root: Path, relative_paths: Sequence[str], *, target_version: RuffTargetVersion
 ) -> list[RuffNameSite]:
     """F821/F823 with isolated rules and the source project's resolved language target."""
     if not relative_paths:
@@ -106,8 +125,7 @@ def ruff_unresolved_names(
     completed = RuffInvocation(root).run(
         "check",
         "--isolated",
-        "--target-version",
-        target_version,
+        *target_version.arguments,
         "--no-cache",
         "--exit-zero",
         "--select",

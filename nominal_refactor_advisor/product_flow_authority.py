@@ -1845,6 +1845,7 @@ class ProductFlowRepository(
                 or (name == BuiltinCallName.VARS and not call.arguments.positional)
             )
             and not self._lexical_binding_exists(
+
                 context, LexicalValueReference(name), call.position
             )
         ):

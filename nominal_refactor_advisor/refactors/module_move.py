@@ -12,7 +12,7 @@ from collections.abc import (
     Iterator,
     Mapping,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, cast
@@ -3205,6 +3205,53 @@ class RelocateSymbolClosureToNewModuleOperation(
     """Create a module, move a root-derived dependency closure, and remove former bindings."""
 
 
+@dataclass(frozen=True, kw_only=True)
+class AutomaticModuleDestinationOperationABC(NewModuleSymbolMoveOperationABC):
+    """Resolve an extraction's destination against the stage that executes it."""
+
+    existing_operation_type: ClassVar[type[ModuleSymbolMoveOperation]]
+    new_operation_type: ClassVar[type[ModuleSymbolMoveOperation]]
+
+    def resolve_for_context(
+        self,
+        context: CodemodSelectorContext,
+    ) -> ModuleSymbolMoveOperation:
+        destination = context.module_import_graph.source_file_for_path(self.destination_path)
+        operation_type = (
+            self.new_operation_type if destination is None else self.existing_operation_type
+        )
+        constructor: Callable[..., ModuleSymbolMoveOperation] = operation_type
+        return constructor(**{
+            field.name: getattr(self, field.name)
+            for field in fields(operation_type)
+            if field.init
+        })
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExtractSymbolClosureOperation(
+    AutomaticModuleDestinationOperationABC,
+    DependencyClosureModuleSymbolSelectionOperationABC,
+    SourceBindingPreservingModuleSymbolMoveOperationABC,
+):
+    """Extract a closure into the destination present at execution time."""
+
+    existing_operation_type = MoveSymbolClosureToModuleOperation
+    new_operation_type = ExtractSymbolClosureToNewModuleOperation
+
+
+@dataclass(frozen=True, kw_only=True)
+class RelocateSymbolClosureOperation(
+    AutomaticModuleDestinationOperationABC,
+    DependencyClosureModuleSymbolSelectionOperationABC,
+    SourceBindingRelocatingModuleSymbolMoveOperationABC,
+):
+    """Relocate a closure into the destination present at execution time."""
+
+    existing_operation_type = RelocateSymbolClosureToModuleOperation
+    new_operation_type = RelocateSymbolClosureToNewModuleOperation
+
+
 @dataclass(frozen=True)
 class ImportedNameOwner:
     """The indexed module that declares an imported name, followed through the
@@ -4236,8 +4283,8 @@ class _ModuleIdentityStrings:
         root = self.source_path[: len(self.source_path) - len(path)]
         if not self.successor_path.startswith(root):
             raise ValueError(
-                f"{where} names {path!r} relative to a root "
-                f"{self.successor_path!r} does not share"
+                f"{where} names {path!r} relative to inferred source-path root "
+                f"{root!r}; successor {self.successor_path!r} is outside that root"
             )
         return self.successor_path[len(root):]
 
