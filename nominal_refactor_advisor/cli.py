@@ -186,7 +186,11 @@ from nominal_refactor_advisor.json_reports import (
     json_report_property,
 )
 from nominal_refactor_advisor.lean_export import LeanExportError
-from nominal_refactor_advisor.models import RefactorFinding, RefactorPlan
+from nominal_refactor_advisor.models import (
+    RefactorFinding,
+    RefactorPlan,
+    RefactorPlanFrontier,
+)
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.codemod_cli import run_codemod_argv
 from nominal_refactor_advisor.query import run_query_argv
@@ -2015,9 +2019,8 @@ def format_plans_markdown(plans: list[RefactorPlan]) -> str:
             f"   - Total certified MDL payoff: {total_before} -> {total_after} "
             f"(saves {total_savings} across {len(plans)} plan(s))"
         )
-    lines.append("   - Top next moves (start here to unlock downstream edits):")
-    for rank, plan in enumerate(plans[:3], start=1):
-        lines.append(f"     {rank}. {plan.momentum_headline()}")
+    frontier = RefactorPlanFrontier.from_plans(plans)
+    lines.extend(frontier.markdown_summary_lines())
     for index, plan in enumerate(plans, start=1):
         observed_patterns = ", ".join(
             (

@@ -2482,6 +2482,159 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
         )
         return f"`{self.subsystem}` [{' | '.join(badges)}] — {action}"
 
+    def touched_files(self) -> frozenset[str]:
+        return frozenset(item.file_path for item in self.evidence if item.file_path)
+
+
+@dataclass(frozen=True)
+class RefactorPlanSlice(SemanticRecord):
+    """One disjoint, parallel-claimable connected component of refactor plans."""
+
+    slice_id: str
+    plans: tuple[RefactorPlan, ...]
+    files: tuple[str, ...]
+    certified_mdl_savings: int
+    in_frontier: bool
+
+    def headline(self) -> str:
+        lead = self.plans[0]
+        extra = (
+            f" (+{len(self.plans) - 1} coupled plan(s))"
+            if len(self.plans) > 1
+            else ""
+        )
+        file_label = f"{len(self.files)} file(s)" if self.files else "0 files"
+        return f"`{self.slice_id}` [{file_label}] {lead.momentum_headline()}{extra}"
+
+
+@dataclass(frozen=True)
+class RefactorPlanFrontier(SemanticRecord):
+    """Bounded leverage frontier separating parallel-claimable wins from long-tail polish."""
+
+    slices: tuple[RefactorPlanSlice, ...]
+    total_certified_savings: int
+    frontier_savings: int
+
+    @property
+    def frontier_slices(self) -> tuple[RefactorPlanSlice, ...]:
+        return tuple(item for item in self.slices if item.in_frontier)
+
+    @property
+    def long_tail_slices(self) -> tuple[RefactorPlanSlice, ...]:
+        return tuple(item for item in self.slices if not item.in_frontier)
+
+    def has_high_leverage_moves(self) -> bool:
+        return bool(self.frontier_slices)
+
+    @classmethod
+    def from_plans(
+        cls,
+        plans: list[RefactorPlan] | tuple[RefactorPlan, ...],
+        *,
+        target_share: float = 0.80,
+        min_slice_savings: int = 2,
+    ) -> Self:
+        if not plans:
+            return cls(slices=(), total_certified_savings=0, frontier_savings=0)
+        ranked = sorted(plans, key=RefactorPlan.leverage_sort_key)
+        components = cls._partition_disjoint_components(ranked)
+        total_savings = sum(
+            plan.outcome.description_length_savings for plan in ranked
+        )
+        raw_slices: list[tuple[int, tuple[RefactorPlan, ...], tuple[str, ...]]] = []
+        for component in components:
+            ordered = tuple(sorted(component, key=RefactorPlan.leverage_sort_key))
+            files = tuple(
+                sorted({fp for plan in ordered for fp in plan.touched_files()})
+            )
+            savings = sum(
+                plan.outcome.description_length_savings for plan in ordered
+            )
+            raw_slices.append((savings, ordered, files))
+        raw_slices.sort(key=lambda item: (-item[0], item[1][0].leverage_sort_key()))
+
+        built: list[RefactorPlanSlice] = []
+        cumulative = 0
+        for idx, (savings, ordered, files) in enumerate(raw_slices, start=1):
+            in_frontier = False
+            if total_savings > 0 and savings > 0:
+                if idx == 1 or (
+                    savings >= min_slice_savings
+                    and cumulative < total_savings * target_share
+                ):
+                    in_frontier = True
+                    cumulative += savings
+            built.append(
+                RefactorPlanSlice(
+                    slice_id=f"S{idx}",
+                    plans=ordered,
+                    files=files,
+                    certified_mdl_savings=savings,
+                    in_frontier=in_frontier,
+                )
+            )
+        return cls(
+            slices=tuple(built),
+            total_certified_savings=total_savings,
+            frontier_savings=cumulative,
+        )
+
+    @staticmethod
+    def _partition_disjoint_components(
+        plans: list[RefactorPlan],
+    ) -> list[list[RefactorPlan]]:
+        parent = list(range(len(plans)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        file_owner: dict[str, int] = {}
+        for idx, plan in enumerate(plans):
+            for file_path in plan.touched_files():
+                owner = file_owner.get(file_path)
+                if owner is None:
+                    file_owner[file_path] = idx
+                else:
+                    ra, rb = find(owner), find(idx)
+                    if ra != rb:
+                        parent[rb] = ra
+
+        grouped: dict[int, list[RefactorPlan]] = {}
+        for idx, plan in enumerate(plans):
+            grouped.setdefault(find(idx), []).append(plan)
+        return list(grouped.values())
+
+    def markdown_summary_lines(self) -> tuple[str, ...]:
+        frontier = self.frontier_slices
+        if not frontier:
+            return (
+                "   - Frontier status: NO_HIGH_LEVERAGE_MOVES "
+                "(0 certified MDL savings above threshold — stop structural cleanup "
+                "unless explicitly targeting a file)",
+            )
+        pct = round(100 * self.frontier_savings / self.total_certified_savings)
+        lines = [
+            "   - High-leverage frontier "
+            f"({len(frontier)} disjoint claimable slice(s) — "
+            f"{self.frontier_savings}/{self.total_certified_savings} certified MDL "
+            f"savings [{pct}%]; zero file overlap between slices):"
+        ]
+        for item in frontier:
+            lines.append(f"     {item.headline()}")
+        tail = self.long_tail_slices
+        if tail:
+            tail_plans = sum(len(item.plans) for item in tail)
+            tail_savings = sum(item.certified_mdl_savings for item in tail)
+            lines.append(
+                f"   - Stopping line: {tail_plans} remaining long-tail plan(s) "
+                f"({tail_savings} certified savings across {len(tail)} slice(s)) — "
+                "stop here unless explicitly targeting those files."
+            )
+        return tuple(lines)
+
 
 @dataclass(frozen=True)
 class AnalysisReport(SemanticRecord):
