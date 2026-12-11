@@ -2572,7 +2572,22 @@ class CliArguments:
             spec.add_to_parser(parser)
         args = parser.parse_args(argv)
         SearchBudgetArguments.require_search(parser, args)
-        return cls(parser, args, argv)
+        invocation = cls(parser, args, argv)
+        invocation.require_valid()
+        return invocation
+
+    def require_valid(self) -> None:
+        """Settle option-only errors before an invocation can enter admission."""
+        selected = self.selected_command_type
+        if self.args.codemod_plan_out is not None and not (
+            selected is not None and selected.supports_plan_output()
+        ):
+            self.parser.error("--codemod-plan-out requires a plan-producing codemod command")
+        mode = self.execution_mode
+        mode.require_valid(self.parser, projection_requested=self.args.codemod_project_findings)
+        if selected is not None:
+            selected.require_execution_mode(self.parser, mode)
+            selected.require_plan_input(self.parser, self.args)
 
     @cached_property
     def selected_command_type(self) -> type[CliCommand] | None:
@@ -5081,25 +5096,9 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
 @heavy_run(lambda invocation: invocation.argv)
 def _main_without_deadline(invocation: CliArguments) -> int:
     """Run the command-line interface and return a process status code."""
-    parser, args = invocation.parser, invocation.args
-
     selected_command_type = invocation.selected_command_type
-    if args.codemod_plan_out is not None and not (
-        selected_command_type is not None
-        and selected_command_type.supports_plan_output()
-    ):
-        parser.error("--codemod-plan-out requires a plan-producing codemod command")
     codemod_execution_mode = invocation.execution_mode
-    codemod_execution_mode.require_valid(
-        parser,
-        projection_requested=args.codemod_project_findings,
-    )
     if selected_command_type is not None:
-        selected_command_type.require_execution_mode(
-            parser,
-            codemod_execution_mode,
-        )
-        selected_command_type.require_plan_input(parser, args)
         early_exit_code = selected_command_type.run_before_scan(invocation)
         if early_exit_code is not None:
             return early_exit_code
