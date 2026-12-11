@@ -16,7 +16,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.query_ast_probes import (
@@ -1031,7 +1031,7 @@ class _FormattedPartProbe(ShallowAstNodeProbe):
                 self.refs.append(key)
 
 
-class _ReferenceAndFieldCollector(ast.NodeVisitor):
+class _ReferenceAndFieldCollector(AstNodeVisitor):
     """Single-pass AST collector for cross-module refs, typed field accesses, calls, rosters, and argv builders."""
 
     def __init__(

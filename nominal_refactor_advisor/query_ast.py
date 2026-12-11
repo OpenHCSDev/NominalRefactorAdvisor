@@ -20,7 +20,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import BuiltinCall
 from nominal_refactor_advisor.class_creation_store import (
     CreatedClassStore,
@@ -534,7 +534,7 @@ def _resolve_expr_to_symbol(
     return dotted
 
 
-class _FreeNameCollector(ast.NodeVisitor):
+class _FreeNameCollector(AstNodeVisitor):
     """Pure-visitor lexical free-name collector for one top-level declaration."""
 
     def __init__(
@@ -639,7 +639,7 @@ class _DeclarationFreeNames:
         return self._declarations[node]
 
 
-class _NestedImportCollector(ast.NodeVisitor):
+class _NestedImportCollector(AstNodeVisitor):
     def __init__(self, recorder: _ImportStatementCollector) -> None:
         self._recorder = recorder
 
@@ -1076,7 +1076,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
             )
 
 
-class _MemberSourceSpanVisitor(ast.NodeVisitor):
+class _MemberSourceSpanVisitor(AstNodeVisitor):
     """Locate the exact `(start_line, end_line)` for a class member declaration."""
 
     def __init__(self, target_line: int) -> None:
