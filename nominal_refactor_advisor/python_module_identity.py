@@ -52,6 +52,14 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
     import_name: str
 
     @classmethod
+    def from_retained_name(
+        cls, path: Path, import_name: str,
+    ) -> PythonModulePathIdentity:
+        """Keep a captured import name without rediscovering live path geometry."""
+
+        return cls(path=path, import_name=import_name)
+
+    @classmethod
     def from_path(
         cls,
         path: Path,

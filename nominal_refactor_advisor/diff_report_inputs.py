@@ -10,7 +10,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import code_identity
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedGitRef
+from nominal_refactor_advisor.submission_inputs import DiffInvocationFields, SubmittedGitRef
 
 
 @dataclass(frozen=True)
@@ -104,8 +104,17 @@ class DiffCaptureProvenance(DataclassJsonReport):
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class DiffReportContext(DiffInvocationFields):
+    """Execution context exposed by a receipt and included in its reuse identity."""
+
+    environment: ReportEnvironment
+    analysis_roots: tuple[str, ...]
+    submitted_git_ref: SubmittedGitRef
+
+
 @dataclass(frozen=True)
-class DiffInputReceipt(DataclassJsonReport):
+class DiffInputReceipt(DiffReportContext, DataclassJsonReport):
     """Sources actually parsed, not files reread later. None means no diff scan ran.
 
     Signatures identify UTF-8 source text; they do not contain that text. Distribution
@@ -113,13 +122,9 @@ class DiffInputReceipt(DataclassJsonReport):
     compiler session. Paths are the public API inputs, not an inferred CLI invocation.
     """
 
-    invocation: DiffInvocation
-    environment: ReportEnvironment
-    analysis_roots: tuple[str, ...]
     head: DiffSourceInput | None
     base: DiffSourceInput | None
     project_declarations_identity: str | None
-    submitted_git_ref: SubmittedGitRef
     capture_provenance: DiffCaptureProvenance = field(
         default_factory=DiffCaptureProvenance, init=False,
     )
