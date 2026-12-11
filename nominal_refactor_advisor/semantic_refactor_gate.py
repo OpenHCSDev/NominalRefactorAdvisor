@@ -28,7 +28,9 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityDiscoveryRequired,
     FindingDescentCertificateAuthority,
     PresentationProjectionKind,
+    RepositoryBackedDescentCertificateSelection,
     ResolvedDescentCertificate,
+    ResolvedDescentCertificateSelection,
     SemanticAuthorityKind,
     SemanticDescentGraph,
     build_finding_backed_semantic_descent_graph,
@@ -82,6 +84,23 @@ class DescentCertificateFindingAuthority(FindingDescentCertificateAuthority):
         for finding in findings:
             groups[self.group_key_for_finding(finding)].append(finding)
         return tuple(tuple(group) for group in groups.values())
+
+
+@dataclass(frozen=True)
+class RepositoryBackedDescentAuthority(DescentCertificateFindingAuthority):
+    """Resolve finding-backed certificates against repository-proved nominal authorities."""
+
+    repository_graph: SemanticDescentGraph
+
+    def _selection(
+        self,
+        certificates: tuple[ResolvedDescentCertificate, ...],
+    ) -> ResolvedDescentCertificateSelection:
+        return RepositoryBackedDescentCertificateSelection(
+            graph=self.graph,
+            certificates=certificates,
+            repository_graph=self.repository_graph,
+        )
 
 
 @dataclass(frozen=True)
@@ -339,6 +358,22 @@ class SemanticRefactorGateReport(SemanticRecord):
         )
 
     @classmethod
+    def from_certificate_authority(
+        cls,
+        ssot_findings: tuple[RefactorFinding, ...],
+        authority: DescentCertificateFindingAuthority,
+    ) -> SemanticRefactorGateReport:
+        boundary_evidence = cls._boundary_evidence(ssot_findings, authority)
+        return cls(
+            boundary_evidence=boundary_evidence,
+            authority_discovery_findings=(
+                AuthorityDiscoveryRequiredFindingProjection.findings_for_boundary_evidence(
+                    boundary_evidence
+                )
+            ),
+        )
+
+    @classmethod
     def from_findings(
         cls,
         findings: tuple[RefactorFinding, ...] = (),
@@ -347,16 +382,26 @@ class SemanticRefactorGateReport(SemanticRecord):
         finding_descent_graph = build_finding_backed_semantic_descent_graph(
             ssot_findings,
         )
-        boundary_evidence = cls._boundary_evidence(
+        return cls.from_certificate_authority(
             ssot_findings,
-            finding_descent_graph,
+            DescentCertificateFindingAuthority(finding_descent_graph),
         )
-        return cls(
-            boundary_evidence=boundary_evidence,
-            authority_discovery_findings=(
-                AuthorityDiscoveryRequiredFindingProjection.findings_for_boundary_evidence(
-                    boundary_evidence
-                )
+
+    @classmethod
+    def from_repository_graph(
+        cls,
+        findings: tuple[RefactorFinding, ...],
+        repository_graph: SemanticDescentGraph,
+    ) -> SemanticRefactorGateReport:
+        ssot_findings = ssot_authority_findings(findings)
+        finding_descent_graph = build_finding_backed_semantic_descent_graph(
+            ssot_findings,
+        )
+        return cls.from_certificate_authority(
+            ssot_findings,
+            RepositoryBackedDescentAuthority(
+                graph=finding_descent_graph,
+                repository_graph=repository_graph,
             ),
         )
 
@@ -375,11 +420,8 @@ class SemanticRefactorGateReport(SemanticRecord):
     @staticmethod
     def _boundary_evidence(
         ssot_findings: tuple[RefactorFinding, ...],
-        finding_descent_graph: SemanticDescentGraph,
+        certificate_authority: DescentCertificateFindingAuthority,
     ) -> tuple[SemanticRefactorBoundaryEvidence, ...]:
-        certificate_authority = DescentCertificateFindingAuthority(
-            finding_descent_graph
-        )
         items = tuple(
             SemanticRefactorBoundaryEvidence.from_ssot_finding_group(
                 group,
@@ -432,6 +474,11 @@ class SemanticRefactorGateReport(SemanticRecord):
             (
                 "   - Application gate: each touched projection requires a proved "
                 "descent from its load-bearing authority."
+            ),
+            (
+                "   - Ownership rule: own shared state on a base, subclass, or mixin "
+                "(hoist-base, adopt-mixin, bind-leading-arg) rather than threading "
+                "`= None` parameters or pass-through wrappers."
             ),
             (
                 "   - A boundary evidence group is not an application order or a "

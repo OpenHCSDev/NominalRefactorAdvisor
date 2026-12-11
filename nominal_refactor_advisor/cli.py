@@ -506,7 +506,18 @@ _CLI_ARGUMENT_SPECS = (
         CliArgumentSpec(
             flags=("--include-plans",),
             action="store_true",
-            help="Also emit non-actionable subsystem structural hypotheses.",
+            dest="include_plans",
+            default=True,
+            default_supplied=True,
+            help="Emit subsystem structural hypotheses (default: on; disable with --no-plans).",
+        ),
+        CliArgumentSpec(
+            flags=("--no-plans",),
+            action="store_false",
+            dest="include_plans",
+            default=True,
+            default_supplied=True,
+            help="Skip subsystem structural hypotheses.",
         ),
         CliArgumentSpec(
             flags=("--include-execution-plan",),
@@ -524,7 +535,18 @@ _CLI_ARGUMENT_SPECS = (
         CliArgumentSpec(
             flags=("--include-economics",),
             action="store_true",
-            help="Emit portfolio-level payoff economics.",
+            dest="include_economics",
+            default=True,
+            default_supplied=True,
+            help="Emit portfolio-level payoff economics (default: on; disable with --no-economics).",
+        ),
+        CliArgumentSpec(
+            flags=("--no-economics",),
+            action="store_false",
+            dest="include_economics",
+            default=True,
+            default_supplied=True,
+            help="Skip portfolio-level payoff economics.",
         ),
         CliArgumentSpec(
             flags=("--include-change-budget",),
@@ -1143,16 +1165,17 @@ class JsonPayloadStructuralOverlapPolicy:
 class JsonPreparseCachePayloadMode(Enum):
     """Pre-parse cache payload mode for scans."""
 
-    DISABLED = ("disabled", False, False)
-    EXACT_FINDINGS = ("exact_findings", False, False)
-    LOOP_SUMMARY = ("loop_summary", True, False)
-    SEMANTIC_GRAPH_PAYLOAD = ("semantic_graph_payload", False, True)
+    DISABLED = ("disabled", False, False, False)
+    EXACT_FINDINGS = ("exact_findings", False, False, True)
+    LOOP_SUMMARY = ("loop_summary", True, False, False)
+    SEMANTIC_GRAPH_PAYLOAD = ("semantic_graph_payload", False, True, True)
 
     def __new__(
         cls,
         value: str,
         evidence_local_partial: bool,
         focused_evidence_local_partial: bool,
+        requires_semantic_descent_cache: bool,
     ) -> JsonPreparseCachePayloadMode:
         member = object.__new__(cls)
         member._value_ = value
@@ -1163,10 +1186,12 @@ class JsonPreparseCachePayloadMode(Enum):
         value: str,
         evidence_local_partial: bool,
         focused_evidence_local_partial: bool,
+        requires_semantic_descent_cache: bool,
     ) -> None:
         del value
         self._evidence_local_partial = evidence_local_partial
         self._focused_evidence_local_partial = focused_evidence_local_partial
+        self._requires_semantic_descent_cache = requires_semantic_descent_cache
 
     @property
     def enabled(self) -> bool:
@@ -1174,7 +1199,7 @@ class JsonPreparseCachePayloadMode(Enum):
 
     @property
     def requires_semantic_descent_cache(self) -> bool:
-        return self is type(self).SEMANTIC_GRAPH_PAYLOAD
+        return self._requires_semantic_descent_cache
 
     def reuse_policy(self, *, focused_report_filter: bool) -> FastCacheReusePolicy:
         evidence_local_partial = self._evidence_local_partial or (
@@ -1492,13 +1517,24 @@ class JsonLoopCachePayloadBuilder:
 
 @dataclass(frozen=True, kw_only=True)
 class JsonSemanticDescentPayloadSource:
-    """Repository graph source for the semantic-descent JSON section."""
+    """Repository graph source for semantic-descent and refactor-gate reports."""
 
     modules: ParsedModuleSet
     graph_source: SemanticDescentGraphAnalysisSource = field(
         default_factory=SemanticDescentGraphAnalysisSource
     )
     held_graph: SemanticDescentGraphHolding = NO_HELD_GRAPH
+
+    def semantic_refactor_gate(
+        self,
+        findings: tuple[RefactorFinding, ...],
+    ) -> SemanticRefactorGateReport:
+        return self.held_graph.answer(
+            SourceBackedSemanticRefactorGateQuestion(
+                findings=findings,
+                source=self,
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -1523,6 +1559,35 @@ class RepositoryGraphPayload(SemanticDescentGraphQuestion[None]):
     def absent(self) -> None:
         if self.source.modules:
             self.held(self.source.graph_source.graph_for_modules(self.source.modules))
+
+
+@dataclass(frozen=True)
+class SemanticRefactorGateQuestion(
+    SemanticDescentGraphQuestion[SemanticRefactorGateReport]
+):
+    """Resolve the semantic refactor gate against a held repository graph when present."""
+
+    findings: tuple[RefactorFinding, ...]
+
+    def held(self, graph: SemanticDescentGraph) -> SemanticRefactorGateReport:
+        return SemanticRefactorGateReport.from_repository_graph(self.findings, graph)
+
+    def absent(self) -> SemanticRefactorGateReport:
+        return SemanticRefactorGateReport.from_findings(self.findings)
+
+
+@dataclass(frozen=True)
+class SourceBackedSemanticRefactorGateQuestion(SemanticRefactorGateQuestion):
+    """Resolve the gate from the held graph, or build it from parsed modules when absent."""
+
+    source: JsonSemanticDescentPayloadSource
+
+    def absent(self) -> SemanticRefactorGateReport:
+        if self.source.modules:
+            return self.held(
+                self.source.graph_source.graph_for_modules(self.source.modules)
+            )
+        return super().absent()
 
 
 @dataclass(frozen=True)
@@ -1631,7 +1696,7 @@ class JsonPayloadBuilder:
         )
         if sections.semantic_refactor_gate:
             started = perf_counter()
-            semantic_gate_report = SemanticRefactorGateReport.from_findings(
+            semantic_gate_report = semantic_descent_source.semantic_refactor_gate(
                 tuple(self.findings)
             )
             payload["semantic_refactor_gate"] = json_report_object(semantic_gate_report)
@@ -2135,6 +2200,12 @@ class MarkdownReportRenderer(ABC):
     def join_sections(self, sections: list[str]) -> str:
         return self.section_separator.join(section for section in sections if section)
 
+    def semantic_gate_report(
+        self,
+        findings: list[RefactorFinding],
+    ) -> SemanticRefactorGateReport:
+        return SemanticRefactorGateReport.from_findings(tuple(findings))
+
     def report(
         self,
         findings: list[RefactorFinding],
@@ -2185,10 +2256,15 @@ class MarkdownReportRenderer(ABC):
                             "the owning ABC/family/mixin and delete every restated copy, "
                             "compatibility shim, silent fallback, and dead path — no micro-PRs."
                         ),
+                        (
+                            "- Prefer owning/inheriting shared state on a base, subclass, or mixin "
+                            "(`hoist-base`, `adopt-mixin`, `bind-leading-arg`) over threading "
+                            "`= None` parameters across callers or adding pass-through wrappers."
+                        ),
                     )
                 )
             )
-        semantic_gate_report = SemanticRefactorGateReport.from_findings(tuple(findings))
+        semantic_gate_report = self.semantic_gate_report(findings)
         if semantic_gate_report.active:
             sections.append(semantic_gate_report.markdown())
         if not semantic_gate_report.active:
@@ -2392,6 +2468,19 @@ class StandardMarkdownReportRenderer(MarkdownReportRenderer):
     @property
     def section_separator(self) -> str:
         return "\n\n"
+
+
+@dataclass(frozen=True)
+class SourceBackedMarkdownReportRenderer(StandardMarkdownReportRenderer):
+    """Markdown renderer resolving semantic-gate authority against repository declarations."""
+
+    semantic_descent_source: JsonSemanticDescentPayloadSource
+
+    def semantic_gate_report(
+        self,
+        findings: list[RefactorFinding],
+    ) -> SemanticRefactorGateReport:
+        return self.semantic_descent_source.semantic_refactor_gate(tuple(findings))
 
 
 MARKDOWN_RENDERER = StandardMarkdownReportRenderer()
@@ -5229,7 +5318,6 @@ def _scan_main(
                 and json_payload_profile is JsonPayloadProfile.loop
                 and not path_scope.has_report_filter
                 and not args.include_execution_plan
-                and not args.include_plans
                 and not args.plans_only
             ):
                 summary_cache_result = fast_cache_authority.summary_result()
@@ -5370,6 +5458,11 @@ def _scan_main(
     if codemod_execution_result is not None:
         return codemod_execution_result
 
+    semantic_descent_source = JsonSemanticDescentPayloadSource(
+        modules=modules,
+        graph_source=semantic_descent_analysis_source,
+        held_graph=scan_outcome.semantic_descent_graph,
+    )
     if args.json:
         json_findings = [] if args.plans_only else findings
         print(
@@ -5386,11 +5479,7 @@ def _scan_main(
                         execution_plan=execution_plan,
                         scan_guard_report=architecture_guard_report,
                         source_snapshot=source_snapshot,
-                        semantic_descent_source=JsonSemanticDescentPayloadSource(
-                            modules=modules,
-                            graph_source=semantic_descent_analysis_source,
-                            held_graph=scan_outcome.semantic_descent_graph,
-                        ),
+                        semantic_descent_source=semantic_descent_source,
                         payload_sections=json_payload_profile.sections,
                         raw_findings=args.raw_findings,
                     )
@@ -5401,7 +5490,7 @@ def _scan_main(
     else:
         if args.plans_only:
             sections = []
-            semantic_gate_report = SemanticRefactorGateReport.from_findings(
+            semantic_gate_report = semantic_descent_source.semantic_refactor_gate(
                 tuple(findings)
             )
             if semantic_gate_report.active:
@@ -5426,7 +5515,9 @@ def _scan_main(
             print("\n\n".join(sections))
         else:
             print(
-                MARKDOWN_RENDERER.report(
+                SourceBackedMarkdownReportRenderer(
+                    semantic_descent_source=semantic_descent_source,
+                ).report(
                     findings,
                     plans,
                     execution_plan=execution_plan,
