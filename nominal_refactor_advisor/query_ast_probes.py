@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ast
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
 from collections.abc import Iterator, Sequence
-from typing import ClassVar
+from functools import cached_property
+from typing import ClassVar, Self
 
-from nominal_refactor_advisor.ast_field_decoders import optional_values
+from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
@@ -518,56 +520,131 @@ class _CallNodeProbe(ShallowAstNodeProbe):
         return probe.call
 
 
-class _FirstUseProbe(ast.NodeVisitor):
-    """Each occurrence of `bound` keyed by source position, ranked: a method call on it (2)
-    outranks an attribute read of it (1), which outranks the bare occurrence (0) both contain."""
+class _ModuleSyntaxProbe(ast.NodeVisitor):
+    """Cooperative syntax visitors share one complete, demand-driven module walk."""
 
-    def __init__(self, bound: str) -> None:
-        self.bound = bound
-        self.uses: dict[tuple[int, int], tuple[int, str, bool]] = {}
+    def __init__(self, tree: ast.Module) -> None:
+        super().__init__()
+        self._tree = tree
 
-    def _note(self, node: ast.expr, rank: int, member: str = "", literal: bool = False) -> None:
+    @classmethod
+    def of(cls, tree: ast.Module) -> Self:
+        return cls(tree)
+
+    @cached_property
+    def collected(self) -> None:
+        self.visit(self._tree)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.generic_visit(node)
+
+
+class _FirstUseIndex(_ModuleSyntaxProbe):
+    """Positioned uses of original assignment targets, collected once per module.
+
+    Uses retain the original ranking: method receiver (2), attribute receiver (1),
+    bare occurrence (0). Source intervals select a statement-list suffix without
+    visiting that suffix again, including nested definitions and decorators.
+    """
+
+    def __init__(self, tree: ast.Module) -> None:
+        super().__init__(tree)
+        self._wanted: dict[type[ast.expr], dict[int, set[str]]] = {}
+        self._weights: dict[ast.AST, int] = {}
+        self._labels: dict[ast.expr, str] = {}
+        self._uses: dict[str, dict[tuple[int, int], tuple[int, str, bool]]] = {}
+
+    @cached_property
+    def _positions(self) -> dict[str, tuple[tuple[int, int], ...]]:
+        _ = self.collected
+        return {bound: tuple(sorted(uses)) for bound, uses in self._uses.items()}
+
+    def label(self, node: ast.expr) -> str:
+        if node not in self._labels:
+            self._labels[node] = node.id if isinstance(node, ast.Name) else ast.unparse(node)
+        return self._labels[node]
+
+    def _syntax_weight(self, node: ast.AST) -> int:
+        pending = [(node, False)]
+        while pending:
+            current, expanded = pending.pop()
+            if current in self._weights:
+                continue
+            if expanded:
+                self._weights[current] = 1 + sum(
+                    self._weights[child] for child in ast.iter_child_nodes(current)
+                )
+            else:
+                pending.append((current, True))
+                pending.extend(
+                    (child, False)
+                    for child in ast.iter_child_nodes(current)
+                    if child not in self._weights
+                )
+        return self._weights[node]
+
+    def include_target(self, target: ast.expr) -> None:
+        """Register an inferred construction before the shared syntax walk starts."""
+        self._wanted.setdefault(type(target), {}).setdefault(
+            self._syntax_weight(target), set()
+        ).add(self.label(target))
+
+    def _note(
+        self, node: ast.expr, rank: int, member: str = "", call: ast.Call | None = None
+    ) -> None:
+        # Equal unparsed expressions from parsed source have the same shape.
+        # Weight each original subtree once: formatting every growing attribute
+        # prefix would otherwise make an unrelated long chain quadratic again.
+        wanted = self._wanted.get(type(node))
+        if wanted is None:
+            return
+        labels: set[str] | None
+        if isinstance(node, ast.Name):
+            # Parsed names differ in spelling/context, never in subtree size.
+            labels = next(iter(wanted.values()))
+        else:
+            labels = wanted.get(self._syntax_weight(node))
+        if labels is None:
+            return
+        bound = self.label(node)
+        if bound not in labels:
+            return
+        uses = self._uses.setdefault(bound, {})
         position = (node.lineno, node.col_offset)
-        if rank > self.uses.get(position, (-1, "", False))[0]:
-            self.uses[position] = (rank, member, literal)
+        if rank > uses.get(position, (-1, "", False))[0]:
+            uses[position] = (rank, member, call is not None and _passes_literal(call))
 
     def visit_Call(self, node: ast.Call) -> None:
         method = _method_call(node)
-        if method is not None and ast.unparse(method[1]) == self.bound:
-            self._note(method[1], 2, method[2], _passes_literal(node))
-        self.generic_visit(node)
+        if method is not None:
+            self._note(method[1], 2, method[2], node)
+        super().visit_Call(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if ast.unparse(node.value) == self.bound:
-            self._note(node.value, 1)
-        if ast.unparse(node) == self.bound:
-            self._note(node, 0)
+        self._note(node.value, 1)
+        self._note(node, 0)
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self.bound:
-            self._note(node, 0)
+        self._note(node, 0)
 
-
-def _first_use(statements: Sequence[ast.stmt], target: ast.expr) -> tuple[str, bool, bool]:
-    """The first local use of the object assigned to `target`.
-
-    Return its first method, whether it passes a literal, and whether the object is handed on.
-    An unread local name stays local. An unread attribute, subscript or unpacking target stores
-    the object beyond this local binding: later consumption belongs to that storage owner.
-    """
-
-    probe = _FirstUseProbe(ast.unparse(target))
-    for stmt in statements:
-        probe.visit(stmt)
-    if not probe.uses:
-        match target:
-            case ast.Name():
-                return "", False, False
-            case _:
-                return "", False, True
-    rank, member, literal = probe.uses[min(probe.uses)]
-    return member, literal, rank == 0
+    def for_suffix(
+        self, block: Sequence[ast.stmt], position: int, target: ast.expr
+    ) -> tuple[str, bool, bool]:
+        """First use strictly in the subsequent sibling statements, not the assignment."""
+        bound = self.label(target)
+        positions = self._positions.get(bound, ())
+        if position + 1 < len(block) and positions:
+            first, last = block[position + 1], block[-1]
+            if last.end_lineno is None or last.end_col_offset is None:
+                raise ValueError("First-use indexing requires positioned parsed statements")
+            start = (statement_start_line(first), first.col_offset)
+            end = (last.end_lineno, last.end_col_offset)
+            offset = bisect_left(positions, start)
+            if offset < len(positions) and positions[offset] < end:
+                rank, member, literal = self._uses[bound][positions[offset]]
+                return member, literal, rank == 0
+        return "", False, not isinstance(target, ast.Name)
 
 
 def _self_call(node: ast.expr, leading: str) -> str:
