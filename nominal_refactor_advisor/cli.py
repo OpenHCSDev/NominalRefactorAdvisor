@@ -2030,6 +2030,8 @@ def format_plans_markdown(plans: list[RefactorPlan]) -> str:
                 f"{plan.outcome.description_length_after}; certified savings "
                 f"{plan.outcome.description_length_savings}"
             )
+        for line in plan.factorization_prescription_lines():
+            lines.append(f"   - {line}")
         for title in plan.supporting_findings[:5]:
             lines.append(f"   - Supporting finding: {title}")
         for item in plan.evidence:
