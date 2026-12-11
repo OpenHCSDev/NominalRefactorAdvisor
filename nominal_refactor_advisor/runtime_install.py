@@ -20,10 +20,7 @@ from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 
 def _base_python() -> Path:
-    executable = sysconfig.get_config_var("EXENAME")
-    if not isinstance(executable, str):
-        raise ValueError("Python's build configuration has no base executable")
-    return Path(executable).resolve(strict=True)
+    return Path(sysconfig.get_config_var("EXENAME")).resolve(strict=True)
 
 
 @dataclass(frozen=True)
