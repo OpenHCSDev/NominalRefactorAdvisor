@@ -59,10 +59,11 @@ class ParameterMethodCalls(AnsweredMethod):
     Other member operations retain AnsweredMethod's existing super policy.
     """
 
-    def super_references(
+    def collect_super_references(
         self, receiver: TypedReceiver, parents: Mapping[ast.AST, ast.AST],
-    ) -> tuple[TypedReceiver, ...]:
-        return (receiver,)
+        receivers: list[TypedReceiver],
+    ) -> None:
+        receivers.append(receiver)
 
     @cached_property
     def calls_by_target(self) -> dict[
@@ -103,8 +104,9 @@ class ParameterMethodCalls(AnsweredMethod):
                 ordinary.append(receiver)
                 continue
             site = receiver.site
-            if site is None or site.call is None:
+            if site is None:
                 raise NeedsInput(f"{receiver.where} needs original super invocation binding", NeededInput.PROOF)
+            call = site.require_parameter_invocation(receiver.where)
             resolutions = self.calls_by_target.get(
                 (site.file_path, SourceByteSpan.require_node(site.attribute))
             )
@@ -128,7 +130,7 @@ class ParameterMethodCalls(AnsweredMethod):
             if selected and len(selected) != len(bound):
                 raise NeedsInput(f"{receiver.where} super destination has mixed declarations", NeededInput.PROOF)
             if selected:
-                native.append(MethodCall(site.file_path, site.attribute, site.call))
+                native.append(MethodCall(site.file_path, site.attribute, call))
         uses = (*self.answered_uses(self.reaching(ordinary)), *native)
         if any(
             other is not use and other.node in ast.walk(use.node)

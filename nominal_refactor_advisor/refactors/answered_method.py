@@ -559,16 +559,13 @@ class AnsweredMethod:
                     continue
                 where = f"{parsed.file_path}:{node.lineno}"
                 parent = parents.get(node)
-                site = MethodReference(
-                    parsed.file_path, node,
-                    parent if isinstance(parent, ast.Call) and parent.func is node else None,
-                )
+                site = MethodReference.at_attribute(parsed.file_path, node, parent)
                 if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and (
                     node.value.func.id == "super"
                 ):
-                    receivers.extend(self.super_references(
-                        TypedReceiver(parsed, node.value, node, where, site), parents,
-                    ))
+                    self.collect_super_references(
+                        TypedReceiver(parsed, node.value, node, where, site), parents, receivers,
+                    )
                     continue
                 receivers.append(TypedReceiver(parsed, node.value, node, where, site))
         return receivers
@@ -579,15 +576,15 @@ class AnsweredMethod:
 
         raise ValueError(f"{where} reaches {self.name!r} by a string")
 
-    def super_references(
+    def collect_super_references(
         self, receiver: TypedReceiver, parents: Mapping[ast.AST, ast.AST],
-    ) -> tuple[TypedReceiver, ...]:
-        """The existing family policy; native per-invocation consumers may defer it."""
+        receivers: list[TypedReceiver],
+    ) -> None:
+        """Apply the family policy eagerly at the original reference traversal cut."""
         if _enclosing_class(
             self.snapshot, receiver.parsed.file_path, receiver.anchor, parents,
         ) in self.family:
-            return (self.super_read(receiver),)
-        return ()
+            receivers.append(self.super_read(receiver))
 
     def super_read(self, receiver: TypedReceiver) -> TypedReceiver:
         """A `super()` read of the member from inside the family: by default the proof
@@ -2752,35 +2749,54 @@ class TypedReceiver:
 
 @dataclass(frozen=True)
 class MethodReference:
-    """One attribute reference by the method's name, called or not, before its receiver is typed."""
+    """An uncalled member read; later invocations still need receiver proof."""
 
     file_path: str
     attribute: ast.Attribute
-    call: ast.Call | None
+
+    @staticmethod
+    def at_attribute(
+        file_path: str, attribute: ast.Attribute, parent: ast.AST | None,
+    ) -> MethodReference:
+        """Decide immediate-call syntax once from the original indexed parent."""
+        if isinstance(parent, ast.Call) and parent.func is attribute:
+            return CalledMethodReference(file_path, attribute, parent)
+        return MethodReference(file_path, attribute)
 
     @property
     def where(self) -> str:
         return f"{self.file_path}:{self.attribute.lineno}"
 
     def may_pass_keyword(self, name: str) -> bool:
-        """Whether this reference can bind `name` by keyword: a call naming it or
-        spreading `**`, or a reference not called here, whose later calls no proof sees.
-        A call passing only positional arguments and other keywords cannot."""
+        """An uncalled reference's later keyword arguments are not known."""
+        return True
 
-        if self.call is None:
-            return True
+    def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool:
+        """An uncalled reference's later descriptor binding is not known."""
+        return True
+
+    def require_parameter_invocation(self, where: str) -> ast.Call:
+        """Require immediate syntax, not a proved destination or activation."""
+        raise NeedsInput(f"{where} needs original super invocation binding", NeededInput.PROOF)
+
+    def answer(self, owner, binding):
+        raise ValueError(f'{self.where} uses {owner.name!r} other than by calling it')
+
+
+@dataclass(frozen=True)
+class CalledMethodReference(MethodReference):
+    """A member's original immediate call, before its receiver is typed."""
+
+    call: ast.Call
+
+    def may_pass_keyword(self, name: str) -> bool:
+        """Only actual named keywords or unpacking can pass this keyword."""
         keywords = CallKeywords.of(self.call.keywords)
         return bool(keywords.splats) or name in keywords.names
 
     def may_bind_signatures(self, signatures: tuple[CompactFunctionSignature, ...]) -> bool:
-        """Whether any signature can answer this call in either descriptor form.
-
-        Uncalled references, unknown signatures, and unpacking need receiver proof.
-        """
-
+        """Bind actual syntax in both descriptor forms; keep unknowns conservative."""
         if not signatures:
-            return True
-        if self.call is None:
             return True
         arguments = CompactCallArguments.from_call(self.call, lambda value: value)
         if any(argument.is_unpacked for argument in arguments.positional) or any(
@@ -2795,11 +2811,12 @@ class MethodReference:
             for receiver_count in (0, 1)
         )
 
+    def require_parameter_invocation(self, where: str) -> ast.Call:
+        """Project original syntax only; native binding remains the caller's duty."""
+        return self.call
+
     def answer(self, owner, binding):
-        """The reference as a use the method answers: a method is answered by a call
-    alone, since any other reference would lose it."""
-        if self.call is None:
-            raise ValueError(f'{self.where} uses {owner.name!r} other than by calling it')
+        """Construct an answered use only after the existing binding admission."""
         owner.admits(binding, self.where)
         return MethodCall(self.file_path, self.attribute, self.call)
 

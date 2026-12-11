@@ -658,7 +658,7 @@ class RenamedInstanceAttribute(RenamedMember):
             receiver = TypedReceiver(
                 parsed, attribute.value, attribute,
                 f"{source_class.file_path}:{attribute.lineno}",
-                MethodReference(source_class.file_path, attribute, None),
+                MethodReference(source_class.file_path, attribute),
             )
             if renamed.reaching((receiver,)):
                 return renamed
