@@ -15,6 +15,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.codemod_cli import AdoptMixinCodemodVerb, HoistBaseCodemodVerb
 from nominal_refactor_advisor.adoption_reach import (
     AdoptionCells,
     AdoptionMatrixPage,
@@ -45,6 +46,7 @@ from nominal_refactor_advisor.query_report_rows import (
 )
 from nominal_refactor_advisor.query_verbs.structure import (
     SubtreeScoped,
+    SymbolQueryVerb,
     UnscopedQueryVerb,
     _BatchTargetQueryVerb,
     _OptionalTargetQueryVerb,
@@ -215,12 +217,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+        cls.add_root_argument(parser)
         parser.add_argument(
             "--consumers",
             dest="consumer_subtrees",
@@ -750,18 +747,21 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             lines.append("")
             if snap.hand_wired_rows:
                 sample_cap = snap.hand_wired_rows[0]
-                sample_targets = " ".join(dict.fromkeys(site.target for site in sample_cap.hand_sites))
-                lines.append(
-                    f"Next (by-hand wiring): nra codemod adopt-mixin --base "
-                    f"{sample_cap.capability_fqn.rsplit('.', 1)[0]}:{sample_cap.capability} "
-                    f"--targets {sample_targets} [--apply]  |  nra codemod hoist-base"
+                sample_targets = tuple(dict.fromkeys(site.target for site in sample_cap.hand_sites))
+                capability = index.classes_by_fqn[sample_cap.capability_fqn]
+                base_source = index.module_source_path(capability.owner_module)
+                adopt = AdoptMixinCodemodVerb.example_command(
+                    base=f"{base_source}:{capability.local_qualname}",
+                    targets=sample_targets, root=str(index.root),
                 )
+                hoist = HoistBaseCodemodVerb.example_command(root=str(index.root))
+                lines.append(f"Next (by-hand wiring): {adopt}  |  {hoist}")
             if snap.zero_caller_rows:
                 sample_zero = snap.zero_caller_rows[0]
-                lines.append(
-                    f"Next (suitcase check): nra query symbol "
-                    f"{sample_zero.capability}.{sample_zero.method} . --include-tests"
-                )
+                lines.append("Next (suitcase check): " + SymbolQueryVerb.example_command(
+                    targets=(f"{sample_zero.capability}.{sample_zero.method}",),
+                    root_override=str(index.root), include_tests=True,
+                ))
 
         return QueryResult.from_lines(
             lines,
@@ -839,12 +839,7 @@ class ProducersQueryVerb(SubtreeScoped):
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("target", help="Target class name or dotted qualname")
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+        cls.add_root_argument(parser)
         cls.add_scope_argument(parser, "Restrict caller/external-producer reporting to relative subtree prefix(es)")
         ResultLimit.add_argument(parser, default=40, what="Max rows per section")
 
@@ -1723,18 +1718,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                 "or subcommand substring; omit to list all builders in repo/subtree"
             ),
         )
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
-        parser.add_argument(
-            "--root",
-            dest="root_override",
-            default="",
-            help="Repository root override (unambiguous when target matches a local dir name)",
-        )
+        cls.add_root_argument(parser)
         cls.add_scope_argument(parser, "Restrict results to relative file/directory prefix (repeatable)")
         parser.add_argument(
             "--flag",

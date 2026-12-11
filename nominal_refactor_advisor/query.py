@@ -20,6 +20,8 @@ from nominal_refactor_advisor.query_cross_repo import (
 )
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
+from nominal_refactor_advisor.query_root import QueryRoot
+from nominal_refactor_advisor.query_options import QueryOptions
 from nominal_refactor_advisor.query_verbs.structure import QueryVerb
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:
@@ -51,43 +53,13 @@ def _build_query_parser(
     parser_cls: type[argparse.ArgumentParser] = argparse.ArgumentParser,
 ) -> argparse.ArgumentParser:
     parser = parser_cls(
-        prog="nra query",
+        prog=" ".join(QueryVerb.command_prefix),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=_QUERY_HELP_DESCRIPTION,
     )
-    parser.add_argument(
-        "--include-tests",
-        action="store_true",
-        help="Include tests/ and test_*.py modules in the query index",
-    )
-    parser.add_argument(
-        "--no-cache",
-        action="store_true",
-        help="Bypass the incremental stat-validated disk cache",
-    )
-    parser.add_argument(
-        "--cache-dir",
-        default="",
-        help="Override the query index cache directory",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit machine-readable JSON instead of compact text",
-    )
-    parser.add_argument(
-        "--with",
-        dest="with_roots",
-        action="append",
-        default=[],
-        metavar="ROOT",
-        help="Also report uses of the named declarations inside this sibling repository (repeatable)",
-    )
-    parser.add_argument(
-        "--timing",
-        action="store_true",
-        help="Print cache hit/miss counts and load timing to stderr",
-    )
+    QueryRoot.add_option(parser, dest="root_before_verb")
+    parser.set_defaults(root=None, root_override=None)
+    QueryOptions.configure(parser)
 
     subparsers = parser.add_subparsers(dest="verb", metavar="VERB")
     for verb_name, verb_cls in registered_query_verbs().items():
@@ -96,22 +68,9 @@ def _build_query_parser(
             help=verb_cls.help_text,
             description=verb_cls.help_text,
         )
-        sub.add_argument(
-            "--include-tests", action="store_true", default=argparse.SUPPRESS
-        )
-        sub.add_argument("--no-cache", action="store_true", default=argparse.SUPPRESS)
-        sub.add_argument("--cache-dir", default=argparse.SUPPRESS)
-        sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-        sub.add_argument("--timing", action="store_true", default=argparse.SUPPRESS)
-        sub.add_argument(
-            "--with",
-            dest="with_roots",
-            action="append",
-            default=argparse.SUPPRESS,
-            metavar="ROOT",
-            help="Also report uses of the named declarations inside this sibling repository (repeatable)",
-        )
+        QueryOptions.configure(sub, suppress_defaults=True)
         verb_cls.configure_parser(sub)
+        QueryRoot.add_option(sub, default=argparse.SUPPRESS)
     return parser
 
 
@@ -126,6 +85,8 @@ def parse_query_argv(
     verb_cls = verbs.get(args.verb or "")
     if verb_cls is None:
         raise ValueError(f"Unknown query verb: {args.verb!r}")
+    QueryRoot.normalize(args)
+    verb_cls.resolve_root(args)
     return verb_cls, args
 
 
@@ -197,7 +158,11 @@ def run_query_argv(argv: Sequence[str]) -> int:
         parser.print_help()
         return 2
 
-    root_path = verb_cls.resolve_root(args)
+    try:
+        QueryRoot.normalize(args)
+        root_path = verb_cls.resolve_root(args)
+    except ValueError as error:
+        parser.error(str(error))
     cache_dir_override = Path(args.cache_dir) if args.cache_dir else None
     index = RepositoryQueryIndex.load(
         root_path,

@@ -24,6 +24,7 @@ from typing import ClassVar, cast
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.codemod_cli import ComposeBasesCodemodVerb, ExtractMixinCodemodVerb
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
@@ -42,7 +43,11 @@ class Declaration:
 class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     """Which declarations of a class `shared-members` compares; `--kind` names one by label."""
 
-    command: ClassVar[str]
+    @classmethod
+    def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str:
+        return ExtractMixinCodemodVerb.example_command(
+            members=','.join(item.name for item in declarations), sources=','.join(sources), root=root,
+        )
 
     @classmethod
     @abstractmethod
@@ -81,7 +86,6 @@ class FieldKind(_MemberDeclarations):
     compared."""
 
     label = "field"
-    command = "extract-mixin --members"
     @classmethod
     def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
         return not is_function and not name.startswith("__")
@@ -95,7 +99,6 @@ class MethodKind(_MemberDeclarations):
     """Concrete methods: equal when name, decorators, parameters and body are equal."""
 
     label = "method"
-    command = "extract-mixin --members"
     @classmethod
     def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
         return is_function and not abstract
@@ -109,7 +112,6 @@ class MemberKind(SharedKind):
     """Fields and methods together: what one mixin would carry."""
 
     label = "member"
-    command = "extract-mixin --members"
 
     @classmethod
     def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
@@ -121,7 +123,12 @@ class BaseKind(SharedKind):
     """Direct bases: equal when they resolve to the same class."""
 
     label = "base"
-    command = "compose-bases --bases"
+
+    @classmethod
+    def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str:
+        return ComposeBasesCodemodVerb.example_command(
+            bases=','.join(item.text for item in declarations), sources=','.join(sources), root=root,
+        )
 
     @classmethod
     def declarations(cls, record: QueryClassRecord) -> Iterator[Declaration]:
@@ -143,8 +150,6 @@ class SharedBlock(TextReportRow):
         return (len(self.classes) - 1) * len(self.declarations)
 
     def lines(self) -> list[str]:
-        names = ",".join(declaration.name for declaration in self.declarations)
-        shorts = ",".join(cls.rsplit(".", 1)[-1] for cls in self.classes)
         return [
             (
                 f"  {len(self.classes)} classes x {len(self.declarations)} declarations: "
@@ -153,7 +158,7 @@ class SharedBlock(TextReportRow):
             *(f"    class  {cls}" for cls in self.classes),
             *(f"    shared {declaration.text}" for declaration in self.declarations),
             *(f"    already on a common base: {owner}" for owner in self.already_declared),
-            f"    Next: nra codemod {self.command} {names} --from {shorts} --to FILE:Name",
+            f"    Next: {self.command}",
         ]
 
 
@@ -205,10 +210,19 @@ class SharedDeclarations:
                         classes=tuple(sorted(extent)),
                         declarations=ordered,
                         already_declared=self._common_owners(extent, ordered),
-                        command=self.kind.command,
+                        command=self.kind.next_command(
+                            ordered,
+                            tuple(self._selector(fqn) for fqn in sorted(extent)),
+                            str(self.index.root),
+                        ),
                     )
                 )
         return sorted(blocks, key=lambda block: (-block.copies, block.classes))
+
+    def _selector(self, fqn: str) -> str:
+        record = self.index.classes_by_fqn[fqn]
+        path = self.index.module_source_path(record.owner_module)
+        return f'{path}:{record.local_qualname}'
 
     def _location(self, fqn: str) -> str:
         return SharedMembersQueryVerb.location(self.index, self.index.classes_by_fqn[fqn])

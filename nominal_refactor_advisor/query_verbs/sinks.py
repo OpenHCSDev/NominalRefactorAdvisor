@@ -19,7 +19,7 @@ from nominal_refactor_advisor.query_records import (
     UseAccess,
 )
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
-from nominal_refactor_advisor.query_verbs.structure import QueryVerb, UnscopedQueryVerb
+from nominal_refactor_advisor.query_verbs.structure import UnscopedQueryVerb
 
 _DISK_WRITE_MODE_MARKERS: tuple[str, ...] = (
     '"w',
@@ -603,12 +603,7 @@ class SinksQueryVerb(UnscopedQueryVerb):
             "target",
             help="Entrypoint callable (`Class.method`, bare method, or function name)",
         )
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+        cls.add_root_argument(parser)
         parser.add_argument(
             "--to",
             dest="sink_category",

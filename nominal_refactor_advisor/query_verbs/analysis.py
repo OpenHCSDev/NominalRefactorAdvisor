@@ -15,6 +15,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.codemod_cli import AdoptMixinCodemodVerb
 from nominal_refactor_advisor.query_callers import (
     DirectCallEdge,
     StaticCallers,
@@ -35,7 +36,7 @@ from nominal_refactor_advisor.query_records import (
 )
 from nominal_refactor_advisor.query_report_rows import QueryPayload, QueryReportRow
 from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
-from nominal_refactor_advisor.query_verbs.graph import ModuleDeclarationGraph
+from nominal_refactor_advisor.query_verbs.graph import ModuleDeclarationGraph, SliceQueryVerb
 from nominal_refactor_advisor.query_verbs.sinks import (
     SinkReach,
     _AllSinkCategory,
@@ -50,6 +51,7 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
 from nominal_refactor_advisor.query_verbs.structure import (
     SubtreeScoped,
     MroQueryVerb,
+    SymbolQueryVerb,
     _OptionalTargetQueryVerb,
     _RootOnlyQueryVerb,
 )
@@ -593,13 +595,12 @@ def _find_parallel_method_contracts(
             (cls_rec.fqn, f"{rel_file}:{member[2]}")
             for cls_rec, member, rel_file in root_entries
         )
-        sample_targets = " ".join(
-            f"{rel_file}:{cls_rec.short_name}"
+        sample_targets = tuple(
+            f"{index.root / rel_file}:{cls_rec.local_qualname}"
             for cls_rec, _m, rel_file in root_entries[:4]
         )
-        codemod_hint = (
-            f"nra codemod adopt-mixin --base <module>:<SharedMixin> "
-            f"--targets {sample_targets} --drop-method {m_name} [--apply]"
+        codemod_hint = AdoptMixinCodemodVerb.example_command(
+            targets=sample_targets, drop_methods=m_name, root=str(index.root),
         )
         clusters.append(
             _ParallelMethodCluster(
@@ -994,7 +995,9 @@ def _find_parallel_motif_clusters(
             )
             if label not in hint_targets:
                 hint_targets.append(label)
-        codemod_hint = f"nra query symbol {' '.join(hint_targets[:3])} . --source"
+        codemod_hint = SymbolQueryVerb.example_command(
+            targets=tuple(hint_targets[:3]), root_override=str(index.root), source=True,
+        )
         rows.append(
             _MotifClusterRow(
                 location=f"{lead.rel_file}:{lead.line}",
@@ -1040,18 +1043,7 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
             default="",
             help="Optional callable/method filter or repository root directory",
         )
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
-        parser.add_argument(
-            "--root",
-            dest="root_override",
-            default="",
-            help="Repository root to query (overrides positional ROOT)",
-        )
+        cls.add_root_argument(parser)
         cls.add_scope_argument(parser, "Restrict scan to relative subtree prefix (repeatable)")
         parser.add_argument(
             "--min-ops",
@@ -1338,7 +1330,7 @@ class LargeModuleRow(QueryPayload):
     heading: ClassVar[str]
 
     def next_command(self, root: Path) -> str:
-        return f"nra query slice {self.module} {root} --min-lines 40"
+        return SliceQueryVerb.example_command(target=self.module, root_override=str(root), min_lines=40)
 
     def to_payload(self) -> dict[str, object]:
         return super().to_payload() | {
@@ -1367,7 +1359,7 @@ class SingleSccClassModule(LargeModuleRow):
     heading = "SINGLE-SCC CLASS MODULES: inspect the class family"
 
     def next_command(self, root: Path) -> str:
-        return f"nra query mro {self.class_names[0]} {root}"
+        return MroQueryVerb.example_command(targets=(self.class_names[0],), root_override=str(root))
 
 
 class SingleSccModule(LargeModuleRow):
@@ -1408,12 +1400,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+        cls.add_root_argument(parser)
         cls.add_scope_argument(parser, "Restrict leverage report to relative subtree prefix (repeatable)")
         parser.add_argument(
             "--min-lines",
@@ -1467,7 +1454,6 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         monoliths = _find_top_monoliths(index, subtrees, min_lines=min_lines)
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
-        in_flags = "".join(f" --in {s}" for s in subtrees)
         lines = [
             f"LEVERAGE REPORT root={index.root}{scope_note} ({len(index.modules)} modules)",
             (
@@ -1498,10 +1484,9 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 f"  [suitcase] {zero_row.capability}.{zero_row.method} "
                 f"({zero_row.location}, subclasses={zero_row.subclass_count})"
             )
-        lines.append(
-            f"  Next: nra query adoption-matrix {index.root}"
-            f"{' --consumers ' + ','.join(subtrees) if subtrees else ''}"
-        )
+        lines.append("  Next: " + AdoptionMatrixQueryVerb.example_command(
+            root_override=str(index.root), consumer_subtrees=','.join(subtrees) if subtrees else (),
+        ))
 
         lines.append("")
         lines.append(
@@ -1520,7 +1505,9 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 f"  [motif {mrow.score:.2f} {mrow.relation}] {members_preview}  "
                 f"ops=[{', '.join(mrow.shared_ops[:6])}]"
             )
-        lines.append(f"  Next: nra query parallel-paths {index.root}{in_flags}")
+        lines.append("  Next: " + ParallelPathsQueryVerb.example_command(
+            root_override=str(index.root), in_subtrees=tuple(args.in_subtrees),
+        ))
 
         lines.append("")
         leaf_pairs = sum(len(root.leaves) for root in bypasses)
@@ -1529,7 +1516,9 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             examples = ", ".join(leaf.leaf for leaf in root.leaves[:3])
             lines.append(f"  {root.base}: {len(root.leaves)} leaf pairs; examples=[{examples}]")
         if bypasses:
-            lines.append(f"  Next: nra query mro {bypasses[0].base} {index.root}")
+            lines.append("  Next: " + MroQueryVerb.example_command(
+                targets=(bypasses[0].base,), root_override=str(index.root),
+            ))
 
         module_groups: dict[type[LargeModuleRow], list[LargeModuleRow]] = {}
         for monolith in monoliths:
@@ -1543,8 +1532,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
             lines.append(f"    Next: {members[0].next_command(index.root)}")
         lines.append("")
         lines.append(
-            f"5. FULL AUTOMATED ACTION FRONTIER: "
-            f"nra {subtrees[0] if subtrees else index.root} --codemod-synthesize-plan"
+            "5. FULL AUTOMATED ACTION FRONTIER: use the synthesis-plan mode in the main CLI help."
         )
 
         return QueryResult.from_lines(

@@ -19,6 +19,8 @@ from nominal_refactor_advisor.query_index import (
     _tarjan_sccs,
 )
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_root import QueryRoot
+from nominal_refactor_advisor.codemod_cli import ExtractCodemodVerb, MoveCodemodVerb, MovePackageCodemodVerb
 from nominal_refactor_advisor.query_records import (
     ClassDecl,
     QueryModuleRecord,
@@ -61,12 +63,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("target", help="Dotted module name or path")
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+        cls.add_root_argument(parser)
         parser.add_argument(
             "--include-local",
             action="store_true",
@@ -172,21 +169,20 @@ class DepsQueryVerb(UnscopedQueryVerb):
                 lines.append(f"    {' -> '.join(paths[target_mod])}")
 
         lines.append("")
+        source_path = str(index.module_source_path(mod.import_name))
         if cycle_scc:
-            lines.append(
-                f"Next: nra query slice {mod.import_name} . --min-lines 40  |  "
-                f"nra codemod extract {rel_file} <dest.py> --roots <LeafSym> [--apply]"
+            slice_hint = SliceQueryVerb.example_command(
+                target=mod.import_name, root_override=str(index.root), min_lines=40,
             )
+            extract_hint = ExtractCodemodVerb.example_command(source=source_path, root=str(index.root))
+            lines.append(f"Next: {slice_hint}  |  {extract_hint}")
         else:
-            pkg_dir = Path(rel_file).parent.as_posix()
-            pkg_hint = (
-                f"  |  nra codemod move-package {pkg_dir} <dest_dir> [--apply]"
-                if pkg_dir and pkg_dir != "."
-                else ""
-            )
-            lines.append(
-                f"Next: nra codemod move {rel_file} <dest.py> [--apply]{pkg_hint}"
-            )
+            hints = [MoveCodemodVerb.example_command(source=source_path, root=str(index.root))]
+            if Path(rel_file).parent.as_posix() != ".":
+                hints.append(MovePackageCodemodVerb.example_command(
+                    source_dir=str(Path(source_path).parent), root=str(index.root),
+                ))
+            lines.append("Next: " + "  |  ".join(hints))
 
         payload: dict[str, object] = {
             "module": mod.import_name,
@@ -214,12 +210,7 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
             default="",
             help="Module to inspect (omit when using --pkg for reverse lookup)",
         )
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+        cls.add_root_argument(parser)
         parser.add_argument(
             "--pkg",
             default="",
@@ -235,15 +226,15 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
     def _target_is_root_override(cls, args: argparse.Namespace) -> bool:
         if not args.pkg or not args.target:
             return False
-        if args.root != ".":
+        if args.root is not None or args.root_override is not None:
             return False
         return Path(args.target).is_dir()
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
         if cls._target_is_root_override(args):
-            return Path(args.target)
-        return Path(args.root)
+            return QueryRoot.resolve(args.target, None)
+        return super().resolve_root(args)
 
     @classmethod
     def execute(
@@ -425,12 +416,7 @@ class CallsQueryVerb(SubtreeScoped):
                 "(e.g. item,tolist,nonzero,cpu or config.hidden_size,config.num_hidden_layers)"
             ),
         )
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+        cls.add_root_argument(parser)
         cls.add_scope_argument(parser, "Restrict results to relative file/directory prefix (repeatable)")
         parser.add_argument(
             "--in-loop",
@@ -681,12 +667,7 @@ class SliceQueryVerb(UnscopedQueryVerb):
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("target", help="Dotted module name or file path")
-        parser.add_argument(
-            "root",
-            nargs="?",
-            default=".",
-            help="Repository root to query (default: .)",
-        )
+        cls.add_root_argument(parser)
         parser.add_argument(
             "--min-lines",
             type=int,
@@ -807,9 +788,9 @@ class SliceQueryVerb(UnscopedQueryVerb):
                 roots_arg = ",".join(sample_syms[:4])
                 src_path = Path(rel_file)
                 dst_hint = src_path.with_name(f"{src_path.stem}_slice.py").as_posix()
-                extract_example = (
-                    f"nra codemod extract {rel_file} {dst_hint} "
-                    f"--roots {roots_arg} [--stop BaseSym] [--apply]"
+                extract_example = ExtractCodemodVerb.example_command(
+                    source=str(index.module_source_path(mod.import_name)),
+                    destination=str(index.root / dst_hint), roots=roots_arg, root=str(index.root),
                 )
                 lines.append("")
                 lines.append(

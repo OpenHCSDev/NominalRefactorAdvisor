@@ -23,6 +23,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.codemod_cli import RenameMemberCodemodVerb, RebaseClassCodemodVerb
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import (
     DeclareAccess,
@@ -565,7 +566,7 @@ def _cluster_row(
     declared = tuple(f"{group.owner_name} ({group.location})" for group in owners)
     hint = (
         f"fold the other {len(buckets.copies)} owner(s) into {owners[0].owner_name}: "
-        "nra codemod rename-member / rebase-class"
+        f"{RenameMemberCodemodVerb.example_command()} / {RebaseClassCodemodVerb.example_command()}"
         if owners
         else f"declare one `{token.title()}State` dataclass owning {', '.join(sorted(shared)[:6])}; "
         "replace each loose group with one field of it"
