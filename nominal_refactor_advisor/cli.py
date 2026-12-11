@@ -94,7 +94,7 @@ from nominal_refactor_advisor.cache_paths import (
     default_parse_cache_dir,
     maintain_default_cache,
 )
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, DiffAnalysisRequest, ExecutionOptions, ParsedAnalysisInvocation
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, DiffAnalysisRequest, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
@@ -2567,6 +2567,14 @@ class CliExecutionOptions(ABC):
     def select_command(self, invocation: CliArguments) -> type[CliCommand] | None: ...
 
 
+class NativeSourceCliCommand:
+    """Source-only commands share the native workload forecast capability."""
+
+    @classmethod
+    def execution_options_type(cls) -> type[SubmittedCliExecutionOptions]:
+        return SubmittedNativeCliExecutionOptions
+
+
 @dataclass(frozen=True)
 class ParsedCliExecutionOptions(CliExecutionOptions):
     """Resolve parser inputs once, before the request enters admission."""
@@ -2610,7 +2618,7 @@ class ParsedCliExecutionOptions(CliExecutionOptions):
             root=root, requested_parse_cache_dir=args.cache_dir,
             use_parse_cache=args.use_parse_cache,
         ).parse_cache_dir()
-        return SubmittedCliExecutionOptions(
+        return (selected or NativeSourceCliCommand).execution_options_type()(
             config, policy, mode, sequence, profile, overlap,
             ParseCacheDirectory(parse_cache_dir=cache_dir, use_parse_cache=args.use_parse_cache),
             args.analysis_workers, selected,
@@ -2642,6 +2650,10 @@ class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
 
     def invoke(self) -> int:
         return main(execution_options=self)
+
+
+class SubmittedNativeCliExecutionOptions(NativeExecutionOptions, SubmittedCliExecutionOptions):
+    """Source-only CLI options keep their original fields and execution owner."""
 
 
 @dataclass(frozen=True)
@@ -2788,6 +2800,10 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
 
     command_id: ClassVar[str | None] = None
     selection_error_message: ClassVar[str] = "CLI commands are mutually exclusive"
+
+    @classmethod
+    def execution_options_type(cls) -> type[SubmittedCliExecutionOptions]:
+        return SubmittedCliExecutionOptions
 
     @classmethod
     def scan_deadline_request(
@@ -2994,7 +3010,7 @@ class CalibrationCliCommand(CliReportCommand):
         ).exit_code()
 
 
-class DiffBaseCliCommand(CliReportCommand):
+class DiffBaseCliCommand(NativeSourceCliCommand, CliReportCommand):
     """Compare findings on changed Python files against a git base ref."""
 
     command_id = "diff_base"

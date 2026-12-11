@@ -30,7 +30,7 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     parse_python_module_roots,
 )
-from nominal_refactor_advisor.heavy_run_messages import ExecutionOptions, ParsedAnalysisInvocation
+from nominal_refactor_advisor.heavy_run_messages import NativeExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.codemod_module_declarations import (
     ModuleSymbolTable,
@@ -2647,7 +2647,7 @@ def run_codemod_argv(
 
 
 @dataclass(frozen=True)
-class SubmittedCodemodExecutionOptions(ExecutionOptions):
+class SubmittedCodemodExecutionOptions(NativeExecutionOptions):
     """The native codemod entry's normalized reader and publication choices."""
 
     roots: tuple[str, ...]

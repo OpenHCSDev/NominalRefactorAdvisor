@@ -26,6 +26,8 @@ from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
+from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from nominal_refactor_advisor.sdk_environment import SdkEnvironment
 
 
 class _Cli(Protocol):
@@ -96,17 +98,24 @@ class ExecutionOptions(ABC):
     """Resolved options execute through their original command-line owner."""
 
     def memory_workload_identity(self) -> str | None:
-        """Opt in only when this normalized owner covers its execution readers.
+        """Select a memory-forecast cohort, or keep repository-wide history.
 
-        The returned versioned domain identity must include execution/project
-        environment and dependency-provider identity, plus auxiliary inputs not
-        represented by the submitted corpus/request. A captured roster alone is
-        not closure evidence. Generated/Lean/export/SDK readers default OPEN.
+        This key never authorizes compiler-result reuse or narrower reader scope.
+        Unstructured/generated/SDK requests retain the repository fallback.
         """
         return None
 
     @abstractmethod
     def invoke(self) -> int: ...
+
+
+class NativeExecutionOptions(ExecutionOptions):
+    """Normalized native requests forecast against their own retained workload."""
+
+    def memory_workload_identity(self) -> str:
+        return generate_python_source(Assignment("environment", (
+            RuntimeRef.running().manifest, SdkEnvironment.running(),
+        )))
 
 
 @dataclass(frozen=True, kw_only=True)
