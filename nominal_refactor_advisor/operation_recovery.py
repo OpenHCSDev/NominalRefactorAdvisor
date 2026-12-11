@@ -27,11 +27,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
         if args.show_output:
             arguments.append('--show-output')
-        entry = f'from {main.__module__} import {main.__name__}; raise SystemExit({main.__name__}())'
-        return subprocess.run(
-            [str(owner.python), '-P', '-c', entry, *arguments],
-            env=ChildSearchPath((source.parent,)).environment(),
-        ).returncode
+        entry = (
+            f'import sys; sys.path.insert(0, {str(source.parent)!r}); '
+            f'from {main.__module__} import {main.__name__}; raise SystemExit({main.__name__}())'
+        )
+        return subprocess.run([str(owner.python), '-I', '-c', entry, *arguments]).returncode
     receipt = journal.read(args.operation)
     if args.show_output:
         return receipt.answer().replay()
