@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 import hashlib
 import os
+from importlib.util import find_spec
 from pathlib import Path
 import subprocess
 import sys
@@ -15,7 +16,6 @@ import tarfile
 import tomllib
 from uuid import uuid4
 
-from nominal_refactor_advisor import runtime_scripts
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
@@ -140,8 +140,11 @@ class RuntimePublication:
         for name in self.ref.command_names:
             if not self.ref.script(name).is_file():
                 raise ValueError(f"{self.ref.root}: missing declared script {name}")
+        script_checker = find_spec(f"{__package__}.runtime_scripts")
+        if script_checker is None:
+            raise ModuleNotFoundError("NRA runtime script checker has no module spec")
         self.settings.run([
-            self.ref.python, "-I", "-m", runtime_scripts.__name__,
+            self.ref.python, "-I", "-m", script_checker.name,
         ], cwd=self.ref.root)
         for arguments in (("--help",), ("query", "--help"), ("runtime",)):
             self.settings.run([self.ref.script("nra"), *arguments], cwd=self.ref.root)
