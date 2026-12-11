@@ -47,6 +47,9 @@ from nominal_refactor_advisor.class_overlap import top_subpackage
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
+from nominal_refactor_advisor.diff_report_inputs import (
+    DiffInputReceipt, DiffInvocation, DiffSourceInput, ReportEnvironment,
+)
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
@@ -1419,6 +1422,7 @@ class DiffBaseReport(DataclassJsonReport):
     head_seconds: float
     base_seconds: float
     total_seconds: float
+    inputs: DiffInputReceipt
     structural_delta: StructuralCouplingDelta = field(
         default_factory=StructuralCouplingDelta
     )
@@ -2512,7 +2516,8 @@ class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
     changed, both of which the key holds."""
 
     base_ref: str
-    requested_paths: tuple[str, ...]
+    invocation: DiffInvocation
+    environment: ReportEnvironment
     analysis_roots: tuple[str, ...]
     git_changes: tuple[tuple[str, ...], ...]
     untracked_paths: tuple[str, ...]
@@ -2522,10 +2527,6 @@ class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
     declarations: str
     config: DetectorConfig
     source_policy: PythonSourcePathPolicy
-    auto_context_root: bool
-    class_complete: bool
-    class_complete_allow: tuple[str, ...]
-    target_class_tokens: tuple[str, ...]
 
     def reused(self, value: DiffBaseReport) -> DiffBaseReport:
         print(
@@ -2555,6 +2556,19 @@ def run_diff_base_analysis(
     """Analyze changed Python files against `base_ref` and classify NEW/GONE/UNCHANGED."""
 
     t_start = time.perf_counter()
+    invocation = DiffInvocation(
+        requested_paths=tuple(str(path) for path in requested_paths),
+        working_directory=str(Path.cwd()),
+        context_roots=tuple(str(path) for path in context_roots),
+        auto_context_root=auto_context_root,
+        class_complete=class_complete,
+        class_complete_allow=tuple(class_complete_allow),
+        target_class_tokens=tuple(target_class_tokens),
+        use_parse_cache=use_parse_cache,
+        cache_dir=str(cache_dir) if cache_dir is not None else None,
+        analysis_workers=analysis_workers,
+    )
+    environment = ReportEnvironment.capture()
     explicit_class_detector_ids = resolve_detector_ids_for_class_tokens(
         target_class_tokens, config=config
     )
@@ -2628,6 +2642,7 @@ def run_diff_base_analysis(
             base_seconds=0.0,
             total_seconds=round(time.perf_counter() - t_start, 3),
             class_complete=empty_class_complete,
+            inputs=DiffInputReceipt(invocation, environment, (), None, None, None),
         )
 
     head_scope = (
@@ -2677,11 +2692,13 @@ def run_diff_base_analysis(
                     use_parse_cache=use_parse_cache,
                     source_policy=source_policy,
                 )
+            head_input = DiffSourceInput.captured(head_modules, _module_sources_digest(head_modules))
             report_key = DiffReportKey(
                 repo_root=str(repo_root),
                 base_ref=base_ref,
                 fork_point=base_commit,
-                requested_paths=tuple(str(path.resolve()) for path in requested_paths),
+                invocation=invocation,
+                environment=environment,
                 analysis_roots=tuple(str(path) for path in anchor_scope.analysis_roots),
                 git_changes=(
                     git_changes.present_in_head,
@@ -2692,14 +2709,10 @@ def run_diff_base_analysis(
                 untracked_paths=untracked_paths,
                 head_files=diff_scope.head_files,
                 base_files=diff_scope.base_files,
-                module_sources=_module_sources_digest(head_modules),
+                module_sources=head_input.identity,
                 declarations=_declaration_files_digest(head_modules),
                 config=config,
                 source_policy=source_policy,
-                auto_context_root=auto_context_root,
-                class_complete=class_complete,
-                class_complete_allow=tuple(class_complete_allow),
-                target_class_tokens=tuple(target_class_tokens),
                 code=code_identity(),
             )
 
@@ -2860,6 +2873,7 @@ def run_diff_base_analysis(
                 head_by_path = tuple(
                     (_relative_posix(str(module.path), repo_root), module) for module in head_modules
                 )
+                base_input = DiffSourceInput.captured(base_modules, _module_sources_digest(base_modules))
                 written_text_findings = tuple(
                     written.finding()
                     for written in (
@@ -2887,7 +2901,7 @@ def run_diff_base_analysis(
                             ForkPointKey.of(
                                 repo_root=str(repo_root),
                                 fork_point=base_commit,
-                                base_sources=_module_sources_digest(base_modules),
+                                base_sources=base_input.identity,
                                 code=code_identity(),
                             ),
                         ),
@@ -2928,6 +2942,10 @@ def run_diff_base_analysis(
                     touched_symbol_existing=touched_symbol_existing,
                     touched_family_contexts=touched_family_contexts,
                     class_complete=class_complete_report,
+                    inputs=DiffInputReceipt(
+                        invocation, environment, report_key.analysis_roots,
+                        head_input, base_input, report_key.declarations,
+                    ),
                 )
 
             return ResultReuse.reports.recall(report_key, report)
