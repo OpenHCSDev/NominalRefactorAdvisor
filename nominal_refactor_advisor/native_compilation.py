@@ -5442,8 +5442,11 @@ class NativePythonCompilation(SourceLineSegmentAuthority):
     ) -> NativeFunctionValue:
         """Join the original installed header to its backend's deferred-slot law."""
         self.execution_outcome.require_function(receipt)
+        value = receipt.require_installation().value
+        if value is None:
+            raise ValueError("Native function annotation header has no installed operand")
         return NativeCreationBackend.current().deferred_function_annotator(
-            self.identity, receipt.require_installation().value
+            self.identity, value
         )
 
     def constant_store_for(
