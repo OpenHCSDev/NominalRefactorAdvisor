@@ -306,6 +306,22 @@ class CompactFunctionSignature:
     parameters: tuple[CompactFunctionParameter, ...]
 
     @cached_property
+    def binding_interface(
+        self,
+    ) -> tuple[tuple[CompactParameterKind, str | None, bool], ...]:
+        """Argument admission, independent of annotations and default values."""
+        return tuple(
+            (
+                parameter.kind,
+                parameter.name
+                if parameter.kind.accepts_keyword and not parameter.kind.variadic
+                else None,
+                parameter.name in self.required_names,
+            )
+            for parameter in self.parameters
+        )
+
+    @cached_property
     def fixed_names(self) -> frozenset[str]:
         """Parameters that bind one value each: every one but `*args`/`**kwargs`."""
         return frozenset(p.name for p in self.parameters if not p.kind.variadic)

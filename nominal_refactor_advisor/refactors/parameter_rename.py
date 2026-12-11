@@ -38,6 +38,8 @@ from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
+from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
+from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 
 def all_parameter_names(args: ast.arguments) -> frozenset[str]:
@@ -341,6 +343,65 @@ def _top_level_function_call_replacements(
             )
 
 
+def _constructor_call_replacements(
+    answered: AnsweredMethod,
+    declarations: frozenset[FunctionNode],
+    member_receivers: frozenset[tuple[str, SourceByteSpan]],
+    member_targets: frozenset[tuple[str, SourceByteSpan]],
+    parameter_name: str,
+    new_name: str,
+    geometries: dict[str, SourceTextGeometry],
+    out: dict[str, list[SourceTextSpanReplacement]],
+) -> None:
+    snapshot = answered.snapshot
+    repository = snapshot.product_flow_repository
+    class_symbols = frozenset((answered.symbol, *answered.descendants))
+    try:
+        repository.require_tracked_class_uses(
+            class_symbols, member_receivers=member_receivers
+        )
+    except ValueError as error:
+        raise NeedsInput(
+            f"Initializer caller coverage needs {error}", NeededInput.PROOF
+        ) from error
+    for resolution in repository.function_call_resolutions:
+        if (
+            resolution.context.file_path,
+            resolution.call.target_use.source_span,
+        ) in member_targets:
+            continue
+        if not any(
+            argument.is_unpacked or argument.name == parameter_name
+            for argument in resolution.call.arguments.keywords
+        ):
+            continue
+        parsed = snapshot.parsed_module_for_source_path(resolution.context.file_path)
+        try:
+            authority = resolution.target_resolution.initializer_signature_call(
+                repository.native_reference_environment(parsed),
+                resolution.context,
+                resolution.call,
+            )
+            if authority is None or authority.initializer.node not in declarations:
+                continue
+            _ = authority.bound_arguments
+        except ValueError as error:
+            raise NeedsInput(
+                f"{parsed.file_path}:{resolution.call.line} constructor keyword "
+                f"{parameter_name!r} needs {error}",
+                NeededInput.PROOF,
+            ) from error
+        _collect_call_keyword_replacements(
+            parsed.file_path,
+            geometry_for(snapshot, geometries, parsed.file_path),
+            authority.node,
+            authority.initializer.declaration.identity.qualname,
+            parameter_name,
+            new_name,
+            out,
+        )
+
+
 def _declaration_and_body_replacements(
     snapshot: CodemodSourceSnapshot,
     file_path: str,
@@ -531,6 +592,23 @@ class RenameFunctionParameterOperation(
                         f"renaming parameter `{target.qualname}({self.parameter_name})` needs {error}",
                         NeededInput.SOURCE_CHANGE,
                     ) from error
+                if fn_node.name == SourceInitializerSignatureCall.initializer_name:
+                    _constructor_call_replacements(
+                        answered,
+                        frozenset(decl_fn for _, decl_fn, _ in method_targets),
+                        frozenset(
+                            (use.file_path, SourceByteSpan.require_node(use.attribute.value))
+                            for use in uses
+                        ),
+                        frozenset(
+                            (use.file_path, SourceByteSpan.require_node(use.attribute))
+                            for use in uses
+                        ),
+                        self.parameter_name,
+                        self.new_name,
+                        geometries,
+                        replacements_by_file,
+                    )
                 parsed_by_path: dict[str, ParsedModule] = {
                     parsed.file_path: parsed for parsed in snapshot.parsed_modules
                 }

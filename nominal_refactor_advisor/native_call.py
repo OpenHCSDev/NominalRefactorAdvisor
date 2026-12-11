@@ -12,6 +12,7 @@ from pathlib import Path
 from types import CodeType, FunctionType
 from typing import (
     ClassVar,
+    Self,
     TYPE_CHECKING,
     cast,
 )
@@ -72,6 +73,7 @@ from nominal_refactor_advisor.product_flow import (
     CompactFlowPosition,
     CompactFunctionFlow,
     CompactFunctionCall,
+    CompactFunctionDeclaration,
     compact_function_flow_projection,
     CompactValueUse,
     SourceFlowOperation,
@@ -92,6 +94,10 @@ class CallAuthority(CompletedSourceOperation):
 
     node = AliasProperty[ast.Call]("operation.node")
     call = AliasProperty[CompactFunctionCall]("operation.event")
+
+    def require_signature_binding(self) -> tuple[CompactFunctionDeclaration, ...]:
+        """Require binding and retain its source declarations, never body execution."""
+        raise ValueError("Original invocation has no proved signature binding")
 
     def require_inert_native_binding(self, declaration: NativeDeclaration) -> None:
         """Bind an explicitly proved value-independent native protocol with inert values.
@@ -121,7 +127,7 @@ class CallAuthority(CompletedSourceOperation):
         environment: NativeReferenceEnvironment,
         context: CompactFlowContext,
         call: CompactFunctionCall,
-    ) -> CallAuthority:
+    ) -> Self:
         return cls(environment, environment.source_operation(context, call))
 
     @cached_property
@@ -152,6 +158,16 @@ class SignatureCallAuthorityABC(CallAuthority):
         raise NotImplementedError
 
     @property
+    @abstractmethod
+    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
+        """Source ABI identities established by this actual invocation."""
+        raise NotImplementedError
+
+    def require_signature_binding(self) -> tuple[CompactFunctionDeclaration, ...]:
+        _ = self.bound_arguments
+        return self.source_signature_declarations
+
+    @property
     def bound_arguments(self) -> CompactCallBinding[CompactValueUse]:
         self.require_original_operation()
         binding = self.signature.bind(
@@ -169,6 +185,10 @@ class SignatureCallAuthorityABC(CallAuthority):
 @dataclass(frozen=True, eq=False)
 class NativeCallAuthority(SignatureCallAuthorityABC, NativeDeclarationFamily):
     """One native invocation, retaining its canonical original operation only."""
+
+    @property
+    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
+        return ()
 
     @property
     def python_source(self) -> NativePythonFunctionSource:
@@ -208,12 +228,10 @@ class DefaultObjectConstruction(CallAuthority):
     """Default object construction shared by source and native class evidence."""
 
     native_constructor = NativeDeclaration(object)
-    construction_hooks = tuple(
-        NativeDeclaration(hook)
-        for hook in (
-            native_constructor.declaration.__new__,
-            native_constructor.declaration.__init__,
-        )
+    allocation_hooks = (NativeDeclaration(native_constructor.declaration.__new__),)
+    construction_hooks = (
+        *allocation_hooks,
+        NativeDeclaration(native_constructor.declaration.__init__),
     )
     installation_hooks = (NativeDeclaration(property.__set_name__),)
 

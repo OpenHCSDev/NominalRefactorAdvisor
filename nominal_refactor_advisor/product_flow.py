@@ -2670,6 +2670,7 @@ class CompactLocalSignatureObserver(StrEnum):
             ("builtins", "exec"),
         ),
         False,
+        True,
     )
     FRAME_ACCESS = (
         "frame_access",
@@ -2681,6 +2682,7 @@ class CompactLocalSignatureObserver(StrEnum):
             ("sys", "_getframe"),
         ),
         False,
+        True,
     )
 
     def __new__(
@@ -2688,12 +2690,35 @@ class CompactLocalSignatureObserver(StrEnum):
         value: str,
         accepted_reference_parts: tuple[tuple[str, ...], ...],
         requires_no_arguments: bool,
+        unbounded_namespace_access: bool = False,
     ) -> Self:
         member = str.__new__(cls, value)
         member._value_ = value
         member._accepted_reference_parts = accepted_reference_parts
         member._requires_no_arguments = requires_no_arguments
+        member._unbounded_namespace_access = unbounded_namespace_access
         return member
+
+    def _exposes_namespace_parts(self, parts: tuple[str, ...]) -> bool:
+        return (
+            self._unbounded_namespace_access
+            and parts in self._accepted_reference_parts
+        )
+
+    def exposes_namespace_reference(self, reference: LexicalValueReference) -> bool:
+        """An escaped observer can read namespaces when a later caller invokes it."""
+        return self._exposes_namespace_parts(reference.parts)
+
+    def exposes_namespace(
+        self, call: CompactFunctionCall, possible_symbols: tuple[str, ...]
+    ) -> bool:
+        """Retain ordinary binding evidence for imported or aliased observers."""
+        return (
+            self._unbounded_namespace_access and self.observes(call)
+        ) or any(
+            self._exposes_namespace_parts(tuple(symbol.split(".")))
+            for symbol in possible_symbols
+        )
 
     def observes(self, call: CompactFunctionCall) -> bool:
         reference = call.target.lexical_reference
