@@ -123,10 +123,13 @@ def _run_git(repo_root: Path, args: Sequence[str]) -> str:
 
 
 def _relative_posix(path_text: str, root: Path) -> str:
+    path = Path(path_text)
+    if not path.is_absolute():
+        return path.as_posix()
     try:
-        return Path(path_text).resolve().relative_to(root.resolve()).as_posix()
+        return path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
-        return path_text
+        return path.as_posix()
 
 
 def _normalize_finding_paths(
