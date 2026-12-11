@@ -8,13 +8,14 @@ import pickle
 import shutil
 import tempfile
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from zmqruntime.messages import ExecutionRecord, ExecutionStatus
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
@@ -27,7 +28,10 @@ class RunReceipt:
         raise RuntimeError(f'Operation {self.request.operation.hex} was already submitted; not replaying it')
 
     def admitted(self, execution_id: str) -> RunReceipt:
-        return AdmittedRun(self.request, execution_id)
+        return AdmittedRun(self.request, execution_id, QueuedProgress())
+
+    def progressed(self, progress: HeavyRunProgress) -> RunReceipt:
+        return self
 
     def completed(self, record: ExecutionRecord) -> RunReceipt:
         if record.subject_id != self.request.operation.hex:
@@ -69,6 +73,10 @@ class SubmittedRun(RunReceipt):
 @dataclass(frozen=True)
 class AdmittedRun(SubmittedRun):
     execution_id: str
+    progress: HeavyRunProgress = HeavyRunProgress()
+
+    def progressed(self, progress: HeavyRunProgress) -> RunReceipt:
+        return replace(self, progress=progress)
 
     def admitted(self, execution_id: str) -> RunReceipt:
         if execution_id != self.execution_id:
@@ -84,7 +92,11 @@ class AdmittedRun(SubmittedRun):
         return self.completed(wait(self.execution_id))
 
     def summary(self) -> dict[str, object]:
-        return {**super().summary(), 'execution_id': self.execution_id}
+        return {
+            **super().summary(),
+            'execution_id': self.execution_id,
+            'progress': self.progress.summary(),
+        }
 
 
 class AnsweredRun(RunReceipt):

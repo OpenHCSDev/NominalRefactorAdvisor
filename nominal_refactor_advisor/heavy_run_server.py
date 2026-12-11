@@ -49,7 +49,10 @@ from zmqruntime.messages import (
     EndpointLaunch,
     EndpointLaunchMismatchError,
     ExecuteRequest,
+    ExecuteResponse,
     ExecutionRecord,
+    ResponseType,
+    TaskProgress,
 )
 from zmqruntime.runner import serve_forever
 
@@ -61,11 +64,15 @@ from nominal_refactor_advisor.heavy_run_messages import (
     HeavyRequest,
     code_identity,
 )
+from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining, CoordinatorLifetime
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress
 from nominal_refactor_advisor.heavy_run_zygote import (
     InterruptJob,
     RunJob,
     StopZygote,
     ZygoteCommand,
+    ZygoteReply,
+    ZygoteReplyTarget,
     start_zygote,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
@@ -178,7 +185,7 @@ class HeavyRunConfig(ZMQConfig):
         return Path(runtime) / f"nra-heavy-run-{digest}"
 
 
-class HeavyRunServer(ExecutionServer):
+class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     """Hands each heavy request to its zygote, which runs it in a forked worker once admitted, and
     lingers `idle_seconds` after the last so a burst of gates shares one warm zygote.
 
@@ -192,6 +199,7 @@ class HeavyRunServer(ExecutionServer):
     queue_threads: ClassVar[int] = 8
 
     def __init__(self) -> None:
+        self._lifetime = CoordinatorLifetime.running()
         code_identity()
         self._zygote_pid, self._zygote = start_zygote(
             _run_in_this_process, HeavyAnswer.failed, self._warm_zygote
@@ -255,10 +263,10 @@ class HeavyRunServer(ExecutionServer):
 
         try:
             while True:
-                execution_id, answer = self._zygote.recv()
-                waiting = self._waiting.pop(execution_id, None)
-                if waiting is not None and not waiting.done():
-                    waiting.set_result(answer)
+                reply: ZygoteReply[HeavyAnswer] = self._zygote.recv()
+                if not isinstance(reply, ZygoteReply):
+                    raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
+                reply.deliver(self)
         except (EOFError, OSError):
             gone = OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
             for waiting in list(self._waiting.values()):
@@ -266,7 +274,32 @@ class HeavyRunServer(ExecutionServer):
                     waiting.set_exception(gone)
             self.request_shutdown()
 
+    def job_completed(self, job_id: str, answer: HeavyAnswer) -> None:
+        waiting = self._waiting.pop(job_id, None)
+        if waiting is not None and not waiting.done():
+            waiting.set_result(answer)
+
+    def job_progressed(self, job_id: str, progress: HeavyRunProgress) -> None:
+        record = self.active_executions[job_id]
+        operation = OperationIdentity.parse(record.subject_id)
+        ReceiptJournal.default().change(operation, lambda receipt: receipt.progressed(progress))
+        self.send_progress_update(TaskProgress(
+            execution_id=job_id,
+            subject_id=record.subject_id,
+            phase=progress.label,
+            status=progress.description,
+            percent=0.0,
+            timestamp=time.time(),
+            completed=0,
+            total=0,
+        ).to_dict())
+
     def _handle_execute(self, message: dict[str, object]) -> dict[str, object]:
+        self._lifetime = self._lifetime.refreshed()
+        try:
+            self._lifetime.require_admission()
+        except CoordinatorDraining as error:
+            return ExecuteResponse(ResponseType.ERROR, error=str(error)).to_dict()
         request, error = self._validate_and_parse(message, ExecuteRequest)
         if error:
             return error
@@ -312,7 +345,17 @@ class HeavyRunServer(ExecutionServer):
 
     def has_unfinished_work(self) -> bool:
         lingering = time.monotonic() - self._last_finished < self.idle_seconds
-        return super().has_unfinished_work() or lingering
+        return self._lifetime.keep_alive(
+            active=super().has_unfinished_work() or not self.progress_queue.empty(),
+            lingering=lingering,
+        )
+
+    def _stop_if_orphaned(self) -> None:
+        self._lifetime = self._lifetime.refreshed()
+        if not self.has_unfinished_work():
+            self.request_shutdown()
+            return
+        super()._stop_if_orphaned()
 
 
 @dataclass(eq=False)
@@ -324,7 +367,14 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     connect_seconds: ClassVar[float] = 60.0
 
     def __post_init__(self) -> None:
-        super().__init__(self.config.default_port, persistent=True, config=self.config)
+        super().__init__(
+            self.config.default_port, persistent=True, config=self.config,
+            progress_callback=self._show_progress,
+        )
+
+    def _show_progress(self, data: dict[str, object]) -> None:
+        progress = TaskProgress.from_dict(data)
+        print(f'nra: {progress.phase}: {progress.status}', file=sys.stderr, flush=True)
 
     @classmethod
     def for_operation(cls, request: HeavyRequest, *, code_root: Path) -> Self:
@@ -371,6 +421,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         A failed or disconnected admitted execution never becomes a second local run.
         """
 
+        CoordinatorLifetime.running().refreshed().require_admission()
         journal = ReceiptJournal.default()
         journal.prepare(request)
         print(f'nra: operation {request.operation.hex}; recover with nra operation {request.operation.hex}', file=sys.stderr, flush=True)
@@ -383,8 +434,8 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
             if not connected:
                 return RunsHere(f"the host's heavy NRA server did not start; see {cls.log_path()}", request)
             print(
-                "nra: running this in the host's heavy NRA server (a slot per repository, more "
-                "while memory allows)",
+                "nra: connected to the host's heavy NRA server; submitting once "
+                "(a slot per repository, more while memory allows)",
                 file=sys.stderr,
                 flush=True,
             )
@@ -424,6 +475,7 @@ class RunsHere(HeavyOutcome):
     request: HeavyRequest
 
     def result(self, own: Callable[[], int]) -> int:
+        CoordinatorLifetime.running().refreshed().require_admission()
         print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
         journal = ReceiptJournal.default()
         journal.change(self.request.operation, lambda receipt: receipt.submitted())
