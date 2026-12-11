@@ -3647,7 +3647,7 @@ class SourceExecutionABC(
         importer.require_native_identity(self.native_import)
         mutation.target.origin.resolve(
             self.kernel, (context, mutation, frozenset())
-        ).require_closed()
+        ).at_source_mutation(mutation).require_closed()
         self._require_binding_operation(operation)
 
     def _require_binding_operation(self, operation: SourceFlowOperation) -> None:

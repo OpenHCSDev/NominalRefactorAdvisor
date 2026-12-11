@@ -124,12 +124,16 @@ class CapturedReferenceRejection(ValueError):
     evidence: OpenCapturedReference
 
     def __init__(self, evidence: OpenCapturedReference, query: str) -> None:
-        super().__init__(f"{query} remains open: {evidence.violation.value}")
+        super().__init__(evidence.diagnostic(query))
         self.evidence = evidence
         self.__cause__ = evidence.cause
 
 
 class CapturedReferenceResolution(NativeScalarValueABC):
+
+    def at_source_mutation(self, mutation: CompactMutation) -> CapturedReferenceResolution:
+        """Closed identities do not acquire failure-only source evidence."""
+        return self
 
     def require_dictionary_key(self) -> NativeDictionaryKey:
         """Scalar contents supply a key; other identities need their own evidence."""
@@ -539,6 +543,17 @@ class OpenCapturedReference(OpaqueCapturedObjectOperations):
             )
             if isinstance(error, BaseExceptionGroup):
                 pending.extend(error.exceptions)
+
+    def at_source_mutation(self, mutation: CompactMutation) -> OpenCapturedReference:
+        """Keep the original failing write rather than replacing a deeper address."""
+        return self if self.mutation is not None else replace(self, mutation=mutation)
+
+    def diagnostic(self, query: str) -> str:
+        location = (
+            "" if self.mutation is None
+            else f" at {self.mutation.target.diagnostic_source(self.mutation.line)}"
+        )
+        return f"{query} remains open: {self.violation.value}{location}"
 
     def require_closed(self) -> None:
         raise self.rejection("Object capture")
@@ -2575,7 +2590,7 @@ class CapturedReferenceKernel(
         pending: frozenset[CompactBindingVisit[CompactFlowContext]],
     ) -> CapturedReferenceResolution:
         origin = cast(CompactMutation[CompactImportTarget], binding).target.origin
-        return origin.resolve(self, (context, binding, pending))
+        return origin.resolve(self, (context, binding, pending)).at_source_mutation(binding)
 
     def _module_import_resolution(
         self,

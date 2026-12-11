@@ -70,7 +70,6 @@ class _Construction:
 
     def replacement(
         self,
-        source: str,
         class_text: str,
         factory: str,
         source_name: str,
@@ -81,19 +80,20 @@ class _Construction:
         each kept keyword spelled as the source spells it."""
 
         entries = CallKeywords.of(self.call.keywords).entries
+        segments = self.parsed.source_segments
         spelled = {
-            keyword.names[0] if keyword.names else "": ast.get_source_segment(source, keyword.node) or keyword.source()
+            keyword.names[0] if keyword.names else "": segments.segment_for_node(keyword.node) or keyword.source()
             for keyword in entries
         }
         arguments = (source_name, *(spelled[name] for name in sorted(required)))
         rest = [
             text for name, text in spelled.items() if name not in bundle and name not in required
         ]
-        call_text = ast.get_source_segment(source, self.call) or ""
+        call_text = segments.segment_for_node(self.call) or ""
         if "\n" not in call_text:
             built = f"{class_text}.{factory}({', '.join(arguments)})"
             return built if not rest else f"replace({built}, {', '.join(rest)})"
-        line = source.splitlines()[self.call.lineno - 1]
+        line = segments.lines[self.call.lineno - 1]
         base = line[: len(line) - len(line.lstrip())]
         if not rest:
             return _wrapped(f"{class_text}.{factory}", arguments, base)
@@ -168,6 +168,7 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
                 NeededInput.SOURCE_CHANGE,
             )
         required = self._required_fields(snapshot, target, symbol, bundle, self.factory(source_type))
+        construction_edits: list[NominalSourceEdit] = []
         refused: list[ValueError] = []
         for site in constructions:
             if site.call.args or CallKeywords.of(site.call.keywords).entries != CallKeywords.of(site.call.keywords).named:
@@ -187,10 +188,11 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
                     )
                 )
                 continue
-            source = snapshot.sources_by_file_path[site.parsed.file_path]
+            source = site.parsed.source
+            segments = site.parsed.source_segments
             span = SourceTextGeometry(source).node_line_span(SourceNodeSpan(site.statement, Include))
-            text = "".join(source.splitlines(keepends=True)[span.start_line - 1 : span.end_line])
-            call_text = ast.get_source_segment(source, site.call)
+            text = "".join(segments.lines[span.start_line - 1 : span.end_line])
+            call_text = segments.segment_for_node(site.call)
             if call_text is None or text.count(call_text) != 1:
                 refused.append(
                     NeedsInput(
@@ -198,31 +200,15 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
                         NeededInput.SOURCE_CHANGE,
                     )
                 )
-        NeedsInput.refuse_all(refused)
-        edits: list[NominalSourceEdit] = [
-            self._factory_edit(snapshot, target, source_type, bundle, required),
-            *self.required_import_mutations(
-                target.file_path,
-                import_source="from typing import Self",
-                default_rationale="The factory returns `Self`.",
-            ),
-            *self._source_type_import(snapshot, target, source_type),
-        ]
-        for site in constructions:
-            source = snapshot.sources_by_file_path[site.parsed.file_path]
-            span = SourceTextGeometry(source).node_line_span(SourceNodeSpan(site.statement, Include))
-            lines = source.splitlines(keepends=True)[span.start_line - 1 : span.end_line]
-            text = "".join(lines)
-            call_text = ast.get_source_segment(source, site.call)
-            assert call_text is not None
+                continue
             replaced = text.replace(
                 call_text,
                 site.replacement(
-                    source, ast.get_source_segment(source, site.call.func) or ast.unparse(site.call.func),
+                    segments.segment_for_node(site.call.func) or ast.unparse(site.call.func),
                     self.factory(source_type), self.source_name, bundle, frozenset(required),
                 ),
             )
-            edits.append(
+            construction_edits.append(
                 SourceSpanEdit.from_replacement_lines(
                     file_path=site.parsed.file_path,
                     start_line=span.start_line,
@@ -234,14 +220,24 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
                 )
             )
             if site.passes() - bundle - frozenset(required):
-                edits.extend(
+                construction_edits.extend(
                     self.required_import_mutations(
                         site.parsed.file_path,
                         import_source="from dataclasses import replace",
                         default_rationale="`replace` applies the keywords the bundle does not carry.",
                     )
                 )
-        return tuple(edits)
+        NeedsInput.refuse_all(refused)
+        return (
+            self._factory_edit(snapshot, target, source_type, bundle, required),
+            *self.required_import_mutations(
+                target.file_path,
+                import_source="from typing import Self",
+                default_rationale="The factory returns `Self`.",
+            ),
+            *self._source_type_import(snapshot, target, source_type),
+            *construction_edits,
+        )
 
     def _constructions(self, snapshot: CodemodSourceSnapshot, symbol: str) -> tuple[_Construction, ...]:
         proof = snapshot.module_binding_proof

@@ -1497,6 +1497,10 @@ class CompactAssignmentTargetABC(ValueExpressionShapeABC, DataclassGraphNode):
 
     imported_origin: ImportedNameOrigin | None = None
 
+    def diagnostic_source(self, line: int) -> str:
+        """The available source address of this original write."""
+        return f"line {line}"
+
     @abstractmethod
     def resolve_mutation(
         self,
@@ -1564,6 +1568,9 @@ class CompactImportTarget(CompactLexicalBindingTargetABC):
 
     bound_name = AliasProperty[str]("origin.bound_name")
     imported_origin = AliasProperty[ImportedNameOrigin]("origin")
+
+    def diagnostic_source(self, line: int) -> str:
+        return f"{self.origin.module_identity.path}:{line} `{self.origin.source.strip()}`"
 
 
 @dataclass(frozen=True)
