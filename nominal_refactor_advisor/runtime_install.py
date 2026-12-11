@@ -124,7 +124,6 @@ class RuntimeBuild(RuntimeBuildSettings):
             ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_probe",
             revision, origin, package_name, wheel_sha256,
         ], cwd=root)
-        ref.skills.symlink_to(ref.package_skills.resolve(strict=True), target_is_directory=True)
         print(f"Built {revision} at {root}", file=sys.stderr)
         return ref
 

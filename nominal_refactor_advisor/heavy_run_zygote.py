@@ -18,7 +18,7 @@ Admission (`JobAdmission`) decides in this one place:
   expected from running jobs, covers its forecast peak, up to `slot_limit()` at once;
 - waiting jobs are served round-robin by repository, so the busiest channel cannot starve the rest.
 
-A job's forecast is the peak its directory's last job reached (`HeavyJobMemoryCost`).
+A job's forecast is the repository's retained high-water mark (`HeavyJobMemoryCost`).
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ from nominal_refactor_advisor.worker_plan import ProcessTreeMemory, WorkerMemory
 
 
 class HeavyJobMemoryCost(WorkerMemoryCost):
-    """The peak one whole heavy job reached in a directory (its process and the largest process it
-    started), kept apart from the per-detector-worker peaks a scan records."""
+    """A repository's whole-job high-water mark, shared by its worktrees and kept
+    apart from the per-detector-worker peaks a scan records."""
 
     _RECORD_DIRECTORY = "heavy-job-peak"
 
@@ -63,7 +63,7 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
         return max(parent_resident_kib * 6 // 5, self._remembered_kib())
 
     def remember_peak(self, peak: int) -> None:
-        """A tiny help/query request must not erase a repository's measured audit peak."""
+        """A tiny request must not erase a repository's measured audit peak."""
         super().remember_peak(max(peak, self._remembered_kib()))
 
 
@@ -75,7 +75,7 @@ class HostMemory:
     total_kib: int
 
     reserve_share: ClassVar[float] = 0.15
-    """Leave this fraction of available memory uncommitted, including under host pressure."""
+    """Keep this fraction of physical RAM free; the reserve never shrinks under pressure."""
 
     @classmethod
     def read(cls) -> HostMemory:
@@ -93,7 +93,7 @@ class HostMemory:
 
     @property
     def spare_kib(self) -> int:
-        return int(self.available_kib * (1.0 - self.reserve_share))
+        return max(0, self.available_kib - int(self.total_kib * self.reserve_share))
 
 
 def repository_of(directory: str) -> str:
@@ -134,6 +134,10 @@ class QueuedJob[Request]:
     def repository(self) -> str:
         return repository_of(self.directory)
 
+    @property
+    def memory_cost(self) -> HeavyJobMemoryCost:
+        return HeavyJobMemoryCost.at(self.repository)
+
 
 @dataclass(frozen=True)
 class WarmBuildLease:
@@ -169,7 +173,7 @@ class RunningJob[Request]:
         self.peak_kib = max(self.peak_kib, self.current_kib)
         self.forecast_kib = max(
             self.forecast_kib,
-            HeavyJobMemoryCost.at(self.job.directory).forecast_kib(self.current_kib),
+            self.job.memory_cost.forecast_kib(self.current_kib),
         )
 
     def remaining_growth_kib(self) -> int:
@@ -417,7 +421,7 @@ class Zygote[Request, Answer]:
         )
 
     def _forecast(self, job: QueuedJob[Request]) -> int:
-        return HeavyJobMemoryCost.at(job.directory).forecast_kib(resident_kib(os.getpid()))
+        return job.memory_cost.forecast_kib(resident_kib(os.getpid()))
 
     def _fork(self, job: QueuedJob[Request], forecast_kib: int) -> None:
         answers, sender = Pipe(duplex=True)
@@ -504,7 +508,7 @@ class Zygote[Request, Answer]:
         _, status, usage = os.wait4(running.pid, 0)
         del self.admission.running[running.pid]
         self.reservations.release(running.job.job_id, running.owner)
-        HeavyJobMemoryCost.at(running.job.directory).remember_peak(max(running.peak_kib, usage.ru_maxrss))
+        running.job.memory_cost.remember_peak(max(running.peak_kib, usage.ru_maxrss))
         return status
 
 
