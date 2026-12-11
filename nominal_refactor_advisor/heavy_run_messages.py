@@ -10,7 +10,7 @@ import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import cache
 from importlib import import_module
 from pathlib import Path
@@ -66,6 +66,10 @@ class HeavyRequest(ABC):
         """Capture this request's declared consumer input domain before enqueueing."""
         raise NotImplementedError
 
+    def memory_workload_identity(self) -> str | None:
+        """Unsupported reader domains retain repository-conservative admission."""
+        return None
+
     def invoke(self) -> int:
         """Execute this request once inside its admitted worker."""
         cli = cast(_Cli, import_module('.cli', __package__))
@@ -87,6 +91,16 @@ class HeavyRequest(ABC):
 
 class ExecutionOptions(ABC):
     """Resolved options execute through their original command-line owner."""
+
+    def memory_workload_identity(self) -> str | None:
+        """Opt in only when this normalized owner covers its execution readers.
+
+        The returned versioned domain identity must include execution/project
+        environment and dependency-provider identity, plus auxiliary inputs not
+        represented by the submitted corpus/request. A captured roster alone is
+        not closure evidence. Generated/Lean/export/SDK readers default OPEN.
+        """
+        return None
 
     @abstractmethod
     def invoke(self) -> int: ...
@@ -112,6 +126,37 @@ class AnalysisRequest(CapturedSourceRequest):
     def invoke(self) -> int:
         with self.scope.activated():
             return self.execution_options.invoke()
+
+    def memory_workload_identity(self) -> str | None:
+        domain = self.execution_options.memory_workload_identity()
+        if not domain:
+            return None
+        # Consume the original retained corpus once, never rediscover live roots.
+        from nominal_refactor_advisor.operation_receipts import ReceiptJournal
+
+        return self._captured_memory_identity(
+            domain, ReceiptJournal.default().read_inputs(self.operation),
+        )
+
+    def _captured_memory_identity(
+        self, domain: str, corpus: SubmittedSourceCorpus,
+    ) -> str:
+        """Fingerprint retained inputs, without visiting the live filesystem."""
+        request_inputs = tuple(
+            (item.name, getattr(self, item.name))
+            for item in fields(self)
+            if item.name != 'operation'
+        )
+        digest = hashlib.sha256(b'nra-memory-workload-v1\0')
+        digest.update(generate_python_source(Assignment('inputs', (
+            domain, request_inputs, corpus.root_sources,
+        ))).encode())
+        for module in corpus.files:
+            digest.update(generate_python_source(Assignment('module', (
+                module.identity, module.stat, len(module.content),
+            ))).encode())
+            digest.update(hashlib.sha256(module.content).digest())
+        return digest.hexdigest()
 
     @property
     def resource_directory(self) -> str:
