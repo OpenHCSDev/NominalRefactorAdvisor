@@ -206,6 +206,14 @@ class CapturedReferenceResolution(NativeScalarValueABC):
         self.require_closed()
         raise ValueError("Callable execution remains unproved")
 
+    def binary_operation_authority(
+        self, operation: SourceOperationAuthority
+    ) -> CompletedSourceOperation:
+        """Select a protocol at the actual binary cut, never by operand spelling."""
+        operation.require_original_operation()
+        self.require_closed()
+        raise ValueError("Binary operation behavior and result remain unproved")
+
     @abstractmethod
     def require_class_installation(self) -> None:
         """Require this value's member creation hooks, separately from lookup."""
@@ -550,16 +558,44 @@ class OpenCapturedReference(OpaqueCapturedObjectOperations):
         return owner._item_mutation_resolution(context, mutation)
 
 
-@dataclass(frozen=True, eq=False)
-class NativeTypePremise(NativeTypeCapture, OpaqueCapturedObjectOperations):
-    """Supplied exact-type evidence, without a target object identity."""
+class NativeValuePremise(NativeTypeCapture, OpaqueCapturedObjectOperations):
+    """Supplied native value evidence, without a target object identity."""
 
-    declared_type: type
-    native_type = AliasProperty[type]("declared_type")
     violation = CapturedReferenceViolation.UNPROVED_ACCESS
 
     def require_closed(self) -> None:
         pass
+
+
+@dataclass(frozen=True, eq=False)
+class NativeTypePremise(NativeValuePremise):
+    """Supplied exact-type evidence, without target identity or contents."""
+
+    declared_type: type
+    native_type = AliasProperty[type]("declared_type")
+
+
+@dataclass(frozen=True, eq=False)
+class NativeScalarPremise(NativeValuePremise):
+    """Supplied exact primitive contents, never an observed target object.
+
+    A standard loader can establish immutable metadata contents independently
+    of the identity of the string it installs. This evidence does not admit
+    attribute protocols, native declarations or same-object comparisons.
+    """
+
+    value: object
+
+    def __post_init__(self) -> None:
+        if not self.supports_scalar(self.value):
+            raise TypeError("Native scalar premise requires an exact primitive")
+
+    @property
+    def native_type(self) -> type:
+        return type(self.value)
+
+    def _native_scalar_value(self) -> object:
+        return self.value
 
 
 @dataclass(frozen=True, eq=False)

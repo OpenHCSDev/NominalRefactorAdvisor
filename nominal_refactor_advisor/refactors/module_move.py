@@ -24,6 +24,11 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import LiteralSequence
+from nominal_refactor_advisor.refactors.module_string_segment import (
+    ModuleStringSegment,
+    PythonModuleStringSegment,
+    TextModuleStringSegment,
+)
 from nominal_refactor_advisor.refactors.module_move_redirects import (
     _NOQA_F401_RE,
     FilesReachingModule,
@@ -3942,14 +3947,12 @@ class _ModuleIdentityStrings:
     def string_replacements(
         self,
         context: CodemodSelectorContext,
-        where: str,
-        segment: str,
-        start: int,
+        original: ModuleStringSegment,
         routed: Iterable[tuple[int, int]] = (),
     ) -> tuple[SourceTextSpanReplacement, ...]:
-        """Replacements for every mention of the module in one string's text,
-        which starts at offset `start` of its file."""
+        """Rewrite mentions while retaining the original document/literal context."""
 
+        where, segment, start = original.where, original.segment, original.start
         routed = tuple(routed)
         replacements: list[SourceTextSpanReplacement] = []
         for match in self.module_pattern.finditer(segment):
@@ -3971,7 +3974,7 @@ class _ModuleIdentityStrings:
                     SourceTextSpanReplacement.from_offsets(
                         start_offset=start + match.end(1) - len(path),
                         end_offset=start + match.end(1),
-                        replacement_source=self._path_replacement(where, path),
+                        replacement_source=self._path_replacement(original, path),
                     )
                 )
         return tuple(replacements)
@@ -4021,9 +4024,7 @@ class _ModuleIdentityStrings:
                 for start, end in self.manifest_string_spans(source)
                 for replacement in self.string_replacements(
                     context,
-                    f"{manifest.as_posix()!r}:{source.count(chr(10), 0, start) + 1}",
-                    source[start:end],
-                    start,
+                    TextModuleStringSegment(manifest.as_posix(), source, (start, end)),
                 )
             )
             if not replacements:
@@ -4057,9 +4058,7 @@ class _ModuleIdentityStrings:
                 for start, end in _ScriptCode.spans(source)
                 for replacement in self.string_replacements(
                     context,
-                    f"{script.as_posix()!r}:{source.count(chr(10), 0, start) + 1}",
-                    source[start:end],
-                    start,
+                    TextModuleStringSegment(script.as_posix(), source, (start, end)),
                 )
             )
             if replacements:
@@ -4139,7 +4138,9 @@ class _ModuleIdentityStrings:
                             routed.append(match.span())
                     replacements.extend(
                         self.string_replacements(
-                            context, f"{file_path!r}:{node.lineno}", segment, start, routed
+                            context,
+                            PythonModuleStringSegment(file_path, parsed, node, geometry),
+                            routed,
                         )
                     )
             if node_index is not None:
@@ -4274,7 +4275,8 @@ class _ModuleIdentityStrings:
             )
         return import_graph.module_name_for_file_path(self.successor_path)
 
-    def _path_replacement(self, where: str, path: str) -> str:
+    def _path_replacement(self, original: ModuleStringSegment, path: str) -> str:
+        where = original.where
         if self.successor_path is None:
             raise ValueError(
                 f"{where} names the dissolved module's path "
@@ -4283,8 +4285,8 @@ class _ModuleIdentityStrings:
         root = self.source_path[: len(self.source_path) - len(path)]
         if not self.successor_path.startswith(root):
             raise ValueError(
-                f"{where} names {path!r} relative to a root "
-                f"{self.successor_path!r} does not share"
+                f"{where} names {path!r} relative to inferred source-path root "
+                f"{root!r}; successor {self.successor_path!r} is outside that root"
             )
         return self.successor_path[len(root):]
 

@@ -71,6 +71,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     ImportedNameOrigin,
     ImportOriginResolverABC,
 )
+from nominal_refactor_advisor.native_binary import NativeBinaryOperands
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.native_compilation import (
     CPythonClassConstructionField,
@@ -82,6 +83,7 @@ from nominal_refactor_advisor.native_compilation import (
     NativeAnnotationNamespaceValue,
     NativeBindingTransfer,
     NativeBindingTransferResolverABC,
+    NativeBinaryValue,
     NativeCallValue,
     NativeCaptureSite,
     NativeClassClosureValue,
@@ -135,6 +137,7 @@ from nominal_refactor_advisor.native_call import (
     SignatureCallAuthorityABC,
 )
 from nominal_refactor_advisor.product_flow import (
+    BinaryResultValue,
     CompactAttributeTarget,
     CompactBranchPredicateResolverABC,
     CompactBindingValueResolverABC,
@@ -1690,7 +1693,8 @@ class SourceLiteralCapture(SourceReadCaptureABC):
     def literal_value(self) -> object:
         operation = self.execution.source.value_operation(self.read)
         if not isinstance(
-            cast(CompactValueUse, self.read.use).value, OpaqueValueExpression
+            cast(CompactValueUse, self.read.use).value,
+            (OpaqueValueExpression, BinaryResultValue),
         ):
             raise ValueError(
                 "Literal capture requires an original expression value read"
@@ -2035,6 +2039,18 @@ class SourceNativeExpressionABC(
         if actual is not source and not actual.proves_same_object(source):
             raise ValueError("Native store does not join the original source value")
         return source
+
+    def _binary_native_value_resolution(
+        self, value: NativeBinaryValue
+    ) -> CapturedReferenceResolution:
+        source = self.execution.source
+        node = self.source_read.source_operation(source).node
+        operation = source.node_operation(node, CompactValueUse)
+        operands = NativeBinaryOperands(self.execution, operation)
+        operands.completed.require_closed()
+        for read, operand in zip(operands.reads, value.inputs, strict=True):
+            SourceNativeOperandJoin(self, read).require_join(operand)
+        return self.source_value
 
     def _subscription_native_value_resolution(
         self, value: NativeSubscriptionValue
@@ -2512,7 +2528,21 @@ class SourceExecutionKernel(
         self,
         context: ValueQuery,
     ) -> CapturedReferenceResolution:
-        return self._capture_source_read(context, SourceLiteralCapture)
+        literal = self._capture_source_read(context, SourceLiteralCapture)
+        read, _ = context
+        operation = self.effects.source.value_operation(read)
+        if not isinstance(operation.node, ast.BinOp):
+            return literal
+        try:
+            literal.require_closed()
+        except ValueError:
+            try:
+                return self.effects.binary_authority(operation.node).captured_result
+            except ValueError as error:
+                return OpenCapturedReference(
+                    CapturedReferenceViolation.UNPROVED_EFFECTS, cause=error
+                )
+        return literal
 
     def _function_expression_resolution(
         self,

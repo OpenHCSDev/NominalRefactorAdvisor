@@ -2249,6 +2249,14 @@ class CompactValueResolverABC(
         """Retained operands do not establish the subscription's native result."""
         return self._unproved_value_resolution(context)
 
+    def _binary_result_value_resolution(
+        self,
+        value: BinaryResultValue,
+        context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        """Original operand receipts supply no operator execution or result proof."""
+        return self._unproved_value_resolution(context)
+
     def _tuple_value_resolution(
         self,
         value: CompactTupleValue,
@@ -2308,6 +2316,22 @@ class CompactTupleValue(
         context: ResolutionContextT,
     ) -> TargetResolutionT:
         return resolver._tuple_value_resolution(self, context)
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class BinaryResultValue(
+    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
+):
+    """Ordered original operand uses, retained by their expression's value graph."""
+
+    inputs: tuple[CompactValueUse, CompactValueUse]
+
+    def resolve_value(
+        self,
+        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
+        context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        return resolver._binary_result_value_resolution(self, context)
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -4265,6 +4289,11 @@ class _CompactFlowCollector(
         self._record_operation(statement, result)
         return result
 
+    def visit_BinOp(self, node: ast.BinOp) -> BinaryResultValue:
+        return BinaryResultValue(
+            (self._capture_value(node.left), self._capture_value(node.right))
+        )
+
     def visit_Subscript(self, node: ast.Subscript) -> SubscriptionResultValue | None:
         if isinstance(node.ctx, (ast.Store, ast.Del)):
             self._record_target_mutation(node)
@@ -4757,7 +4786,11 @@ class _CompactFlowCollector(
         )
 
     def visit_For(self, node: ast.For) -> None:
-        self.visit(node.iter)
+        self._capture_result(
+            node.iter,
+            CompactValueDestination(CompactValueDestinationKind.EMBEDDED),
+            node.iter,
+        )
         self._visit_mutation_targets(
             (node.target,), CompactMutationKind.ITERATION_BINDING
         )

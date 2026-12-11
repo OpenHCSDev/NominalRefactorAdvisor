@@ -32,6 +32,7 @@ from nominal_refactor_advisor.captured_reference import (
     InitialNativeIsland,
     NamespaceEvidenceABC,
     NativeNamespace,
+    NativeScalarPremise,
     NativeTypePremise,
     OpenCapturedReference,
     RecordedNamespace,
@@ -357,8 +358,9 @@ class ImportedSourceModuleEntryPremise(RegisteredSourceModuleEntryPremise):
     ) -> ImportedSourceModuleEntryPremise:
         """Declare a fresh standard source-import activation, not observe one.
 
-        Native loader metadata determines initial keys and exact value types.
-        Its sample objects are not target identities; other protocols stay open.
+        Native loader metadata determines initial keys, exact value types and
+        immutable primitive contents. Its sample objects are not target identities;
+        nonprimitive contents and object protocols stay open.
         The caller supplies the admitted builtin dictionary association. Custom
         loaders, reloads and prepopulated exec namespaces need another premise.
         """
@@ -375,7 +377,11 @@ class ImportedSourceModuleEntryPremise(RegisteredSourceModuleEntryPremise):
             raise ValueError("Standard source loader did not establish module entry")
         template = module_from_spec(spec)
         bindings: dict[NativeDictionaryKey, CapturedReferenceResolution] = {
-            name: NativeTypePremise(type(value))
+            name: (
+                NativeScalarPremise(value)
+                if NativeScalarPremise.supports_scalar(value)
+                else NativeTypePremise(type(value))
+            )
             for name, value in vars(template).items()
         }
         bindings[cls.bootstrap_binding_name()] = CapturedNativeObject(builtins.storage)

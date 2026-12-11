@@ -425,6 +425,11 @@ class NativeValueResolverABC(ABC, Generic[NativeResolutionT]):
     ) -> NativeResolutionT:
         return self._unproved_native_value_resolution(value)
 
+    def _binary_native_value_resolution(
+        self, value: NativeBinaryValue
+    ) -> NativeResolutionT:
+        return self._unproved_native_value_resolution(value)
+
     def _call_native_value_resolution(
         self, value: NativeCallValue
     ) -> NativeResolutionT:
@@ -1089,14 +1094,42 @@ class NativeSubscriptionValue(NativeProducedValue):
         operation: NativePrimitiveOperation,
         instruction: dis.Instruction,
     ) -> None:
-        if instruction.arg != stack.backend.binary_subscription_argument:
-            raise ValueError("Native binary operation is not subscription")
-        cls.capture(stack, operation, instruction)
+        if instruction.arg == stack.backend.binary_subscription_argument:
+            cls.capture(stack, operation, instruction)
+        else:
+            NativeBinaryValue.capture(stack, operation, instruction)
 
     def resolve(
         self, resolver: NativeValueResolverABC[NativeResolutionT]
     ) -> NativeResolutionT:
         return resolver._subscription_native_value_resolution(self)
+
+
+@dataclass(frozen=True)
+class NativeBinaryValue(NativeProducedValue):
+    """Original binary operands and ABI selector, without callback/result proof."""
+
+    operator_argument: int
+
+    @classmethod
+    def capture(
+        cls,
+        stack: NativeOperandStack,
+        operation: NativePrimitiveOperation,
+        instruction: dis.Instruction,
+    ) -> None:
+        if instruction.arg is None:
+            raise ValueError("Native binary production requires its ABI selector")
+        stack.stack.append(
+            stack.emit(
+                cls(instruction.offset, stack.pop(2), instruction.arg), instruction
+            )
+        )
+
+    def resolve(
+        self, resolver: NativeValueResolverABC[NativeResolutionT]
+    ) -> NativeResolutionT:
+        return resolver._binary_native_value_resolution(self)
 
 
 class NativeGlobalValue(NativeReadValue):

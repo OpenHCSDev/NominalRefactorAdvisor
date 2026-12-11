@@ -11,8 +11,10 @@ from typing import cast
 from nominal_refactor_advisor.captured_reference import (
     CapturedReferenceKernel,
     CapturedReferenceResolution,
+    CompletedSourceOperation,
 )
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.native_binary import NativeBinaryOperands
 from nominal_refactor_advisor.native_call import (
     CallAuthority,
     NativeCallAuthority,
@@ -26,6 +28,7 @@ from nominal_refactor_advisor.product_flow import (
     CompactFunctionCall,
     CompactMutation,
     CompactSubscription,
+    CompactValueUse,
     SourceFlowOperation,
     SourceProductFlowProjection,
 )
@@ -50,6 +53,13 @@ class NativeReferenceEnvironment(ABC):
     definition_operation = AliasProperty[Callable[[ast.AST], SourceFlowOperation]](
         "source.definition_operation"
     )
+
+    def binary_authority(self, node: ast.BinOp) -> CompletedSourceOperation:
+        operation = self.source.node_operation(node, CompactValueUse)
+        return NativeBinaryOperands(self, operation).completed
+
+    def require_binary(self, node: ast.BinOp) -> None:
+        self.binary_authority(node).require_closed()
 
     def require_subscription(self, node: ast.Subscript) -> None:
         operation = self.source.node_operation(node, CompactSubscription)

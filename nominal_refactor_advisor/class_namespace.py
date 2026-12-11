@@ -164,6 +164,18 @@ class SubscriptionClassNamespaceEffect(ClassNamespaceEffect):
         environment.require_subscription(self.node)
 
 
+@dataclass(frozen=True)
+class BinarySourceEffect(ClassNamespaceEffect):
+    node: ast.BinOp
+    application_event_types = (CompactValueUse,)
+
+    def require_closed(self, environment: NativeReferenceEnvironment) -> None:
+        try:
+            LiteralExpressionEffects(self.node).require_closed()
+        except (ValueError, TypeError, SyntaxError):
+            environment.require_binary(self.node)
+
+
 class ReferenceAccessEffect(ClassNamespaceEffect):
     node: ast.Attribute
     application_event_types = (CompactCallableReferenceUse,)
@@ -703,6 +715,9 @@ class _ClassNamespaceEffectProjection(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         self._record_effect(CallClassNamespaceEffect, node)
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        self._record_effect(BinarySourceEffect, node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         effect_type = (
