@@ -11,6 +11,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import ClassVar, Self, cast
 
+from metaclass_registry import AutoRegisterMeta
+
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -35,7 +37,9 @@ from nominal_refactor_advisor.foreign_family import (
 )
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
+from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.product_flow import CompactFunctionBindingKind
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredUse,
@@ -45,6 +49,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
 from nominal_refactor_advisor.refactors.zero_one_tuple import (
     _SIGNATURE_PRESERVING_DECORATORS,
 )
+from nominal_refactor_advisor.source_execution import SourceDefinitionResultABC
 
 BINDER = "at"
 """The method the base gains: `h.at(root)` is a copy of `h` carrying the root."""
@@ -342,8 +347,64 @@ class _BoundMethod:
                 edits.rename(node_start, node_end, self.bound_value)
 
 
-class _ConstructorBoundMethod(_BoundMethod):
+class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
     """A namespace method gaining an instance bound by the new constructor."""
+
+    __registry__: ClassVar[dict[NativeDeclaration, type[_ConstructorBoundMethod]]] = {}
+    __registry_key__ = "native_constructor"
+    __skip_if_no_key__ = True
+    native_constructor: ClassVar[NativeDeclaration]
+    binding_kind: ClassVar[CompactFunctionBindingKind]
+
+    @classmethod
+    def of_native(
+        cls,
+        file_path: str,
+        method: Method,
+        name: str,
+        descriptor: SourceDefinitionResultABC,
+    ) -> _ConstructorBoundMethod | None:
+        """Select a body editor from the original raw-function descriptor proof.
+
+        This does not admit callers, remove decorators or prove a constructor.
+        """
+        application = descriptor.native_method_descriptor()
+        if application.creation.node is not method:
+            raise NeedsInput("Descriptor belongs to another original method", NeededInput.SOURCE_CHANGE)
+        constructor = application.native_descriptor_constructor()
+        variant = cls.__registry__.get(constructor)
+        if variant is None:
+            raise NeedsInput("Native descriptor method binding remains unproved", NeededInput.SOURCE_CHANGE)
+        positional = (*method.args.posonlyargs, *method.args.args)
+        parameter_index = variant.binding_kind.implicit_parameter_count
+        if len(positional) <= parameter_index:
+            return None
+        parameter = positional[parameter_index]
+        if parameter.arg != name:
+            return None
+        return variant.from_parameter(file_path, method, parameter)
+
+    def edit_native(
+        self,
+        edits: _FileEdits,
+        geometry: SourceTextGeometry,
+        descriptor: SourceDefinitionResultABC,
+        instance_nodes: frozenset[ast.Name],
+    ) -> None:
+        """Remove the proved wrapper and edit its original function, not a name match."""
+        application = descriptor.native_method_descriptor()
+        if (
+            application.creation.node is not self.method
+            or application.native_descriptor_constructor() != self.native_constructor
+        ):
+            raise NeedsInput("Descriptor differs from the selected method binding", NeededInput.SOURCE_CHANGE)
+        decorator = application.creation.decorator_nodes[-1 - application.index]
+        start, end = geometry.required_node_offsets(decorator)
+        line_start = edits.source.rfind("\n", 0, start) + 1
+        line_end = edits.source.find("\n", end)
+        edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, "")
+        self.edit(edits, geometry)
+        self.edit_receiver_uses(edits, geometry, instance_nodes)
 
     @property
     def receiver_name(self) -> str:
@@ -358,6 +419,9 @@ class _ConstructorBoundMethod(_BoundMethod):
 
 
 class _StaticBoundMethod(_ConstructorBoundMethod):
+    native_constructor = NativeDeclaration(staticmethod)
+    binding_kind = CompactFunctionBindingKind.STATIC_METHOD
+
     def owns_receiver(self, expression: ast.expr) -> bool:
         return False
 
@@ -368,6 +432,9 @@ class _StaticBoundMethod(_ConstructorBoundMethod):
 
 
 class _ClassBoundMethod(_ConstructorBoundMethod):
+    native_constructor = NativeDeclaration(classmethod)
+    binding_kind = CompactFunctionBindingKind.CLASS_METHOD
+
     def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         self.require_free_receiver()
         super().edit_signature(edits, geometry)
