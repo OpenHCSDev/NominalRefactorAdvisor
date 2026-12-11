@@ -13,8 +13,8 @@ and kept results copy-on-write, runs the job, sends its answer and newly compute
 back, and exits.
 
 Admission (`JobAdmission`) decides in this one place:
-- a repository with no running job always gets one (worktrees of one repository are one channel);
-- any further job starts while the host's available memory, after a reserve and the growth still
+- at most one job runs per repository (worktrees of one repository are one channel);
+- every job starts only while the host's available memory, after a reserve and the growth still
   expected from running jobs, covers its forecast peak, up to `slot_limit()` at once;
 - waiting jobs are served round-robin by repository, so the busiest channel cannot starve the rest.
 
@@ -148,9 +148,7 @@ class JobAdmission[Request]:
         return any(job.job.repository == repository for job in self.running.values())
 
     def admits(self, job: QueuedJob[Request], forecast_kib: int) -> bool:
-        if not self.busy(job.repository):
-            return True
-        if len(self.running) >= self.slot_limit():
+        if self.busy(job.repository) or len(self.running) >= self.slot_limit():
             return False
         growth = sum(running.remaining_growth_kib() for running in self.running.values())
         return HostMemory.read().spare_kib - growth >= forecast_kib
