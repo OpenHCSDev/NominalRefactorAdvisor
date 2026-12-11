@@ -37,7 +37,7 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 
 from nominal_refactor_advisor.source_geometry import read_source_text
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope, SubmittedAnalysisPathScope
-from nominal_refactor_advisor.submission_inputs import DiffInvocation
+from nominal_refactor_advisor.submission_inputs import DiffInvocation, capture_diff_ref
 from nominal_refactor_advisor.analysis import (
     AnalysisResultQuestion,
     CachedGraphDemand,
@@ -106,7 +106,6 @@ from nominal_refactor_advisor.diff_base import (
     DiffBaseArgumentError,
     DiffBaseReport,
     codemod_detector_ids,
-    capture_diff_ref,
     run_class_zero_audit,
     run_diff_base_analysis,
     write_clean_diff_base_receipt,

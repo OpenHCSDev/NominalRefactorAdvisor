@@ -2554,7 +2554,7 @@ def analyze_compact_roots_with_cache(
     source_signature_cache = analysis_cache.source_signature_cache()
     source_signature_by_path = (
         {
-            Path(signature.path).resolve(): signature.source_hash
+            PythonModuleInputs.current().normalized_path(Path(signature.path)): signature.source_hash
             for signature in source_signature_cache.source_file_signatures(
                 tuple(source_paths)
             )
@@ -2661,7 +2661,7 @@ def analyze_compact_roots_with_cache(
             family: [] for family in target_families
         }
         demanded_target_paths: set[Path] = set()
-        source_path_set = {path.resolve() for path in source_paths}
+        source_path_set = {PythonModuleInputs.current().normalized_path(path) for path in source_paths}
         for root in roots:
             parser = PythonModuleRootParser.for_root(
                 root,
@@ -2672,11 +2672,11 @@ def analyze_compact_roots_with_cache(
             target_paths = tuple(
                 path
                 for path in parser.inputs.paths(root, active_source_policy)
-                if path.resolve() in source_path_set
-                and path.resolve() not in demanded_target_paths
+                if PythonModuleInputs.current().normalized_path(path) in source_path_set
+                and PythonModuleInputs.current().normalized_path(path) not in demanded_target_paths
                 and report_scope.includes_report_path(path)
             )
-            demanded_target_paths.update(path.resolve() for path in target_paths)
+            demanded_target_paths.update(PythonModuleInputs.current().normalized_path(path) for path in target_paths)
             for module in parser.parsed_source_paths(target_paths):
                 for family in target_families:
                     target_items_by_family[family].extend(
@@ -2781,7 +2781,7 @@ def analyze_compact_roots_with_cache(
             or report_scope.includes_report_path(path)
         )
     )
-    local_source_path_set = frozenset(path.resolve() for path in local_source_paths)
+    local_source_path_set = frozenset(PythonModuleInputs.current().normalized_path(path) for path in local_source_paths)
     if (
         source_signature_cache is not None
         and aggregate_lookup.status.can_reuse_findings
@@ -2797,7 +2797,7 @@ def analyze_compact_roots_with_cache(
             CachedSourceFileSignature.with_semantic_hash, pending_signatures,
         ):
             source_signature_cache.record_semantic_hash(signature)
-    source_path_set = {path.resolve() for path in source_paths}
+    source_path_set = {PythonModuleInputs.current().normalized_path(path) for path in source_paths}
     streamed_paths: set[Path] = set()
     for root in roots:
         parser = PythonModuleRootParser.for_root(
@@ -2904,7 +2904,7 @@ def analyze_compact_roots_with_cache(
             if local_identity is not None and local_detector_types:
                 if local_cache_lookup is None:
                     raise RuntimeError("local cache lookup disappeared")
-                normalized_local_path = path.resolve()
+                normalized_local_path = PythonModuleInputs.current().normalized_path(path)
                 local_identity_by_path[normalized_local_path] = local_identity
                 local_cached_findings_by_path[normalized_local_path] = (
                     local_cache_lookup.findings_by_bundle
@@ -2975,10 +2975,10 @@ def analyze_compact_roots_with_cache(
         )
 
     source_by_path = {
-        request.source.path.resolve(): request.source for request in build_requests
+        PythonModuleInputs.current().normalized_path(request.source.path): request.source for request in build_requests
     }
     for result in build_results:
-        normalized_path = result.path.resolve()
+        normalized_path = PythonModuleInputs.current().normalized_path(result.path)
         projection_source = source_by_path[normalized_path]
         local_identity = local_identity_by_path.get(normalized_path)
         module_findings = list(result.local_findings)
@@ -5173,7 +5173,7 @@ class FastCachedPathAnalysisAuthority:
                 source_policy=self._request.source_policy,
             )
             for module in parser.parsed_source_paths(paths):
-                normalized_path = module.path.resolve()
+                normalized_path = PythonModuleInputs.current().normalized_path(module.path)
                 if normalized_path in seen_paths:
                     continue
                 seen_paths.add(normalized_path)
@@ -5189,7 +5189,7 @@ class ChangedPathRootAssignment:
     changed_paths: frozenset[str]
 
     def paths_by_root(self) -> dict[Path, tuple[Path, ...]]:
-        buckets: dict[Path, list[Path]] = {root.resolve(): [] for root in self.roots}
+        buckets: dict[Path, list[Path]] = {PythonModuleInputs.current().normalized_path(root): [] for root in self.roots}
         for path_text in sorted(self.changed_paths):
             path = Path(path_text)
             owner = self._owning_root(path)
@@ -5197,9 +5197,9 @@ class ChangedPathRootAssignment:
         return {root: tuple(paths) for root, paths in buckets.items() if paths}
 
     def _owning_root(self, path: Path) -> Path:
-        candidate = path.resolve()
+        candidate = PythonModuleInputs.current().normalized_path(path)
         for root in self.roots:
-            resolved_root = root.resolve()
+            resolved_root = PythonModuleInputs.current().normalized_path(root)
             if resolved_root.is_file():
                 if candidate == resolved_root:
                     return resolved_root
