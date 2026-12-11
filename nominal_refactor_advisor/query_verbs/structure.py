@@ -11,8 +11,18 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
 
+from nominal_refactor_advisor.command_example import CommandExamples
+from nominal_refactor_advisor.codemod_cli import (
+    AdoptMixinCodemodVerb,
+    HoistBaseCodemodVerb,
+    RenameMemberCodemodVerb,
+    RenameParamCodemodVerb,
+    ReplacePatternCodemodVerb,
+)
 from nominal_refactor_advisor.query_ast import member_source_span
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_root import QueryRoot
+from nominal_refactor_advisor.query_options import QueryOptions
 from nominal_refactor_advisor.query_index import (
     QueryResult,
     RepositoryQueryIndex,
@@ -25,13 +35,12 @@ from nominal_refactor_advisor.query_records import (
     ClassMemberTuple,
     DataclassFieldTuple,
     QueryClassRecord,
-    QuerySymbolRecord,
     matches_subtrees,
     normalize_subtree_prefixes,
 )
 
 
-class QueryVerb(ABC, metaclass=AutoRegisterMeta):
+class QueryVerb(CommandExamples, ABC, metaclass=AutoRegisterMeta):
     """Nominal family of interactive `nra query` subcommands.
 
     The registry imports every module of the `query_verbs` package on its first read, so a
@@ -49,13 +58,25 @@ class QueryVerb(ABC, metaclass=AutoRegisterMeta):
     verb_name: ClassVar[str]
     help_text: ClassVar[str]
 
+    command_prefix = ("nra", "query")
+
+    @classmethod
+    def configure_example_parser(cls, parser: argparse.ArgumentParser) -> None:
+        QueryOptions.configure(parser)
+        cls.configure_parser(parser)
+        QueryRoot.add_option(parser)
+
     @classmethod
     @abstractmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None: ...
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
-        return Path(args.root)
+        return QueryRoot.resolve(args.root, args.root_override)
+
+    @staticmethod
+    def add_root_argument(parser: argparse.ArgumentParser) -> None:
+        QueryRoot.add_positional(parser)
 
     @classmethod
     def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]:
@@ -125,7 +146,7 @@ class SubtreeScopedQueryVerb(SubtreeScoped):
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("root", nargs="?", default=".", help="Repository root (default: .)")
+        cls.add_root_argument(parser)
         cls.add_scope_argument(
             parser, "Only report findings under this repository-relative path (repeatable)"
         )
@@ -152,12 +173,6 @@ class _BatchTargetQueryVerb(SubtreeScoped):
             nargs="+",
             help=f"{cls.target_help} (pass multiple targets in one batch; optional trailing ROOT dir)",
         )
-        parser.add_argument(
-            "--root",
-            dest="root_override",
-            default="",
-            help="Repository root to query (default: trailing directory arg or .)",
-        )
         cls.add_scope_argument(parser, "Restrict results to relative file/directory prefix (repeatable)")
         cls.configure_verb_arguments(parser)
 
@@ -173,10 +188,12 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         raw_targets = tuple(str(item) for item in args.targets)
         root_override = str(args.root_override or "")
         if root_override:
-            return raw_targets, Path(root_override)
-        if len(raw_targets) >= 2 and Path(raw_targets[-1]).is_dir():
-            return raw_targets[:-1], Path(raw_targets[-1])
-        return raw_targets, Path(".")
+            # An explicit root disambiguates directory-shaped target names; retain every target.
+            return raw_targets, QueryRoot.resolve(None, root_override)
+        positional = raw_targets[-1] if len(raw_targets) >= 2 and Path(raw_targets[-1]).is_dir() else None
+        if positional is not None:
+            return raw_targets[:-1], QueryRoot.resolve(positional, None)
+        return raw_targets, QueryRoot.resolve(None, None)
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
@@ -241,14 +258,9 @@ class _OptionalTargetQueryVerb(SubtreeScoped):
     @classmethod
     def _split_target_and_root(cls, args: argparse.Namespace) -> tuple[str, Path]:
         raw_target = str(args.target or "").strip()
-        root_override = str(args.root_override or "").strip()
-        if root_override:
-            return raw_target, Path(root_override)
-        raw_root = str(args.root or ".").strip() or "."
-        if raw_target and raw_root == ".":
-            if Path(raw_target).is_dir():
-                return "", Path(raw_target)
-        return raw_target, Path(raw_root)
+        if args.root_override is None and args.root is None and raw_target and Path(raw_target).is_dir():
+            return "", QueryRoot.resolve(raw_target, None)
+        return raw_target, QueryRoot.resolve(args.root, args.root_override)
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
@@ -507,13 +519,14 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 f"Next: {len(bypasses_found)} leaf subclass(es) bypass richer specialization(s) "
                 f"({top_spec}) — check MRO or hoist shared methods with:"
             )
-            lines.append(
-                f"  nra codemod adopt-mixin --base <module>:{top_spec} "
-                f"--targets {sample_leaf_file}:{sample_leaf.short_name} [--apply]"
-            )
-            lines.append(
-                f"  nra codemod hoist-base {target.short_name} <method_name> [--apply]"
-            )
+            lines.append("  " + AdoptMixinCodemodVerb.example_command(
+                base=f"<module>:{top_spec}", targets=(f"{index.root / sample_leaf_file}:{sample_leaf.local_qualname}",),
+                root=str(index.root),
+            ))
+            lines.append("  " + HoistBaseCodemodVerb.example_command(
+                target_file=str(index.root / sample_leaf_file), target_class=sample_leaf.local_qualname,
+                root=str(index.root),
+            ))
 
         payload: dict[str, object] = {
             "fqn": target.fqn,
@@ -981,12 +994,15 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
         if not is_external_owner:
             lines.append("")
-            lines.append(
-                f"Next: nra codemod rename-member {cls_file}:{owner_cls.short_name} "
-                f"{m_name} <new_name> [--apply]  |  "
-                f"nra codemod rename-param {cls_file}:{owner_cls.short_name}.{m_name} "
-                f"<old_param> <new_param> [--apply]"
+            rename_member = RenameMemberCodemodVerb.example_command(
+                target_file=str(index.module_source_path(owner_cls.owner_module)), target_class=owner_cls.local_qualname,
+                member_name=m_name, root=str(index.root),
             )
+            rename_parameter = RenameParamCodemodVerb.example_command(
+                target_file=str(index.module_source_path(owner_cls.owner_module)), target_qualname=f"{owner_cls.local_qualname}.{m_name}",
+                root=str(index.root),
+            )
+            lines.append(f"Next: {rename_member}  |  {rename_parameter}")
 
         override_payloads: list[dict[str, object]] = []
         shown_override_sources = limit.take(overrides)
@@ -1916,9 +1932,10 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
 
         if roster_hits or colliding_families:
             lines.append("")
+            pattern_hint = ReplacePatternCodemodVerb.example_command(root=str(index.root))
             lines.append(
                 f"Next: derive rosters from {family_cls.short_name}.members_with(...) "
-                f"or rewrite repeated call sites via `nra codemod replace-pattern`"
+                f"or rewrite repeated call sites via `{pattern_hint}`"
             )
 
         return QueryResult.from_lines(

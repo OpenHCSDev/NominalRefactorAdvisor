@@ -21,6 +21,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.codemod_cli import BindLeadingArgCodemodVerb
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
@@ -63,6 +64,7 @@ class BoundArgumentFamily(TextReportRow):
     co_calls: tuple[str, ...]
     derived_pairs: tuple[DerivedPair, ...]
     wrapper_pairs: tuple[WrapperPair, ...]
+    codemod_hint: str
 
     @property
     def strength(self) -> tuple[int, int, int, int]:
@@ -88,8 +90,7 @@ class BoundArgumentFamily(TextReportRow):
                 if DerivedPair(pair.answering, pair.answered_from)
                 not in {DerivedPair(w.answering, w.answered_from) for w in self.wrapper_pairs}
             ),
-            f"    Next: nra codemod bind-leading-arg {self.location.rsplit(':', 1)[0]} {short} "
-            f"{self.parameter.split(':', 1)[0]}",
+            f"    Next: {self.codemod_hint}",
         ]
 
 
@@ -201,6 +202,10 @@ class BoundArgumentFamilies:
                     co_calls=tuple(sites),
                     derived_pairs=tuple(sorted(derived[(cls, leading)], key=str)),
                     wrapper_pairs=self._wrapper_pairs(methods),
+                    codemod_hint=BindLeadingArgCodemodVerb.example_command(
+                        target_file=str(index.module_source_path(record.owner_module)),
+                        target_class=record.local_qualname, parameter=leading, root=str(index.root),
+                    ),
                 )
             )
         return sorted(rows, key=lambda row: row.strength, reverse=True)

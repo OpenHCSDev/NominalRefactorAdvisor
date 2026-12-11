@@ -19,6 +19,7 @@ from abc import ABC, abstractmethod
 from typing import ClassVar, cast
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
+from nominal_refactor_advisor.command_example import CommandExamples
 from nominal_refactor_advisor.analysis import AnalysisPathScope
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -1482,11 +1483,27 @@ def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
-class CodemodCliVerb(ABC):
+class CodemodCliVerb(CommandExamples, ABC):
     """One direct `nra codemod <verb>` subcommand."""
 
     verb_name: ClassVar[str]
     help_text: ClassVar[str]
+
+    command_prefix = ("nra", "codemod")
+
+    @classmethod
+    def configure_example_parser(cls, parser: argparse.ArgumentParser) -> None:
+        _add_shared_codemod_flags(parser)
+        cls.configure_parser(parser)
+
+    @classmethod
+    def concrete_members(cls) -> list[type[CodemodCliVerb]]:
+        verbs: list[type[CodemodCliVerb]] = []
+        for sub in cls.__subclasses__():
+            if not sub.__abstractmethods__:
+                verbs.append(sub)
+            verbs.extend(sub.concrete_members())
+        return verbs
 
     @classmethod
     @abstractmethod
@@ -2520,22 +2537,11 @@ class IntroduceParamObjectCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
-def _concrete_codemod_verbs(
-    base: type[CodemodCliVerb],
-) -> list[type[CodemodCliVerb]]:
-    verbs: list[type[CodemodCliVerb]] = []
-    for sub in base.__subclasses__():
-        if not sub.__abstractmethods__:
-            verbs.append(sub)
-        verbs.extend(_concrete_codemod_verbs(sub))
-    return verbs
-
-
 def _registered_codemod_verbs() -> dict[str, type[CodemodCliVerb]]:
     return {
         verb.verb_name: verb
         for verb in sorted(
-            _concrete_codemod_verbs(CodemodCliVerb), key=lambda item: item.verb_name
+            CodemodCliVerb.concrete_members(), key=lambda item: item.verb_name
         )
     }
 
@@ -2594,7 +2600,7 @@ def _add_shared_codemod_flags(
 
 def _build_codemod_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="nra codemod",
+        prog=" ".join(CodemodCliVerb.command_prefix),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Change every site of a structure at once. Each verb proves the whole change\n"
