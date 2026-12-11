@@ -343,12 +343,17 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 "it imported NRA code whose files have changed since it started; "
                 "it answers when it next starts"
             )
+        memory_identity = heavy.memory_workload_identity(
+            ReceiptJournal.default().read_inputs(heavy.operation),
+        )
         with self._sending:
             if ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
                 return {}
             answer: Future[HeavyAnswer] = Future()
             self._waiting[execution_id] = answer
-            if not self._send_to_zygote(RunJob(execution_id, heavy.resource_directory, heavy)):
+            if not self._send_to_zygote(RunJob(
+                execution_id, heavy.resource_directory, heavy, memory_identity,
+            )):
                 self._waiting.pop(execution_id, None)
                 raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
         try:

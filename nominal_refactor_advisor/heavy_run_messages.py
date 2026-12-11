@@ -67,7 +67,7 @@ class HeavyRequest(ABC):
         """Capture this request's declared consumer input domain before enqueueing."""
         raise NotImplementedError
 
-    def memory_workload_identity(self) -> str | None:
+    def memory_workload_identity(self, corpus: SubmittedSourceCorpus) -> str | None:
         """Unsupported reader domains retain repository-conservative admission."""
         return None
 
@@ -128,16 +128,11 @@ class AnalysisRequest(CapturedSourceRequest):
         with self.scope.activated():
             return self.execution_options.invoke()
 
-    def memory_workload_identity(self) -> str | None:
+    def memory_workload_identity(self, corpus: SubmittedSourceCorpus) -> str | None:
         domain = self.execution_options.memory_workload_identity()
         if not domain:
             return None
-        # Consume the original retained corpus once, never rediscover live roots.
-        from nominal_refactor_advisor.operation_receipts import ReceiptJournal
-
-        return self._captured_memory_identity(
-            domain, ReceiptJournal.default().read_inputs(self.operation),
-        )
+        return self._captured_memory_identity(domain, corpus)
 
     def _captured_memory_identity(
         self, domain: str, corpus: SubmittedSourceCorpus,
