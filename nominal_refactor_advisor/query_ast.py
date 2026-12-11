@@ -1089,6 +1089,7 @@ class _RuntimeClassBases(ast.NodeVisitor):
 
 def _summarize_module(
     identity: PythonModulePathIdentity,
+    tree: ast.Module,
     *,
     mtime_ns: int,
     byte_size: int,
@@ -1101,9 +1102,6 @@ def _summarize_module(
 ]:
     source_path = identity.resolved_file_path
     module_name = identity.import_name
-    text = identity.path.read_text(encoding="utf-8", errors="replace")
-    tree = ast.parse(text, filename=source_path)
-
     import_edges, top_bindings = _collect_imports(tree, identity)
     top_internal, all_internal, top_external, all_external = _classify_import_roots(
         import_edges, repo_roots

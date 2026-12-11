@@ -2775,6 +2775,7 @@ class DiffBaseCliCommand(CliReportCommand):
         try:
             return run_diff_base_analysis(
                 requested_paths,
+                context_roots=tuple(self.args.context_roots),
                 base_ref=self.args.diff_base,
                 config=self.detector_config,
                 source_policy=self.source_policy,
@@ -2834,6 +2835,7 @@ class ClassZeroCliCommand(CliReportCommand):
         try:
             return run_class_zero_audit(
                 requested_paths,
+                context_roots=tuple(self.args.context_roots),
                 target_class_tokens=tuple(self.args.target_classes),
                 class_complete_allow=tuple(self.args.class_complete_allow or ()),
                 config=self.detector_config,

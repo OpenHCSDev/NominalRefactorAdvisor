@@ -1361,6 +1361,7 @@ def run_class_zero_audit(
     cache_dir: Path | None,
     use_parse_cache: bool,
     auto_context_root: bool,
+    context_roots: Sequence[Path] = (),
 ) -> ClassCompleteAuditReport:
     """Run a standalone `--class ... --expect-zero` whole-package audit for selected pattern classes."""
 
@@ -1378,6 +1379,7 @@ def run_class_zero_audit(
         repo_root = anchor_dir
     scope = AnalysisPathScope.from_requested_roots(
         tuple(requested_paths),
+        tuple(context_roots),
         auto_context=auto_context_root,
     )
     with ScanCache.isolated_scope():
@@ -2244,7 +2246,7 @@ def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> d
 def _newly_written_index_findings(
     base_modules: ParsedModuleSet,
     *,
-    repo_root: Path,
+    index: RepositoryQueryIndex,
     changed_files: Sequence[str],
     renamed: Mapping[str, str],
 ) -> tuple[RefactorFinding, ...]:
@@ -2259,7 +2261,7 @@ def _newly_written_index_findings(
     Text the changed file already held at the base, at its old path when git pairs a move, is not
     this diff's to answer."""
 
-    resolved_root = repo_root.resolve()
+    resolved_root = index.root
     changed = frozenset(str((resolved_root / rel_path).resolve()) for rel_path in changed_files)
     if not changed:
         return ()
@@ -2272,7 +2274,6 @@ def _newly_written_index_findings(
         moved = base_sources.get(str((resolved_root / old_path).resolve()))
         if moved is not None:
             base_sources[str((resolved_root / new_path).resolve())] = moved
-    index = RepositoryQueryIndex.load(resolved_root, include_tests=True)
     within = {
         path for path in index.field_accesses_by_path if str(Path(path).resolve()) in changed
     }
@@ -2321,7 +2322,7 @@ def _newly_orphaned_attribute_read_findings(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
     *,
-    repo_root: Path,
+    index: RepositoryQueryIndex,
     changed_files: Sequence[str],
 ) -> tuple[RefactorFinding, ...]:
     """Gate a member deleted from a class while a typed reader still reads it.
@@ -2338,7 +2339,7 @@ def _newly_orphaned_attribute_read_findings(
     declaration of the name: no class declares it and nothing assigns it
     (agent-comms Overhaul 18 read `channel.listed` off an untyped `view`)."""
 
-    resolved_root = repo_root.resolve()
+    resolved_root = index.root
     changed_paths = frozenset(
         str((resolved_root / rel_path).resolve()) for rel_path in changed_files
     )
@@ -2352,7 +2353,6 @@ def _newly_orphaned_attribute_read_findings(
     if not deleted_by_class:
         return ()
     deleted_names = frozenset(name for names in deleted_by_class.values() for name in names)
-    index = RepositoryQueryIndex.load(resolved_root, include_tests=True)
     writes_by_name = index.accesses_by_name(WriteAccess)
     instance_writes: dict[str, set[str]] = defaultdict(set)
     written_anywhere = deleted_names & writes_by_name.keys()
@@ -2430,6 +2430,9 @@ def _newly_orphaned_attribute_read_findings(
         for path, line, scope, _mode, hint, _loop, receiver in index.accesses_by_name(
             ReadAccess
         ).get(name, ()):
+            source_path = Path(path).resolve()
+            if not source_path.is_relative_to(resolved_root):
+                continue
             if receiver in index.classes_by_fqn:
                 owners = stranded(receiver, name)
                 if not owners:
@@ -2444,7 +2447,7 @@ def _newly_orphaned_attribute_read_findings(
                 no_owner_text = "no class in the repository declares or assigns it any more"
             else:
                 continue
-            rel_path = Path(path).resolve().relative_to(resolved_root).as_posix()
+            rel_path = source_path.relative_to(resolved_root).as_posix()
             findings.append(
                 DeletedMemberRead(
                     location=f"{rel_path}:{line}",
@@ -2510,6 +2513,7 @@ class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
 
     base_ref: str
     requested_paths: tuple[str, ...]
+    analysis_roots: tuple[str, ...]
     git_changes: tuple[tuple[str, ...], ...]
     untracked_paths: tuple[str, ...]
     head_files: tuple[str, ...]
@@ -2543,6 +2547,7 @@ def run_diff_base_analysis(
     use_parse_cache: bool,
     analysis_workers: int,
     auto_context_root: bool,
+    context_roots: Sequence[Path] = (),
     class_complete: bool = False,
     class_complete_allow: Sequence[str] = (),
     target_class_tokens: Sequence[str] = (),
@@ -2576,6 +2581,16 @@ def run_diff_base_analysis(
         git_changes=git_changes,
         untracked_paths=untracked_paths,
     )
+    # Keep diff analysis's repository-wide reader domain when adding dependency
+    # context: an explicit sibling root must not replace the consumer's tests.
+    requested_context_roots = (
+        AnalysisPathScope.from_requested_roots(
+            tuple(requested_paths),
+            auto_context=True,
+        ).analysis_roots
+        if auto_context_root and requested_paths
+        else ()
+    ) + tuple(context_roots)
     changed_files = diff_scope.changed_files
     if not changed_files:
         empty_class_complete: ClassCompleteAuditReport | None = None
@@ -2589,6 +2604,7 @@ def run_diff_base_analysis(
                 cache_dir=cache_dir,
                 use_parse_cache=use_parse_cache,
                 auto_context_root=auto_context_root,
+                context_roots=requested_context_roots,
             )
         elif class_complete:
             empty_class_complete = ClassCompleteAuditReport(
@@ -2614,14 +2630,6 @@ def run_diff_base_analysis(
             class_complete=empty_class_complete,
         )
 
-    requested_context_roots = (
-        AnalysisPathScope.from_requested_roots(
-            tuple(requested_paths),
-            auto_context=True,
-        ).analysis_roots
-        if auto_context_root and requested_paths
-        else ()
-    )
     head_scope = (
         AnalysisPathScope.from_requested_roots(
             tuple((repo_root / rel_path).resolve() for rel_path in diff_scope.head_files),
@@ -2674,6 +2682,7 @@ def run_diff_base_analysis(
                 base_ref=base_ref,
                 fork_point=base_commit,
                 requested_paths=tuple(str(path.resolve()) for path in requested_paths),
+                analysis_roots=tuple(str(path) for path in anchor_scope.analysis_roots),
                 git_changes=(
                     git_changes.present_in_head,
                     git_changes.restore_from_base,
@@ -2826,15 +2835,18 @@ def run_diff_base_analysis(
                     repo_root=repo_root,
                     changed_files=changed_files,
                 )
+                head_query_index = RepositoryQueryIndex.load(
+                    repo_root, include_tests=True
+                ).with_parsed_modules(head_modules.modules)
                 orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
                     head_modules,
                     base_modules,
-                    repo_root=repo_root,
+                    index=head_query_index,
                     changed_files=changed_files,
                 )
                 stale_read_findings = _newly_written_index_findings(
                     base_modules,
-                    repo_root=repo_root,
+                    index=head_query_index,
                     changed_files=changed_files,
                     renamed=git_changes.renamed,
                 )
