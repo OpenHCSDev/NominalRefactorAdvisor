@@ -67,8 +67,10 @@ class HeavyRequest(ABC):
         """Capture this request's declared consumer input domain before enqueueing."""
         raise NotImplementedError
 
-    def memory_workload_identity(self, corpus: SubmittedSourceCorpus) -> str | None:
-        """Unsupported reader domains retain repository-conservative admission."""
+    def memory_workload_identity(
+        self, corpus: Callable[[], SubmittedSourceCorpus],
+    ) -> str | None:
+        """Unsupported domains never load the retained corpus for admission."""
         return None
 
     def invoke(self) -> int:
@@ -128,11 +130,13 @@ class AnalysisRequest(CapturedSourceRequest):
         with self.scope.activated():
             return self.execution_options.invoke()
 
-    def memory_workload_identity(self, corpus: SubmittedSourceCorpus) -> str | None:
+    def memory_workload_identity(
+        self, corpus: Callable[[], SubmittedSourceCorpus],
+    ) -> str | None:
         domain = self.execution_options.memory_workload_identity()
         if not domain:
             return None
-        return self._captured_memory_identity(domain, corpus)
+        return self._captured_memory_identity(domain, corpus())
 
     def _captured_memory_identity(
         self, domain: str, corpus: SubmittedSourceCorpus,

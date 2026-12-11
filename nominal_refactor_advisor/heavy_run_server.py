@@ -344,7 +344,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 "it answers when it next starts"
             )
         memory_identity = heavy.memory_workload_identity(
-            ReceiptJournal.default().read_inputs(heavy.operation),
+            lambda: ReceiptJournal.default().read_inputs(heavy.operation),
         )
         with self._sending:
             if ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
