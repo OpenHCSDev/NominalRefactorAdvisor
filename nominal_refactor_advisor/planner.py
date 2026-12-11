@@ -260,13 +260,7 @@ def build_refactor_plans(
         return []
     clusters = _cluster_findings(findings, root)
     plans = [_plan_for_cluster(cluster) for cluster in clusters]
-    return sorted(
-        plans,
-        key=lambda plan: (
-            plan.subsystem,
-            plan.pattern_evidence.pattern_ids,
-        ),
-    )
+    return sorted(plans, key=RefactorPlan.leverage_sort_key)
 
 
 def build_refactor_execution_plan(

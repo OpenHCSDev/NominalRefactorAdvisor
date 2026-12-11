@@ -12,6 +12,9 @@ class CertificationLevel(StrEnum):
     STRONG_HEURISTIC = "strong_heuristic"
     SPECULATIVE = "speculative"
 
+    def leverage_rank(self) -> int:
+        return tuple(type(self)).index(self)
+
     @classmethod
     def actionable_certification_levels(cls) -> frozenset[str]:
         return frozenset(

@@ -2003,8 +2003,21 @@ def format_architecture_guard_markdown(report: ArchitectureGuardReport) -> str:
 
 def format_plans_markdown(plans: list[RefactorPlan]) -> str:
     if not plans:
-        return "No subsystem structural hypotheses."
-    lines = ["Subsystem structural hypotheses (non-actionable):"]
+        return "No refactor plans."
+    total_before = sum(plan.outcome.description_length_before for plan in plans)
+    total_after = sum(plan.outcome.description_length_after for plan in plans)
+    total_savings = sum(plan.outcome.description_length_savings for plan in plans)
+    lines = [
+        "Refactor plans (ranked by compounding leverage — certified MDL savings & choke-point factorization first):"
+    ]
+    if total_before:
+        lines.append(
+            f"   - Total certified MDL payoff: {total_before} -> {total_after} "
+            f"(saves {total_savings} across {len(plans)} plan(s))"
+        )
+    lines.append("   - Top next moves (start here to unlock downstream edits):")
+    for rank, plan in enumerate(plans[:3], start=1):
+        lines.append(f"     {rank}. {plan.momentum_headline()}")
     for index, plan in enumerate(plans, start=1):
         observed_patterns = ", ".join(
             (
@@ -2012,17 +2025,8 @@ def format_plans_markdown(plans: list[RefactorPlan]) -> str:
                 for pattern_id in plan.pattern_evidence.pattern_ids
             )
         )
-        lines.append(f"{index}. {plan.subsystem}")
+        lines.append(f"{index}. {plan.subsystem} [{plan.certification}]")
         lines.append(f"   - Summary: {plan.summary}")
-        lines.append(f"   - Observed patterns: {observed_patterns}")
-        lines.append(f"   - Certification: {plan.certification}")
-        lines.append(f"   - Partial view: {plan.current_partial_view}")
-        lines.append(
-            f"   - Collapsed distinctions: {', '.join(plan.collapsed_distinctions)}"
-        )
-        lines.append(
-            f"   - Missing capabilities: {', '.join(plan.missing_capabilities)}"
-        )
         if plan.outcome.description_length_before:
             lines.append(
                 "   - Semantic description length: "
@@ -2036,6 +2040,11 @@ def format_plans_markdown(plans: list[RefactorPlan]) -> str:
             lines.append(f"   - Supporting finding: {title}")
         for item in plan.evidence:
             lines.append(f"   - Evidence: {item.file_path}:{item.line} `{item.symbol}`")
+        lines.append(f"   - Observed patterns: {observed_patterns}")
+        if plan.missing_capabilities:
+            lines.append(
+                f"   - Missing capabilities: {', '.join(plan.missing_capabilities)}"
+            )
     return "\n".join(lines)
 
 
