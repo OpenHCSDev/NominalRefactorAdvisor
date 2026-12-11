@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import os
 import sys
@@ -179,6 +180,14 @@ class AnalysisInvocation(ABC):
     @property
     def heavy_request(self) -> AnalysisRequest:
         return self.request_owner.create_request()
+
+
+@dataclass(frozen=True, kw_only=True)
+class ParsedAnalysisInvocation(AnalysisInvocation):
+    """Parser output and its original argument vector belong to one invocation."""
+
+    args: argparse.Namespace
+    argv: tuple[str, ...]
 
 
 @dataclass(frozen=True)
