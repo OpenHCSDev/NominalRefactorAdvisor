@@ -46,7 +46,6 @@ from pathlib import Path
 
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardSuite
 from nominal_refactor_advisor.codemod_source_edits import FileText
 from nominal_refactor_advisor.codemod_workflow import (
@@ -66,8 +65,6 @@ from nominal_refactor_advisor.class_identity_observations import (
     DeclaredIdentities,
     DeclaredIdentityFamily,
     IdentitySpellingFamily,
-    _base_declared_identities_slot,
-    _build_declared_identities_baseline,
 )
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.false_distinction_observations import (
@@ -126,13 +123,11 @@ from nominal_refactor_advisor.refactors.sibling_override_steps import (
 from nominal_refactor_advisor.semantic_descent import (
     CompactSemanticDescentRepository,
     CompactSemanticModuleProjectionFamily,
-    _CompactSemanticDescentBaseline,
     _base_semantic_descent_slot,
 )
 from nominal_refactor_advisor.hidden_imports import (
     CompactHiddenImportPlan,
     HiddenImportModuleFamily,
-    _CompactHiddenImportBaseline,
     _base_hidden_import_plan_slot,
 )
 from nominal_refactor_advisor.json_reports import (
@@ -145,11 +140,7 @@ from nominal_refactor_advisor.member_census import (
     MemberAwarenessCensusBuilder,
 )
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.refactor_concepts import (
-    ClassBodyCompositionConcept,
-    FalseDistinctionErasureConcept,
-    RefactorConcept,
-)
+from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.package_walks import ModuleWalks
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
@@ -1352,31 +1343,3 @@ class ForkedPlay:
         except ProcessLookupError:
             pass
         os.waitpid(self.pid, 0)
-
-
-def build_refactor_search(
-    root: Path,
-    *,
-    config: DetectorConfig,
-    cache_dir: Path | None = None,
-    use_parse_cache: bool = True,
-    budget: SearchBudget = SearchBudget(),
-    introspection: IntrospectionSource = NoTrace(),
-    analysis_workers: int = 1,
-) -> SearchTurn:
-    """Search ``root`` for the refactors that remove the most slop and derive the most.
-
-    The starting scan runs every detector over every module before any play is forked,
-    so it takes the scan's own worker count (``--analysis-workers``), as a report scan does.
-    """
-
-    search = RefactorSearch((root,), config, budget, introspection)
-    with ScanCache.scope():
-        scan = CodemodWorkflowScan.parsed(
-            (root,),
-            config,
-            cache_dir=cache_dir,
-            use_parse_cache=use_parse_cache,
-            analysis_workers=analysis_workers,
-        )
-        return search.turn(scan, search.score(scan), budget.depth)

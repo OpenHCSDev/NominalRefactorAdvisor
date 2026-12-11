@@ -27,6 +27,10 @@ from typing import ClassVar, Self, TypeAlias, cast
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, GATE, UNDERSTAND, render_sections
+from nominal_refactor_advisor.refactor_frontier import (
+    RefactorPlanFrontier,
+    build_refactor_search,
+)
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedger
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -133,6 +137,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipePlan,
     FindingRecipePlanPreflight,
     FindingRecipePlanSimulation,
+    FindingRecipeSynthesisReport,
 )
 from nominal_refactor_advisor.codemod_source_cache import (
     CodemodSourceContext,
@@ -189,7 +194,6 @@ from nominal_refactor_advisor.lean_export import LeanExportError
 from nominal_refactor_advisor.models import (
     RefactorFinding,
     RefactorPlan,
-    RefactorPlanFrontier,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.codemod_cli import run_codemod_argv
@@ -228,7 +232,6 @@ from nominal_refactor_advisor.refactor_search import (
     ScoredMove,
     SearchBudget,
     SearchTurn,
-    build_refactor_search,
 )
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 
@@ -1357,10 +1360,14 @@ class JsonFindingPayloadEnvelope(DataclassJsonReport):
     summary: FindingSummary = json_report_field(included=False)
     section_policy: JsonPayloadSections = json_report_field(included=False)
     finding_payload: list[JsonObject] = json_report_field(field_name="findings")
-    plan_payload: tuple[JsonObject, ...] = json_report_field(
+    plan_payload: tuple[RefactorPlan, ...] = json_report_field(
         field_name="plans",
         default=(),
     )
+
+    @json_report_property()
+    def plan_frontier(self) -> RefactorPlanFrontier:
+        return RefactorPlanFrontier.from_plans(self.plan_payload)
 
     @json_report_property()
     def finding_payload_mode(self) -> JsonFindingPayloadMode:
@@ -1626,7 +1633,7 @@ class JsonPayloadBuilder:
                     self.findings,
                     sections.finding_payload_mode,
                 ),
-                plan_payload=tuple(json_report_object(plan) for plan in self.plans),
+                plan_payload=tuple(self.plans),
             )
         )
         if summary.pattern_counts:
@@ -2005,8 +2012,9 @@ def format_architecture_guard_markdown(report: ArchitectureGuardReport) -> str:
     return "\n".join(lines)
 
 
-def format_plans_markdown(plans: list[RefactorPlan]) -> str:
-    if not plans:
+def format_plans_markdown(frontier: RefactorPlanFrontier) -> str:
+    plans = frontier.plans
+    if not plans and not frontier.executions and not frontier.lookahead:
         return "No refactor plans."
     total_before = sum(plan.outcome.description_length_before for plan in plans)
     total_after = sum(plan.outcome.description_length_after for plan in plans)
@@ -2019,8 +2027,16 @@ def format_plans_markdown(plans: list[RefactorPlan]) -> str:
             f"   - Total certified MDL payoff: {total_before} -> {total_after} "
             f"(saves {total_savings} across {len(plans)} plan(s))"
         )
-    frontier = RefactorPlanFrontier.from_plans(plans)
     lines.extend(frontier.markdown_summary_lines())
+    if frontier.unassessed_finding_ids:
+        lines.append(
+            f"   - {len(frontier.unassessed_finding_ids)} finding(s) have no native "
+            "recipe assessment in this report; preview commands do not certify them."
+        )
+    for execution in frontier.executions:
+        lines.extend(execution.markdown_summary_lines())
+    for turn in frontier.lookahead:
+        lines.append(MARKDOWN_RENDERER.refactor_search(turn))
     for index, plan in enumerate(plans, start=1):
         observed_patterns = ", ".join(
             (
@@ -2289,7 +2305,7 @@ class MarkdownReportRenderer(ABC):
         if execution_plan is not None:
             sections.append(format_execution_plan_markdown(execution_plan))
         if plans is not None:
-            sections.append(format_plans_markdown(plans))
+            sections.append(format_plans_markdown(RefactorPlanFrontier.from_plans(plans)))
         if economics is not None:
             sections.append(format_economics_markdown(economics, change_budget))
         if structural_overlap is not None:
@@ -3041,7 +3057,7 @@ class RefactorSearchCliCommand(SingleRootReportCliCommand):
         return args.search_refactors
 
     @cached_property
-    def report(self) -> SearchTurn:
+    def report(self) -> RefactorPlanFrontier:
         return build_refactor_search(
             self.root,
             config=self.detector_config,
@@ -3054,7 +3070,7 @@ class RefactorSearchCliCommand(SingleRootReportCliCommand):
 
     @property
     def markdown(self) -> str:
-        return MARKDOWN_RENDERER.refactor_search(self.report)
+        return format_plans_markdown(self.report)
 
 
 class EconomicsProofCliCommand(SingleRootReportCliCommand):
@@ -5513,7 +5529,7 @@ def _scan_main(
                     format_execution_plan_markdown(
                         execution_plan or build_refactor_execution_plan(findings, root)
                     ),
-                    format_plans_markdown(plans or []),
+                    format_plans_markdown(RefactorPlanFrontier.from_plans(plans or [])),
                 )
             )
             if economics is not None:

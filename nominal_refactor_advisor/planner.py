@@ -876,11 +876,6 @@ def _plan_for_cluster(cluster: _FindingCluster) -> RefactorPlan:
     collapsed_distinctions = _render_tag_values(capabilities, attrgetter("distinction"))
     current_partial_view = _current_partial_view(cluster.findings)
     summary = _plan_summary(cluster.subsystem, observed_patterns, cluster.findings)
-    supporting_findings = tuple(
-        _FINDING_PROJECTION.dedupe_preserve_order(
-            (finding.title for finding in cluster.findings)
-        )
-    )
     return RefactorPlan(
         subsystem=cluster.subsystem,
         summary=summary,
@@ -889,7 +884,7 @@ def _plan_for_cluster(cluster: _FindingCluster) -> RefactorPlan:
         missing_capabilities=missing_capabilities,
         certification=_aggregate_certification(cluster.findings),
         pattern_evidence=pattern_evidence,
-        supporting_findings=supporting_findings,
+        findings=cluster.findings,
         evidence=cluster.evidence,
         outcome=outcome,
         relation_factorization=_factor_cluster_relation(cluster.findings),
