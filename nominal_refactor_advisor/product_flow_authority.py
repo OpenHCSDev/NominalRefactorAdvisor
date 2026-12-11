@@ -41,6 +41,7 @@ from nominal_refactor_advisor.ast_tools import (
 )
 from nominal_refactor_advisor.call_binding import (
     CallValueT,
+    CompactCallArgument,
     CompactCallBinding,
     CompactFunctionSignature,
 )
@@ -1742,10 +1743,9 @@ class ProductFlowRepository(
                     fetches.append(CompactDynamicFetch(context, use.line, None, None))
                 if (
                     reference is not None
-                    and not reference.attribute_path
-                    and reference.root_name in self.NAMESPACE_FETCH_BUILTINS
-                    and use.position not in call_targets
-                    and not self._lexical_binding_exists(context, reference, use.position)
+                    and self._is_namespace_value_lookup(
+                        context, reference, use, call_targets,
+                    )
                 ):
                     fetches.append(
                         CompactDynamicFetch(
@@ -1757,8 +1757,7 @@ class ProductFlowRepository(
                     )
                 if (
                     reference is not None
-                    and reference.attribute_path
-                    and reference.attribute_path[-1] == self.NAMESPACE_ATTRIBUTE
+                    and reference.names_attribute(self.NAMESPACE_ATTRIBUTE)
                 ):
                     fetches.append(
                         CompactDynamicFetch(
@@ -1781,6 +1780,21 @@ class ProductFlowRepository(
         (BuiltinCallName.GLOBALS, BuiltinCallName.LOCALS, BuiltinCallName.VARS)
     )
 
+    def _is_namespace_value_lookup(
+        self,
+        context: CompactFlowContext,
+        reference: LexicalValueReference,
+        use: CompactCallableReferenceUse,
+        call_targets: frozenset[CompactFlowPosition],
+    ) -> bool:
+        """A bare namespace builtin used as a value, without lexical shadowing."""
+        return (
+            not reference.attribute_path
+            and reference.root_name in self.NAMESPACE_FETCH_BUILTINS
+            and use.position not in call_targets
+            and not self._lexical_binding_exists(context, reference, use.position)
+        )
+
     def _scope_namespace_owners(
         self, context: CompactFlowContext, name: str
     ) -> frozenset[str] | None:
@@ -1789,6 +1803,25 @@ class ProductFlowRepository(
         if name == BuiltinCallName.LOCALS:
             return frozenset((context.owner_symbol,))
         return None
+
+    def _computed_fetch_arguments(
+        self, context: CompactFlowContext, call: CompactFunctionCall, name: str | None,
+    ) -> tuple[CompactCallArgument[CompactValueUse], ...]:
+        """Select the actual operands after contextual builtin admission.
+
+        `name` is the caller's already evaluated terminal name. Shape/name
+        refusal precedes lexical lookup; lookup precedes argument inspection.
+        """
+        if (
+            not isinstance(call.target, BareCallTargetReference)
+            or name not in self.COMPUTED_FETCH_BUILTINS
+        ):
+            return ()
+        if self._lexical_binding_exists(
+            context, LexicalValueReference(name), call.position,
+        ):
+            return ()
+        return call.arguments.positional
 
     def _dynamic_fetch_call(
         self,
@@ -1818,16 +1851,10 @@ class ProductFlowRepository(
             return CompactDynamicFetch(
                 context, call.line, None, self._scope_namespace_owners(context, name)
             )
-        if (
-            not isinstance(target, BareCallTargetReference)
-            or name not in self.COMPUTED_FETCH_BUILTINS
-            or self._lexical_binding_exists(
-                context, LexicalValueReference(name), call.position
-            )
-            or not call.arguments.positional
-        ):
+        positional = self._computed_fetch_arguments(context, call, name)
+        if not positional:
             return None
-        receiver = call.arguments.positional[0].value.lexical_reference
+        receiver = positional[0].value.lexical_reference
         receiver_classes = (
             None
             if receiver is None
