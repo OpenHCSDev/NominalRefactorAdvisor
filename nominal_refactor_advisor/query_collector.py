@@ -1054,6 +1054,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         `cls`, is a plain parameter."""
         self._local_imports: dict[str, str] = {}
         self._local_bound_stack: list[frozenset[str]] = []
+        self._class_scope_bindings: dict[str, ScopeBindingProjection] = {}
         self._var_type_stack: list[dict[str, str]] = [{}]
         self._var_elem_type_stack: list[dict[str, str]] = [{}]
         self._var_chain_stack: list[dict[str, str]] = [{}]
@@ -1532,6 +1533,29 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
     def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
         self._visit_with(node, "__aenter__")
 
+    def _record_class_writes(
+        self, targets: Sequence[ast.expr], *, line: int
+    ) -> None:
+        """Project writes owned by the active class's lexical namespace."""
+        scope = self._scope()
+        bindings = self._class_scope_bindings.get(scope)
+        if bindings is None:
+            return
+        for field_name in sorted(
+            LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(targets) & bindings.local_names
+        ):
+            self._add_field(
+                field_name,
+                line=line,
+                mode=WriteAccess.label,
+                owner_hint=self._class_stack[-1],
+                receiver_type=scope,
+            )
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self.generic_visit(node)
+        self._record_class_writes((node.target,), line=node.lineno)
+
     def visit_Assign(self, node: ast.Assign) -> None:
         self.visit(node.value)
         inferred_type, inferred_chain = self._receiver_type_and_chain(node.value)
@@ -1549,6 +1573,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                 if ident and ident not in self.module_func_types:
                     self.module_func_types[ident] = (inferred_type, inferred_elem)
             self.visit(target)
+        self._record_class_writes(node.targets, line=node.lineno)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         ann_type = self._type_from_annotation(node.annotation)
@@ -1816,6 +1841,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self._receiver_stack.append("")
         self._class_receiver_stack.append("")
         cur_cls_fqn = self._current_class_fqn()
+        self._class_scope_bindings[self._scope()] = ScopeBindingProjection.from_nodes(
+            node.body, node=node
+        )
         member_types = self._class_member_types.setdefault(cur_cls_fqn, {})
         precollect = _ClassBodyPrecollectProbe(self, member_types)
         for stmt in node.body:
@@ -1824,6 +1852,7 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         body_probe = _ClassBodyVisitProbe(self, node.name, cur_cls_fqn)
         for stmt in node.body:
             body_probe.visit(stmt)
+        del self._class_scope_bindings[self._scope()]
         self._class_receiver_stack.pop()
         self._receiver_stack.pop()
         self._class_stack.pop()
