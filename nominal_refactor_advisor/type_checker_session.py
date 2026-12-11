@@ -843,8 +843,9 @@ class TypeCheckerSession(ABC):
         options.strict_equality = True
         # Unannotated functions are most of the receivers a scan asks about.
         options.check_untyped_defs = True
-        # Every scanned file is a source; imports outside the scan stay unanalyzed.
-        options.follow_imports = "skip"
+        # Keep imported declarations: skipping an external factory erases its
+        # result before the scanned receiver's generic bounds can be used.
+        options.follow_imports = "silent"
         options.ignore_missing_imports = True
         options.python_version = sys.version_info[:2]
         # Raise mypy internal errors as Python exceptions instead of calling
@@ -1210,10 +1211,9 @@ def _ancestor_modules(module_name: str) -> tuple[str, ...]:
 class MypyImportReach(ParsedModuleFact):
     """The other modules a mypy build of one module reads.
 
-    Under ``follow_imports = "skip"`` a module the build leaves out types as ``Any``
-    wherever it is read, so a build of some scanned modules types them exactly as a
-    build of the whole scan does when it holds every scanned module they read,
-    transitively. A module reads its ancestor packages; each module an import names,
+    A partial build holds every scanned module its selected modules read,
+    transitively, keeping package exports and in-memory source overlays aligned
+    with a whole-scan build. A module reads its ancestor packages; each module an import names,
     with that module's ancestors; each name a ``from`` import takes, when it is a
     submodule; and every submodule under a module object an import binds, since mypy
     resolves ``pkg.sub`` to any ``pkg.sub`` its build holds, imported here or not.
