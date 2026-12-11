@@ -159,8 +159,15 @@ class PythonSourcePathPolicy:
 
     @classmethod
     def is_test_path(cls, path: Path) -> bool:
+        """Test directories are explicit; filename conventions apply outside src trees.
+
+        Product modules such as src/package/test_environment.py describe test
+        infrastructure without belonging to the test suite.
+        """
         if any(cls.is_test_directory_name(part) for part in path.parts):
             return True
+        if "src" in path.parts[:-1]:
+            return False
         file_name = path.name.lower()
         return any(
             fnmatchcase(file_name, pattern) for pattern in ("test_*.py", "*_test.py")
