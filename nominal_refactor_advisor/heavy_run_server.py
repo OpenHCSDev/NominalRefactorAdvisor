@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -60,6 +60,7 @@ from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.heavy_run_messages import (
+    AnalysisInvocation,
     HeavyAnswer,
     HeavyRequest,
     code_identity,
@@ -327,7 +328,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             )
         answer: Future[HeavyAnswer] = Future()
         self._waiting[execution_id] = answer
-        if not self._send_to_zygote(RunJob(execution_id, heavy.cwd, heavy)):
+        if not self._send_to_zygote(RunJob(execution_id, heavy.resource_directory, heavy)):
             self._waiting.pop(execution_id, None)
             raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
         try:
@@ -485,24 +486,18 @@ class RunsHere(HeavyOutcome):
         return answer.replay()
 
 
-def heavy_run[**Params](
-    request_argv: Callable[Params, Sequence[str]],
-) -> Callable[[Callable[Params, int]], Callable[Params, int]]:
-    """Decorate a heavy entry point: it runs in the host's heavy NRA server, or in this process
-    under `HeavyRun` when no server of this code answers. `request_argv` spells the call as the
-    `nra` arguments that would make it."""
+def heavy_run[Invocation: AnalysisInvocation](
+    run: Callable[[Invocation], int],
+) -> Callable[[Invocation], int]:
+    """Run an entry point through the host server with its owner's declared input scope."""
 
-    def decorate(run: Callable[Params, int]) -> Callable[Params, int]:
-        @wraps(run)
-        def heavy(*args: Params.args, **kwargs: Params.kwargs) -> int:
-            if HeavyRun.holding():
-                return run(*args, **kwargs)
-            request = HeavyRequest.here(request_argv(*args, **kwargs))
-            return HeavyRunClient.outcome(request).result(lambda: run(*args, **kwargs))
+    @wraps(run)
+    def heavy(invocation: Invocation) -> int:
+        if HeavyRun.holding():
+            return run(invocation)
+        return HeavyRunClient.outcome(invocation.heavy_request).result(lambda: run(invocation))
 
-        return heavy
-
-    return decorate
+    return heavy
 
 
 def main() -> None:

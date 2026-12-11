@@ -7,13 +7,14 @@ import os
 import sys
 import io
 import traceback
-from collections.abc import Callable, Sequence
+from abc import ABC, abstractmethod
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import import_module
 from pathlib import Path
-from typing import Protocol, Self, cast
+from typing import Protocol, cast
 
 from pycodify import Assignment, generate_python_source
 from zmqruntime.messages import ExecutionRecord
@@ -48,13 +49,14 @@ class HeavyRequest:
     """One heavy `nra` invocation: its arguments after `nra`, where it ran, the code it expects."""
 
     argv: tuple[str, ...]
-    cwd: str
-    code: str
+    cwd: str = field(default_factory=os.getcwd)
+    code: str = field(default_factory=code_identity)
     operation: OperationIdentity = field(default_factory=OperationIdentity.new)
 
-    @classmethod
-    def here(cls, argv: Sequence[str]) -> Self:
-        return cls(tuple(argv), os.getcwd(), code_identity())
+    @property
+    def resource_directory(self) -> str:
+        """The execution directory owns an invocation without a declared analysis scope."""
+        return self.cwd
 
     def invoke(self) -> int:
         """Execute this request once inside its admitted worker."""
@@ -73,6 +75,31 @@ class HeavyRequest:
         if not isinstance(request, cls):
             raise TypeError('The heavy request source did not construct a HeavyRequest')
         return request
+
+
+@dataclass(frozen=True, kw_only=True)
+class AnalysisRequest(HeavyRequest):
+    """An analysis belongs to its resolved input root, independently of launch cwd."""
+
+    analysis_root: Path
+
+    @property
+    def resource_directory(self) -> str:
+        return str(self.analysis_root)
+
+
+class AnalysisInvocation(ABC):
+    """Parsed inputs supply the same root to execution and host admission."""
+
+    argv: tuple[str, ...]
+
+    @property
+    @abstractmethod
+    def cache_root(self) -> Path: ...
+
+    @property
+    def heavy_request(self) -> AnalysisRequest:
+        return AnalysisRequest(argv=self.argv, analysis_root=self.cache_root)
 
 
 @dataclass(frozen=True)
