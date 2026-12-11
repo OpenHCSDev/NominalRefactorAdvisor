@@ -2755,14 +2755,6 @@ class CliArguments(AnalysisInvocation):
         return self.execution_options.source_policy
 
     @property
-    def analysis_roots(self) -> tuple[Path, ...]:
-        return self.path_scope.analysis_roots
-
-    @property
-    def cache_root(self) -> Path:
-        return self.path_scope.primary_analysis_root
-
-    @property
     def configured_parse_cache_dir(self) -> Path | None:
         return self.execution_options.parse_cache.parse_cache_dir
 
@@ -2847,7 +2839,7 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
     def scan_plan_sequence(cls, args: argparse.Namespace) -> CodemodPlanSequence:
         return (
             load_codemod_plan_sequence(args.codemod_plan)
-            if args.codemod_plan is not None else CodemodPlanSequence()
+            if args.codemod_plan is not None else CodemodPlanSequence.from_operations(())
         )
 
     @classmethod
@@ -2931,7 +2923,7 @@ class CliEarlyExitCommand(CliCommand):
     @classmethod
     def scan_plan_sequence(cls, args: argparse.Namespace) -> CodemodPlanSequence:
         """Early commands own their input documents; they execute no scan plan."""
-        return CodemodPlanSequence()
+        return CodemodPlanSequence.from_operations(())
 
     @classmethod
     def request_invocation(cls, invocation: CliArguments) -> Self:

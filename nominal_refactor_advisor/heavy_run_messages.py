@@ -93,19 +93,25 @@ class ExecutionOptions(ABC):
 
 
 @dataclass(frozen=True, kw_only=True)
-class AnalysisRequest(HeavyRequest):
+class CapturedSourceRequest(HeavyRequest):
+    """A request captures its declared reader roots before entering the queue."""
+
+    reader_roots: tuple[Path, ...]
+
+    def capture_inputs(self) -> SubmittedSourceCorpus:
+        return SubmittedSourceCorpus.capture(self.reader_roots)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AnalysisRequest(CapturedSourceRequest):
     """An analysis belongs to its resolved input root, independently of launch cwd."""
 
     scope: SubmittedAnalysisPathScope
-    reader_roots: tuple[Path, ...]
     execution_options: ExecutionOptions
 
     def invoke(self) -> int:
         with self.scope.activated():
             return self.execution_options.invoke()
-
-    def capture_inputs(self) -> SubmittedSourceCorpus:
-        return SubmittedSourceCorpus.capture(self.reader_roots)
 
     @property
     def resource_directory(self) -> str:
@@ -129,8 +135,8 @@ class AnalysisInvocation(ABC):
     argv: tuple[str, ...]
 
     @property
-    @abstractmethod
-    def cache_root(self) -> Path: ...
+    def cache_root(self) -> Path:
+        return self.path_scope.primary_analysis_root
 
     @property
     @abstractmethod
@@ -139,10 +145,9 @@ class AnalysisInvocation(ABC):
         raise NotImplementedError
 
     @property
-    @abstractmethod
     def analysis_roots(self) -> tuple[Path, ...]:
         """The complete resolved analysis scope, before report filtering."""
-        raise NotImplementedError
+        return self.path_scope.analysis_roots
 
     @property
     def reader_roots(self) -> tuple[Path, ...]:
