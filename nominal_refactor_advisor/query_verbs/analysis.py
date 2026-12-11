@@ -596,7 +596,7 @@ def _find_parallel_method_contracts(
             for cls_rec, member, rel_file in root_entries
         )
         sample_targets = tuple(
-            f"{index.root / rel_file}:{cls_rec.local_qualname}"
+            f"{index.module_source_path(cls_rec.owner_module)}:{cls_rec.local_qualname}"
             for cls_rec, _m, rel_file in root_entries[:4]
         )
         codemod_hint = AdoptMixinCodemodVerb.example_command(

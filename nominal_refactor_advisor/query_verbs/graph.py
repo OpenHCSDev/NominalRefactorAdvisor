@@ -786,11 +786,11 @@ class SliceQueryVerb(UnscopedQueryVerb):
             sample_syms = sample_scc.symbols
             if sample_syms:
                 roots_arg = ",".join(sample_syms[:4])
-                src_path = Path(rel_file)
+                src_path = Path(index.module_source_path(mod.import_name))
                 dst_hint = src_path.with_name(f"{src_path.stem}_slice.py").as_posix()
                 extract_example = ExtractCodemodVerb.example_command(
-                    source=str(index.module_source_path(mod.import_name)),
-                    destination=str(index.root / dst_hint), roots=roots_arg, root=str(index.root),
+                    source=str(src_path),
+                    destination=dst_hint, roots=roots_arg, root=str(index.root),
                 )
                 lines.append("")
                 lines.append(
