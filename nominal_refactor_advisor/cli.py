@@ -35,7 +35,6 @@ from nominal_refactor_advisor.type_checker_session import TypeCheckerTimingLedge
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.scan_cache import ScanCache
 
-from nominal_refactor_advisor.source_geometry import read_source_text
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedDiffInputs
 from nominal_refactor_advisor.analysis import (
@@ -82,6 +81,7 @@ from nominal_refactor_advisor.analysis_cache import (
 )
 from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
+    PythonModuleInputs,
     PythonModulePathAuthority,
     PythonSourcePathPolicy,
     parse_python_module_roots,
@@ -2563,10 +2563,16 @@ class CliExecutionOptions(ABC):
     @abstractmethod
     def resolve(self, invocation: CliArguments) -> SubmittedCliExecutionOptions: ...
 
+    @abstractmethod
+    def select_command(self, invocation: CliArguments) -> type[CliCommand] | None: ...
+
 
 @dataclass(frozen=True)
 class ParsedCliExecutionOptions(CliExecutionOptions):
     """Resolve parser inputs once, before the request enters admission."""
+
+    def select_command(self, invocation: CliArguments) -> type[CliCommand] | None:
+        return CliCommand.selected_type(invocation.parser, invocation.args)
 
     def resolve(self, invocation: CliArguments) -> SubmittedCliExecutionOptions:
         parser, args = invocation.parser, invocation.args
@@ -2606,7 +2612,7 @@ class ParsedCliExecutionOptions(CliExecutionOptions):
         return SubmittedCliExecutionOptions(
             config, policy, mode, sequence, profile, overlap,
             ParseCacheDirectory(parse_cache_dir=cache_dir, use_parse_cache=args.use_parse_cache),
-            args.analysis_workers,
+            args.analysis_workers, selected,
         )
 
 
@@ -2622,9 +2628,13 @@ class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
     structural_overlap_policy: JsonPayloadStructuralOverlapPolicy
     parse_cache: ParseCacheDirectory
     analysis_workers: int
+    command: type[CliCommand] | None
 
     def resolve(self, invocation: CliArguments) -> SubmittedCliExecutionOptions:
         return self
+
+    def select_command(self, invocation: CliArguments) -> type[CliCommand] | None:
+        return self.command
 
     def invoke(self) -> int:
         return main(execution_options=self)
@@ -2686,7 +2696,7 @@ class CliArguments(AnalysisInvocation):
 
     @cached_property
     def selected_command_type(self) -> type[CliCommand] | None:
-        return CliCommand.selected_type(self.parser, self.args)
+        return self.options.select_command(self)
 
     @property
     def request_owner(self) -> AnalysisInvocation:
@@ -4020,17 +4030,18 @@ class CodemodRecipePlanSourceFile(SourcePathCandidateAuthority):
             return None
         return (
             self.requested_path,
-            read_source_text(Path(file_path)),
+            PythonModuleInputs.current().read_text(Path(file_path)),
         )
 
     def unique_existing_file_path(self) -> str | None:
+        inputs = PythonModuleInputs.current()
         paths_by_resolved_path: dict[Path, str] = {}
         for file_path in self.candidate_set.paths:
             path = Path(file_path)
             expanded_path = path.expanduser()
-            if expanded_path.is_file():
+            if inputs.is_file(expanded_path):
                 paths_by_resolved_path.setdefault(
-                    expanded_path.resolve(),
+                    inputs.normalized_path(expanded_path),
                     expanded_path.as_posix(),
                 )
         if len(paths_by_resolved_path) != 1:

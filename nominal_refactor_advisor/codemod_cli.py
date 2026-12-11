@@ -2639,6 +2639,7 @@ class SubmittedCodemodExecutionOptions(ExecutionOptions):
 
     roots: tuple[str, ...]
     source_policy: PythonSourcePathPolicy
+    verb: type[CodemodCliVerb]
     auto_context: bool
     exclude_paths: tuple[str, ...]
     apply: bool
@@ -2663,6 +2664,7 @@ class CodemodInvocation(AnalysisInvocation):
         return SubmittedCodemodExecutionOptions(
             roots=tuple(self.args.root) if self.args.root else (".",),
             source_policy=PythonSourcePathPolicy(include_tests=not bool(self.args.exclude_tests)),
+            verb=self.verb_cls,
             auto_context=not bool(self.args.no_auto_context),
             exclude_paths=tuple(self.args.exclude_path) if self.args.exclude_path else (),
             apply=bool(self.args.apply), json=bool(self.args.json), diff=bool(self.args.diff),
@@ -2695,8 +2697,8 @@ class CodemodInvocation(AnalysisInvocation):
 def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     """Only a parsed executable command enters heavy admission."""
     args = invocation.args
-    verb_cls = invocation.verb_cls
     options = invocation.execution_options
+    verb_cls = options.verb
     roots = options.roots
     try:
         with CodemodProgress.run():
