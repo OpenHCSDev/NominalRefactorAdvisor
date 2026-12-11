@@ -5,14 +5,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
+from types import MappingProxyType
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.native_compilation import NativeFunctionExecution
 from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration
 from nominal_refactor_advisor.product_flow_authority import (
+    PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
+    CallableSignatureAuthority,
     CompactFunctionCallIdentity,
     ProductFlowRepository,
 )
@@ -41,6 +45,67 @@ class ChangedSourceSignature:
 
 
 @dataclass(frozen=True)
+class PreservedAnnotationSignatures(CallableSignatureAuthority):
+    """Required annotation names licensed by paired original native headers."""
+
+    changes: tuple[ChangedSourceSignature, ...]
+    before_modules: tuple[ParsedModule, ...]
+    after_modules: tuple[ParsedModule, ...]
+
+    @cached_property
+    def names(self) -> Mapping[NativeFunctionExecution, frozenset[str]]:
+        names: dict[NativeFunctionExecution, frozenset[str]] = {}
+        before_modules = {module.file_path: module for module in self.before_modules}
+        after_modules = {module.file_path: module for module in self.after_modules}
+        for change in self.changes:
+            change.require_unique_declarations()
+            (before,) = change.before
+            (after,) = change.after
+            pairs = tuple(zip(before.signature.parameters, after.signature.parameters))
+            equivalent = (
+                before.binding_kind is after.binding_kind
+                and len(before.signature.parameters) == len(after.signature.parameters)
+                and (
+                    before.return_annotation_expression
+                    == after.return_annotation_expression
+                )
+                and all(
+                    old.kind is new.kind
+                    and bool(old.undefaulted_names) == bool(new.undefaulted_names)
+                    and tuple(old.annotations_by_name.values())
+                    == tuple(new.annotations_by_name.values())
+                    for old, new in pairs
+                )
+            )
+            for declaration, source_modules in (
+                (before, before_modules), (after, after_modules)
+            ):
+                preserved = frozenset(
+                    parameter.name
+                    for parameter in declaration.call_signature.parameters
+                    if equivalent
+                    and parameter.annotations_by_name
+                    and parameter.undefaulted_names
+                    and parameter.name in declaration.call_signature.fixed_names
+                )
+                if preserved:
+                    compilation = source_modules[
+                        declaration.execution.compilation.file_path
+                    ].native_compilation
+                    _ = compilation.deferred_function_annotator(declaration.execution)
+                names[declaration.execution] = preserved
+        return MappingProxyType(names)
+
+    def parameter_names(
+        self, declaration: CompactFunctionDeclaration
+    ) -> frozenset[str]:
+        return (
+            PLAIN_CALLABLE_SIGNATURE_AUTHORITY.parameter_names(declaration)
+            | self.names[declaration.execution]
+        )
+
+
+@dataclass(frozen=True)
 class ComposedCallBindings(DataclassJsonReport):
     changed_symbols: tuple[str, ...]
     obligation: str
@@ -58,6 +123,7 @@ class ChangedCallBindingProof:
     before: ProductFlowRepository
     after: ProductFlowRepository
     modules: tuple[ParsedModule, ...]
+    before_modules: tuple[ParsedModule, ...]
 
     @staticmethod
     def declarations(
@@ -84,6 +150,12 @@ class ChangedCallBindingProof:
     @cached_property
     def changed_symbols(self) -> tuple[str, ...]:
         return tuple(change.symbol for change in self.changes)
+
+    @cached_property
+    def preserved_annotations(self) -> PreservedAnnotationSignatures:
+        return PreservedAnnotationSignatures(
+            self.changes, self.before_modules, self.modules
+        )
 
     def require_closed(self) -> None:
         for change in self.changes:
@@ -136,7 +208,9 @@ class ChangedCallBindingProof:
             for resolution in repository.function_call_resolutions
             if (resolved := resolution.resolved_call) is not None
         )
-        proof = repository.callable_component_authority_proof(parameters, calls)
+        proof = repository.callable_component_authority_proof(
+            parameters, calls, signature_authority=self.preserved_annotations
+        )
         if not proof.is_closed:
             raise ValueError(
                 "Complete callable namespace, reader and call-family coverage remains open"

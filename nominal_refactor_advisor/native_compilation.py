@@ -3747,6 +3747,12 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Conditional empty custom storage at raw native function creation only."""
         raise ValueError("Native fresh function namespace remains unproved")
 
+    def deferred_function_annotator(
+        self, compilation: NativeCompilationIdentity, value: NativeProducedValue
+    ) -> NativeFunctionValue:
+        """Authenticate deferred helper storage, without evaluating annotations."""
+        raise ValueError("Native deferred function annotations remain unproved")
+
     def require_nonabstract_member_type(self, value_type: type) -> None:
         """Require inert absence of ABCMeta's marker in the native type lookup.
 
@@ -5139,6 +5145,28 @@ class CPython314CreationBackend(
     def annotate_flag(self) -> int:
         return 1 << self.native_attributes.index("annotate")
 
+    def deferred_function_annotator(
+        self, compilation: NativeCompilationIdentity, value: NativeProducedValue
+    ) -> NativeFunctionValue:
+        self.require_fresh_function_namespace(compilation)
+        annotators: list[NativeFunctionValue] = []
+        while isinstance(value, NativeFunctionAttributeValue):
+            if value.attribute_flag == self.annotate_flag:
+                if len(value.inputs) != 2:
+                    raise ValueError("Native annotation attachment has unknown operands")
+                annotator, function = value.inputs
+                if not isinstance(annotator, NativeFunctionValue) or not isinstance(
+                    function, NativeFunctionValue
+                ):
+                    raise ValueError("Native annotation attachment requires original functions")
+                if annotator.creation is function.creation:
+                    raise ValueError("Native annotator must have its own creation")
+                annotators.append(annotator)
+            value = value.function
+        if len(annotators) != 1:
+            raise ValueError("Native function requires one deferred annotation attachment")
+        return annotators[0]
+
     @cached_property
     def attribute_flags(self) -> frozenset[int]:
         return frozenset(1 << index for index, _ in enumerate(self.native_attributes))
@@ -5408,6 +5436,15 @@ class NativePythonCompilation(SourceLineSegmentAuthority):
         self.execution_outcome.require_function(receipt)
         receipt.require_creation()
         NativeCreationBackend.current().require_fresh_function_namespace(self.identity)
+
+    def deferred_function_annotator(
+        self, receipt: NativeFunctionExecution
+    ) -> NativeFunctionValue:
+        """Join the original installed header to its backend's deferred-slot law."""
+        self.execution_outcome.require_function(receipt)
+        return NativeCreationBackend.current().deferred_function_annotator(
+            self.identity, receipt.require_installation().value
+        )
 
     def constant_store_for(
         self, source_span: SourceByteSpan, name: str
