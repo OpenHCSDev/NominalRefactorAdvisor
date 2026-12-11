@@ -1848,6 +1848,7 @@ class CodemodPlanDocumentPreflight:
             self.rewrite_snapshot.product_flow_repository,
             after_snapshot_projection.snapshot.product_flow_repository,
             tuple(after_snapshot_projection.snapshot.parsed_modules),
+            tuple(self.rewrite_snapshot.parsed_modules),
         ).report()
         if binding is not None:
             reports.append(binding)

@@ -753,6 +753,26 @@ class CompactFunctionCallIdentity:
         return cls(resolution.context.owner_symbol, resolution.call.position)
 
 
+class CallableSignatureAuthority(ABC):
+    """The parameter surface independently licensed for caller closure."""
+
+    @abstractmethod
+    def parameter_names(
+        self, declaration: CompactFunctionDeclaration
+    ) -> frozenset[str]:
+        raise NotImplementedError
+
+
+class PlainCallableSignatureAuthority(CallableSignatureAuthority):
+    def parameter_names(
+        self, declaration: CompactFunctionDeclaration
+    ) -> frozenset[str]:
+        return declaration.call_signature.plain_required_names
+
+
+PLAIN_CALLABLE_SIGNATURE_AUTHORITY = PlainCallableSignatureAuthority()
+
+
 @dataclass(frozen=True)
 class CompactCallableComponentAuthorityProof:
     """Derive closure obligations on demand from one repository snapshot.
@@ -764,6 +784,7 @@ class CompactCallableComponentAuthorityProof:
     repository: ProductFlowRepository
     participant_parameters: tuple[tuple[str, frozenset[str]], ...]
     component_call_identities: frozenset[CompactFunctionCallIdentity]
+    signature_authority: CallableSignatureAuthority = PLAIN_CALLABLE_SIGNATURE_AUTHORITY
 
     @cached_property
     def participant_symbols(self) -> tuple[str, ...]:
@@ -854,6 +875,7 @@ class CompactCallableComponentAuthorityProof:
                     self.repository.function_declarations_by_symbol[symbol],
                     self.repository.flow_contexts_by_owner_symbol[symbol],
                     parameters,
+                    self.signature_authority,
                 )
             )
         )
@@ -2298,6 +2320,8 @@ class ProductFlowRepository(
         self,
         parameter_names_by_participant: Mapping[str, frozenset[str]],
         component_call_identities: frozenset[CompactFunctionCallIdentity],
+        *,
+        signature_authority: CallableSignatureAuthority = PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
     ) -> CompactCallableComponentAuthorityProof:
         """Capture immutable component inputs; derive obligations when queried."""
 
@@ -2308,6 +2332,7 @@ class ProductFlowRepository(
                 for symbol, parameters in sorted(parameter_names_by_participant.items())
             ),
             component_call_identities=frozenset(component_call_identities),
+            signature_authority=signature_authority,
         )
 
     @staticmethod
@@ -2315,9 +2340,10 @@ class ProductFlowRepository(
         declaration: CompactFunctionDeclaration,
         context: CompactFlowContext,
         parameter_names: frozenset[str],
+        signature_authority: CallableSignatureAuthority = PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
     ) -> bool:
         return (
-            parameter_names <= declaration.call_signature.plain_required_names
+            parameter_names <= signature_authority.parameter_names(declaration)
             and not declaration.signature_decorator_hazard
             and not context.flow.local_signature_is_observed
             and not (
