@@ -19,6 +19,9 @@ import sys
 import traceback
 from typing import ClassVar, Self, TypeVar, cast
 
+from psutil import NoSuchProcess
+from zmqruntime.messages import ProcessIdentity
+
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.scan_cache import ScanCache
 
@@ -149,18 +152,18 @@ class ProcessTreeMemory:
 
     @classmethod
     def read(cls, pid: int) -> ProcessTreeMemory:
+        try:
+            owner = ProcessIdentity.for_pid(pid)
+            pids = (pid, *(process.pid for process in owner.descendants()))
+        except NoSuchProcess:
+            return cls(0)
         total = 0
-        pending = [pid]
-        while pending:
-            current = pending.pop()
-            root = Path('/proc') / str(current)
+        for current in pids:
             try:
-                rollup = (root / 'smaps_rollup').read_text(encoding='ascii')
-                children = (root / 'task' / str(current) / 'children').read_text(encoding='ascii')
+                rollup = Path(f'/proc/{current}/smaps_rollup').read_text(encoding='ascii')
             except (FileNotFoundError, ProcessLookupError):
                 continue
             total += next(int(line.split()[1]) for line in rollup.splitlines() if line.startswith('Pss:'))
-            pending.extend(int(child) for child in children.split())
         return cls(total)
 
 

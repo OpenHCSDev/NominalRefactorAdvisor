@@ -36,7 +36,7 @@ class RunReceipt:
         return LocalCompletedRun(self.request, answer)
 
     def summary(self) -> dict[str, object]:
-        return {'state': type(self).__name__, 'outcome': 'UNKNOWN', 'request': asdict(self.request)}
+        return {'state': type(self).__name__, 'outcome': 'UNKNOWN', 'request_source': self.request.source()}
 
     def answer(self) -> HeavyAnswer:
         raise RuntimeError(

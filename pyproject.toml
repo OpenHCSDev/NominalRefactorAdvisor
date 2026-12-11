@@ -13,6 +13,8 @@ dependencies = [
     "metaclass-registry @ git+https://github.com/OpenHCSDev/metaclass-registry@main",
     "pycodify @ git+https://github.com/OpenHCSDev/pycodify@main",
     "mypy>=1.18",
+    "psutil>=5.9",
+    "types-psutil>=5.9",
     "ruff>=0.6",
     "tree-sitter>=0.26.1",
     "tree-sitter-python>=0.25",

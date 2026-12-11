@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import signal
+import traceback
 from threading import RLock
 from abc import ABC, abstractmethod
 from collections import deque
@@ -33,6 +34,10 @@ from dataclasses import dataclass, field
 from multiprocessing.connection import Connection, Pipe, wait
 from pathlib import Path
 from typing import ClassVar
+
+from zmqruntime.messages import ProcessIdentity
+
+from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations
 
 from nominal_refactor_advisor.fork_point_types import (
     ForkPointBuild,
@@ -81,6 +86,10 @@ class HostMemory:
             )
         }
         return cls(fields["MemAvailable"], fields["MemTotal"])
+
+    @classmethod
+    def available_budget(cls) -> int:
+        return cls.read().spare_kib
 
     @property
     def spare_kib(self) -> int:
@@ -142,12 +151,16 @@ class RunningJob[Request]:
     """A forked worker running one job, and the peak it was admitted at."""
 
     job: QueuedJob[Request]
-    pid: int
+    owner: ProcessIdentity
     answers: Connection
     forecast_kib: int
     peak_kib: int = 0
     current_kib: int = 0
     leases: dict[ForkPointKey, WarmBuildLease] = field(default_factory=dict)
+
+    @property
+    def pid(self) -> int:
+        return self.owner.pid
 
     def observe(self) -> None:
         self.current_kib = ProcessTreeMemory.read(self.pid).proportional_kib + sum(
@@ -192,7 +205,8 @@ class JobAdmission[Request]:
         return HostMemory.read().spare_kib - growth >= forecast_kib
 
     def next_job(
-        self, forecast: Callable[[QueuedJob[Request]], int]
+        self, forecast: Callable[[QueuedJob[Request]], int],
+        reserve: Callable[[QueuedJob[Request], int], bool],
     ) -> tuple[QueuedJob[Request], int] | None:
         """The waiting job to start now, with its forecast, taking repositories round-robin; the
         caller starts it before asking again."""
@@ -200,7 +214,7 @@ class JobAdmission[Request]:
         order = {repository: index for index, repository in enumerate(self.served)}
         for job in sorted(self.waiting, key=lambda candidate: order.get(candidate.repository, -1)):
             cost = forecast(job)
-            if self.admits(job, cost):
+            if self.admits(job, cost) and reserve(job, cost):
                 self.waiting.remove(job)
                 if job.repository in self.served:
                     self.served.remove(job.repository)
@@ -248,6 +262,13 @@ class StopZygote[Request, Answer](ZygoteCommand[Request, Answer]):
     def apply(self, zygote: Zygote[Request, Answer]) -> bool:
         zygote.stop_all()
         return False
+
+
+@dataclass(frozen=True)
+class WorkerAdmission:
+    """The parent has bound the host-wide capacity lease to this exact worker."""
+
+    peak_kib: int
 
 
 class WorkerEvent[Answer](ABC):
@@ -309,6 +330,7 @@ class Zygote[Request, Answer]:
     """The answer for a worker that died without one."""
     admission: JobAdmission[Request] = field(default_factory=JobAdmission)
     warm_builds: WarmBuildPool = field(default_factory=WarmBuildPool)
+    reservations: HostMemoryReservations = field(default_factory=HostMemoryReservations.here)
 
     poll_seconds: ClassVar[float] = 1.0
     """How often waiting jobs are reconsidered while nothing arrives: memory frees on its own."""
@@ -339,12 +361,15 @@ class Zygote[Request, Answer]:
                         raise RuntimeError('The zygote received readiness from an unregistered channel')
                 for running in self.admission.running.values():
                     running.observe()
+                    self.reservations.observe(
+                        running.job.job_id, running.owner, running.remaining_growth_kib(),
+                    )
                 self._start_seeds()
                 self._start_admitted()
                 while self.warm_builds.evict_idle(expired_only=True):
                     pass
         finally:
-            self.warm_builds.close()
+            self.stop_all()
 
     def interrupt(self, job_id: str) -> None:
         """Cancel a waiting job or kill and reap a running worker for `job_id`."""
@@ -376,7 +401,7 @@ class Zygote[Request, Answer]:
 
     def _start_admitted(self) -> None:
         while self.admission.waiting:
-            admitted = self.admission.next_job(self._forecast)
+            admitted = self.admission.next_job(self._forecast, self._reserve)
             if admitted is not None:
                 self._fork(*admitted)
                 continue
@@ -385,26 +410,55 @@ class Zygote[Request, Answer]:
             if not self.warm_builds.evict_idle(expired_only=False):
                 return
 
+    def _reserve(self, job: QueuedJob[Request], forecast_kib: int) -> bool:
+        return self.reservations.claim(
+            job.job_id, job.repository, forecast_kib,
+            self.admission.slot_limit(), HostMemory.available_budget,
+        )
+
     def _forecast(self, job: QueuedJob[Request]) -> int:
         return HeavyJobMemoryCost.at(job.directory).forecast_kib(resident_kib(os.getpid()))
 
     def _fork(self, job: QueuedJob[Request], forecast_kib: int) -> None:
         answers, sender = Pipe(duplex=True)
-        pid = os.fork()
+        try:
+            pid = os.fork()
+        except BaseException:
+            answers.close()
+            sender.close()
+            self.reservations.release(job.job_id, ProcessIdentity.current())
+            raise
         if pid == 0:
             answers.close()
             self.server.close()
             for running in self.admission.running.values():
                 running.answers.close()
-            ForkPointTypes.use(BrokeredWarmBuild[Answer](sender))
-            WorkerMemoryBudget.admit(forecast_kib)
+            for pipe in self.warm_builds.waitables():
+                pipe.close()
             try:
+                grant: WorkerAdmission = sender.recv()
+                if not isinstance(grant, WorkerAdmission):
+                    raise TypeError(f'Expected worker admission, got {type(grant).__name__}')
+                ForkPointTypes.use(BrokeredWarmBuild[Answer](sender))
+                WorkerMemoryBudget.admit(grant.peak_kib)
                 answer = self.run(job.request)
                 sender.send(CompletedWork(answer, ResultReuse.reports.produced()))
-            finally:
-                os._exit(0)
+            except BaseException:
+                traceback.print_exc()
+                os._exit(1)
+            os._exit(0)
         sender.close()
-        self.admission.running[pid] = RunningJob(job, pid, answers, forecast_kib)
+        try:
+            owner = ProcessIdentity.for_pid(pid)
+            self.reservations.delegate(job.job_id, owner)
+        except BaseException:
+            answers.close()
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            self.reservations.release(job.job_id, ProcessIdentity.current())
+            raise
+        self.admission.running[pid] = RunningJob(job, owner, answers, forecast_kib)
+        answers.send(WorkerAdmission(forecast_kib))
 
     def _finish(self, running: RunningJob[Request]) -> None:
         try:
@@ -429,20 +483,19 @@ class Zygote[Request, Answer]:
             self.server.send((running.job.job_id, self.failed('worker disconnected from its warm build')))
 
     def _start_seeds(self) -> None:
-        for slot in self.warm_builds.slots.values():
+        for slot in tuple(self.warm_builds.slots.values()):
             if not slot.build.needs_seed or not slot.users:
                 continue
-            owner = self.admission.running[next(iter(slot.users))]
-            growth = sum(job.remaining_growth_kib() for job in self.admission.running.values())
-            other_growth = growth - owner.remaining_growth_kib()
-            if HostMemory.read().spare_kib - other_growth < owner.forecast_kib:
-                continue
-            channels = (
-                self.server,
-                *(job.answers for job in self.admission.running.values()),
-                *self.warm_builds.waitables(),
-            )
-            slot.start(channels)
+            while not self.reservations.can_grow(HostMemory.available_budget):
+                if not self.warm_builds.evict_idle(expired_only=False):
+                    break
+            else:
+                channels = (
+                    self.server,
+                    *(job.answers for job in self.admission.running.values()),
+                    *self.warm_builds.waitables(),
+                )
+                slot.start(channels)
 
     def _reap(self, running: RunningJob[Request]) -> int:
         for lease in running.leases.values():
@@ -450,6 +503,7 @@ class Zygote[Request, Answer]:
         running.answers.close()
         _, status, usage = os.wait4(running.pid, 0)
         del self.admission.running[running.pid]
+        self.reservations.release(running.job.job_id, running.owner)
         HeavyJobMemoryCost.at(running.job.directory).remember_peak(max(running.peak_kib, usage.ru_maxrss))
         return status
 
