@@ -28,6 +28,7 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     parse_python_module_roots,
 )
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.codemod_module_declarations import (
     ModuleSymbolTable,
@@ -2649,15 +2650,33 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
         parser.print_help()
         return 2
 
-    return _execute_codemod_argv(tuple(argv), args, verb_cls)
+    return _execute_codemod_argv(CodemodInvocation(("codemod", *argv), args, verb_cls))
 
 
-@heavy_run(lambda argv, _args, _verb: ("codemod", *argv))
-def _execute_codemod_argv(
-    argv: tuple[str, ...], args: argparse.Namespace, verb_cls: type[CodemodCliVerb],
-) -> int:
+@dataclass(frozen=True)
+class CodemodInvocation(AnalysisInvocation):
+    argv: tuple[str, ...]
+    args: argparse.Namespace
+    verb_cls: type[CodemodCliVerb]
+
+    @property
+    def roots(self) -> tuple[str, ...]:
+        return tuple(self.args.root) if self.args.root else (".",)
+
+    @property
+    def cache_root(self) -> Path:
+        return AnalysisPathScope.from_requested_roots(
+            tuple(Path(root) for root in self.roots),
+            auto_context=not bool(self.args.no_auto_context),
+        ).primary_analysis_root
+
+
+@heavy_run
+def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     """Only a parsed executable command enters heavy admission."""
-    roots = tuple(args.root) if args.root else (".",)
+    args = invocation.args
+    verb_cls = invocation.verb_cls
+    roots = invocation.roots
     excluded = tuple(args.exclude_path) if args.exclude_path else ()
     try:
         with CodemodProgress.run():

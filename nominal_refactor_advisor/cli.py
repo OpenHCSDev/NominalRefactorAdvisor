@@ -93,6 +93,7 @@ from nominal_refactor_advisor.cache_paths import (
     default_parse_cache_dir,
     maintain_default_cache,
 )
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
@@ -2556,7 +2557,7 @@ class SingleRootModeAuthority:
 
 
 @dataclass(frozen=True)
-class CliArguments:
+class CliArguments(AnalysisInvocation):
     """One parsed invocation and its declaration-derived execution context."""
 
     parser: argparse.ArgumentParser
@@ -5109,7 +5110,7 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
 
 
 @TypeCheckerTimingLedger.scope()
-@heavy_run(lambda invocation: invocation.argv)
+@heavy_run
 def _main_without_deadline(invocation: CliArguments) -> int:
     """Run the command-line interface and return a process status code."""
     selected_command_type = invocation.selected_command_type
