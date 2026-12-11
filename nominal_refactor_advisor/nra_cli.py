@@ -20,8 +20,11 @@ from typing import ClassVar, Protocol, cast
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query import run_query_argv
-from nominal_refactor_advisor.runtime_install import run_bootstrap_argv, run_install_argv
+from nominal_refactor_advisor.runtime_install import (
+    run_bootstrap_argv, run_install_argv, run_publish_skills_argv,
+)
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from nominal_refactor_advisor.runtime_update import run_update_argv
 from nominal_refactor_advisor.verify import run_verify_argv
 
 
@@ -79,12 +82,28 @@ class _InstallSubcommand(_FastSubcommand):
         return run_install_argv(argv)
 
 
+class _UpdateSubcommand(_FastSubcommand):
+    name = "update"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        return run_update_argv(argv)
+
+
 class _BootstrapSubcommand(_FastSubcommand):
     name = "bootstrap"
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
         return run_bootstrap_argv(argv)
+
+
+class _PublishSkillsSubcommand(_FastSubcommand):
+    name = "publish-skills"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        return run_publish_skills_argv(argv)
 
 
 class _RuntimeSubcommand(_FastSubcommand):

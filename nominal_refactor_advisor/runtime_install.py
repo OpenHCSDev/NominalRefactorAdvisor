@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 import hashlib
 import os
+import shutil
 from importlib.util import find_spec
 from pathlib import Path
 import subprocess
@@ -17,7 +18,7 @@ import tomllib
 from uuid import uuid4
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
-from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
+from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef, RuntimeWrite
 
 
 def _base_python() -> Path:
@@ -32,6 +33,7 @@ class RuntimeBuildSettings:
     revision: str = "main"
     python: Path = field(default_factory=_base_python)
     cache_home: Path = field(default_factory=advisor_cache_layout.persistent_cache_home)
+    minimum_free_bytes: int = 10 * 1024**3
 
     @property
     def environment(self) -> dict[str, str]:
@@ -50,15 +52,16 @@ class RuntimeBuildSettings:
         command = [str(part) for part in argv]
         print(f"runtime: {command}", file=sys.stderr, flush=True)
         result = subprocess.run(
-            command, cwd=cwd, env=self.environment, check=True,
+            command, cwd=cwd, env=self.environment, check=False,
             timeout=self.command_timeout, stdout=subprocess.PIPE,
             stderr=sys.stderr, text=True,
         )
+        if output is None or result.returncode:
+            print(result.stdout, end="", file=sys.stderr)
+        result.check_returncode()
         if output is not None:
             with output.open("x", encoding="utf-8") as stream:
                 stream.write(result.stdout)
-        else:
-            print(result.stdout, end="", file=sys.stderr)
         return result.stdout
 
 
@@ -71,6 +74,9 @@ class RuntimeBuild(RuntimeBuildSettings):
 
     def build(self) -> RuntimeRef:
         self.layout.runtimes.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(self.layout.runtimes).free
+        if free < self.minimum_free_bytes:
+            raise OSError(f'Runtime build needs {self.minimum_free_bytes} free bytes; {free} available')
         root = self.layout.runtimes / uuid4().hex
         root.mkdir()
         ref = RuntimeRef(root)
@@ -118,6 +124,7 @@ class RuntimeBuild(RuntimeBuildSettings):
             ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_probe",
             revision, origin, package_name, wheel_sha256,
         ], cwd=root)
+        ref.skills.symlink_to(ref.package_skills.resolve(strict=True), target_is_directory=True)
         print(f"Built {revision} at {root}", file=sys.stderr)
         return ref
 
@@ -137,6 +144,7 @@ class RuntimePublication:
             actual_digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if actual_digest != self.ref.manifest.environment_sha256:
             raise ValueError(f"{self.ref.root}: installed environment receipt changed")
+        self.check_skills()
         for name in self.ref.command_names:
             if not self.ref.script(name).is_file():
                 raise ValueError(f"{self.ref.root}: missing declared script {name}")
@@ -149,21 +157,41 @@ class RuntimePublication:
         for arguments in (("--help",), ("query", "--help"), ("runtime",)):
             self.settings.run([self.ref.script("nra"), *arguments], cwd=self.ref.root)
 
-    def publish(self) -> None:
+    def check_skills(self) -> None:
+        if self.ref.skills.resolve(strict=True) != self.ref.package_skills.resolve(strict=True):
+            raise ValueError(f'{self.ref.root}: skill route does not point to its installed bundle')
+
+    @staticmethod
+    def link(destination: Path, target: Path) -> None:
+        temporary = destination.with_name(f'.{destination.name}-{uuid4().hex}')
+        temporary.symlink_to(target)
+        os.replace(temporary, destination)
+
+    def publish_skills(self, directories: Sequence[Path], writer: RuntimeWrite) -> None:
+        writer.require(self.layout)
+        self.check_skills()
+        if self.ref.root != self.layout.current_ref().root:
+            raise ValueError('Skill publication needs the currently active runtime')
+        manifests = tuple(self.ref.skills.glob('*/SKILL.md'))
+        if not manifests:
+            raise ValueError(f'{self.ref.skills}: no declared skills')
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True)
+            for manifest in manifests:
+                name = manifest.parent.name
+                target = self.layout.current / self.ref.skills.relative_to(self.ref.root) / name
+                self.link(directory / name, target)
+                print(f'{directory / name} -> {target}')
+
+    def publish(self, writer: RuntimeWrite) -> None:
+        writer.require(self.layout)
         self.check()
         self.layout.launcher_dir.mkdir(parents=True, exist_ok=True)
-        # Publishing current first also makes first-time launcher creation safe.
-        # Existing commands retain their original target until each atomic swap.
-        current = self.layout.home / f".current-{uuid4().hex}"
-        current.symlink_to(self.ref.root, target_is_directory=True)
-        os.replace(current, self.layout.current)
+        # Routes keep using the previous current while they are prepared. The
+        # final pointer swap is activation: a route failure cannot activate a build.
         for name in self.ref.command_names:
-            launcher = self.layout.launcher_dir / name
-            temporary = launcher.with_name(f".{name}-{uuid4().hex}")
-            temporary.symlink_to(
-                self.layout.current / self.ref.script(name).relative_to(self.ref.root)
-            )
-            os.replace(temporary, launcher)
+            self.link(self.layout.launcher_dir / name, self.layout.command(name))
+        self.link(self.layout.current, self.ref.root)
         print(self.ref.manifest.to_json())
 
 
@@ -190,8 +218,22 @@ def run_install_argv(argv: Sequence[str]) -> int:
         layout=layout, source=args.source, revision=args.revision,
         python=args.python, command_timeout=args.command_timeout, cache_home=args.cache_home,
     )
-    ref = build.build()
-    RuntimePublication(layout, ref, build).publish()
+    with layout.writing() as writer:
+        ref = build.build()
+        RuntimePublication(layout, ref, build).publish(writer)
+    return 0
+
+
+def run_publish_skills_argv(argv: Sequence[str]) -> int:
+    parser = _layout_parser('Publish installed NRA skills into configured agent skill directories')
+    parser.add_argument('directories', nargs='+', type=Path)
+    args = parser.parse_args(argv)
+    layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
+    settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
+    with layout.writing() as writer:
+        RuntimePublication(layout, layout.current_ref(), settings).publish_skills(
+            tuple(directory.expanduser().absolute() for directory in args.directories), writer,
+        )
     return 0
 
 
@@ -201,5 +243,6 @@ def run_bootstrap_argv(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
     layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
     settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
-    RuntimePublication(layout, RuntimeRef(args.runtime), settings).publish()
+    with layout.writing() as writer:
+        RuntimePublication(layout, RuntimeRef(args.runtime), settings).publish(writer)
     return 0

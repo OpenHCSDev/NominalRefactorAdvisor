@@ -6,13 +6,16 @@ read the same identity without importing the analysis engine.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+import fcntl
 from functools import cached_property
 from importlib.metadata import Distribution, distributions
 import json
 from pathlib import Path
 import sys
-from typing import ClassVar, overload
+from typing import BinaryIO, ClassVar, overload
 
 
 @dataclass(frozen=True)
@@ -65,10 +68,14 @@ class RuntimeRef:
     def python(self) -> Path:
         return self.script("python")
 
-    def script(self, name: str) -> Path:
+    @staticmethod
+    def script_path(name: str) -> Path:
         if Path(name).parts != (name,) or name == "..":
             raise ValueError(f"Expected a script name, got {name!r}")
-        return self.root / "bin" / name
+        return Path("bin") / name
+
+    def script(self, name: str) -> Path:
+        return self.root / self.script_path(name)
 
     @property
     def manifest_path(self) -> Path:
@@ -93,6 +100,14 @@ class RuntimeRef:
         if len(candidates) != 1:
             raise ValueError(f"{self.root}: expected one {self.manifest.package} distribution")
         return candidates[0]
+
+    @property
+    def skills(self) -> Path:
+        return self.root / "skills"
+
+    @property
+    def package_skills(self) -> Path:
+        return Path(str(self.distribution.locate_file(Path(*__package__.split('.')) / "skills")))
 
     @cached_property
     def command_names(self) -> tuple[str, ...]:
@@ -143,6 +158,22 @@ class RuntimeLayout:
     current: ClassVar[_HomePath] = _HomePath()
     operations: ClassVar[_HomePath] = _HomePath()
     admissions: ClassVar[_HomePath] = _HomePath()
+    writer_lock: ClassVar[_HomePath] = _HomePath()
+    updates: ClassVar[_HomePath] = _HomePath()
+
+    @contextmanager
+    def writing(self) -> Iterator[RuntimeWrite]:
+        """One host writer owns build, validation and activation together."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        with self.writer_lock.open('a+b') as stream:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            try:
+                yield RuntimeWrite(self, stream)
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+    def command(self, name: str) -> Path:
+        return self.current / RuntimeRef.script_path(name)
 
     def current_ref(self) -> RuntimeRef:
         root = self.current.resolve(strict=True)
@@ -151,3 +182,15 @@ class RuntimeLayout:
         ref = RuntimeRef(root)
         ref.manifest
         return ref
+
+
+@dataclass(frozen=True)
+class RuntimeWrite:
+    """A live publication transaction, invalid after its lock scope closes."""
+
+    layout: RuntimeLayout
+    stream: BinaryIO
+
+    def require(self, layout: RuntimeLayout) -> None:
+        if self.layout != layout or self.stream.closed:
+            raise RuntimeError('Runtime publication needs this layout\'s live writer transaction')
