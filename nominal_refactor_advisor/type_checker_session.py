@@ -345,14 +345,7 @@ def _has_exported_body_effect(
             return True
         if receiver_names and _writes_receiver_attribute(node, receiver_names):
             return True
-        for field_name in node._fields:
-            child = getattr(node, field_name, None)
-            if isinstance(child, ast.AST):
-                stack.append(child)
-            elif isinstance(child, list):
-                for item in child:
-                    if isinstance(item, ast.AST):
-                        stack.append(item)
+        stack.extend(ast.iter_child_nodes(node))
     return False
 
 
