@@ -679,10 +679,17 @@ class RequestedSpanExpressions(ExpressionExtractionScope):
 
 @contextmanager
 def _quiet_mypy() -> Iterator[None]:
-    """Silence stray mypy stdout/stderr diagnostics during internal builds."""
+    """Keep successful builds quiet; retain compiler output on a failed build."""
 
-    with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
-        yield
+    stdout, stderr = io.StringIO(), io.StringIO()
+    try:
+        with redirect_stderr(stderr), redirect_stdout(stdout):
+            yield
+    except (Exception, SystemExit) as error:
+        for stream, output in (("stdout", stdout), ("stderr", stderr)):
+            if text := output.getvalue():
+                error.add_note(f"mypy {stream}:\n{text}")
+        raise
 
 
 class TypeCheckerSession(ABC):
@@ -3137,10 +3144,9 @@ class FineGrainedTypeErrors:
     @classmethod
     def seeded(
         cls, sources: SourceState
-    ) -> tuple[FineGrainedTypeErrors, TypeErrors] | None:
+    ) -> tuple[FineGrainedTypeErrors, TypeErrors]:
         TypeErrors.require_available()
         build = importlib.import_module("mypy.build")
-        errors = importlib.import_module("mypy.errors")
         modulefinder = importlib.import_module("mypy.modulefinder")
         update_mod = importlib.import_module("mypy.server.update")
         util_mod = importlib.import_module("mypy.util")
@@ -3169,14 +3175,11 @@ class FineGrainedTypeErrors:
             path_by_module[source.module] = path
             build_sources.append(build_source(path, source.module, None))
 
-        try:
-            with _quiet_mypy():
-                result = build.build(build_sources, options, fscache=fscache)
-                manager: FineGrainedBuildManager = update_mod.FineGrainedBuildManager(
-                    result
-                )
-        except (errors.CompileError, Exception, SystemExit):  # noqa: BLE001
-            return None
+        with _quiet_mypy():
+            result = build.build(build_sources, options, fscache=fscache)
+            manager: FineGrainedBuildManager = update_mod.FineGrainedBuildManager(
+                result
+            )
 
         errors_by_file_target = cls._extract_errors_by_file_target(
             manager.manager.errors
@@ -3503,12 +3506,10 @@ class TypeErrors:
                         built[state] = incremental
                         return incremental
                 else:
-                    seeded = FineGrainedTypeErrors.seeded(sources)
-                    if seeded is not None:
-                        engine, initial = seeded
-                        slot[0] = engine
-                        built[state] = initial
-                        return initial
+                    engine, initial = FineGrainedTypeErrors.seeded(sources)
+                    slot[0] = engine
+                    built[state] = initial
+                    return initial
         built[state] = cls._built(sources)
         return built[state]
 

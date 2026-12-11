@@ -259,12 +259,7 @@ def _serve_warm_child(
     signal.signal(signal.SIGTERM, lambda _sig, _frame: os._exit(0))
     try:
         started = perf_counter()
-        seeded = FineGrainedTypeErrors.seeded(seed.base)
-        if seeded is None:
-            ready_writer.send(_SeedFailed("FineGrainedTypeErrors.seeded returned None"))
-            ready_writer.close()
-            os._exit(1)
-        engine, base_errors = seeded
+        engine, base_errors = FineGrainedTypeErrors.seeded(seed.base)
         built = perf_counter() - started
         reclaimed = gc.collect()
         gc.freeze()
