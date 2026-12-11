@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
@@ -165,7 +164,9 @@ class AdvisorCacheRetention:
         except OSError:
             return
         subprocess.Popen(
-            [sys.executable, "-c", _SWEEP_IN_CHILD, str(self.cache_home), str(active_cache_base)],
+            ChildSearchPath.this_package().isolated_argv(
+                _SWEEP_IN_CHILD, str(self.cache_home), str(active_cache_base),
+            ),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

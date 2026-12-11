@@ -3453,7 +3453,7 @@ class TypeErrors:
         cls.require_available()
         request = pickle.dumps(tuple(state.state for state in states))
         child = subprocess.run(
-            [sys.executable, "-P", "-c", _TYPE_ERRORS_CHILD],
+            ChildSearchPath.this_package().isolated_argv(_TYPE_ERRORS_CHILD),
             input=request,
             capture_output=True,
             check=False,

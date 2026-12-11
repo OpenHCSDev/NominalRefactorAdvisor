@@ -10,6 +10,7 @@ first on `PYTHONPATH`, then what this process inherited" itself.
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,14 @@ class ChildSearchPath:
     def this_package(cls) -> ChildSearchPath:
         """A child that imports the package copy this process imported."""
         return cls((cls.package_directory().parent,))
+
+    def isolated_argv(self, code: str, *arguments: str) -> list[str]:
+        """Ignore ambient Python configuration; admit only the selected source roots."""
+        roots = [str(directory) for directory in self.first]
+        return [
+            sys.executable, "-I", "-c",
+            f"import sys; sys.path[:0] = {roots!r};\n{code}", *arguments,
+        ]
 
     def environment(self) -> dict[str, str]:
         """This process's environment with this search path."""

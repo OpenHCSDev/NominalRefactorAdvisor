@@ -341,14 +341,10 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
         with self.log_path().open("ab") as output:
             return subprocess.Popen(
-                [
-                    sys.executable,
-                    "-P",
-                    "-c",
+                ChildSearchPath.this_package().isolated_argv(
                     f"from {main.__module__} import {main.__name__}; {main.__name__}()",
-                    "--launch",
-                    self.launch().to_argument(),
-                ],
+                    "--launch", self.launch().to_argument(),
+                ),
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
