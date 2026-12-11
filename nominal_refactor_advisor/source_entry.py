@@ -108,6 +108,12 @@ class DeclaredOperationCompletion:
         """Completion, effects and result identity do not establish registration."""
         raise ValueError("Operation condition has no declared import registration interval")
 
+    def require_import_member(
+        self, authority: SourceActivationAuthorityABC
+    ) -> CapturedReferenceResolution:
+        """A returned namespace does not determine IMPORT_FROM semantics."""
+        raise ValueError("Operation condition has no declared import member read")
+
 
 @dataclass(frozen=True)
 class DeclaredNativeOperationBehavior(DeclaredOperationCompletion):
@@ -205,6 +211,11 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
     ) -> NamespaceEvidenceABC:
         raise ValueError("Source activation has no declared import registration interval")
 
+    def require_import_member(
+        self, authority: SourceActivationAuthorityABC
+    ) -> CapturedReferenceResolution:
+        raise ValueError("Source activation has no declared import member read")
+
 
 @dataclass(frozen=True, eq=False)
 class SourceModuleEntryPremise(
@@ -294,6 +305,11 @@ class SourceModuleEntryPremise(
         return self._operation_condition(authority).require_import_registration(
             authority, cut
         )
+
+    def require_import_member(
+        self, authority: SourceActivationAuthorityABC
+    ) -> CapturedReferenceResolution:
+        return self._operation_condition(authority).require_import_member(authority)
 
     def _operation_condition(
         self, authority: SourceActivationAuthorityABC

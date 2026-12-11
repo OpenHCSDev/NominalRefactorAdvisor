@@ -2042,13 +2042,23 @@ class SourceModuleImportStore(SourceImportStoreABC):
 
 
 class SourceMemberImportStore(SourceImportStoreABC):
-    def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
+    def require_original_member(self, store: NativeValueStore) -> NativeImportMemberValue:
         value = store.value
         if (
             not isinstance(value, NativeImportMemberValue)
             or value.name != self.origin.alias.name
         ):
             raise ValueError("Member import differs from its original source alias")
+        return value
+
+    @property
+    def declared_member_value(self) -> CapturedReferenceResolution:
+        """Consume the native member-read law separately from importer behavior."""
+        self.require_native_importer()
+        return self.execution.entry.require_import_member(self)
+
+    def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
+        value = self.require_original_member(store)
         (module,) = value.inputs
         store.require_value(module)
         if not isinstance(module, NativeImportValue):
@@ -4349,6 +4359,11 @@ class SourceFunctionEntry(
             authority, cut
         )
 
+    def require_import_member(
+        self, authority: SourceActivationAuthorityABC
+    ) -> CapturedReferenceResolution:
+        return self.activation.callee.execution.entry.require_import_member(authority)
+
     def require_native_creator(self, execution: ExactNativeFunctionExecution) -> None:
         self.require_admitted(self.initial)
         if execution is not self.activation.callee.native_execution:
@@ -4611,6 +4626,37 @@ class DeclaredSourceModuleImportResult(DeclaredOperationCompletion):
             raise ValueError("Import result condition belongs to another native island")
         self.completion.require_closed()
         return self.completion.execution.entry
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportMember(DeclaredSourceModuleImportResult):
+    """Supplied no-callback dictionary-slot read at the original IMPORT_FROM.
+
+    The target premise asserts that this member instruction returns the existing
+    completed namespace slot, unchanged since module completion, without invoking
+    attribute hooks or the import fallback. No arbitrary result value is supplied:
+    the completed activation owns the slot and its independently closed value.
+    This law covers this member read only, not importer effects, storage, cleanup,
+    registration or availability after the native instruction.
+    """
+
+    def require_import_member(
+        self, authority: SourceActivationAuthorityABC
+    ) -> CapturedReferenceResolution:
+        if not isinstance(authority, SourceMemberImportStore):
+            raise ValueError("Import member read requires its original member store")
+        authority.require_native_importer()
+        store = authority.production
+        member = authority.require_original_member(store)
+        request = authority.require_original_request(store)
+        self.require_import_namespace(
+            authority,
+            request,
+            NativeCaptureSite(store.frame, request.instruction_offset),
+        )
+        if member.instruction_offset <= request.instruction_offset:
+            raise ValueError("Import member read must follow its original module request")
+        return self.completion.member(member.name)
 
 
 @dataclass(frozen=True)
