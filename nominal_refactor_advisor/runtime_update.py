@@ -98,7 +98,7 @@ class EnableAutomaticRuntimeUpdates(AutomaticRuntimeUpdates):
             temporary = path.with_suffix(f'{path.suffix}.pending')
             temporary.write_text(content, encoding='utf-8')
             temporary.replace(path)
-        self.systemctl('link', self.unit('service'), self.unit('timer'))
+        self.systemctl('link', '--force', self.unit('service'), self.unit('timer'))
         self.systemctl('daemon-reload')
         self.systemctl('enable', '--now', f'{self.name}.timer')
         print(f'Automatic NRA updates enabled; journalctl --user -u {self.name}.service')

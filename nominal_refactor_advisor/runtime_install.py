@@ -144,8 +144,7 @@ class RuntimePublication:
             actual_digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if actual_digest != self.ref.manifest.environment_sha256:
             raise ValueError(f"{self.ref.root}: installed environment receipt changed")
-        if self.ref.skills.resolve(strict=True) != self.ref.package_skills.resolve(strict=True):
-            raise ValueError(f'{self.ref.root}: skill route does not point to its installed bundle')
+        self.check_skills()
         for name in self.ref.command_names:
             if not self.ref.script(name).is_file():
                 raise ValueError(f"{self.ref.root}: missing declared script {name}")
@@ -158,20 +157,41 @@ class RuntimePublication:
         for arguments in (("--help",), ("query", "--help"), ("runtime",)):
             self.settings.run([self.ref.script("nra"), *arguments], cwd=self.ref.root)
 
+    def check_skills(self) -> None:
+        if self.ref.skills.resolve(strict=True) != self.ref.package_skills.resolve(strict=True):
+            raise ValueError(f'{self.ref.root}: skill route does not point to its installed bundle')
+
+    @staticmethod
+    def link(destination: Path, target: Path) -> None:
+        temporary = destination.with_name(f'.{destination.name}-{uuid4().hex}')
+        temporary.symlink_to(target)
+        os.replace(temporary, destination)
+
+    def publish_skills(self, directories: Sequence[Path], writer: RuntimeWrite) -> None:
+        writer.require(self.layout)
+        self.check_skills()
+        if self.ref.root != self.layout.current_ref().root:
+            raise ValueError('Skill publication needs the currently active runtime')
+        manifests = tuple(self.ref.skills.glob('*/SKILL.md'))
+        if not manifests:
+            raise ValueError(f'{self.ref.skills}: no declared skills')
+        for directory in directories:
+            directory.mkdir(parents=True, exist_ok=True)
+            for manifest in manifests:
+                name = manifest.parent.name
+                target = self.layout.current / self.ref.skills.relative_to(self.ref.root) / name
+                self.link(directory / name, target)
+                print(f'{directory / name} -> {target}')
+
     def publish(self, writer: RuntimeWrite) -> None:
         writer.require(self.layout)
         self.check()
         self.layout.launcher_dir.mkdir(parents=True, exist_ok=True)
         # Routes keep using the previous current while they are prepared. The
         # final pointer swap is activation: a route failure cannot activate a build.
-        current = self.layout.home / f".current-{uuid4().hex}"
-        current.symlink_to(self.ref.root, target_is_directory=True)
         for name in self.ref.command_names:
-            launcher = self.layout.launcher_dir / name
-            temporary = launcher.with_name(f".{name}-{uuid4().hex}")
-            temporary.symlink_to(self.layout.command(name))
-            os.replace(temporary, launcher)
-        os.replace(current, self.layout.current)
+            self.link(self.layout.launcher_dir / name, self.layout.command(name))
+        self.link(self.layout.current, self.ref.root)
         print(self.ref.manifest.to_json())
 
 
@@ -201,6 +221,19 @@ def run_install_argv(argv: Sequence[str]) -> int:
     with layout.writing() as writer:
         ref = build.build()
         RuntimePublication(layout, ref, build).publish(writer)
+    return 0
+
+
+def run_publish_skills_argv(argv: Sequence[str]) -> int:
+    parser = _layout_parser('Publish installed NRA skills into configured agent skill directories')
+    parser.add_argument('directories', nargs='+', type=Path)
+    args = parser.parse_args(argv)
+    layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
+    settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
+    with layout.writing() as writer:
+        RuntimePublication(layout, layout.current_ref(), settings).publish_skills(
+            tuple(directory.expanduser().absolute() for directory in args.directories), writer,
+        )
     return 0
 
 
