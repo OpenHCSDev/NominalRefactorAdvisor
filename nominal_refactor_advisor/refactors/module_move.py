@@ -2410,10 +2410,18 @@ class NewModuleSymbolMoveOperationABC(
         the moved code is that module under its new name, so `__name__` (a logger's, say)
         names the destination and `__doc__` (an argparse description) reads the
         docstring the destination opens with. `__file__` and `__package__` follow only
-        while every read of them keeps its value at the destination (_ModuleSiblingData)."""
+        while every read of them keeps its value at the destination (_ModuleSiblingData).
+        A partial move may preserve the package value without preserving module identity
+        or admitting a data-file carry."""
         del moved_names
         if not self.moves_whole_module(context):
-            return frozenset()
+            return (
+                frozenset(("__package__",))
+                if _ModuleSiblingData.package_keeps_value(
+                    context.module_import_graph, source_table.file_path, self.destination_path
+                )
+                else frozenset()
+            )
         following = frozenset(("__name__",)) | self.sibling_data(context).following
         if self.destination_source is None and self.destination_docstring is None:
             return following | {"__doc__"}

@@ -32,11 +32,11 @@ from nominal_refactor_advisor.query_records import (
     matches_subtrees,
     normalize_subtree_prefixes,
 )
+from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.sinks import (
     _ProcSinkCategory,
     _resolve_entrypoint_scopes,
 )
-from nominal_refactor_advisor.query_verbs.structure import _BatchTargetQueryVerb
 from nominal_refactor_advisor.restated_fact_observations import (
     ModuleReferenceFamily,
     ProjectEntryPoints,

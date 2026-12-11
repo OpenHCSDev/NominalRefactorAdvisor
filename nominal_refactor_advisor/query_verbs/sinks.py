@@ -19,7 +19,7 @@ from nominal_refactor_advisor.query_records import (
     UseAccess,
 )
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
-from nominal_refactor_advisor.query_verbs.structure import UnscopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 
 _DISK_WRITE_MODE_MARKERS: tuple[str, ...] = (
     '"w',

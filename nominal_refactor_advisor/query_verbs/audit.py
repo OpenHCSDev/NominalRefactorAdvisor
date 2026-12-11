@@ -44,14 +44,14 @@ from nominal_refactor_advisor.query_report_rows import (
     CapabilityReportRow,
     QueryReportRow,
 )
-from nominal_refactor_advisor.query_verbs.structure import (
+from nominal_refactor_advisor.query_verbs.base import (
     SubtreeScoped,
-    SymbolQueryVerb,
     UnscopedQueryVerb,
     _FileTargetQueryVerb,
     _OptionalTargetQueryVerb,
     _RootOnlyQueryVerb,
 )
+from nominal_refactor_advisor.query_verbs.structure import SymbolQueryVerb
 from nominal_refactor_advisor.role_suffixes import (
     EXTERNAL_NON_FAMILY_BASES,
     VISITOR_BASE_NAMES,

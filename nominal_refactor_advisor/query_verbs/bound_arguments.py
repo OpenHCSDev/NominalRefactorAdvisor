@@ -24,7 +24,7 @@ from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.codemod_cli import BindLeadingArgCodemodVerb
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_report_rows import TextReportRow
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
 _DEFAULT_MIN_METHODS = 3
 """Methods a class must introduce with one leading parameter before it reads as a bound family."""

@@ -11,7 +11,7 @@ import ast
 from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.repeated_measurement import (
     MeasurementGraph,
     collect_functions,

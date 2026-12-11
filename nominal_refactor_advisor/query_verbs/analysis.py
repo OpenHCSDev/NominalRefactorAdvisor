@@ -36,6 +36,11 @@ from nominal_refactor_advisor.query_records import (
 )
 from nominal_refactor_advisor.query_report_rows import QueryPayload, QueryReportRow
 from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
+from nominal_refactor_advisor.query_verbs.base import (
+    SubtreeScoped,
+    _OptionalTargetQueryVerb,
+    _RootOnlyQueryVerb,
+)
 from nominal_refactor_advisor.query_verbs.graph import ModuleDeclarationGraph, SliceQueryVerb
 from nominal_refactor_advisor.query_verbs.sinks import (
     SinkReach,
@@ -49,11 +54,8 @@ from nominal_refactor_advisor.query_verbs.state_shapes import (
     find_value_type_restatements,
 )
 from nominal_refactor_advisor.query_verbs.structure import (
-    SubtreeScoped,
     MroQueryVerb,
     SymbolQueryVerb,
-    _OptionalTargetQueryVerb,
-    _RootOnlyQueryVerb,
 )
 from nominal_refactor_advisor.role_suffixes import is_non_dunder_method
 

@@ -27,7 +27,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_report_rows import TextReportRow
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _MIN_FOLLOWING_SITES = 2

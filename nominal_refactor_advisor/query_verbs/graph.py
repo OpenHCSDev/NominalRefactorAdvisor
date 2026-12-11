@@ -30,7 +30,7 @@ from nominal_refactor_advisor.query_records import (
     matches_subtrees,
     normalize_subtree_prefixes,
 )
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScoped, UnscopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import SubtreeScoped, UnscopedQueryVerb
 
 
 @dataclass(frozen=True, slots=True)

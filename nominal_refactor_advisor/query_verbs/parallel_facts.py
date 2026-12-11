@@ -12,7 +12,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.parallel_facts import parallel_facts
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
 
 class ParallelFactsQueryVerb(SubtreeScopedQueryVerb):

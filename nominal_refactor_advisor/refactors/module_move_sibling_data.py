@@ -30,8 +30,10 @@ class _ModuleSiblingData(ABC):
     top package's directory, and `__package__` as a value. A move that takes the whole
     module keeps a name following the code only while every read of it keeps its value
     there: a file beside the module is carried along, the top package's directory is
-    the same from any module inside it, and `__package__` is unchanged only beside the
-    source. Every other name stays behind, with why, and the move refuses."""
+    the same from any module inside it, and `__package__` is unchanged when the resolved
+    package bindings agree. Package-value preservation also applies to partial moves;
+    carrying files still requires a whole-module move. Other names retain their reason
+    for needing input."""
 
     _LOCATION_NAMES: ClassVar[tuple[str, ...]] = ("__file__", "__package__")
 
@@ -42,6 +44,26 @@ class _ModuleSiblingData(ABC):
     def following(self) -> frozenset[str]:
         """The module-context names whose meaning this data lets follow the code."""
         return frozenset(name for name in self._LOCATION_NAMES if name not in self.stays)
+
+    @staticmethod
+    def package_keeps_value(
+        import_graph: SourceModuleImportGraph, source_path: str, destination_path: str
+    ) -> bool:
+        """Compare Python's package binding under the supplied module identities."""
+        source_file = import_graph.source_file_for_path(source_path)
+        if source_file is None:
+            raise ValueError(f"Source module identity is unavailable for {source_path!r}")
+        source_identity = source_file.module_path_identity
+        destination_file = import_graph.source_file_for_path(destination_path)
+        if destination_file is not None:
+            destination_identity = destination_file.module_path_identity
+        else:
+            destination = Path(destination_path)
+            import_root = source_identity.declared_import_root
+            if not destination.resolve().is_relative_to(import_root.resolve()):
+                return False
+            destination_identity = source_identity.from_import_root(destination, import_root)
+        return source_identity.package_name == destination_identity.package_name
 
     @abstractmethod
     def carry(
@@ -82,7 +104,9 @@ class _ModuleSiblingData(ABC):
             stays["__file__"] = stays["__package__"] = (
                 "it reads its top package's directory, and the destination is in another top package"
             )
-        if source_dir != destination_dir and any(
+        if not cls.package_keeps_value(
+            context.module_import_graph, source_path, destination_path
+        ) and any(
             isinstance(node, ast.Name) and node.id == "__package__" and node not in located
             for node in ast.walk(module)
         ):
