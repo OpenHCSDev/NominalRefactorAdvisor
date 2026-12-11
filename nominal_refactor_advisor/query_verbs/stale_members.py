@@ -32,7 +32,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _DYNAMIC_ATTRIBUTE_HOOKS = frozenset({"__getattr__", "__getattribute__", "__setattr__"})

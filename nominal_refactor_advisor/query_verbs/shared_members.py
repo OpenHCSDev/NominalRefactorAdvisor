@@ -29,7 +29,7 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
 from nominal_refactor_advisor.query_report_rows import TextReportRow
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
 
 @dataclass(frozen=True, order=True)

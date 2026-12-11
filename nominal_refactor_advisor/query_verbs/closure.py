@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.structure import _FileTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
 
 
 @dataclass(frozen=True)

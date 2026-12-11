@@ -22,7 +22,7 @@ from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryInd
 from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_root import QueryRoot
 from nominal_refactor_advisor.query_options import QueryOptions
-from nominal_refactor_advisor.query_verbs.structure import QueryVerb
+from nominal_refactor_advisor.query_verbs.base import QueryVerb
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:
     return dict(sorted(QueryVerb.__registry__.items()))
@@ -39,10 +39,10 @@ class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
 
 
 _QUERY_HELP_DESCRIPTION = (
-    "Answer questions about Python code from a cached static index: no imports run, so\n"
-    "torch/Qt-heavy repos answer in under a second (warm `nra-mcp`: milliseconds).\n"
-    "Ask here before opening files or grepping; every verb takes `--json`, batch targets,\n"
-    "`--include-tests`, and `--in SUBTREE` where it filters.\n\n"
+    "Answer questions about Python code from a cached static index without importing\n"
+    "the target code. Cold loads build the index; warm queries reuse it. Use --timing\n"
+    "for actual load/cache measurements. Ask here before opening files or grepping.\n"
+    "Use each verb's --help for its target and scope options.\n\n"
     + render_sections((UNDERSTAND,))
     + "\n\nEvery verb, with its own --help:"
 )

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import CallableDecl
-from nominal_refactor_advisor.query_verbs.structure import SubtreeScopedQueryVerb
+from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
 _STOP_WORDS = frozenset(
     {"the", "and", "for", "with", "from", "into", "that", "this", "its", "per", "each", "any"}
