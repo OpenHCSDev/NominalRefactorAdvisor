@@ -153,6 +153,7 @@ class QueuedJob[Request]:
     job_id: str
     directory: str
     request: Request
+    memory_workload_identity: str | None = None
 
     @cached_property
     def repository(self) -> str:
@@ -160,14 +161,12 @@ class QueuedJob[Request]:
 
     @cached_property
     def memory_cost(self) -> HeavyJobMemoryCost:
-        # The normalized request owner must explicitly support its reader domain.
-        # Compute this once on enqueue, not once per queue/capacity observation.
-        from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
-
-        if isinstance(self.request, HeavyRequest):
-            identity = self.request.memory_workload_identity()
-            if identity is not None:
-                return WorkloadMemoryCost.for_workload(self.repository, identity)
+        # The server derives this once through the original request authority.
+        # The generic zygote never imports a concrete request or reads its corpus.
+        if self.memory_workload_identity is not None:
+            return WorkloadMemoryCost.for_workload(
+                self.repository, self.memory_workload_identity,
+            )
         return HeavyJobMemoryCost.at(self.repository)
 
 
@@ -416,9 +415,12 @@ class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
     job_id: str
     directory: str
     request: Request
+    memory_workload_identity: str | None = None
 
     def apply(self, zygote: Zygote[Request, Answer]) -> bool:
-        job = QueuedJob(self.job_id, self.directory, self.request)
+        job = QueuedJob(
+            self.job_id, self.directory, self.request, self.memory_workload_identity,
+        )
         zygote.admission.waiting.append(job)
         reservations = zygote.reservations.snapshot()
         progress = QueuedMemoryProgress(
