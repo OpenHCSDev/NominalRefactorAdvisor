@@ -60,6 +60,20 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
         return cls(path=path, import_name=import_name)
 
     @classmethod
+    def from_compiler_path(
+        cls, path: Path, import_name: str,
+    ) -> PythonModulePathIdentity:
+        """Decode a compiler provider's native or PEP 561 stub-package path."""
+        stub_identity = PythonStubPackageModulePathIdentity(path=path, import_name=import_name)
+        relative = stub_identity.declared_source_relative_path
+        if (
+            path.suffix == ".pyi"
+            and stub_identity.resolved_path.parts[-len(relative.parts):] == relative.parts
+        ):
+            return stub_identity
+        return cls(path=path, import_name=import_name)
+
+    @classmethod
     def from_path(
         cls,
         path: Path,
@@ -180,6 +194,15 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
     @property
     def is_importable(self) -> bool:
         return python_module_name_is_importable(self.import_name)
+
+
+class PythonStubPackageModulePathIdentity(PythonModulePathIdentity):
+    """A PEP 561 provider whose top-level physical package ends in ``-stubs``."""
+
+    @property
+    def declared_source_relative_path(self) -> Path:
+        relative = super().declared_source_relative_path
+        return Path(f"{relative.parts[0]}-stubs", *relative.parts[1:])
 
 
 _PROJECT_ROOT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", ".git")
