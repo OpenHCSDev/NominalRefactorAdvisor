@@ -10,6 +10,7 @@ from nominal_refactor_advisor.ast_projection import (
     LoadContextProbe,
     ShallowAstNodeProbe,
 )
+from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_authority_claims import AstTargetAuthorityClaim
 from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
@@ -124,12 +125,19 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
             return self._retarget_shared_name_import(snapshot, target_class, old_node, new_name)
         table = ModuleSymbolTable.indexed(snapshot, target_class.file_path)
         import_source = f"from {self.new_base.rpartition('.')[0]} import {new_name}"
-        existing = table.import_sources_by_name.get(new_name)
-        if table.binding_statements(new_name) and existing != import_source:
+        replacement = (
+            ModuleNominalBindingAuthority(parsed)
+            .snapshot_before(target_class.node.lineno)
+            .reference_for((new_name,))
+        )
+        if table.binding_statements(new_name) and not replacement.has_bound_name(
+            self.new_base
+        ):
             raise NeedsInput(
-                f"Rebasing {target_symbol!r} needs the name {new_name!r} free in "
-                f"{target_class.file_path!r}; it is already bound there",
-                NeededInput.SOURCE_CHANGE,
+                f"Rebasing {target_symbol!r} needs {new_name!r} to resolve to "
+                f"{self.new_base!r} before its class declaration in "
+                f"{target_class.file_path!r}",
+                NeededInput.PROOF,
             )
         items = list(header.base_items)
         items[positions[0]] = new_name
@@ -142,7 +150,7 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         )
         import_edits = (
             ()
-            if existing == import_source
+            if replacement.has_bound_name(self.new_base)
             else self.required_import_mutations(
                 target_class.file_path,
                 import_source=import_source,
