@@ -7,11 +7,12 @@ import sys
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
-from typing import ClassVar, cast
+from typing import ClassVar, Self, cast
 
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
-from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -33,15 +34,17 @@ from nominal_refactor_advisor.foreign_family import (
     StarredArgument,
 )
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
+from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     AnsweredUse,
     FamilySuperReads,
     TypedReceiver,
 )
-from nominal_refactor_advisor.refactors.zero_one_tuple import _SIGNATURE_PRESERVING_DECORATORS
+from nominal_refactor_advisor.refactors.zero_one_tuple import (
+    _SIGNATURE_PRESERVING_DECORATORS,
+)
 
 BINDER = "at"
 """The method the base gains: `h.at(root)` is a copy of `h` carrying the root."""
@@ -55,6 +58,18 @@ class _Parameters(ForeignFamily):
     posonlyargs: list[ast.arg]
     args: list[ast.arg]
     kwonlyargs: list[ast.arg]
+    vararg: ast.arg | None
+    kwarg: ast.arg | None
+
+    @staticmethod
+    def parameter_names(parameters: _Parameters) -> frozenset[str]:
+        return frozenset(
+            argument.arg
+            for argument in (
+                *parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs, parameters.vararg, parameters.kwarg
+            )
+            if argument is not None
+        )
 
 
 Method = ast.FunctionDef | ast.AsyncFunctionDef
@@ -118,33 +133,47 @@ class _FileEdits:
     renames inside it with it (its value moved into `.at(...)` already rewritten)."""
 
     source: str
-    renames: list[_Span] = field(default_factory=list)
+    renames: dict[int, _Span] = field(default_factory=dict)
     spans: list[_Span] = field(default_factory=list)
 
     def add(self, start: int, end: int, text: str) -> None:
         self.spans.append(_Span(start, end, text))
 
     def rename(self, start: int, end: int, text: str) -> None:
-        self.renames.append(_Span(start, end, text))
+        if end <= start:
+            raise ValueError("A name rewrite needs a nonempty source range")
+        rename = _Span(start, end, text)
+        if self.renames.setdefault(start, rename) != rename:
+            raise NeedsInput(f"two name rewrites disagree at offset {start}", NeededInput.SOURCE_CHANGE)
 
     def renamed(self, start: int, end: int) -> str:
-        """The source between two offsets with the renames inside it applied."""
+        """Render this source range without rescanning every other method's renames."""
 
-        text = self.source[start:end]
-        for rename in sorted(self.renames, key=lambda span: span.start, reverse=True):
-            if start <= rename.start and rename.end <= end:
-                text = text[: rename.start - start] + rename.text + text[rename.end - start :]
-        return text
+        parts: list[str] = []
+        position = start
+        while position < end:
+            rename = self.renames.get(position)
+            if rename is not None and rename.end <= end:
+                parts.append(rename.text)
+                position = rename.end
+            else:
+                parts.append(self.source[position])
+                position += 1
+        return "".join(parts)
 
     def resolved(self) -> tuple[_Span, ...]:
-        removed = [span for span in self.spans if span.start < span.end]
-        kept = self.spans + [
-            rename
-            for rename in self.renames
-            if not any(span.start <= rename.start and rename.end <= span.end for span in removed)
-        ]
+        removed = sorted((span for span in self.spans if span.start < span.end), key=lambda span: span.start)
+        kept = list(self.spans)
+        removal_index = 0
+        covered_end = -1
+        for rename in sorted(self.renames.values(), key=lambda span: span.start):
+            while removal_index < len(removed) and removed[removal_index].start <= rename.start:
+                covered_end = max(covered_end, removed[removal_index].end)
+                removal_index += 1
+            if rename.end > covered_end:
+                kept.append(rename)
         ordered = sorted(set(kept), key=lambda span: (span.start, span.end))
-        for before, after in zip(ordered, ordered[1:]):
+        for before, after in pairwise(ordered):
             if after.start < before.end:
                 raise NeedsInput(
                     f"two rewrites overlap at offset {after.start}: "
@@ -182,26 +211,59 @@ class _BoundMethod:
     def where(self) -> str:
         return f"{self.file_path}:{self.method.lineno}"
 
+    @property
+    def original_receiver_name(self) -> str:
+        positional = (*self.method.args.posonlyargs, *self.method.args.args)
+        return positional[0].arg
+
+    @property
+    def receiver_name(self) -> str:
+        return self.original_receiver_name
+
+    def owns_receiver(self, expression: ast.expr) -> bool:
+        return ast.unparse(expression) in {self.original_receiver_name, "super()"}
+
+    def edit_receiver_uses(
+        self,
+        edits: _FileEdits,
+        geometry: SourceTextGeometry,
+        instance_nodes: frozenset[ast.Name],
+    ) -> None:
+        """Instance methods already retain their original receiver binding."""
+
+    @property
+    def bound_value(self) -> str:
+        return f"{self.receiver_name}.{self.parameter.arg}"
+
     @classmethod
     def of(cls, file_path: str, method: Method, name: str) -> _BoundMethod | None:
         """The declaration if it takes `name` right after its receiver; None if it does not
         (a method taking it elsewhere keeps it, and its bound callers pass `self.name`);
         refusal if a nested scope shadows it."""
 
-        where = f"{file_path}:{method.lineno} `{method.name}`"
         positional = [*method.args.posonlyargs, *method.args.args]
         names = [argument.arg for argument in (*positional, *method.args.kwonlyargs)]
         if name not in names:
             return None
         if len(positional) < 2 or positional[1].arg != name:
             return None
-        if len(method.args.defaults) >= len(positional) - 1:
-            raise NeedsInput(f"{where} gives `{name}` a default", NeededInput.SOURCE_CHANGE)
         if any(
             ExpressionReference.decoded(decorator).attribute_chain in {("staticmethod",), ("classmethod",)}
             for decorator in method.decorator_list
         ):
             return None
+        return cls.from_parameter(file_path, method, positional[1])
+
+    @classmethod
+    def from_parameter(cls, file_path: str, method: Method, parameter: ast.arg) -> Self:
+        """Retain body bindings independently of the descriptor's parameter position."""
+
+        name = parameter.arg
+        where = f"{file_path}:{method.lineno} `{method.name}`"
+        positional = (*method.args.posonlyargs, *method.args.args)
+        position = positional.index(parameter)
+        if position >= len(positional) - len(method.args.defaults):
+            raise NeedsInput(f"{where} gives `{name}` a default", NeededInput.SOURCE_CHANGE)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         first = AssignStatement.decoded(body[0]) if body else None
         normalizing = first if first is not None and first.single_name == name else None
@@ -217,18 +279,23 @@ class _BoundMethod:
         stores = [node for node in scope.binding_nodes.get(name, ()) if node not in discarded]
         localized = any(normalizing is None or node is not normalizing.targets[0] for node in stores)
         for parameters in _Parameters.within(node for statement in method.body for node in ast.walk(statement)):
-            if any(argument.arg == name for argument in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs)):
+            if name in _Parameters.parameter_names(parameters):
                 raise NeedsInput(f"{where} has a nested scope taking its own `{name}`", NeededInput.SOURCE_CHANGE)
         if localized:
-            return cls(file_path, method, positional[1], None, discards, localized=True)
-        return cls(file_path, method, positional[1], None if normalizing is None else normalizing.value, discards)
+            return cls(file_path, method, parameter, None, discards, localized=True)
+        return cls(file_path, method, parameter, None if normalizing is None else normalizing.value, discards)
 
     def edit(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
-        """Drop the parameter from the signature and read it from the receiver."""
+        """Edit the signature and its body using the same retained parameter binding."""
 
+        self.edit_signature(edits, geometry)
+        self.edit_body(edits, geometry)
+
+    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         positional = [*self.method.args.posonlyargs, *self.method.args.args]
+        position = positional.index(self.parameter)
         start, end = geometry.required_node_offsets(self.parameter)
-        following = positional[2] if len(positional) > 2 else None
+        following = positional[position + 1] if position + 1 < len(positional) else None
         rest = (
             (following,)
             if following is not None
@@ -242,9 +309,11 @@ class _BoundMethod:
             next_start, _ = geometry.required_node_offsets(rest[0])
             star = edits.source.rfind("*", end, next_start)
             end = star if star != -1 else next_start
-        else:
-            start = geometry.required_node_offsets(positional[0])[1]
+        elif position:
+            start = geometry.required_node_offsets(positional[position - 1])[1]
         edits.add(start, end, "")
+
+    def edit_body(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         for statement in self.discards:
             kept = [
                 ast.get_source_segment(edits.source, target) or ast.unparse(target)
@@ -264,13 +333,68 @@ class _BoundMethod:
             first_start, _ = geometry.required_node_offsets(first)
             line_start = edits.source.rfind("\n", 0, first_start) + 1
             indent = " " * first.col_offset
-            edits.add(line_start, line_start, f"{indent}{self.parameter.arg} = self.{self.parameter.arg}\n")
+            edits.add(line_start, line_start, f"{indent}{self.parameter.arg} = {self.bound_value}\n")
             return
         reads = ast.walk(self.method) if self.normalized is None else ast.walk(self.normalized)
         for node in _names(reads):
             if node.id == self.parameter.arg:
                 node_start, node_end = geometry.required_node_offsets(node)
-                edits.rename(node_start, node_end, f"self.{node.id}")
+                edits.rename(node_start, node_end, self.bound_value)
+
+
+class _ConstructorBoundMethod(_BoundMethod):
+    """A namespace method gaining an instance bound by the new constructor."""
+
+    @property
+    def receiver_name(self) -> str:
+        return "self"
+
+    def require_free_receiver(self) -> None:
+        for parameters in _Parameters.within(ast.walk(self.method)):
+            if self.receiver_name in _Parameters.parameter_names(parameters):
+                raise NeedsInput(f"{self.where} already declares `{self.receiver_name}`", NeededInput.SOURCE_CHANGE)
+        if any(node.id == self.receiver_name for node in _names(ast.walk(self.method))):
+            raise NeedsInput(f"{self.where} already uses `{self.receiver_name}`", NeededInput.SOURCE_CHANGE)
+
+
+class _StaticBoundMethod(_ConstructorBoundMethod):
+    def owns_receiver(self, expression: ast.expr) -> bool:
+        return False
+
+    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
+        self.require_free_receiver()
+        start, end = geometry.required_node_offsets(self.parameter)
+        edits.add(start, end, self.receiver_name)
+
+
+class _ClassBoundMethod(_ConstructorBoundMethod):
+    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
+        self.require_free_receiver()
+        super().edit_signature(edits, geometry)
+        receiver = (*self.method.args.posonlyargs, *self.method.args.args)[0]
+        start, end = geometry.required_node_offsets(receiver)
+        edits.add(start, end, self.receiver_name)
+
+    def edit_receiver_uses(
+        self,
+        edits: _FileEdits,
+        geometry: SourceTextGeometry,
+        instance_nodes: frozenset[ast.Name],
+    ) -> None:
+        scope = ScopeBindingCollector()
+        for statement in self.method.body:
+            scope.visit(statement)
+        if scope.binding_nodes.get(self.original_receiver_name):
+            raise NeedsInput(f"{self.where} rebinds its class receiver", NeededInput.SOURCE_CHANGE)
+        for parameters in _Parameters.within(node for statement in self.method.body for node in ast.walk(statement)):
+            if self.original_receiver_name in _Parameters.parameter_names(parameters):
+                raise NeedsInput(f"{self.where} shadows its class receiver in a nested scope", NeededInput.SOURCE_CHANGE)
+        for node in _names(node for statement in self.method.body for node in ast.walk(statement)):
+            if node.id != self.original_receiver_name:
+                continue
+            replacement = self.receiver_name if node in instance_nodes else f"type({self.receiver_name})"
+            start, end = geometry.required_node_offsets(node)
+            edits.rename(start, end, replacement)
 
 
 @dataclass(frozen=True)
@@ -601,10 +725,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         passed = next(_names((argument,)), None)
         enclosing = self._enclosing_bound(snapshot, file_path, call, bound_methods)
         return (
-            ast.unparse(attribute.value) in {"self", "super()"}
+            enclosing is not None
+            and bound_methods[enclosing].owns_receiver(attribute.value)
             and passed is not None
             and passed.id == self.parameter
-            and enclosing is not None
             and not bound_methods[enclosing].keeps_local
         )
 
