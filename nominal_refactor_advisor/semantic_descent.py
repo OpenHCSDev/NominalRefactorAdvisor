@@ -65,6 +65,7 @@ from nominal_refactor_advisor.ast_tools import (
     CompactModuleIdentity,
     ParsedModule,
     ParsedModuleSet,
+    PythonModuleInputs,
     PythonSourcePathPolicy,
     python_module_path_identities_for_roots,
 )
@@ -8752,7 +8753,7 @@ class PresentationAuthorityConstructionCollector:
 
 def _source_file_hash(path: Path) -> str:
     return hashlib.blake2s(
-        path.read_bytes(),
+        PythonModuleInputs.current().read_bytes(path),
         digest_size=semantic_descent_graph_cache_schema.digest_size,
     ).hexdigest()
 

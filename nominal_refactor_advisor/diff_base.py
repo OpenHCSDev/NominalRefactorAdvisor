@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from abc import ABC
 import ast
 from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
@@ -13,19 +12,25 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import os
 from pathlib import Path
-import re
-import subprocess
 import sys
 import time
 from typing import ClassVar
 
-from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.heavy_run_messages import code_identity
+from nominal_refactor_advisor.submission_inputs import (
+    _GIT_TOPLEVEL_ARGS,
+    DiffInvocation,
+    DiffInputSelection,
+    SubmittedGitRef,
+    _GitPythonDiffChanges,
+    _run_git,
+)
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.analysis import (
-    AnalysisPathScope,
     DetectorConfig,
     ModuleSnapshotAnalysisCacheIdentity,
     analyze_detector_types,
@@ -37,7 +42,6 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModule,
     ParsedModuleSet,
     ParsedModuleSourceProjection,
-    PythonSourcePathPolicy,
     ScanCache,
     _replace_atomically,
 )
@@ -48,7 +52,9 @@ from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGrap
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.diff_report_inputs import (
-    DiffInputReceipt, DiffInvocation, DiffSourceInput, ReportEnvironment,
+    DiffInputReceipt,
+    DiffSourceInput,
+    ReportEnvironment,
 )
 from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
@@ -101,25 +107,6 @@ from nominal_refactor_advisor.detectors._sibling_family_duplication import (
     find_parallel_unrooted_peers,
     repeated_sibling_methods_for_base,
 )
-
-
-_GIT_TOPLEVEL_ARGS = ("rev-parse", "--show-toplevel")
-
-
-def _run_git(repo_root: Path, args: Sequence[str]) -> str:
-    completed = subprocess.run(
-        ("git", "-C", str(repo_root), *args),
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        check=False,
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise RuntimeError(
-            f"git {' '.join(args)} failed (exit {completed.returncode}): {detail}"
-        )
-    return completed.stdout
 
 
 def _relative_posix(path_text: str, root: Path) -> str:
@@ -227,255 +214,23 @@ def _diff_normalized_findings(
     return tuple(new_findings), gone_findings, tuple(unchanged_findings)
 
 
-def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
-    output = _run_git(
-        repo_root,
-        ("ls-files", "--others", "--exclude-standard", "--", "*.py"),
-    )
-    return tuple(sorted({line.strip() for line in output.splitlines() if line.strip()}))
-
-
 class DiffBaseArgumentError(ValueError):
     """A `--diff-base` argument (a `--class` token, a `--class-complete-allow` entry)
     that does not parse: the user's input, reported as a usage error. Every other
     failure inside the analysis is a defect and surfaces with its traceback."""
 
 
-class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
-    """Git `--name-status --no-renames` status decoded once at the git boundary."""
-
-    __registry_key__ = "code"
-    code: ClassVar[str]
-
-    @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del added
-        present.append(rel_path)
-        restore.append(rel_path)
-
-    @classmethod
-    def decode(cls, raw_code: str) -> type[_GitDiffStatus]:
-        return cls.__registry__.get(raw_code, _GitModifiedStatus)
-
-
-class _GitAddedStatus(_GitDiffStatus):
-    code = "A"
-
-    @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del restore
-        present.append(rel_path)
-        added.append(rel_path)
-
-
-class _GitDeletedStatus(_GitDiffStatus):
-    code = "D"
-
-    @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del present, added
-        restore.append(rel_path)
-
-
-class _GitModifiedStatus(_GitDiffStatus):
-    code = "M"
-
-
-@dataclass(frozen=True)
-class _GitPythonDiffChanges:
-    """Git diff against `base_commit` (with `--no-renames`), decoded once at the boundary."""
-
-    present_in_head: tuple[str, ...]
-    restore_from_base: tuple[str, ...]
-    added_since_base: tuple[str, ...]
-    renamed: Mapping[str, str] = field(default_factory=dict)
-    """Each base path git pairs with a head path as a rename (`git diff -M`), old to new: a moved
-    file is the same code, so its base findings and base source are compared at its new path."""
-
-    def head_path(self, base_path: str) -> str:
-        """Where `base_path`'s code lives at head: its rename target, or itself."""
-        return self.renamed.get(base_path, base_path)
-
-    @property
-    def base_path_of(self) -> dict[str, str]:
-        """Each renamed file's head path, to the base path it was moved from."""
-        return {new: old for old, new in self.renamed.items()}
-
-    @staticmethod
-    def renames(repo_root: Path, base_commit: str) -> dict[str, str]:
-        """Git's rename pairs since `base_commit`, old path to new."""
-        output = _run_git(
-            repo_root,
-            ("diff", "-M", "--diff-filter=R", "--name-status", base_commit, "--", "*.py"),
-        )
-        pairs: dict[str, str] = {}
-        for raw_line in output.splitlines():
-            _status, old, new = raw_line.strip().split("\t")
-            pairs[old] = new
-        return pairs
-
-    @classmethod
-    def from_repo(cls, repo_root: Path, base_commit: str) -> _GitPythonDiffChanges:
-        output = _run_git(
-            repo_root,
-            ("diff", "--no-renames", "--name-status", base_commit, "--", "*.py"),
-        )
-        present: list[str] = []
-        restore: list[str] = []
-        added: list[str] = []
-        for raw_line in output.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            raw_code, _, rel_path = line.partition("\t")
-            if not raw_code or not rel_path:
-                continue
-            _GitDiffStatus.decode(raw_code).record(rel_path, present, restore, added)
-        return cls(
-            present_in_head=tuple(sorted(set(present))),
-            restore_from_base=tuple(sorted(set(restore))),
-            added_since_base=tuple(sorted(set(added))),
-            renamed=cls.renames(repo_root, base_commit),
-        )
-
-
-@dataclass(frozen=True)
-class _DiscoveredDiffScope:
-    """Changed Python files split into head and base report boundaries."""
-
-    head_files: tuple[str, ...]
-    base_files: tuple[str, ...]
-
-    @property
-    def changed_files(self) -> tuple[str, ...]:
-        return tuple(sorted({*self.head_files, *self.base_files}))
-
-
-def _filter_rel_paths_for_request(
-    resolved_root: Path,
-    candidates: set[str],
-    explicit_dirs: Sequence[Path],
-    source_policy: PythonSourcePathPolicy,
-    *,
-    explicit_files: frozenset[str] = frozenset(),
-    require_on_disk: bool,
-) -> tuple[str, ...]:
-    selected: list[str] = []
-    for rel_posix in sorted(candidates):
-        abs_path = resolved_root / rel_posix
-        if require_on_disk and not abs_path.is_file():
-            continue
-        if (
-            explicit_dirs
-            and rel_posix not in explicit_files
-            and not any(
-                abs_path.is_relative_to(directory) for directory in explicit_dirs
-            )
-        ):
-            continue
-        if not source_policy.allows_file_path(abs_path):
-            continue
-        selected.append(rel_posix)
-    return tuple(selected)
-
-
-def _discover_diff_scope(
-    repo_root: Path,
-    base_commit: str,
-    requested_paths: Sequence[Path],
-    source_policy: PythonSourcePathPolicy,
-    *,
-    git_changes: _GitPythonDiffChanges,
-    untracked_paths: tuple[str, ...],
-) -> _DiscoveredDiffScope:
-    resolved_root = repo_root.resolve()
-    explicit_files: list[str] = []
-    explicit_dirs: list[Path] = []
-    for raw_path in requested_paths:
-        resolved = raw_path.resolve()
-        if resolved.is_file():
-            if resolved.suffix == ".py":
-                explicit_files.append(resolved.relative_to(resolved_root).as_posix())
-        elif resolved.is_dir() and resolved != resolved_root:
-            explicit_dirs.append(resolved)
-
-    if explicit_files and not explicit_dirs:
-        head_files = tuple(sorted(set(explicit_files)))
-        base_files = _existing_at_ref(resolved_root, base_commit, head_files)
-        return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
-
-    explicit_file_set = frozenset(explicit_files)
-    head_candidates = {
-        *git_changes.present_in_head,
-        *untracked_paths,
-        *explicit_files,
-    }
-    base_candidates = {
-        *git_changes.restore_from_base,
-        *_existing_at_ref(resolved_root, base_commit, explicit_files),
-    }
-    head_files = _filter_rel_paths_for_request(
-        resolved_root,
-        head_candidates,
-        explicit_dirs,
-        source_policy,
-        explicit_files=explicit_file_set,
-        require_on_disk=True,
-    )
-    base_files = _filter_rel_paths_for_request(
-        resolved_root,
-        base_candidates,
-        explicit_dirs,
-        source_policy,
-        explicit_files=explicit_file_set,
-        require_on_disk=False,
-    )
-    return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
-
-
-def _existing_at_ref(
-    repo_root: Path,
-    base_commit: str,
-    rel_paths: Sequence[str],
-) -> tuple[str, ...]:
-    if not rel_paths:
-        return ()
-    output = _run_git(
-        repo_root,
-        ("ls-tree", "--name-only", base_commit, "--", *rel_paths),
-    )
-    return tuple(sorted(line.strip() for line in output.splitlines() if line.strip()))
-
-
 def _project_base_modules(
     repo_root: Path,
-    base_commit: str,
     head_modules: ParsedModuleSet,
     analysis_roots: tuple[Path, ...],
     source_policy: PythonSourcePathPolicy,
     *,
     git_changes: _GitPythonDiffChanges,
     untracked_paths: tuple[str, ...],
+    base_sources: Mapping[str, str],
 ) -> ParsedModuleSet:
-    """Build the `base_commit` ParsedModuleSet in memory, reusing all unchanged
+    """Build the captured base ParsedModuleSet in memory, reusing all unchanged
     `ParsedModule` instances and their already-computed family batches."""
 
     resolved_root = repo_root.resolve()
@@ -506,7 +261,7 @@ def _project_base_modules(
             continue
         if not source_policy.allows_file_path(abs_path):
             continue
-        overlay[str(abs_path)] = _run_git(resolved_root, ("show", f"{base_commit}:{rel}"))
+        overlay[str(abs_path)] = base_sources[rel]
 
     if not overlay:
         return ParsedModuleSet.of(retained_head)
@@ -780,51 +535,6 @@ class StructuralCouplingDelta(DataclassJsonReport):
                 "instead of relocating checks into wrappers or coupling unrelated packages."
             )
         return tuple(out)
-
-
-_DIFF_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-
-
-def _git_changed_lines_by_file(
-    repo_root: Path,
-    base_commit: str,
-    changed_files: Sequence[str],
-    untracked_paths: Sequence[str],
-) -> tuple[dict[str, frozenset[int]], frozenset[str]]:
-    """Collect modified line numbers in head per changed file plus whole-file additions. Git
-    pairs a moved file with its old path (`-M`), so a move writes only the lines it changed."""
-
-    whole_files = frozenset(untracked_paths)
-    tracked = tuple(path for path in changed_files if path not in whole_files)
-    if not tracked:
-        return {}, whole_files
-    output = _run_git(
-        repo_root,
-        ("diff", "-M", "-U0", base_commit, "--", *tracked),
-    )
-    lines_by_file: dict[str, set[int]] = defaultdict(set)
-    current_file = ""
-    for raw_line in output.splitlines():
-        if raw_line.startswith("+++ b/"):
-            current_file = raw_line[6:].strip()
-            continue
-        if not current_file or not raw_line.startswith("@@ "):
-            continue
-        match = _DIFF_HUNK_RE.match(raw_line)
-        if match is None:
-            continue
-        start = int(match.group(1))
-        count_text = match.group(2)
-        count = 1 if count_text is None else int(count_text)
-        if count == 0:
-            if start > 0:
-                lines_by_file[current_file].add(start)
-        else:
-            lines_by_file[current_file].update(range(start, start + count))
-    return (
-        {path: frozenset(nums) for path, nums in lines_by_file.items()},
-        whole_files,
-    )
 
 
 class _DeclarationSpanCollector(ast.NodeVisitor):
@@ -2534,10 +2244,10 @@ class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
     it) and the fork point it resolves to now, what git says changed since then, the requested
     paths, the content of every module the head side parsed and of every project declaration
     beside them, the complete captured query-reader records and shards, the arguments that
-    shape the report, and the NRA code making it. HEAD itself
-    is not part of it: the report reads HEAD only through the files it parsed and what git says
-    changed, both of which the key holds."""
+    shape the report, and the NRA code making it. The captured Git identities also
+    participate because the report exposes them even when source bytes are unchanged."""
 
+    submitted_git_ref: SubmittedGitRef
     base_ref: str
     invocation: DiffInvocation
     environment: ReportEnvironment
@@ -2599,36 +2309,13 @@ def run_diff_base_analysis(
     allow_specs = tuple(
         ClassCompleteAllowSpec.parse(raw) for raw in class_complete_allow
     )
-    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
-    anchor_dir = anchor if anchor.is_dir() else anchor.parent
-    repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
-    # The fork point, as `git diff BASE...HEAD` uses: a branch merely behind BASE would
-    # otherwise read BASE's newer work as its own deletions and additions.
-    base_commit = _run_git(
-        repo_root,
-        ("merge-base", _run_git(repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")).strip(), "HEAD"),
-    ).strip()
-
-    git_changes = _GitPythonDiffChanges.from_repo(repo_root, base_commit)
-    untracked_paths = _git_untracked_python_paths(repo_root)
-    diff_scope = _discover_diff_scope(
-        repo_root,
-        base_commit,
-        requested_paths,
-        source_policy,
-        git_changes=git_changes,
-        untracked_paths=untracked_paths,
-    )
-    # Keep diff analysis's repository-wide reader domain when adding dependency
-    # context: an explicit sibling root must not replace the consumer's tests.
-    requested_context_roots = (
-        AnalysisPathScope.from_requested_roots(
-            tuple(requested_paths),
-            auto_context=True,
-        ).analysis_roots
-        if auto_context_root and requested_paths
-        else ()
-    ) + tuple(context_roots)
+    submitted = DiffInputSelection.current().resolve(invocation, base_ref, source_policy)
+    repo_root = submitted.submitted_ref.repo_root
+    base_commit = submitted.submitted_ref.merge_base
+    git_changes = submitted.changes
+    untracked_paths = submitted.untracked_paths
+    diff_scope = submitted.diff_scope
+    requested_context_roots = submitted.context_roots
     changed_files = diff_scope.changed_files
     if not changed_files:
         empty_class_complete: ClassCompleteAuditReport | None = None
@@ -2666,27 +2353,11 @@ def run_diff_base_analysis(
             base_seconds=0.0,
             total_seconds=round(time.perf_counter() - t_start, 3),
             class_complete=empty_class_complete,
-            inputs=DiffInputReceipt(invocation, environment, (), None, None, None),
+            inputs=DiffInputReceipt(invocation, environment, (), None, None, None, submitted.submitted_ref),
         )
 
-    head_scope = (
-        AnalysisPathScope.from_requested_roots(
-            tuple((repo_root / rel_path).resolve() for rel_path in diff_scope.head_files),
-            context_roots=requested_context_roots,
-            auto_context=auto_context_root,
-        )
-        if diff_scope.head_files
-        else None
-    )
-    base_scope = (
-        AnalysisPathScope.from_requested_roots(
-            tuple((repo_root / rel_path).resolve() for rel_path in diff_scope.base_files),
-            context_roots=requested_context_roots,
-            auto_context=auto_context_root,
-        )
-        if diff_scope.base_files
-        else None
-    )
+    head_scope = submitted.head_scope
+    base_scope = submitted.base_scope
     anchor_scope = head_scope if head_scope is not None else base_scope
     assert anchor_scope is not None
     anchor_analysis_root = anchor_scope.analysis_roots[0]
@@ -2705,10 +2376,11 @@ def run_diff_base_analysis(
                 source_policy=source_policy,
             )
             head_input = DiffSourceInput.captured(head_modules, _module_sources_digest(head_modules))
-            head_query_index = RepositoryQueryIndex.load(
+            head_query_index = RepositoryQueryIndex.from_inputs(
                 repo_root, include_tests=True, parsed_modules=head_modules.modules
             )
             report_key = DiffReportKey(
+                submitted_git_ref=submitted.submitted_ref,
                 repo_root=str(repo_root),
                 base_ref=base_ref,
                 fork_point=base_commit,
@@ -2758,18 +2430,19 @@ def run_diff_base_analysis(
                 head_seconds = round(time.perf_counter() - t_head, 3)
 
                 t_base = time.perf_counter()
-                base_modules = _project_base_modules(
-                    repo_root,
-                    base_commit,
-                    head_modules,
-                    anchor_scope.analysis_roots,
-                    source_policy,
-                    git_changes=git_changes,
-                    untracked_paths=untracked_paths,
-                )
                 if base_scope is None:
+                    base_modules = ParsedModuleSet.of(())
                     base_findings: tuple[RefactorFinding, ...] = ()
                 else:
+                    base_modules = _project_base_modules(
+                        repo_root,
+                        head_modules,
+                        base_scope.analysis_roots,
+                        source_policy,
+                        git_changes=git_changes,
+                        untracked_paths=untracked_paths,
+                        base_sources=submitted.base_sources,
+                    )
                     base_result = analyze_modules_with_cache(
                         base_scope.analysis_roots,
                         base_modules,
@@ -2829,12 +2502,7 @@ def run_diff_base_analysis(
                         allow_specs=allow_specs,
                     )
 
-                changed_lines_by_file, whole_files = _git_changed_lines_by_file(
-                    repo_root,
-                    base_commit,
-                    changed_files,
-                    untracked_paths,
-                )
+                changed_lines_by_file, whole_files = submitted.changed_lines, submitted.whole_files
                 head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
                 touched_symbol_existing = _touched_symbol_existing_findings(
                     unchanged_findings,
@@ -2875,10 +2543,10 @@ def run_diff_base_analysis(
                     changed_files=changed_files,
                     renamed=git_changes.renamed,
                 )
-                existed_at_base = frozenset(git_changes.restore_from_base)
+                existed_at_base = frozenset(submitted.base_sources)
                 moved_from = git_changes.base_path_of
                 base_sources_by_path = {
-                    path: _run_git(repo_root, ("show", f"{base_commit}:{moved_from.get(path, path)}"))
+                    path: submitted.base_sources[moved_from.get(path, path)]
                     for path in changed_files
                     if moved_from.get(path, path) in existed_at_base
                 }
@@ -2956,7 +2624,7 @@ def run_diff_base_analysis(
                     class_complete=class_complete_report,
                     inputs=DiffInputReceipt(
                         invocation, environment, report_key.analysis_roots,
-                        head_input, base_input, report_key.declarations,
+                        head_input, base_input, report_key.declarations, submitted.submitted_ref,
                     ),
                 )
 
