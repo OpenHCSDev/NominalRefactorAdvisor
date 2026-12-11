@@ -4283,8 +4283,8 @@ class _ModuleIdentityStrings:
         root = self.source_path[: len(self.source_path) - len(path)]
         if not self.successor_path.startswith(root):
             raise ValueError(
-                f"{where} names {path!r} relative to a root "
-                f"{self.successor_path!r} does not share"
+                f"{where} names {path!r} relative to inferred source-path root "
+                f"{root!r}; successor {self.successor_path!r} is outside that root"
             )
         return self.successor_path[len(root):]
 
