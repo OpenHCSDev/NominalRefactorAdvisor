@@ -67,6 +67,13 @@ class SourceReproofDiagnostic(SourceRewriteTargetPreflightDetail):
         PayloadRecordArrayValueCodec(ReproofCauseDiagnostic)
     )
 
+    @property
+    def message(self) -> str:
+        """The selected source target and every retained cause, including its address."""
+        return f"{self.target.to_payload()}: " + " <- ".join(
+            cause.message for cause in self.causes
+        )
+
     @classmethod
     def from_error(
         cls, target: SourceRewriteTarget, error: BaseException
@@ -179,12 +186,13 @@ class SourceReprovedOperation(RefactorRecipeOperation):
     def failed_preflight(
         self, error: TypeError | ValueError
     ) -> CodemodOperationPreflightError:
+        detail = SourceReproofDiagnostic.from_error(self.target, error)
         stopped = CodemodOperationPreflightError(
             CodemodOperationPreflightReport(
                 operation=self.operation_key(),
                 status=CodemodPreflightStatus.FAILED,
-                message=str(error),
-                detail=SourceReproofDiagnostic.from_error(self.target, error),
+                message=detail.message,
+                detail=detail,
                 needs=NeedsInput.needs_of(error),
             )
         )

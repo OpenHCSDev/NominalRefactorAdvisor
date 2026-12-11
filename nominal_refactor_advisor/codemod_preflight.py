@@ -23,6 +23,11 @@ class CodemodOperationPreflightReport(DataclassJsonReport):
     detail: JsonReport = json_report_field(field_name="details")
     needs: tuple[NeededInput, ...] = ()
 
+    @property
+    def diagnostic(self) -> str:
+        """The operation identity stays beside the failure when rendered as text."""
+        return f"{self.operation}: {self.message}"
+
     def __post_init__(self) -> None:
         normalized = self.status.normalize_needs(self.needs)
         if normalized != self.needs:
@@ -34,7 +39,7 @@ class CodemodOperationPreflightError(NeedsInput):
     naming the kinds of input its report needs."""
 
     def __init__(self, report: CodemodOperationPreflightReport) -> None:
-        super().__init__(report.message, *report.needs)
+        super().__init__(report.diagnostic, *report.needs)
         self.report = report
 
     def __reduce__(
@@ -63,7 +68,11 @@ class CodemodPlanPreflightError(CodemodOperationPreflightError):
     def __init__(self, plan: CodemodPlanPreflightReport) -> None:
         failed = plan.failed_reports
         super().__init__(failed[0])
-        self.args = ("; ".join(report.message for report in failed),)
+        self.args = ("; ".join(
+            f"stage {index}: {report.diagnostic}"
+            for index, report in enumerate(plan.reports, 1)
+            if report.status.is_failed
+        ),)
         self.needs = NeededInput.distinct(need for report in failed for need in report.needs)
         self.plan = plan
 

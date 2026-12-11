@@ -166,18 +166,20 @@ def match_patterns(node: ast.MatchAs) -> tuple[ast.pattern, ...]:
     return ()
 
 
-def end_line_numbers(
-    node: (
-        ast.stmt
-        | ast.expr
-        | ast.excepthandler
-        | ast.arg
-        | ast.keyword
-        | ast.alias
-        | ast.pattern
-        | ast.type_param
-    ),
-) -> tuple[int, ...]:
+PositionedAstNode = (
+    ast.stmt
+    | ast.expr
+    | ast.Slice
+    | ast.excepthandler
+    | ast.arg
+    | ast.keyword
+    | ast.alias
+    | ast.pattern
+    | ast.type_param
+)
+
+
+def end_line_numbers(node: PositionedAstNode) -> tuple[int, ...]:
     """The closing source line number an AST node records: none when absent."""
 
     match node.end_lineno:
@@ -186,18 +188,7 @@ def end_line_numbers(
     return ()
 
 
-def end_column_offsets(
-    node: (
-        ast.stmt
-        | ast.expr
-        | ast.excepthandler
-        | ast.arg
-        | ast.keyword
-        | ast.alias
-        | ast.pattern
-        | ast.type_param
-    ),
-) -> tuple[int, ...]:
+def end_column_offsets(node: PositionedAstNode) -> tuple[int, ...]:
     """The closing UTF-8 column offset an AST node records: none when absent."""
 
     match node.end_col_offset:

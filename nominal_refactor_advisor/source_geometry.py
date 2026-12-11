@@ -15,6 +15,7 @@ from typing import ClassVar
 from weakref import WeakValueDictionary
 
 from nominal_refactor_advisor.ast_field_decoders import (
+    PositionedAstNode,
     statement_start_line,
     end_column_offsets,
     end_line_numbers,
@@ -152,7 +153,7 @@ class SourceByteSpan(CodemodPayloadRecord):
     @classmethod
     def from_node(
         cls,
-        node: ast.expr | ast.stmt | ast.keyword,
+        node: PositionedAstNode,
     ) -> SourceByteSpan | None:
         for end_line in end_line_numbers(node):
             for end_column in end_column_offsets(node):
@@ -165,7 +166,7 @@ class SourceByteSpan(CodemodPayloadRecord):
         return None
 
     @classmethod
-    def require_node(cls, node: ast.expr | ast.stmt | ast.keyword) -> SourceByteSpan:
+    def require_node(cls, node: PositionedAstNode) -> SourceByteSpan:
         """Return one complete parser-provided span or fail closed."""
 
         span = cls.from_node(node)
@@ -357,7 +358,7 @@ class SourceLineSegmentAuthority:
             for line in source.splitlines(keepends=True)
         )
 
-    def segment_for_node(self, node: ast.expr | ast.stmt | ast.keyword) -> str | None:
+    def segment_for_node(self, node: PositionedAstNode) -> str | None:
         span = SourceByteSpan.from_node(node)
         if span is None or not span.fits_lines(self.lines):
             return None
