@@ -490,16 +490,15 @@ class Zygote[Request, Answer]:
         for slot in tuple(self.warm_builds.slots.values()):
             if not slot.build.needs_seed or not slot.users:
                 continue
-            while not self.reservations.can_grow(HostMemory.available_budget):
-                if not self.warm_builds.evict_idle(expired_only=False):
-                    break
-            else:
-                channels = (
-                    self.server,
-                    *(job.answers for job in self.admission.running.values()),
-                    *self.warm_builds.waitables(),
-                )
-                slot.start(channels)
+            # Its users already own whole-job capacity, including baseline growth
+            # measured by RunningJob.observe. Re-admitting that promised growth here
+            # can leave every admitted worker waiting for a baseline nobody starts.
+            channels = (
+                self.server,
+                *(job.answers for job in self.admission.running.values()),
+                *self.warm_builds.waitables(),
+            )
+            slot.start(channels)
 
     def _reap(self, running: RunningJob[Request]) -> int:
         for lease in running.leases.values():

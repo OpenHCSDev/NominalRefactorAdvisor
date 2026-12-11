@@ -368,7 +368,7 @@ class FailedWarmBuild(ForkPointBuild):
 
 
 class NoWarmBuild(ForkPointBuild):
-    """A requested baseline waiting for memory admission in the zygote."""
+    """A requested baseline waiting for the zygote to start its admitted users' dependency."""
 
     needs_seed = True
 
@@ -424,8 +424,10 @@ class _ChildWarmBuild(ForkPointBuild):
         )
 
 class SeedingWarmBuild(_ChildWarmBuild):
-    """A warm-build child is currently seeding `self.key` in the background without blocking the
-    zygote's serve loop. Any gate arriving before it finishes runs cold immediately."""
+    """A warm-build child is seeding `self.key` without blocking the zygote's serve loop.
+
+    Borrowers wait for its readiness event within their existing whole-job reservations.
+    """
 
     def __init__(
         self,
@@ -580,7 +582,7 @@ class WarmBuildSlot:
 
 @dataclass
 class WarmBuildPool:
-    """The zygote's keyed baseline ownership; callers decide memory admission."""
+    """The zygote's keyed baselines, whose active users own whole-job memory reservations."""
 
     slots: dict[ForkPointKey, WarmBuildSlot] = field(default_factory=dict)
 
