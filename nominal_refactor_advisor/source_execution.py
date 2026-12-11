@@ -2970,6 +2970,30 @@ class SourceClassBodyEntryABC(
         """Discharge the selected native fresh empty exact-dict preparation law."""
         raise NotImplementedError
 
+    def require_class_installation_at(
+        self,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> AdmittedExecutionPrefixABC:
+        """Join this activation's original class installation to its actual use cut."""
+        if resolver is not self.execution.kernel:
+            raise ValueError("Class installation belongs to another execution admission")
+        self.require_installed_result()
+        prefix = self.created_result.require_available_at(resolver, context, position)
+        self.created_result.require_native_installation(prefix)
+        return prefix
+
+    def default_instance_field_at(
+        self,
+        name: str,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> None:
+        """Require ordinary instance access/storage, not a new constructor or lifetime."""
+        raise ValueError("Selected metaclass instance field protocol remains unproved")
+
     def stored_descriptor_at(
         self,
         method: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -3368,8 +3392,6 @@ class SourceClassEntry(SourceClassBodyEntryABC):
         Opaque class writes remain unadmitted; this supplies no external-use or
         future-activation closure for a refactoring.
         """
-        if resolver is not self.execution.kernel:
-            raise ValueError("Descriptor storage belongs to another execution admission")
         definition = SourceCreatedFunctionCapture(self.execution, method)
         definition.require_original_operation()
         if (
@@ -3377,10 +3399,7 @@ class SourceClassEntry(SourceClassBodyEntryABC):
             or method.name != definition.definition.target.bound_name
         ):
             raise ValueError("Descriptor definition differs from its original class binding")
-        self.require_installed_result()
-        created = self.created_result
-        prefix = created.require_available_at(resolver, context, position)
-        created.require_native_installation(prefix)
+        self.require_class_installation_at(resolver, context, position)
         result = definition.creation_results[-1]
         constructor = result.native_descriptor_constructor()
         actual = self.completion_member(method.name)
@@ -3388,6 +3407,29 @@ class SourceClassEntry(SourceClassBodyEntryABC):
             raise ValueError("Completed class member differs from its original descriptor")
         NativeCreationBackend.current().require_type_descriptor_storage(method.name, constructor)
         return result
+
+    def default_instance_field_at(
+        self,
+        name: str,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> None:
+        NativeCreationBackend.current().require_plain_instance_field(name)
+        self.require_class_installation_at(resolver, context, position)
+        self.require_absent_native_hooks(DefaultObjectConstruction.construction_hooks)
+        self.require_absent_native_hooks((
+            NativeDeclaration(object.__getattribute__),
+            NativeDeclaration(object.__setattr__),
+        ))
+        for ancestor in self.mro_type.declarations:
+            names = NamespaceMemberInventory(
+                self.execution.kernel, ancestor, ancestor.completion_prefix
+            ).names
+            if CPythonClassConstructionField.SLOTS.value in names:
+                raise ValueError("Source instance slot layout remains unproved")
+            if name in names:
+                raise ValueError("Source instance field already has a class member")
 
     def _created_result(self) -> SourceCreatedClassCapture:
         return SourceCreatedClassCapture(self)

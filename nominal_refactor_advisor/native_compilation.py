@@ -3692,6 +3692,14 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """
         raise ValueError("Native type descriptor storage remains unproved")
 
+    def require_plain_instance_field(self, name: str) -> None:
+        """Conditional ordinary instance storage, not allocation or lifetime evidence.
+
+        Source evidence must supply ordinary class construction, no slots or
+        conflicting class member, and default instance getter/setter protocols.
+        """
+        raise ValueError("Native plain instance field storage remains unproved")
+
     def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
         """Require fresh descriptor construction and owner-independent name installation."""
         raise ValueError("Native cached descriptor construction remains unproved")
@@ -4691,6 +4699,10 @@ class CPythonClassConstruction(NativeCreationBackend):
         for owner in (object, str, int, bool, tuple, list, dict)
     )
     abstract_member_marker = "__isabstractmethod__"
+    implicit_instance_members: ClassVar[frozenset[str]] = frozenset((
+        "__dict__", "__weakref__",
+    ))
+    """type_new's generated instance-layout descriptors, not prepared body keys."""
 
     def require_type_query(self, declaration: NativeDeclaration) -> None:
         # type(x) reads Py_TYPE(x); unlike three-operand type(), it neither
@@ -4720,6 +4732,17 @@ class CPythonClassConstruction(NativeCreationBackend):
             raise ValueError("Type construction field storage remains unproved")
         if NativeClassMroDeclaration(type).member_owner(name) is not None:
             raise ValueError("Native metaclass member precedence remains unproved")
+
+    def require_plain_instance_field(self, name: str) -> None:
+        self.require_dictionary_key(name)
+        self.require_static_type_mro(object)
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Instance storage requires its actual interpreter backend")
+        if (
+            name in self.implicit_instance_members
+            or NativeClassMroDeclaration(object).member_owner(name) is not None
+        ):
+            raise ValueError("Native object member storage remains unproved")
 
     def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
         if declaration not in CachedPropertyDescriptor.native_declarations:
