@@ -2032,9 +2032,9 @@ class RepositoryQueryIndex:
                     ext_entries = self.find_external_classes(base_ref.rsplit(".", 1)[-1])
                 for ext_cls, _src in ext_entries:
                     for ext_anc, ext_src in self.external_mro(ext_cls.fqn):
-                        for member in ext_anc.members:
-                            if member[0] == member_name:
-                                return ext_anc, member, ext_src
+                        member = ext_anc.member_named(member_name)
+                        if member is not None:
+                            return ext_anc, member, ext_src
         return None
 
     def repo_subclasses_of_external_base(

@@ -501,6 +501,20 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         return f"{cls_file}:{m_line}", m_line, ""
 
     @staticmethod
+    def _member_signature_lines(owner: QueryClassRecord, name: str) -> list[str]:
+        signatures = owner.member_signatures(name)
+        if len(signatures) < 2:
+            return []
+        return [
+            f"  declared signatures ({len(signatures)}):",
+            *(f"    {signature}" for signature in signatures),
+        ]
+
+    @staticmethod
+    def _member_signature_payload(owner: QueryClassRecord, name: str) -> dict[str, object]:
+        return {"declared_signatures": list(owner.member_signatures(name))}
+
+    @staticmethod
     def _collect_subclass_overrides(
         index: RepositoryQueryIndex,
         owner_cls: QueryClassRecord,
@@ -508,10 +522,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
     ) -> list[tuple[QueryClassRecord, ClassMemberTuple]]:
         overrides: list[tuple[QueryClassRecord, ClassMemberTuple]] = []
         for sub in index.all_subclasses(owner_cls.fqn):
-            for entry in sub.members:
-                if entry[0] == member_name:
-                    overrides.append((sub, entry))
-                    break
+            entry = sub.member_named(member_name)
+            if entry is not None:
+                overrides.append((sub, entry))
         overrides.sort(key=lambda item: item[0].fqn)
         return overrides
 
@@ -678,6 +691,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             f"  loc: {loc_str}",
             f"  sig: {m_sig}",
         ]
+        lines.extend(cls._member_signature_lines(owner_cls, m_name))
         if overrides:
             lines.append(f"  overrides in family ({len(overrides)}{scope_note}):")
             shown_ov = limit.take(overrides)
@@ -809,6 +823,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             "fqn": f"{owner_cls.fqn}.{m_name}",
             "kind": m_kind,
             "external_owner": is_external_owner,
+            **cls._member_signature_payload(owner_cls, m_name),
             "file": cls_file,
             "line": m_line,
             "end_line": end_line,
@@ -953,6 +968,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             f"  sig: {m_sig}",
             f"  repo subclasses of {requested_ext_cls.short_name}: {len(repo_subs)}",
         ]
+        lines.extend(cls._member_signature_lines(owner_ext_cls, m_name))
         if overrides:
             lines.append(f"  overrides in family ({len(overrides)}{scope_note}):")
             shown_ov = limit.take(overrides)
@@ -996,6 +1012,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             "fqn": f"{owner_ext_cls.fqn}.{m_name}",
             "kind": m_kind,
             "external_owner": True,
+            **cls._member_signature_payload(owner_ext_cls, m_name),
             "file": owner_source_path,
             "line": m_line,
             "end_line": end_line,
@@ -1045,9 +1062,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             mro_cls = index.classes_by_fqn.get(mro_fqn)
             if mro_cls is None:
                 continue
-            for entry in mro_cls.members:
-                if entry[0] == member_name:
-                    return mro_cls, entry
+            entry = mro_cls.member_named(member_name)
+            if entry is not None:
+                return mro_cls, entry
         return None
 
     @classmethod
@@ -1174,15 +1191,14 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             seen_ext: set[tuple[str, str]] = set()
             for req_ext, _req_src in ext_cls_matches:
                 for anc_ext, anc_src in index.external_mro(req_ext.fqn):
-                    for member_row in anc_ext.members:
-                        if member_row[0] == method_name:
-                            key = (anc_ext.fqn, member_row[0])
-                            if key not in seen_ext:
-                                seen_ext.add(key)
-                                ext_resolved.append(
-                                    (req_ext, anc_ext, member_row, anc_src)
-                                )
-                            break
+                    member_row = anc_ext.member_named(method_name)
+                    if member_row is not None:
+                        key = (anc_ext.fqn, member_row[0])
+                        if key not in seen_ext:
+                            seen_ext.add(key)
+                            ext_resolved.append(
+                                (req_ext, anc_ext, member_row, anc_src)
+                            )
                     if ext_resolved and ext_resolved[-1][0].fqn == req_ext.fqn:
                         break
             if len(ext_resolved) == 1:
@@ -1212,10 +1228,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         for owner_cls in sorted(
             index.classes_by_fqn.values(), key=lambda c: c.fqn
         ):
-            for entry in owner_cls.members:
-                if entry[0] == member_name:
-                    direct_matches.append((owner_cls, entry, ""))
-                    break
+            entry = owner_cls.member_named(member_name)
+            if entry is not None:
+                direct_matches.append((owner_cls, entry, ""))
         if subtrees and len(direct_matches) > 1:
             scoped_direct = [
                 item
@@ -1236,10 +1251,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             if ext_cls.fqn in seen_ext_fqns:
                 continue
             seen_ext_fqns.add(ext_cls.fqn)
-            for entry in ext_cls.members:
-                if entry[0] == member_name:
-                    ext_matches.append((ext_cls, entry, ext_src))
-                    break
+            entry = ext_cls.member_named(member_name)
+            if entry is not None:
+                ext_matches.append((ext_cls, entry, ext_src))
 
         if direct_matches and not ext_matches:
             family_groups = cls._group_member_matches_by_family(index, direct_matches)
