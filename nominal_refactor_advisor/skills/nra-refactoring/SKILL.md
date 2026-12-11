@@ -30,9 +30,9 @@ Batch targets in one call (`nra query mro A B C`), add `--include-tests` to inde
 
 ## Rank possible next moves without writing source
 
-`nra path/to/small/package --search-refactors --search-depth 1 --search-width 1 --search-max-targets 8 --search-workers 1 --json` runs bounded lookahead over projected states. These are example bounds, not defaults or a cost guarantee. Inspect the running help for budget controls derived from `SearchBudget`; this can still be memory-intensive.
+`nra path/to/small/package --search-refactors --search-depth 1 --search-width 1 --search-max-targets 8 --search-workers 1 --analysis-workers 1 --json` runs bounded lookahead over projected states. These are example bounds, not defaults or a cost guarantee. Inspect the running help for budget controls derived from `SearchBudget`; this can still be memory-intensive.
 
-Search rankings, evidence-cluster/frontier slices and native executable evaluations are different products. Scores and preview commands never grant permission to apply. Read [search and frontier evidence](references/search-and-frontier.md) before using the result as a work plan.
+Search rankings, evidence-cluster/frontier slices and native executable evaluations are different products. `RefactorPlanFrontier.from_scan(scan, root)` joins an existing scan to its own source-backed native plan; zero certified savings does not itself make a recipe unready. Scores and preview commands never grant permission to apply. Read [search and frontier evidence](references/search-and-frontier.md) for the API, source/finding identity checks and readiness boundaries before using the result as a work plan.
 
 ## Change every site at once, proved first
 
