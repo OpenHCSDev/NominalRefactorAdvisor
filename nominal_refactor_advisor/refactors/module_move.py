@@ -57,6 +57,7 @@ from nominal_refactor_advisor.ast_tools import (
     ModuleAnnotationEvaluationMode,
     ParsedModule,
 )
+from nominal_refactor_advisor.module_docstrings import ModuleProseDocstrings
 from nominal_refactor_advisor.module_node_index import (
     ModuleImportStatements,
     ModuleNodeIndex,
@@ -3864,9 +3865,11 @@ class _TomlStrings:
 
 @dataclass(frozen=True)
 class _ModuleIdentityStrings:
-    """Every mention of the dissolved module inside a string (docstrings and
-    f-string parts included), in Python sources and in the `pyproject.toml`
-    governing them: its dotted name, `<module>.<Name>` (a patch target),
+    """Runtime mentions of the dissolved module inside strings and f-string
+    parts, in Python sources and in the `pyproject.toml` governing them.
+    Prose-only Python docstrings stay as written; docstrings containing doctest
+    examples retain the runtime checks. Mentions include its dotted name,
+    `<module>.<Name>` (a patch target),
     `<module>:<Name>` (an entry point), or its path. Each mention is rewritten
     in place to the name's owner or to the successor; a mention in the claim
     (first positional argument) of a call named in `retained_calls` (absence
@@ -3929,15 +3932,24 @@ class _ModuleIdentityStrings:
     def _source_path_suffixes(self, spelled: str) -> tuple[str, ...]:
         """The tails of a spelled path, longest first, that name the dissolved
         module's file: `$root/src/pkg/worker.py` names `src/pkg/worker.py`. A
-        tail keeps at least one directory, so a bare file name names nothing."""
+        tail keeps at least one directory, so a bare file name names nothing.
+        A longer successor suffix proves the spelling already moved; a shared
+        suffix alone still owes the original relative-root check."""
 
         parts = spelled.split("/")
-        tails = ("/".join(parts[index:]) for index in range(len(parts) - 1))
-        return tuple(
+        tails = tuple("/".join(parts[index:]) for index in range(len(parts) - 1))
+        source_suffixes = tuple(
             tail
             for tail in tails
             if self.source_path == tail or self.source_path.endswith(f"/{tail}")
         )
+        if source_suffixes and self.successor_path is not None:
+            for tail in tails:
+                if len(tail) <= len(source_suffixes[0]):
+                    break
+                if self.successor_path == tail or self.successor_path.endswith(f"/{tail}"):
+                    return ()
+        return source_suffixes
 
     def project_manifests(self, context: CodemodSelectorContext) -> tuple[Path, ...]:
         return _ProjectManifests.governing(context.execution_snapshot().sources_by_file_path)
@@ -4051,6 +4063,10 @@ class _ModuleIdentityStrings:
             matching_strings, node_index = self._matching_string_constants(
                 parsed, may_mention_value
             )
+            if matching_strings:
+                matching_strings = parsed.fact(ModuleProseDocstrings).excluding(
+                    matching_strings
+                )
             geometry: SourceTextGeometry | None = None
             replacements: list[SourceTextSpanReplacement] = []
             if matching_strings:
