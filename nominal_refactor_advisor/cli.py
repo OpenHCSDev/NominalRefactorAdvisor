@@ -2605,14 +2605,17 @@ class ParsedCliExecutionOptions(CliExecutionOptions):
         if selected is not None:
             config = selected.scan_detector_config(args, config)
             policy = selected.scan_policy(args, policy, invocation.analysis_roots, config)
+        root = invocation.cache_root
         cache_dir = ParseCacheDirAuthority(
-            root=invocation.cache_root, requested_parse_cache_dir=args.cache_dir,
+            root=root, requested_parse_cache_dir=args.cache_dir,
             use_parse_cache=args.use_parse_cache,
         ).parse_cache_dir()
         return SubmittedCliExecutionOptions(
             config, policy, mode, sequence, profile, overlap,
             ParseCacheDirectory(parse_cache_dir=cache_dir, use_parse_cache=args.use_parse_cache),
             args.analysis_workers, selected,
+            RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref)
+            if args.include_change_budget else None,
         )
 
 
@@ -2629,6 +2632,7 @@ class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
     parse_cache: ParseCacheDirectory
     analysis_workers: int
     command: type[CliCommand] | None
+    change_budget: RepositoryChangeBudget | None
 
     def resolve(self, invocation: CliArguments) -> SubmittedCliExecutionOptions:
         return self
@@ -5522,11 +5526,7 @@ def _scan_main(
         if include_economics
         else None
     )
-    change_budget = (
-        RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref)
-        if args.include_change_budget
-        else None
-    )
+    change_budget = invocation.execution_options.change_budget
     architecture_guard_rules = codemod_plan_sequence.guard_suite.to_tuple()
     architecture_guard_evaluator = ArchitectureGuardSourceEvaluator(
         modules,
