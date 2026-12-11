@@ -62,6 +62,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     CompactParameterKind,
     FunctionAnnotationVisitor,
     FunctionArgumentSource,
+    LexicalScopeBindingAuthority,
 )
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
@@ -4186,14 +4187,14 @@ class EagerAnnotationOrderBackend(NativeCreationBackend):
                 compilation.identity,
                 NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
             )
-        match ast.parse(compilation.source).body:
-            case [ast.FunctionDef() as function]:
-                pass
-            case _:
-                return OpenNativeAnnotationOrder(
-                    compilation.identity,
-                    NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-                )
+        function = LexicalScopeBindingAuthority.single_synchronous_function(
+            ast.parse(compilation.source).body
+        )
+        if function is None:
+            return OpenNativeAnnotationOrder(
+                compilation.identity,
+                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
+            )
         parameters = FunctionArgumentSource.from_arguments(function.args)
         roots = FunctionArgumentSource.annotation_roots(parameters, function)
         if len(roots) != len(parameters) + 1:

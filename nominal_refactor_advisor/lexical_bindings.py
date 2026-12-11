@@ -712,6 +712,10 @@ class ScopeBindingCollector(ast.NodeVisitor):
     binding_nodes: dict[str, list[ast.AST]] = field(default_factory=dict)
     """Each bound name's binding statements or targets, so a read can ask which of
     them can run before it."""
+    synchronous_function_nodes: list[ast.FunctionDef] = field(
+        default_factory=list, init=False, repr=False
+    )
+    """Synchronous declarations retained at the AST visitor boundary, not call targets."""
 
     def bind(self, names: Iterable[str], node: ast.AST) -> None:
         for name in names:
@@ -722,15 +726,22 @@ class ScopeBindingCollector(ast.NodeVisitor):
         if isinstance(node.ctx, (ast.Store, ast.Del)):
             self.bind((node.id,), node)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self.synchronous_function_nodes.append(node)
+        self._visit_function_header(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_function_header(node)
+
+    def _visit_function_header(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         self.bind((node.name,), node)
         for decorator in node.decorator_list:
             self.visit(decorator)
         self.visit(node.args)
         for declared_annotation in declared_annotations(node):
             self.visit(declared_annotation)
-
-    visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.bind((node.name,), node)
@@ -810,6 +821,25 @@ def _store_names(target: ast.expr) -> tuple[str, ...]:
 
 class LexicalScopeBindingAuthority:
     """Recover names bound by one lexical scope without entering child scopes."""
+
+    @staticmethod
+    def single_synchronous_function(
+        nodes: Sequence[ast.stmt],
+    ) -> ast.FunctionDef | None:
+        """Project one direct `def`, refusing wrappers, async defs and extra statements.
+
+        The existing visitor retains the actual declaration. Identity with the
+        sole statement distinguishes a direct definition from one inside an if
+        or other compound statement; this says nothing about executing it.
+        """
+        if len(nodes) != 1:
+            return None
+        collector = ScopeBindingCollector()
+        collector.visit(nodes[0])
+        if len(collector.synchronous_function_nodes) != 1:
+            return None
+        function = collector.synchronous_function_nodes[0]
+        return function if function is nodes[0] else None
 
     @staticmethod
     def bound_names(nodes: Iterable[ast.AST]) -> frozenset[str]:
