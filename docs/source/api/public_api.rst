@@ -18,6 +18,13 @@ Structural Hypothesis Surface
    :members: build_refactor_plans
 
 
+Scan-backed Frontier Surface
+----------------------------
+
+.. automodule:: nominal_refactor_advisor.refactor_frontier
+   :members:
+
+
 Codemod Candidate Surface
 -------------------------
 
