@@ -12,6 +12,7 @@ from typing import ClassVar, Self
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
 from nominal_refactor_advisor.ast_projection import (
+    AstNodeVisitor,
     ExpressionReference,
     ShallowAstNodeProbe,
 )
@@ -520,7 +521,7 @@ class _CallNodeProbe(ShallowAstNodeProbe):
         return probe.call
 
 
-class _ModuleSyntaxProbe(ast.NodeVisitor):
+class _ModuleSyntaxProbe(AstNodeVisitor):
     """Cooperative syntax visitors share one complete, demand-driven module walk."""
 
     def __init__(self, tree: ast.Module) -> None:

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Final, Generic, Self, TypeVar, cast
+from typing import ClassVar, Final, Generic, Self, TypeVar, cast
 
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.value_expression import (
@@ -105,7 +105,25 @@ def ast_node_covers_line(node: ast.AST, line: int) -> bool:
     return span is not None and span[0] <= line <= span[1]
 
 
-class ShallowAstNodeProbe(ast.NodeVisitor):
+class AstNodeVisitor(ast.NodeVisitor):
+    """Resolve each node handler once per visitor class, not once per visited node."""
+
+    _node_handlers: ClassVar[dict[type[ast.AST], Callable[..., object]]] = {}
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._node_handlers = {}
+
+    def visit(self, node: ast.AST) -> object:
+        node_type = type(node)
+        handler = self._node_handlers.get(node_type)
+        if handler is None:
+            handler = getattr(type(self), "visit_" + node_type.__name__, type(self).generic_visit)
+            self._node_handlers[node_type] = handler
+        return handler(self, node)
+
+
+class ShallowAstNodeProbe(AstNodeVisitor):
     """Single-node AST visitor that never descends into child nodes."""
 
     def generic_visit(self, node: ast.AST) -> None:
