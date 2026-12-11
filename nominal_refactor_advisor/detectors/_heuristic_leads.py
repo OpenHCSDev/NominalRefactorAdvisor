@@ -27,6 +27,17 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.detectors._base import (
+    CANDIDATE_COLLECTION_AUTHORITY,
+    CompactGroupedShapeIssueDetector,
+    CompactMultiModuleProjectionDetectorMixin,
+    CompactProjectionGroups,
+    DetectorConfig,
+    IssueDetector,
+    PerModuleIssueDetector,
+    RequireAnyTargetProjectionMixin,
+    finding_spec_template,
+)
 from nominal_refactor_advisor.models import (
     AggregateSiteCountMetrics,
     ForeignTypeSwitchMetrics,
@@ -35,13 +46,13 @@ from nominal_refactor_advisor.models import (
     SourceLocation,
 )
 from nominal_refactor_advisor.observation_families import (
-    TypeTestModuleFamily,
     ModuleExpressionShapeFamily,
+    TypeTestModuleFamily,
 )
 from nominal_refactor_advisor.observation_shapes import (
     DeclaredClassScope,
-    TypeTestShape,
     ModuleExpressionShape,
+    TypeTestShape,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -53,19 +64,8 @@ from nominal_refactor_advisor.refactors.repeated_literal_roster import (
 from nominal_refactor_advisor.refactors.repeated_module_expression import (
     RepeatedModuleExpressionFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import (
-    CANDIDATE_COLLECTION_AUTHORITY,
-    CompactGroupedShapeIssueDetector,
-    CompactMultiModuleProjectionDetectorMixin,
-    RequireAnyTargetProjectionMixin,
-    CompactProjectionGroups,
-    DetectorConfig,
-    IssueDetector,
-    PerModuleIssueDetector,
-    finding_spec_template,
-)
-
 
 T = TypeVar("T")
 
@@ -364,12 +364,22 @@ class RepeatedModuleExpressionLeadDetector(
         )
 
 
+@dataclass(frozen=True)
+class ForeignTypeCohortMetrics(ForeignTypeSwitchMetrics):
+    """Existing foreign-module counts, distinguished by the observed class cohort."""
+
+    type_names: tuple[str, ...]
+
+    def aggregate_identity_key(self) -> str:
+        return f"{super().aggregate_identity_key()};types={self.type_names!r}"
+
+
 class ForeignTypeSwitchDetector(
     CompactMultiModuleProjectionDetectorMixin,
     IssueDetector,
     SourceDesignLeadRecipeSynthesizer,
 ):
-    """Find type tests on one foreign module's classes across the scan.
+    """Find evidence-connected foreign type tests, retaining unresolved questions.
 
     A type test is an `isinstance`/`issubclass` call, a class pattern, or
     `type(x) is C` (`type_test_shapes`); `x is C` and `x in (A, B)` never count
@@ -391,10 +401,10 @@ class ForeignTypeSwitchDetector(
 
     finding_spec = finding_spec_template(
         PatternId.FOREIGN_TYPE_SWITCH_LEAD,
-        "Type tests on foreign classes scatter closed-set dispatch across consumers",
-        "Several sites test instances against classes owned by one module outside this repository. Each site restates which of that module's classes it handles; declare one ForeignFamily or ForeignAdapter boundary and fold every consumer through it.",
-        "declare one ForeignFamily or ForeignAdapter boundary and route every consumer through it",
-        "type tests (isinstance/issubclass, a class pattern, type(x) is C) on classes of one foreign module at or above the configured site count across the scanned modules",
+        "Foreign type tests raise a family-ownership question",
+        "Several sites test related foreign classes or have unavailable class-relation evidence. Determine the admitted domain and its boundary owner before treating the tests as one closed family.",
+        "trace the admitted foreign domain and its owner; closedness and migration remain OPEN",
+        "foreign type tests connected by a tested class, lexical subject or known non-object ancestor; unavailable declarations remain an OPEN namespace lead",
         (CapabilityTag.PROVENANCE,),
         (ObservationTag.PARTIAL_VIEW,),
     )
@@ -430,14 +440,18 @@ class ForeignTypeSwitchDetector(
                         for root in repo_roots
                     ):
                         groups[owner].append(shape)
-        findings = (
-            self._finding_from_group(owner, tuple(shapes), config)
-            for owner, shapes in groups.items()
-        )
-        return [finding for finding in findings if finding is not None]
+        findings: list[RefactorFinding] = []
+        for owner, shapes in groups.items():
+            relations = ForeignClassRelations.from_type_sets(shape.type_names for shape in shapes)
+            for cohort in relations.groups(tuple(shapes)):
+                finding = self._finding_from_group(owner, cohort, relations, config)
+                if finding is not None:
+                    findings.append(finding)
+        return findings
 
     def _finding_from_group(
-        self, owner: str, shapes: tuple[TypeTestShape, ...], config: DetectorConfig
+        self, owner: str, shapes: tuple[TypeTestShape, ...],
+        relations: ForeignClassRelations, config: DetectorConfig
     ) -> RefactorFinding | None:
         if len(shapes) < config.min_foreign_type_switch_sites:
             return None
@@ -454,11 +468,21 @@ class ForeignTypeSwitchDetector(
                 lambda type_set: _type_set_text(type_set),
                 "type sets",
             )
-            + ". Declare one ForeignFamily or ForeignAdapter boundary for these "
-            "foreign types and route consumers through it instead of repeating "
-            "type checks."
+            + ". Closedness, the admitted domain and its boundary owner remain OPEN."
         ]
-        misses = ForeignClassTwins.from_type_sets(type_sets).misses(type_sets)
+        if relations.unresolved_names:
+            lines.append(
+                "Class relationships are unavailable for "
+                + _type_set_text(tuple(sorted(relations.unresolved_names)))
+                + "; a shared module is provenance, not proof of one family."
+            )
+        else:
+            lines.append(
+                "Sites connect through an identical tested class, one lexical "
+                "tested subject, or a shared declared non-object ancestor. "
+                "This connection does not prove a closed family or a required migration."
+            )
+        misses = relations.misses(type_sets)
         if misses:
             lines.append(
                 f"{sum(type_sets[type_set] for type_set, _twins in misses)} sites "
@@ -480,8 +504,9 @@ class ForeignTypeSwitchDetector(
                 SourceLocation(shape.file_path, shape.lineno, shape.symbol)
                 for shape in sites
             ),
-            metrics=ForeignTypeSwitchMetrics(
+            metrics=ForeignTypeCohortMetrics(
                 foreign_owner=owner,
+                type_names=tuple(sorted({name for site in sites for name in site.type_names})),
                 site_count=len(sites),
                 module_count=len(modules),
             ),
@@ -504,40 +529,46 @@ def _type_set_text(type_set: tuple[str, ...]) -> str:
 
 
 @dataclass(frozen=True)
-class ForeignClassTwins:
-    """Foreign classes sharing a base, match fields and field types.
+class ForeignClassRelations:
+    """Observed nominal relations, read only from already-loaded foreign declarations.
 
-    Twins are one shape under two names (``ast.FunctionDef`` and
-    ``ast.AsyncFunctionDef``), so a type test naming one without the other is a
-    likely missed case. Classes are read only from modules already imported;
-    nothing is imported for analysis, and an unreadable class has no twins.
+    A namespace is provenance, not a family. Known declarations connect through
+    non-object ancestry; source sites also connect by an identical tested class
+    or one lexical tested subject. Unavailable declarations keep the namespace
+    question OPEN rather than certifying that its classes are unrelated.
     """
 
     twins_by_name: Mapping[str, frozenset[str]]
+    classes_by_name: Mapping[str, type]
+    unresolved_names: frozenset[str]
 
     @classmethod
     def from_type_sets(cls, type_sets: Iterable[tuple[str, ...]]) -> Self:
+        names = {name for type_set in type_sets for name in type_set}
+        classes_by_name: dict[str, type] = {}
         names_by_shape: dict[tuple[object, ...], set[str]] = defaultdict(set)
-        for name in {name for type_set in type_sets for name in type_set}:
-            shape = cls._shape(name)
-            if shape is not None:
-                names_by_shape[shape].add(name)
+        for name in names:
+            module_name, _, attribute = name.rpartition(".")
+            module = sys.modules.get(module_name)
+            declared = None if module is None else vars(module).get(attribute)
+            if isinstance(declared, type):
+                classes_by_name[name] = declared
+                shape = cls._shape(declared)
+                if shape is not None:
+                    names_by_shape[shape].add(name)
         return cls(
             {
                 name: frozenset(names - {name})
                 for names in names_by_shape.values()
                 if len(names) > 1
                 for name in names
-            }
+            },
+            classes_by_name,
+            frozenset(names - classes_by_name.keys()),
         )
 
     @staticmethod
-    def _shape(qualified_name: str) -> tuple[object, ...] | None:
-        module_name, _, attribute = qualified_name.rpartition(".")
-        module = sys.modules.get(module_name)
-        declared = None if module is None else vars(module).get(attribute)
-        if not isinstance(declared, type):
-            return None
+    def _shape(declared: type) -> tuple[object, ...] | None:
         match_fields = vars(declared).get("__match_args__", ())
         if not match_fields:
             return None
@@ -547,11 +578,60 @@ class ForeignClassTwins:
         )
         return (declared.__bases__, match_fields, field_types)
 
+    def _nominal_families(self) -> Mapping[int, int]:
+        """Class identity components from direct bases, not expanded MROs.
+
+        The retained class objects keep their ids live for this whole traversal;
+        ids avoid invoking foreign metaclass equality or hashing.
+        """
+        classes: list[type] = []
+        positions: dict[int, int] = {}
+        for declared in self.classes_by_name.values():
+            if id(declared) not in positions:
+                positions[id(declared)] = len(classes)
+                classes.append(declared)
+        edges: set[VertexIndexEdge] = set()
+        for index, declared in enumerate(classes):
+            for base in declared.__bases__:
+                if base is object:
+                    continue
+                if id(base) not in positions:
+                    positions[id(base)] = len(classes)
+                    classes.append(base)
+                edges.add(VertexIndexEdge.from_indices(index, positions[id(base)]))
+        graph = UndirectedGraph(tuple(classes), tuple(edges))
+        return {
+            id(declared): index
+            for index, component in enumerate(graph.connected_components)
+            for declared in component
+        }
+
+    def groups(self, sites: tuple[TypeTestShape, ...]) -> tuple[tuple[TypeTestShape, ...], ...]:
+        """Connected evidence cohorts; unreadable relations remain an explicit lead."""
+        if self.unresolved_names:
+            return (sites,)
+        nominal_families = self._nominal_families()
+        first_by_identity: dict[object, int] = {}
+        edges: set[VertexIndexEdge] = set()
+        for index, site in enumerate(sites):
+            identities: list[object] = list(site.type_names)
+            if site.subject:
+                identities.append((site.file_path, site.symbol, site.subject))
+            identities.extend(
+                nominal_families[id(self.classes_by_name[name])]
+                for name in site.type_names
+            )
+            for identity in identities:
+                first = first_by_identity.setdefault(identity, index)
+                if first != index:
+                    edges.add(VertexIndexEdge.from_indices(first, index))
+        graph = UndirectedGraph(sites, tuple(edges))
+        return graph.connected_components
+
     def misses(
         self, type_sets: Iterable[tuple[str, ...]]
     ) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
-        """Each type set paired with the twins of its members that it omits."""
-
+        """Each type set paired with the same-shape twins it omits."""
         return tuple(
             (type_set, missing)
             for type_set in sorted(type_sets)
