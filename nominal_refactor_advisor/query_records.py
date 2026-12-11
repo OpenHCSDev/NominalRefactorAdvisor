@@ -344,6 +344,7 @@ def _suggest_close_names(
     q_low = cleaned_query.lower()
     q_tail = q_low.rsplit(".", 1)[-1]
     q_tokens = _name_tokens(cleaned_query)
+    minimum_similarity = 0.55
     scored: list[tuple[int, float, int, str]] = []
     seen: set[str] = set()
     for cand in candidates:
@@ -375,7 +376,8 @@ def _suggest_close_names(
         # Both quick methods bound ratio from above. Lexically admitted names
         # still need their exact ratios for ranking, regardless of the bound.
         if not (substring_match or token_match) and not any(
-            matcher.real_quick_ratio() >= 0.55 and matcher.quick_ratio() >= 0.55
+            matcher.real_quick_ratio() >= minimum_similarity
+            and matcher.quick_ratio() >= minimum_similarity
             for matcher in matchers
         ):
             continue
@@ -384,7 +386,7 @@ def _suggest_close_names(
             scored.append(
                 (1, -(ratio + token_jaccard), abs(len(cand) - len(cleaned_query)), cand)
             )
-        elif token_match or ratio >= 0.55:
+        elif token_match or ratio >= minimum_similarity:
             scored.append(
                 (
                     2,
