@@ -438,6 +438,11 @@ class SourceDefinitionResultABC(CapturedReferenceResolution, SourceInstalledRetu
         self.require_closed()
         raise ValueError("Native descriptor construction remains unproved")
 
+    def native_method_descriptor(self) -> SourceNativeDecoratorApplication:
+        """Require an admitted native descriptor over this original raw function."""
+        self.require_closed()
+        raise ValueError("Native raw-function descriptor binding remains unproved")
+
     def require_available_in(self, prefix: AdmittedExecutionPrefixABC) -> None:
         """Authenticate a supplied canonical cut containing this original definition."""
         creation = self.creation
@@ -1004,6 +1009,13 @@ class SourceNativeDecoratorApplication(
         declaration = self.callee.require_native(NativeDescriptorResult.native_declarations)
         NativeCreationBackend.current().require_descriptor_wrapping(declaration)
         return declaration
+
+    def native_method_descriptor(self) -> SourceNativeDecoratorApplication:
+        self.native_descriptor_constructor()
+        if self.argument is not self.creation:
+            raise ValueError("Native method descriptor does not wrap its original raw function")
+        self.creation.require_descriptor_argument()
+        return self
 
     def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
         if not isinstance(other, SourceNativeDecoratorApplication):
