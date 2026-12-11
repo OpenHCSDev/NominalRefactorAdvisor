@@ -82,8 +82,35 @@ class SourceImportEffects(NativeDeclarationFamily):
     native_declarations = (NativeDeclaration(builtins.__import__),)
 
 
+class SourceMemberImportAuthorityABC(SourceActivationAuthorityABC):
+    """Original member-import cleanup's captured registration obligation."""
+
+    @abstractmethod
+    def require_initial_registration(self, prefix: AdmittedExecutionPrefixABC) -> None:
+        raise NotImplementedError
+
+
+class NativeImportResolution:
+    """Unconditioned imports retain the existing captured-native authority."""
+
+    def resolve_import_member(
+        self,
+        authority: SourceActivationAuthorityABC,
+        native: CapturedReferenceResolution,
+    ) -> CapturedReferenceResolution:
+        return native
+
+    def require_import_cleanup_registration(
+        self,
+        authority: SourceMemberImportAuthorityABC,
+        prefix: AdmittedExecutionPrefixABC,
+        cut: NativeCaptureSite,
+    ) -> None:
+        authority.require_initial_registration(prefix)
+
+
 @dataclass(frozen=True)
-class DeclaredOperationCompletion:
+class DeclaredOperationCompletion(NativeImportResolution):
     """Supplied successful completion, without a restriction on callback effects."""
 
     operation: SourceFlowOperation
@@ -216,6 +243,21 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
     ) -> CapturedReferenceResolution:
         raise ValueError("Source activation has no declared import member read")
 
+    def resolve_import_member(
+        self,
+        authority: SourceActivationAuthorityABC,
+        native: CapturedReferenceResolution,
+    ) -> CapturedReferenceResolution:
+        raise ValueError("Source activation has no import resolution authority")
+
+    def require_import_cleanup_registration(
+        self,
+        authority: SourceMemberImportAuthorityABC,
+        prefix: AdmittedExecutionPrefixABC,
+        cut: NativeCaptureSite,
+    ) -> None:
+        raise ValueError("Source activation has no import cleanup registration authority")
+
 
 @dataclass(frozen=True, eq=False)
 class SourceModuleEntryPremise(
@@ -310,6 +352,30 @@ class SourceModuleEntryPremise(
         self, authority: SourceActivationAuthorityABC
     ) -> CapturedReferenceResolution:
         return self._operation_condition(authority).require_import_member(authority)
+
+    def resolve_import_member(
+        self,
+        authority: SourceActivationAuthorityABC,
+        native: CapturedReferenceResolution,
+    ) -> CapturedReferenceResolution:
+        return self.import_resolution(authority).resolve_import_member(authority, native)
+
+    def require_import_cleanup_registration(
+        self,
+        authority: SourceMemberImportAuthorityABC,
+        prefix: AdmittedExecutionPrefixABC,
+        cut: NativeCaptureSite,
+    ) -> None:
+        self.import_resolution(authority).require_import_cleanup_registration(
+            authority, prefix, cut
+        )
+
+    def import_resolution(
+        self, authority: SourceActivationAuthorityABC
+    ) -> NativeImportResolution:
+        """Absence retains native capture; a supplied law owns its extra obligations."""
+        authority.require_condition_activation(self)
+        return self.operation_conditions.get(authority.operation, NativeImportResolution())
 
     def _operation_condition(
         self, authority: SourceActivationAuthorityABC

@@ -44,6 +44,7 @@ from nominal_refactor_advisor.captured_reference import (
     InitialNativeFrame,
     InitialNativeIsland,
     InstanceProtocolEvidenceABC,
+    ImportQuery,
     NamespaceContentsABC,
     NamespaceCreationEvidenceABC,
     NamespaceEvidenceABC,
@@ -185,6 +186,7 @@ from nominal_refactor_advisor.source_entry import (
     DeclaredOperationCompletion,
     ImportedSourceModuleEntryPremise,
     SourceImportEffects,
+    SourceMemberImportAuthorityABC,
     SourceExecutionEntryABC,
     SourceModuleEntryPremise,
 )
@@ -2041,7 +2043,7 @@ class SourceModuleImportStore(SourceImportStoreABC):
         return value
 
 
-class SourceMemberImportStore(SourceImportStoreABC):
+class SourceMemberImportStore(SourceImportStoreABC, SourceMemberImportAuthorityABC):
     def require_original_member(self, store: NativeValueStore) -> NativeImportMemberValue:
         value = store.value
         if (
@@ -2091,13 +2093,18 @@ class SourceMemberImportStore(SourceImportStoreABC):
             raise ValueError(
                 "Import cleanup does not release its original module operand"
             )
+        self.execution.entry.require_import_cleanup_registration(
+            self, prefix, NativeCaptureSite(store.frame, release.instruction_offset)
+        )
+        return release.instruction_offset
+
+    def require_initial_registration(self, prefix: AdmittedExecutionPrefixABC) -> None:
         self.execution.initial.require_registered_module_retention(
             self.execution.kernel.member_import_module_name(
-                origin, (self.native_frame_context, self.binding, frozenset())
+                self.origin, (self.native_frame_context, self.binding, frozenset())
             ),
             prefix,
         )
-        return release.instruction_offset
 
 
 class SourceDeletionReturn(SourceBindingReturnABC):
@@ -2517,6 +2524,21 @@ class SourceExecutionKernel(
     """Resolve source-created identity through the admitted creation owner."""
 
     effects: SourceExecutionABC
+
+    def _member_import_resolution(
+        self,
+        origin: ImportedNameOrigin,
+        context: ImportQuery,
+    ) -> CapturedReferenceResolution:
+        flow_context, binding, _ = context
+        operation = self.effects.source_operation(flow_context, binding)
+        authority = self.effects.import_store(operation)
+        if not isinstance(authority, SourceMemberImportStore):
+            raise ValueError("Member capture requires its original member import")
+        if authority.origin is not origin:
+            raise ValueError("Member capture belongs to another original import origin")
+        native = super()._member_import_resolution(origin, context)
+        return self.effects.entry.resolve_import_member(authority, native)
 
     def require_interval_frame(self, interval: SingleFlowPrefix) -> None:
         context = interval.context
@@ -4364,6 +4386,25 @@ class SourceFunctionEntry(
     ) -> CapturedReferenceResolution:
         return self.activation.callee.execution.entry.require_import_member(authority)
 
+    def resolve_import_member(
+        self,
+        authority: SourceActivationAuthorityABC,
+        native: CapturedReferenceResolution,
+    ) -> CapturedReferenceResolution:
+        return self.activation.callee.execution.entry.resolve_import_member(
+            authority, native
+        )
+
+    def require_import_cleanup_registration(
+        self,
+        authority: SourceMemberImportAuthorityABC,
+        prefix: AdmittedExecutionPrefixABC,
+        cut: NativeCaptureSite,
+    ) -> None:
+        self.activation.callee.execution.entry.require_import_cleanup_registration(
+            authority, prefix, cut
+        )
+
     def require_native_creator(self, execution: ExactNativeFunctionExecution) -> None:
         self.require_admitted(self.initial)
         if execution is not self.activation.callee.native_execution:
@@ -4640,6 +4681,16 @@ class DeclaredSourceModuleImportMember(DeclaredSourceModuleImportResult):
     registration or availability after the native instruction.
     """
 
+    def resolve_import_member(
+        self,
+        authority: SourceActivationAuthorityABC,
+        native: CapturedReferenceResolution,
+    ) -> CapturedReferenceResolution:
+        if not isinstance(authority, SourceMemberImportStore):
+            raise ValueError("Member capture requires its original member import")
+        authority.require_declared_effects()
+        return self.require_import_member(authority)
+
     def require_import_member(
         self, authority: SourceActivationAuthorityABC
     ) -> CapturedReferenceResolution:
@@ -4671,6 +4722,14 @@ class DeclaredSourceModuleImportRegistration(DeclaredSourceModuleImportResult):
     """
 
     continuation: NativeReturn
+
+    def require_import_cleanup_registration(
+        self,
+        authority: SourceMemberImportAuthorityABC,
+        prefix: AdmittedExecutionPrefixABC,
+        cut: NativeCaptureSite,
+    ) -> None:
+        self.require_import_registration(authority, cut)
 
     def require_import_registration(
         self,
@@ -4716,6 +4775,15 @@ class DeclaredSourceModuleImportBehavior(
     DeclaredSourceModuleImportResult, DeclaredNativeOperationBehavior
 ):
     """Explicit result and effect premises composed; neither derives the other."""
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportMemberBehavior(
+    DeclaredSourceModuleImportMember,
+    DeclaredSourceModuleImportRegistration,
+    DeclaredNativeOperationBehavior,
+):
+    """Independent member-read, registration and importer-effect premises."""
 
 
 @dataclass(eq=False)
