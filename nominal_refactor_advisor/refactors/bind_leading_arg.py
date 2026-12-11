@@ -384,6 +384,13 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
             return None
         return variant.from_parameter(file_path, method, parameter)
 
+    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
+        self.require_free_receiver()
+        self._edit_bound_signature(edits, geometry)
+
+    def _edit_bound_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
+        super().edit_signature(edits, geometry)
+
     def edit_constructor(
         self,
         edits: _FileEdits,
@@ -448,8 +455,7 @@ class _StaticBoundMethod(_ConstructorBoundMethod):
     def owns_receiver(self, expression: ast.expr) -> bool:
         return False
 
-    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
-        self.require_free_receiver()
+    def _edit_bound_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         start, end = geometry.required_node_offsets(self.parameter)
         edits.add(start, end, self.receiver_name)
 
@@ -458,9 +464,8 @@ class _ClassBoundMethod(_ConstructorBoundMethod):
     native_constructor = NativeDeclaration(classmethod)
     binding_kind = CompactFunctionBindingKind.CLASS_METHOD
 
-    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
-        self.require_free_receiver()
-        super().edit_signature(edits, geometry)
+    def _edit_bound_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
+        super()._edit_bound_signature(edits, geometry)
         receiver = (*self.method.args.posonlyargs, *self.method.args.args)[0]
         start, end = geometry.required_node_offsets(receiver)
         edits.add(start, end, self.receiver_name)
