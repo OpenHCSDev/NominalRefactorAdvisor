@@ -6,7 +6,6 @@ import ast
 import re
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import islice
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import ClassVar, Protocol, cast
 
@@ -568,22 +567,10 @@ class AnsweredMethod:
                     node.value.func.id == "super"
                 ):
                     if _enclosing_class(snapshot, parsed.file_path, node, parents) in self.family:
-                        if parsed.fact(_SuperReferences).starts_after(
-                            node.value, self.source_class.node, where
-                        ) and self._super_start_is_exclusive:
-                            continue
                         receivers.append(self.super_read(TypedReceiver(parsed, node.value, node, where, site)))
                     continue
                 receivers.append(TypedReceiver(parsed, node.value, node, where, site))
         return receivers
-
-    @cached_property
-    def _super_start_is_exclusive(self) -> bool:
-        """Closed runtime C3 orders contain the start once and its descendants before it."""
-        authority = self.snapshot.class_overlap_verdicts.class_index.mro_authority
-        for symbol in self.family:
-            authority.resolve(symbol).require_mro_type()
-        return True
 
     def reached_by_string(self, where: str) -> None:
         """A call at `where` that reaches the member by a string (`getattr(x, "name")`):
@@ -2713,59 +2700,6 @@ def _enclosing_class(
     return snapshot.required_class_family_index.symbol_for(
         file_path=file_path, qualname=".".join(reversed(names))
     )
-
-
-@dataclass(frozen=True)
-class _SuperReferences(ParsedModuleFact):
-    """Builtin binding and lexical start of the module's super calls."""
-
-    index: ModuleNodeIndex
-    module_proves_builtin: bool
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> _SuperReferences:
-        index = parsed_module.fact(ModuleNodeIndex)
-        return cls(
-            index,
-            not parsed_module.has_star_import
-            and index.module_scope_bindings(super.__name__) == 0,
-        )
-
-    @cached_property
-    def class_cell_bindings(self) -> frozenset[ClassDefinition]:
-        return frozenset(
-            owner
-            for site in self.index.binding_sites.get("__class__", ())
-            for owner in islice(
-                ClassDefinition.within(self.index.parents.ancestors(site)), 1
-            )
-        )
-
-    def starts_after(self, call: ast.Call, target: object, where: str) -> bool:
-        """Zero-argument builtin super starts after its lexical class, not at it.
-
-        A descendant or explicit start still needs the operation's MRO proof.
-        An uncertain callee must never become a proved exclusion.
-        """
-        if not self.module_proves_builtin or self.index.binder_of(
-            call.func, super.__name__
-        ) is not None:
-            raise NeedsInput(
-                f"{where} needs an unshadowed builtin super binding",
-                NeededInput.PROOF,
-            )
-        if call.args or call.keywords:
-            return False
-        for scope in islice(
-            ClassDefinition.within(self.index.parents.ancestors(call)), 1
-        ):
-            if scope in self.class_cell_bindings:
-                raise NeedsInput(
-                    f"{where} needs an unchanged implicit __class__ cell for builtin super",
-                    NeededInput.PROOF,
-                )
-            return scope is target
-        return False
 
 
 @dataclass(frozen=True)
