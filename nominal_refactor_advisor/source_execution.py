@@ -772,6 +772,10 @@ class SourceFunctionActivationABC(ABC):
 class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC):
     """An original source-function invocation, not an assumed body activation."""
 
+    def initializer_signature_projection(self) -> None:
+        self.callee.require_closed()
+        return None
+
     @property
     def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
         return (self.callee.declaration,)

@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
     from nominal_refactor_advisor.source_execution import (
         SourceDefinitionDecoratorApplicationABC,
+        SourceInitializerSignatureCall,
     )
 
 
@@ -98,6 +99,10 @@ class CallAuthority(CompletedSourceOperation):
     def require_signature_binding(self) -> tuple[CompactFunctionDeclaration, ...]:
         """Require binding and retain its source declarations, never body execution."""
         raise ValueError("Original invocation has no proved signature binding")
+
+    def initializer_signature_projection(self) -> SourceInitializerSignatureCall | None:
+        """The invocation family owns exclusion from a source initializer ABI."""
+        raise ValueError("Class-call target is not uniquely selected")
 
     def require_inert_native_binding(self, declaration: NativeDeclaration) -> None:
         """Bind an explicitly proved value-independent native protocol with inert values.

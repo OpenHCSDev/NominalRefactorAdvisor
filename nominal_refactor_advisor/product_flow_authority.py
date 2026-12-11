@@ -112,10 +112,7 @@ from nominal_refactor_advisor.product_flow import (
     SourceProductFlowProjection,
 )
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
-from nominal_refactor_advisor.source_execution import (
-    SourceFunctionCall,
-    SourceInitializerSignatureCall,
-)
+from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.value_expression import LexicalValueReference
@@ -227,11 +224,9 @@ class CompactCallTargetResolution(ABC):
         context: CompactFlowContext,
         call: CompactFunctionCall,
     ) -> SourceInitializerSignatureCall | None:
-        authority = environment.call_authority(context, call)
-        if isinstance(authority, SourceFunctionCall):
-            authority.callee.require_closed()
-            return None
-        raise ValueError("Class-call target is not uniquely selected")
+        return environment.call_authority(
+            context, call
+        ).initializer_signature_projection()
 
     def resolve_call(
         self, context: CompactFlowContext, call: CompactFunctionCall
