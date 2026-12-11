@@ -1461,6 +1461,41 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         for stmt in node.orelse:
             self.visit(stmt)
 
+    def _visit_with(self, node: ast.With | ast.AsyncWith, enter_method: str) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if item.optional_vars is None:
+                continue
+            # The target receives the entry method's result, not the manager.
+            # Use the same local/remote return inference as an explicit call.
+            entry_call = ast.Call(
+                func=ast.Attribute(
+                    value=item.context_expr, attr=enter_method, ctx=ast.Load()
+                ),
+                args=[],
+                keywords=[],
+            )
+            inferred_type, inferred_chain = self._receiver_type_and_chain(entry_call)
+            bound: set[str] = set()
+            _collect_bound_targets(item.optional_vars, bound)
+            for name in bound:
+                self._bind_var_type(name, "")
+            _bind_target_var_or_self_field(
+                self,
+                item.optional_vars,
+                inferred_type,
+                expr_chain=inferred_chain,
+            )
+            self.visit(item.optional_vars)
+        for stmt in node.body:
+            self.visit(stmt)
+
+    def visit_With(self, node: ast.With) -> None:
+        self._visit_with(node, "__enter__")
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self._visit_with(node, "__aenter__")
+
     def visit_Assign(self, node: ast.Assign) -> None:
         self.visit(node.value)
         inferred_type, inferred_chain = self._receiver_type_and_chain(node.value)
