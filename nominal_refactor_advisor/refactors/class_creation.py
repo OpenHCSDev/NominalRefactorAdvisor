@@ -79,6 +79,26 @@ _UNSLOTTED_INSTANCE_KEYS: Final = ("__dict__", "__weakref__")
 
 
 @dataclass(frozen=True)
+class DirectSubclassAttributeReads(ParsedModuleSetFact):
+    """Every `.__subclasses__` attribute read across the scanned module set."""
+
+    reads: tuple[tuple[ParsedModule, ast.Attribute], ...]
+
+    @classmethod
+    def derive(cls, modules: ParsedModuleSet) -> DirectSubclassAttributeReads:
+        found: list[tuple[ParsedModule, ast.Attribute]] = []
+        for parsed_module in modules:
+            if "__subclasses__" not in parsed_module.source:
+                continue
+            for _idx, attr in parsed_module.syntax_index.indexed_nodes_of_type(
+                ast.Attribute
+            ):
+                if attr.attr == "__subclasses__":
+                    found.append((parsed_module, attr))
+        return cls(tuple(found))
+
+
+@dataclass(frozen=True)
 class AnnotationNames(ParsedModuleSetFact):
     """Every name an annotation in one state's modules spells, string annotations
     included: the only names a namespace passed as `localns` to `get_type_hints`
@@ -907,11 +927,90 @@ class ClassCreationProof:
                 f"`{self.composer.qualname}`'s creation reads",
                 NeededInput.PROOF,
             )
+        if not self.bases_unchanged():
+            self.require_no_ancestor_direct_subclass_reads()
         for code, roles in self.creation_code():
             if code.owner is not None and code.owner.symbol == PYDANTIC_MODEL_METACLASS:
                 self.require_pydantic_model_metaclass_unchanged(code)
             else:
                 self.reads(code, roles).require()
+
+    def require_no_ancestor_direct_subclass_reads(self) -> None:
+        """Changing a class's direct bases changes `Base.__subclasses__()`; prove
+        no ancestor's code and no scanned read on an affected ancestor enumerates
+        direct subclasses via `__subclasses__()`."""
+
+        family_symbols = frozenset(
+            (self.composer.symbol, *(indexed.symbol for indexed in self.ancestry))
+        )
+        changed = self.changed_direct_bases_for_membership()
+        affected_ancestors = (
+            changed
+            if changed is not None
+            else frozenset(indexed.symbol for indexed in self.ancestry)
+        )
+        proof = self.snapshot.module_binding_proof
+        for indexed in self.ancestry:
+            self._require_ancestor_body_no_subclasses_reads(
+                indexed,
+                family_symbols,
+            )
+        for parsed_module, attr in self.snapshot.module_set.fact(
+            DirectSubclassAttributeReads
+        ).reads:
+            witness = proof.reference_or_builtin_witness_at(
+                parsed_module,
+                attr.value,
+                line=attr.lineno,
+            )
+            if witness is not None and witness.qualified_name in affected_ancestors:
+                target_name = witness.qualified_name.rpartition(".")[2]
+                raise NeedsInput(
+                    f"{parsed_module.file_path}:{attr.lineno} `{ast.unparse(attr)}` "
+                    f"reads direct subclasses of `{target_name}`, and changing "
+                    f"`{self.composer.qualname}`'s direct bases ({self.owner_name}) "
+                    "changes direct-subclass enumeration",
+                    NeededInput.PROOF,
+                )
+
+    def _require_ancestor_body_no_subclasses_reads(
+        self,
+        indexed: CompactIndexedClass,
+        family_symbols: frozenset[str],
+    ) -> None:
+        is_scanned = self.class_index.class_for(indexed.symbol) is not None
+        parsed = (
+            self.snapshot.parsed_module_for_source_path(indexed.file_path)
+            if is_scanned
+            else InstalledModule.parsed(indexed.module_name)
+        )
+        if parsed is None or "__subclasses__" not in parsed.source:
+            return
+        class_node = self.class_node(indexed)
+        proof = self.snapshot.module_binding_proof
+        start_line = class_node.lineno
+        end_line = class_node.end_lineno or class_node.lineno
+        watched = family_symbols | {"builtins.type"}
+        for _idx, attr in parsed.syntax_index.indexed_nodes_of_type(ast.Attribute):
+            if attr.attr != "__subclasses__":
+                continue
+            if not (start_line <= attr.lineno <= end_line):
+                continue
+            if is_scanned:
+                witness = proof.reference_or_builtin_witness_at(
+                    parsed,
+                    attr.value,
+                    line=attr.lineno,
+                )
+                if witness is not None and witness.qualified_name not in watched:
+                    continue
+            raise NeedsInput(
+                f"{indexed.file_path}:{attr.lineno} ancestor "
+                f"`{indexed.qualname}` reads `{ast.unparse(attr)}`, and "
+                f"changing `{self.composer.qualname}`'s direct bases "
+                f"({self.owner_name}) changes direct-subclass enumeration",
+                NeededInput.PROOF,
+            )
 
     def require_pydantic_model_metaclass_unchanged(self, code: CreationCode) -> None:
         """Prove `pydantic.ModelMetaclass.__new__` / `__prepare__` produces the same
