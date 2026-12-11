@@ -15,6 +15,7 @@ import tarfile
 import tomllib
 from uuid import uuid4
 
+from nominal_refactor_advisor import runtime_scripts
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
@@ -140,7 +141,7 @@ class RuntimePublication:
             if not self.ref.script(name).is_file():
                 raise ValueError(f"{self.ref.root}: missing declared script {name}")
         self.settings.run([
-            self.ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_scripts",
+            self.ref.python, "-I", "-m", runtime_scripts.__name__,
         ], cwd=self.ref.root)
         for arguments in (("--help",), ("query", "--help"), ("runtime",)):
             self.settings.run([self.ref.script("nra"), *arguments], cwd=self.ref.root)
