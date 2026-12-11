@@ -100,6 +100,14 @@ class DeclaredOperationCompletion:
         """Completion and effects alone establish no returned module namespace."""
         raise ValueError("Operation condition has no declared import result relation")
 
+    def require_import_registration(
+        self,
+        authority: SourceActivationAuthorityABC,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        """Completion, effects and result identity do not establish registration."""
+        raise ValueError("Operation condition has no declared import registration interval")
+
 
 @dataclass(frozen=True)
 class DeclaredNativeOperationBehavior(DeclaredOperationCompletion):
@@ -190,6 +198,13 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
     ) -> NamespaceEvidenceABC:
         raise ValueError("Source activation has no declared import result relation")
 
+    def require_import_registration(
+        self,
+        authority: SourceActivationAuthorityABC,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        raise ValueError("Source activation has no declared import registration interval")
+
 
 @dataclass(frozen=True, eq=False)
 class SourceModuleEntryPremise(
@@ -269,6 +284,15 @@ class SourceModuleEntryPremise(
         """Consume a supplied result relation from the one condition association."""
         return self._operation_condition(authority).require_import_namespace(
             authority, request, cut
+        )
+
+    def require_import_registration(
+        self,
+        authority: SourceActivationAuthorityABC,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        return self._operation_condition(authority).require_import_registration(
+            authority, cut
         )
 
     def _operation_condition(

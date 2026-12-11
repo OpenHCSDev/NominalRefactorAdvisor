@@ -2010,6 +2010,11 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
             self, request, NativeCaptureSite(store.frame, request.instruction_offset)
         )
 
+    def registered_namespace(self, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
+        """Query supplied registration, never cleanup or later frame retention."""
+        self.require_native_importer()
+        return self.execution.entry.require_import_registration(self, cut)
+
     def require_native_installation(
         self, prefix: AdmittedExecutionPrefixABC
     ) -> NativeBindingTransfer:
@@ -4335,6 +4340,15 @@ class SourceFunctionEntry(
             authority, request, cut
         )
 
+    def require_import_registration(
+        self,
+        authority: SourceActivationAuthorityABC,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        return self.activation.callee.execution.entry.require_import_registration(
+            authority, cut
+        )
+
     def require_native_creator(self, execution: ExactNativeFunctionExecution) -> None:
         self.require_admitted(self.initial)
         if execution is not self.activation.callee.native_execution:
@@ -4597,6 +4611,58 @@ class DeclaredSourceModuleImportResult(DeclaredOperationCompletion):
             raise ValueError("Import result condition belongs to another native island")
         self.completion.require_closed()
         return self.completion.execution.entry
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportRegistration(DeclaredSourceModuleImportResult):
+    """Supplied exact registration from import return through one native suffix.
+
+    The target premise asserts the returned module remains registered under its
+    original requested module association throughout this interval, including
+    member callbacks. A matching continuation authenticates the interval, not
+    that a target satisfies it. No effects, release safety, source binding or
+    subsequent frame availability follow from this contract.
+    """
+
+    continuation: NativeReturn
+
+    def require_import_registration(
+        self,
+        authority: SourceActivationAuthorityABC,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        if not isinstance(authority, SourceImportStoreABC):
+            raise ValueError("Import registration requires its original import store")
+        authority.require_native_importer()
+        store = authority.production
+        request = authority.require_original_request(store)
+        namespace = self.require_import_namespace(
+            authority,
+            request,
+            NativeCaptureSite(store.frame, request.instruction_offset),
+        )
+        continuation = store.require_return()
+        if continuation is not self.continuation:
+            raise ValueError("Import registration belongs to another native continuation")
+        if (
+            cut.frame is not continuation.frame
+            or cut.instruction_offset < request.instruction_offset
+            or cut.instruction_offset > continuation.instruction_offset
+        ):
+            raise ValueError("Import registration cut is outside its native interval")
+        if not (
+            cut.instruction_offset == continuation.instruction_offset
+            or any(
+                value.instruction_offset == cut.instruction_offset
+                for value in continuation.values
+            )
+            or any(
+                binding.instruction_offset == cut.instruction_offset
+                for binding in continuation.stores
+            )
+        ):
+            raise ValueError("Import registration cut has no original native instruction")
+        return namespace
 
 
 @dataclass(frozen=True)
