@@ -39,6 +39,8 @@ from nominal_refactor_advisor.query_ast_probes import (
     _DeclaredNameKwProbe,
     _dotted_name,
     _is_property_decorator,
+    _FirstUseIndex,
+    _ModuleSyntaxProbe,
     _name_or_attr_tail,
 )
 from nominal_refactor_advisor.query_collector import (
@@ -1115,15 +1117,25 @@ def member_source_span(source_text: str, member_line: int) -> tuple[int, int]:
     return visitor.span
 
 
-class _RuntimeClassBases(ast.NodeVisitor):
+class _RuntimeClassBases(_ModuleSyntaxProbe):
     """The bases each `type(name, (base, ...), namespace)` call in a module names."""
 
-    def __init__(self) -> None:
-        self.bases: list[ast.expr] = []
+    def __init__(self, tree: ast.Module) -> None:
+        super().__init__(tree)
+        self._bases: list[ast.expr] = []
+
+    @property
+    def bases(self) -> list[ast.expr]:
+        _ = self.collected
+        return self._bases
 
     def visit_Call(self, node: ast.Call) -> None:
-        self.bases.extend(BuiltinCall.decoded(node).created_class_bases)
-        self.generic_visit(node)
+        self._bases.extend(BuiltinCall.decoded(node).created_class_bases)
+        super().visit_Call(node)
+
+
+class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
+    """Original use positions and dynamic class bases share one syntax walk."""
 
 
 def _summarize_module(
@@ -1159,17 +1171,17 @@ def _summarize_module(
         top_class_probe.visit(stmt)
     local_class_names = frozenset(cls_node.name for cls_node in top_class_probe.class_defs)
 
+    runtime_bases = _ModuleSyntaxFacts.of(tree)
     collector = _ReferenceAndFieldCollector(
         module_name=module_name,
         top_bindings=top_bindings,
         local_top_level=local_top_level,
         local_class_names=local_class_names,
+        first_uses=runtime_bases,
     )
     collector.precollect_module(tree)
     collector.visit(tree)
     callees = module_callees(tree.body)
-    runtime_bases = _RuntimeClassBases()
-    runtime_bases.visit(tree)
 
     classes: list[QueryClassRecord] = []
 
@@ -1312,6 +1324,7 @@ def parse_external_module_classes(
         top_bindings=top_bindings,
         local_top_level=local_names,
         local_class_names=local_names,
+        first_uses=_FirstUseIndex.of(tree),
     )
     cls_map: dict[str, QueryClassRecord] = {}
     for stmt in class_defs:

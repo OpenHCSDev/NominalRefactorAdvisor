@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
@@ -40,7 +41,7 @@ from nominal_refactor_advisor.query_ast_probes import (
     _LambdaNodeProbe,
     _ConstructionAssignProbe,
     _answered_from,
-    _first_use,
+    _FirstUseIndex,
     _name_or_attr_tail,
     _statement_blocks,
     _SequenceEltsProbe,
@@ -83,6 +84,31 @@ from nominal_refactor_advisor.query_records import (
     has_cli_runner_token,
 )
 
+
+
+@dataclass(frozen=True)
+class _ConstructionUse:
+    """An inferred construction awaiting the complete positioned-use inventory."""
+
+    constructed: str
+    scope: str
+    block: Sequence[ast.stmt]
+    position: int
+    target: ast.expr
+
+    def resolve(self, first_uses: _FirstUseIndex) -> ConstructionTuple:
+        member, literal, handed_on = first_uses.for_suffix(
+            self.block, self.position, self.target
+        )
+        return (
+            self.constructed,
+            self.scope,
+            self.block[self.position].lineno,
+            first_uses.label(self.target),
+            member,
+            literal,
+            handed_on,
+        )
 
 
 def first_docstring_line(
@@ -1012,7 +1038,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         top_bindings: Mapping[str, str],
         local_top_level: frozenset[str],
         local_class_names: frozenset[str] = frozenset(),
+        first_uses: _FirstUseIndex,
     ) -> None:
+        self._first_uses = first_uses
         self._module_name = module_name
         self._top_bindings = top_bindings
         self._local_top_level = local_top_level
@@ -1051,9 +1079,17 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
         self.signatures: list[SignatureTuple] = []
         self.call_shapes: list[CallShapeTuple] = []
         self.constructions: list[ConstructionTuple] = []
+        self._construction_uses: list[_ConstructionUse] = []
         self.receiver_constructions: list[ReceiverConstructionTuple] = []
         self.super_calls: list[SuperCallTuple] = []
         self.docstrings: list[tuple[str, str]] = []
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self.generic_visit(node)
+        self.constructions.extend(
+            use.resolve(self._first_uses) for use in self._construction_uses
+        )
+        self._construction_uses.clear()
 
     def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
         if body:
@@ -1903,10 +1939,9 @@ class _ReferenceAndFieldCollector(ast.NodeVisitor):
                     call.func
                 ):
                     continue
-                bound = ast.unparse(target)
-                member, literal, handed_on = _first_use(block[position + 1 :], target)
-                self.constructions.append(
-                    (constructed, self._scope(), stmt.lineno, bound, member, literal, handed_on)
+                self._first_uses.include_target(target)
+                self._construction_uses.append(
+                    _ConstructionUse(constructed, self._scope(), block, position, target)
                 )
 
     def _record_untyped_params(
