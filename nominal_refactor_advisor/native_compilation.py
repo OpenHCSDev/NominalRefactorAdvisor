@@ -1527,6 +1527,18 @@ class NativeOperandStack:
                 raise ValueError("A call protocol marker is not a Python operand")
         return cast(tuple[NativeProducedValue, ...], operands)
 
+    def copy_operand(
+        self, operation: NativePrimitiveOperation, instruction: dis.Instruction,
+    ) -> None:
+        depth = instruction.arg
+        if type(depth) is not int or not 1 <= depth <= len(self.stack):
+            raise ValueError("Native COPY requires an existing positive-depth operand")
+        value = self.stack[-depth]
+        if value.is_call_marker():
+            raise ValueError("Native COPY of a call protocol marker remains unproved")
+        # COPY duplicates this original reference, not the object or its production.
+        self.stack.append(value)
+
     def invoke(
         self, operation: NativePrimitiveOperation, instruction: dis.Instruction
     ) -> None:
@@ -1748,6 +1760,7 @@ class NativePrimitiveOperation(Enum):
     RESUME = auto()
     NOP = auto()
     POP_TOP = (auto(), NativeDiscardValue.capture)
+    COPY = (auto(), NativeOperandStack.copy_operand)
     STORE_SUBSCR = (auto(), NativeItemStoreValue.capture)
     PUSH_NULL = (auto(), NativeOperandStack.push_call_marker)
     PRECALL = (auto(), NativeOperandStack.prepare_call)
