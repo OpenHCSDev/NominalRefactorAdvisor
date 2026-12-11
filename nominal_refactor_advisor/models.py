@@ -2445,6 +2445,43 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
             return ()
         return self.relation_factorization.prescription_lines()
 
+    def leverage_sort_key(
+        self,
+    ) -> tuple[int, int, int, int, str, tuple[PatternId, ...], str]:
+        choke_count = (
+            self.relation_factorization.compounding_choke_count()
+            if self.relation_factorization
+            else 0
+        )
+        return (
+            -self.outcome.description_length_savings,
+            -choke_count,
+            self.certification.leverage_rank(),
+            -len(self.evidence),
+            self.subsystem,
+            self.pattern_evidence.pattern_ids,
+            self.summary,
+        )
+
+    def momentum_headline(self) -> str:
+        badges = [str(self.certification)]
+        if self.outcome.description_length_before:
+            badges.append(
+                f"MDL {self.outcome.description_length_before} -> "
+                f"{self.outcome.description_length_after} "
+                f"(-{self.outcome.description_length_savings})"
+            )
+        action = (
+            self.relation_factorization.headline_action()
+            if self.relation_factorization
+            else (
+                self.supporting_findings[0]
+                if self.supporting_findings
+                else self.summary
+            )
+        )
+        return f"`{self.subsystem}` [{' | '.join(badges)}] — {action}"
+
 
 @dataclass(frozen=True)
 class AnalysisReport(SemanticRecord):

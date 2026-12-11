@@ -759,3 +759,19 @@ class RelationFactorizationCertificate(DataclassJsonReport):
                 f"shared provider/mixin for: {', '.join(rectangle.consumers)}"
             )
         return tuple(lines)
+
+    def compounding_choke_count(self) -> int:
+        chokes = sum(
+            1
+            for surface in self.invalidation_surfaces
+            if surface.is_choke_point and len(surface.derived_consumers) >= 2
+        )
+        return chokes + len(self.provider_cover.rectangles)
+
+    def headline_action(self) -> str:
+        prescriptions = self.prescription_lines()
+        if len(prescriptions) >= 2:
+            return prescriptions[1]
+        if prescriptions:
+            return prescriptions[0]
+        return ""
