@@ -1032,6 +1032,12 @@ class CompactCallTargetReference(FastSlottedState, ABC):
 
     __slots__ = ()
 
+    def capture_callable_input(
+        self, collector: _CompactFlowCollector, expression: ast.expr,
+    ) -> CompactValueUse | None:
+        """Retain the original evaluated value of a non-lexical callable."""
+        return collector._capture_callable_value(expression)
+
     def resolve_target(
         self,
         resolver: CompactCallTargetResolverABC[ResolutionContextT, TargetResolutionT],
@@ -1083,7 +1089,19 @@ class CompactCallTargetReference(FastSlottedState, ABC):
         return ()
 
 
-class LexicalCallTargetReference(CompactCallTargetReference):
+class LexicalCallableInput:
+    """Lexical call syntax evaluates its receiver without a second value read."""
+
+    __slots__ = ()
+
+    def capture_callable_input(
+        self, collector: _CompactFlowCollector, expression: ast.expr,
+    ) -> CompactValueUse | None:
+        collector._visit_reference_evaluation(expression)
+        return None
+
+
+class LexicalCallTargetReference(LexicalCallableInput, CompactCallTargetReference):
     """Call syntax whose target is supplied by an exact lexical path."""
 
     __slots__ = ()
@@ -1115,7 +1133,7 @@ class LexicalCallTargetReference(CompactCallTargetReference):
         )
 
 
-class CurrentClassCallTargetReference(CompactCallTargetReference):
+class CurrentClassCallTargetReference(LexicalCallableInput, CompactCallTargetReference):
     """Call target whose terminal method is selected from the current class."""
 
     __slots__ = ()
@@ -1218,6 +1236,15 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
     member_name: str
     method_name: str
     uses_runtime_class_lookup: bool
+
+    def capture_callable_input(
+        self, collector: _CompactFlowCollector, expression: ast.expr,
+    ) -> CompactValueUse | None:
+        if self.uses_runtime_class_lookup:
+            return CompactCallTargetReference.capture_callable_input(
+                self, collector, expression,
+            )
+        return super().capture_callable_input(collector, expression)
 
     @property
     def lexical_attribute_path(self) -> tuple[str, ...] | None:
@@ -4559,11 +4586,9 @@ class _CompactFlowCollector(
         return use
 
     def visit_Call(self, node: ast.Call) -> CallResultValue:
-        evaluated_use = None
-        if self._call_target(node.func).lexical_reference is None:
-            evaluated_use = self._capture_callable_value(node.func)
-        else:
-            self._visit_reference_evaluation(node.func)
+        evaluated_use = self._call_target(node.func).capture_callable_input(
+            self, node.func,
+        )
         target_use = self._callable_reference_use(node.func, evaluated_use=evaluated_use)
         arguments = CompactCallArguments[CompactValueUse].from_call(
             node, self._capture_value
