@@ -16,6 +16,7 @@ Use `nra query --help` and `nra codemod --help` for the complete inventory of th
 | Before editing a file: its classes, MROs, duplicated siblings | `nra query file-context path/to/file.py` |
 | What is this class? MRO, overrides, subclasses | `nra query mro ClassName` |
 | Where is X, who calls it, show its source | `nra query symbol Class.method --source` |
+| Show a known declaration without indexing the whole repository (references are file-scoped) | `nra query symbol EnvironmentStep.apply --root tools/live_training_vm.py --source` |
 | Which entry points (`__main__`, `__main__.py`, pyproject scripts) reach X, by which chain? | `nra query reachers Class.method --entry-points` |
 | Who reads or writes this field? | `nra query field name --receiver ClassName` |
 | Does something already do this? | `nra query owners "group items by twin key"` |
