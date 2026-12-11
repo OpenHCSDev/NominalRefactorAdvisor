@@ -2635,7 +2635,6 @@ def _relative_display(path_text: str, cwd: Path) -> str:
         return path_text
 
 
-@heavy_run(lambda argv: ("codemod", *argv))
 def run_codemod_argv(argv: Sequence[str]) -> int:
     """Execute `nra codemod <verb> ...` directly in Python without JSON round-trips."""
 
@@ -2650,6 +2649,14 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
         parser.print_help()
         return 2
 
+    return _execute_codemod_argv(tuple(argv), args, verb_cls)
+
+
+@heavy_run(lambda argv, _args, _verb: ("codemod", *argv))
+def _execute_codemod_argv(
+    argv: tuple[str, ...], args: argparse.Namespace, verb_cls: type[CodemodCliVerb],
+) -> int:
+    """Only a parsed executable command enters heavy admission."""
     roots = tuple(args.root) if args.root else (".",)
     excluded = tuple(args.exclude_path) if args.exclude_path else ()
     try:
