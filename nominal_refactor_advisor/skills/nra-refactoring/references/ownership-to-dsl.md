@@ -1,6 +1,6 @@
 # From an admitted ownership decision to NRA's existing DSL
 
-Read the selected checkout's `../../../docs/source/api/getting_started.rst`, `../../../docs/source/api/codemod_catalog.rst`, `../../../docs/source/api/public_api.rst`, `nominal_refactor_advisor/codemod_runtime.py`, `nominal_refactor_advisor/codemod_architecture_guards.py` and applicable registered operation declarations. The selected source/registrations outrank generated prose if stale. The maintained [batching guide](batching.md) explains `CodemodPlanDocument` versus `CodemodPlanSequence` and the same-snapshot class-member/alias insertion trap; this guide adds **adjudication and proof gates**, not an operation inventory.
+Read the selected checkout's `../docs/source/api/getting_started.rst`, `../docs/source/api/codemod_catalog.rst`, `../docs/source/api/public_api.rst`, `nominal_refactor_advisor/codemod_runtime.py`, `nominal_refactor_advisor/codemod_architecture_guards.py` and applicable registered operation declarations. The selected source/registrations outrank generated prose if stale. The maintained [batching guide](batching.md) explains `CodemodPlanDocument` versus `CodemodPlanSequence` and the same-snapshot class-member/alias insertion trap; this guide adds **adjudication and proof gates**, not an operation inventory.
 
 ## Preconditions and minimal trajectory
 

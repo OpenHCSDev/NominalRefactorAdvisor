@@ -181,4 +181,4 @@ Finish with **old independent edit sites → determining declaration/algorithm �
 derived consumers → new-case experiment**. Keep task admission, source/binding
 checks, architecture and behavioral evidence separate. See
 [batching](batching.md), [ownership-to-DSL](ownership-to-dsl.md), and the maintained
-[semantic derivation protocol](../../../docs/source/development/semantic_derivation_protocol.rst).
+[semantic derivation protocol](../docs/source/development/semantic_derivation_protocol.rst).

@@ -58,9 +58,7 @@ include = ["nominal_refactor_advisor*"]
 nominal_refactor_advisor = [
     "py.typed",
     "templates/*.html",
-    "skills/nra-refactoring/SKILL.md",
-    "skills/nra-refactoring/agents/*.yaml",
-    "skills/nra-refactoring/references/*.md",
+    "skills/nra-refactoring/**/*",
 ]
 "nominal_refactor_advisor.audit" = ["patterns/*.md"]
 
