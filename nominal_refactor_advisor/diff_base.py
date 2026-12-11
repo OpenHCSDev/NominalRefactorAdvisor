@@ -74,7 +74,7 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast import _extract_class_members
-from nominal_refactor_advisor.query_index import RepositoryQueryIndex
+from nominal_refactor_advisor.query_index import QueryIndexIdentity, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_verbs.construction_protocols import (
     SkippedSetupCall,
@@ -2530,7 +2530,8 @@ class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
     answered again instead of run again: the checkout, the ref as written (the report prints
     it) and the fork point it resolves to now, what git says changed since then, the requested
     paths, the content of every module the head side parsed and of every project declaration
-    beside them, the arguments that shape the report, and the NRA code making it. HEAD itself
+    beside them, the complete captured query-reader records and shards, the arguments that
+    shape the report, and the NRA code making it. HEAD itself
     is not part of it: the report reads HEAD only through the files it parsed and what git says
     changed, both of which the key holds."""
 
@@ -2543,6 +2544,7 @@ class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
     head_files: tuple[str, ...]
     base_files: tuple[str, ...]
     module_sources: str
+    query_readers: QueryIndexIdentity
     declarations: str
     config: DetectorConfig
     source_policy: PythonSourcePathPolicy
@@ -2712,6 +2714,9 @@ def run_diff_base_analysis(
                     source_policy=source_policy,
                 )
             head_input = DiffSourceInput.captured(head_modules, _module_sources_digest(head_modules))
+            head_query_index = RepositoryQueryIndex.load(
+                repo_root, include_tests=True, parsed_modules=head_modules.modules
+            )
             report_key = DiffReportKey(
                 repo_root=str(repo_root),
                 base_ref=base_ref,
@@ -2729,6 +2734,7 @@ def run_diff_base_analysis(
                 head_files=diff_scope.head_files,
                 base_files=diff_scope.base_files,
                 module_sources=head_input.identity,
+                query_readers=head_query_index.captured_identity(),
                 declarations=_declaration_files_digest(head_modules),
                 config=config,
                 source_policy=source_policy,
@@ -2866,9 +2872,6 @@ def run_diff_base_analysis(
                     base_modules,
                     repo_root=repo_root,
                     changed_files=changed_files,
-                )
-                head_query_index = RepositoryQueryIndex.load(
-                    repo_root, include_tests=True, parsed_modules=head_modules.modules
                 )
                 orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
                     head_modules,

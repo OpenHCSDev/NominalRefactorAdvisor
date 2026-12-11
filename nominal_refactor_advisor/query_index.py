@@ -699,6 +699,18 @@ class _ShardCacheBundle:
 
 
 @dataclass(frozen=True)
+class QueryIndexIdentity:
+    """The complete recorded reader inputs of one captured query index."""
+
+    root: Path
+    include_tests: bool
+    modules: tuple[QueryModuleRecord, ...]
+    references: tuple[tuple[str, tuple[ReferenceSiteTuple, ...]], ...]
+    fields: tuple[tuple[str, tuple[FieldAccessTuple, ...]], ...]
+    calls: tuple[tuple[str, tuple[CallSiteTuple, ...]], ...]
+
+
+@dataclass(frozen=True)
 class _CapturedSummaryMatch:
     """A cold summary matched this exact captured module before projection."""
 
@@ -726,6 +738,17 @@ class RepositoryQueryIndex:
     _inline_fields: Mapping[str, tuple[FieldAccessTuple, ...]] | None = None
     _inline_calls: Mapping[str, tuple[CallSiteTuple, ...]] | None = None
     _fresh_summary_matches: tuple[_CapturedSummaryMatch, ...] = ()
+
+    def captured_identity(self) -> QueryIndexIdentity:
+        """Freeze actual module records and all reader shards without rereading sources."""
+        return QueryIndexIdentity(
+            root=self.root,
+            include_tests=self.include_tests,
+            modules=self.modules,
+            references=tuple(self.references_by_path.items()),
+            fields=tuple(self.field_accesses_by_path.items()),
+            calls=tuple(self.call_sites_by_path.items()),
+        )
 
     @staticmethod
     def vendored_import_bases(root: Path) -> tuple[Path, ...]:
