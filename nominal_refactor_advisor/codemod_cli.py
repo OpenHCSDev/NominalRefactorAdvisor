@@ -2694,14 +2694,6 @@ class CodemodInvocation(AnalysisInvocation):
             auto_context=self.execution_options.auto_context,
         )
 
-    @property
-    def analysis_roots(self) -> tuple[Path, ...]:
-        return self.path_scope.analysis_roots
-
-    @property
-    def cache_root(self) -> Path:
-        return self.path_scope.primary_analysis_root
-
 
 @heavy_run
 def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
