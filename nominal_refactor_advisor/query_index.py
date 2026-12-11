@@ -1870,6 +1870,11 @@ class RepositoryQueryIndex:
                 return True
         return False
 
+    @cached_property
+    def _external_repo_root(self) -> Path:
+        """Dependency lookup uses the repository, even for a file or subtree query."""
+        return DeclaredRoot.enclosing_repo_root(self.root) or self.root
+
     def _load_external_module_classes(
         self,
         module_name: str,
@@ -1878,7 +1883,7 @@ class RepositoryQueryIndex:
         cached = parsed_cache.get(module_name)
         if cached is not None:
             return cached
-        src_path = InstalledModule.source_path(module_name, repo_root=self.root)
+        src_path = InstalledModule.source_path(module_name, repo_root=self._external_repo_root)
         if src_path is None:
             return None
         entry = parse_external_module_classes(src_path, module_name)
