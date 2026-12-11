@@ -8,8 +8,12 @@ must not accidentally admit a hidden directory selected by another root.
 from __future__ import annotations
 
 import subprocess
-from abc import ABC
-from collections.abc import Iterable, Mapping, Sequence
+import re
+from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from contextvars import ContextVar
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -17,6 +21,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.ast_tools import (
     FileStat,
     ParsedModule,
@@ -26,7 +31,7 @@ from nominal_refactor_advisor.ast_tools import (
     python_module_path_identities_for_roots,
 )
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
-from nominal_refactor_advisor.json_reports import DataclassJsonReport
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
@@ -48,14 +53,18 @@ class DiffInvocation(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
-class SubmittedGitRef:
+class SubmittedGitRef(DataclassJsonReport):
     """Requested spelling, exact tip, submitted HEAD and its execution fork point."""
 
-    repo_root: Path
+    repo_root: Path = field(metadata=json_report_field_metadata(included=False))
     requested_ref: str
     requested_tip: str
     head_commit: str
     merge_base: str
+
+    @json_report_property(field_name='repo_root')
+    def repo_root_text(self) -> str:
+        return str(self.repo_root)
 
 _GIT_TOPLEVEL_ARGS = ("rev-parse", "--show-toplevel")
 
@@ -64,16 +73,15 @@ def _run_git(repo_root: Path, args: Sequence[str]) -> str:
     completed = subprocess.run(
         ("git", "-C", str(repo_root), *args),
         capture_output=True,
-        text=True,
         stdin=subprocess.DEVNULL,
         check=False,
     )
     if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
+        detail = (completed.stderr.strip() or completed.stdout.strip()).decode('utf-8')
         raise RuntimeError(
             f"git {' '.join(args)} failed (exit {completed.returncode}): {detail}"
         )
-    return completed.stdout
+    return completed.stdout.decode('utf-8')
 
 
 def capture_diff_ref(requested_paths: Sequence[Path], base_ref: str) -> SubmittedGitRef:
@@ -93,6 +101,7 @@ class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
     """Git `--name-status --no-renames` status decoded once at the git boundary."""
 
     __registry_key__ = "code"
+    __registry__: ClassVar[Mapping[str, type[_GitDiffStatus]]]
     code: ClassVar[str]
 
     @classmethod
@@ -203,6 +212,263 @@ class _GitPythonDiffChanges:
             added_since_base=tuple(sorted(set(added))),
             renamed=cls.renames(repo_root, base_commit),
         )
+
+
+def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
+    output = _run_git(
+        repo_root,
+        ("ls-files", "--others", "--exclude-standard", "--", "*.py"),
+    )
+    return tuple(sorted({line.strip() for line in output.splitlines() if line.strip()}))
+
+
+@dataclass(frozen=True)
+class _DiscoveredDiffScope:
+    """Changed Python files split into head and base report boundaries."""
+
+    head_files: tuple[str, ...]
+    base_files: tuple[str, ...]
+
+    @property
+    def changed_files(self) -> tuple[str, ...]:
+        return tuple(sorted({*self.head_files, *self.base_files}))
+
+
+def _filter_rel_paths_for_request(
+    resolved_root: Path,
+    candidates: set[str],
+    explicit_dirs: Sequence[Path],
+    source_policy: PythonSourcePathPolicy,
+    *,
+    explicit_files: frozenset[str] = frozenset(),
+    require_on_disk: bool,
+) -> tuple[str, ...]:
+    selected: list[str] = []
+    for rel_posix in sorted(candidates):
+        abs_path = resolved_root / rel_posix
+        if require_on_disk and not abs_path.is_file():
+            continue
+        if (
+            explicit_dirs
+            and rel_posix not in explicit_files
+            and not any(
+                abs_path.is_relative_to(directory) for directory in explicit_dirs
+            )
+        ):
+            continue
+        if not source_policy.allows_file_path(abs_path):
+            continue
+        selected.append(rel_posix)
+    return tuple(selected)
+
+
+def _discover_diff_scope(
+    repo_root: Path,
+    base_commit: str,
+    requested_paths: Sequence[Path],
+    source_policy: PythonSourcePathPolicy,
+    *,
+    git_changes: _GitPythonDiffChanges,
+    untracked_paths: tuple[str, ...],
+) -> _DiscoveredDiffScope:
+    resolved_root = repo_root.resolve()
+    explicit_files: list[str] = []
+    explicit_dirs: list[Path] = []
+    for raw_path in requested_paths:
+        resolved = raw_path.resolve()
+        if resolved.is_file():
+            if resolved.suffix == ".py":
+                explicit_files.append(resolved.relative_to(resolved_root).as_posix())
+        elif resolved.is_dir() and resolved != resolved_root:
+            explicit_dirs.append(resolved)
+
+    if explicit_files and not explicit_dirs:
+        head_files = tuple(sorted(set(explicit_files)))
+        base_files = _existing_at_ref(resolved_root, base_commit, head_files)
+        return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
+
+    explicit_file_set = frozenset(explicit_files)
+    head_candidates = {
+        *git_changes.present_in_head,
+        *untracked_paths,
+        *explicit_files,
+    }
+    base_candidates = {
+        *git_changes.restore_from_base,
+        *_existing_at_ref(resolved_root, base_commit, explicit_files),
+    }
+    head_files = _filter_rel_paths_for_request(
+        resolved_root,
+        head_candidates,
+        explicit_dirs,
+        source_policy,
+        explicit_files=explicit_file_set,
+        require_on_disk=True,
+    )
+    base_files = _filter_rel_paths_for_request(
+        resolved_root,
+        base_candidates,
+        explicit_dirs,
+        source_policy,
+        explicit_files=explicit_file_set,
+        require_on_disk=False,
+    )
+    return _DiscoveredDiffScope(head_files=head_files, base_files=base_files)
+
+
+def _existing_at_ref(
+    repo_root: Path,
+    base_commit: str,
+    rel_paths: Sequence[str],
+) -> tuple[str, ...]:
+    if not rel_paths:
+        return ()
+    output = _run_git(
+        repo_root,
+        ("ls-tree", "--name-only", base_commit, "--", *rel_paths),
+    )
+    return tuple(sorted(line.strip() for line in output.splitlines() if line.strip()))
+
+
+_DIFF_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def _git_changed_lines_by_file(
+    repo_root: Path,
+    base_commit: str,
+    changed_files: Sequence[str],
+    untracked_paths: Sequence[str],
+) -> tuple[dict[str, frozenset[int]], frozenset[str]]:
+    """Collect modified line numbers in head per changed file plus whole-file additions. Git
+    pairs a moved file with its old path (`-M`), so a move writes only the lines it changed."""
+
+    whole_files = frozenset(untracked_paths)
+    tracked = tuple(path for path in changed_files if path not in whole_files)
+    if not tracked:
+        return {}, whole_files
+    output = _run_git(
+        repo_root,
+        ("diff", "-M", "-U0", base_commit, "--", *tracked),
+    )
+    lines_by_file: dict[str, set[int]] = defaultdict(set)
+    current_file = ""
+    for raw_line in output.splitlines():
+        if raw_line.startswith("+++ b/"):
+            current_file = raw_line[6:].strip()
+            continue
+        if not current_file or not raw_line.startswith("@@ "):
+            continue
+        match = _DIFF_HUNK_RE.match(raw_line)
+        if match is None:
+            continue
+        start = int(match.group(1))
+        count_text = match.group(2)
+        count = 1 if count_text is None else int(count_text)
+        if count == 0:
+            if start > 0:
+                lines_by_file[current_file].add(start)
+        else:
+            lines_by_file[current_file].update(range(start, start + count))
+    return (
+        {path: frozenset(nums) for path, nums in lines_by_file.items()},
+        whole_files,
+    )
+
+
+class DiffInputSelection(ABC):
+    """The Git boundary is live before submission and retained during execution."""
+
+    @classmethod
+    def current(cls) -> DiffInputSelection:
+        return _DIFF_INPUT_SELECTION.get()
+
+    @abstractmethod
+    def resolve(
+        self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
+    ) -> SubmittedDiffInputs: ...
+
+
+class LiveDiffInputs(DiffInputSelection):
+    def resolve(
+        self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
+    ) -> SubmittedDiffInputs:
+        return SubmittedDiffInputs.capture(invocation, base_ref, policy)
+
+
+@dataclass(frozen=True)
+class SubmittedDiffInputs(DiffInputSelection):
+    """Decoded Git facts and exact UTF-8 base text captured before enqueueing."""
+
+    invocation: DiffInvocation
+    submitted_ref: SubmittedGitRef
+    source_policy: PythonSourcePathPolicy
+    changes: _GitPythonDiffChanges
+    untracked_paths: tuple[str, ...]
+    diff_scope: _DiscoveredDiffScope
+    context_roots: tuple[Path, ...]
+    head_scope: SubmittedAnalysisPathScope | None
+    base_scope: SubmittedAnalysisPathScope | None
+    base_sources: dict[str, str]
+    changed_lines: dict[str, frozenset[int]]
+    whole_files: frozenset[str]
+
+    @classmethod
+    def capture(
+        cls, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
+    ) -> SubmittedDiffInputs:
+        requested = tuple(Path(path) for path in invocation.requested_paths)
+        ref = capture_diff_ref(requested, base_ref)
+        root, base = ref.repo_root, ref.merge_base
+        changes = _GitPythonDiffChanges.from_repo(root, base)
+        untracked = _git_untracked_python_paths(root)
+        scope = _discover_diff_scope(
+            root, base, requested, policy, git_changes=changes, untracked_paths=untracked,
+        )
+        context = (
+            AnalysisPathScope.from_requested_roots(requested, auto_context=True).analysis_roots
+            if invocation.auto_context_root and requested else ()
+        ) + tuple(Path(path) for path in invocation.context_roots)
+
+        def capture_scope(files: tuple[str, ...]) -> SubmittedAnalysisPathScope | None:
+            if not files:
+                return None
+            return SubmittedAnalysisPathScope.capture(AnalysisPathScope.from_requested_roots(
+                tuple((root / path).resolve() for path in files),
+                context_roots=context, auto_context=invocation.auto_context_root,
+            ))
+
+        lines, whole = _git_changed_lines_by_file(root, base, scope.changed_files, untracked)
+        sources = {
+            path: _run_git(root, ('show', f'{base}:{path}'))
+            for path in sorted({*changes.restore_from_base, *scope.base_files})
+        }
+        return cls(
+            invocation, ref, policy, changes, untracked, scope, context,
+            capture_scope(scope.head_files), capture_scope(scope.base_files),
+            sources, lines, whole,
+        )
+
+    def resolve(
+        self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
+    ) -> SubmittedDiffInputs:
+        if (invocation, base_ref, policy) != (
+            self.invocation, self.submitted_ref.requested_ref, self.source_policy,
+        ):
+            raise ValueError('Execution diff selectors differ from the submitted inputs')
+        return self
+
+    @contextmanager
+    def activated(self) -> Iterator[None]:
+        token = _DIFF_INPUT_SELECTION.set(self)
+        try:
+            yield
+        finally:
+            _DIFF_INPUT_SELECTION.reset(token)
+
+
+_DIFF_INPUT_SELECTION: ContextVar[DiffInputSelection] = ContextVar(
+    'diff_input_selection', default=LiveDiffInputs(),
+)
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import code_identity
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.submission_inputs import DiffInvocation
+from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedGitRef
 
 
 @dataclass(frozen=True)
@@ -81,13 +81,13 @@ class DiffSourceInput(DataclassJsonReport):
 
 @dataclass(frozen=True)
 class DiffCaptureProvenance(DataclassJsonReport):
-    """What the diff API records, and when; no submission snapshot enters this API."""
+    """The report's Git capture and separate source-signature boundary."""
 
     requested_git_ref: str = (
-        "Report base_ref is the requested ref, not a pinned submission commit."
+        "submitted_git_ref records the requested spelling, exact tip, HEAD and merge-base."
     )
     execution_fork_point: str = (
-        "Report base_commit is the merge-base resolved during execution, "
+        "Report base_commit is the captured merge-base consumed by execution, "
         "not the requested ref tip."
     )
     execution_sources: str = (
@@ -95,7 +95,8 @@ class DiffCaptureProvenance(DataclassJsonReport):
         "signatures do not contain source bytes."
     )
     submission_capture: str = (
-        "Not supplied or recorded: submission-time sources and requested ref tip are unknown."
+        "Heavy CLI captures Git facts and consumer sources before enqueue; direct API "
+        "captures Git facts at entry. The report does not embed the consumer corpus."
     )
     replay_archive: str = (
         "Not recorded: source and dependency bytes are not embedded; "
@@ -118,6 +119,7 @@ class DiffInputReceipt(DataclassJsonReport):
     head: DiffSourceInput | None
     base: DiffSourceInput | None
     project_declarations_identity: str | None
+    submitted_git_ref: SubmittedGitRef
     capture_provenance: DiffCaptureProvenance = field(
         default_factory=DiffCaptureProvenance, init=False,
     )

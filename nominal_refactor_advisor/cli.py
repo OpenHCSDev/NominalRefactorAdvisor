@@ -37,7 +37,7 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 
 from nominal_refactor_advisor.source_geometry import read_source_text
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope, SubmittedAnalysisPathScope
-from nominal_refactor_advisor.submission_inputs import DiffInvocation, capture_diff_ref
+from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedDiffInputs
 from nominal_refactor_advisor.analysis import (
     AnalysisResultQuestion,
     CachedGraphDemand,
@@ -2934,8 +2934,9 @@ class DiffBaseCliCommand(CliReportCommand):
             argv=self.argv,
             scope=SubmittedAnalysisPathScope.capture(self.path_scope),
             reader_roots=self.reader_roots,
-            submitted_ref=capture_diff_ref(self.requested_paths, self.args.diff_base),
-            invocation=self.diff_invocation,
+            diff_inputs=SubmittedDiffInputs.capture(
+                self.diff_invocation, self.args.diff_base, self.source_policy,
+            ),
         )
 
     @classmethod
