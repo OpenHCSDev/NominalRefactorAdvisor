@@ -4,14 +4,103 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
-from collections.abc import Sequence
+import sys
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from zmqruntime.execution.responses import WireResponse
+from zmqruntime.messages import (
+    ExecutionRecord,
+    ExecutionStatus,
+    ExecutionStatusSnapshot,
+    PongResponse,
+    ResponseType,
+)
+from zmqruntime.timeouts import OperationDeadline
+
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
+from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
+from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, HeavyRunConfig
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
+
+
+class OriginalOperationClient(HeavyRunClient):
+    """Observe an existing execution; even SDK reconnects may never start a server."""
+
+    def connect(
+        self,
+        timeout: float = HeavyRunClient.connect_seconds,
+        *,
+        operation_deadline: OperationDeadline | None = None,
+    ) -> bool:
+        if operation_deadline is not None:
+            timeout = operation_deadline.cap_seconds(timeout)
+        return self.connect_existing(timeout=timeout)
+
+    @staticmethod
+    def original_record(response: WireResponse, execution_id: str) -> ExecutionRecord:
+        snapshot = ExecutionStatusSnapshot.from_dict(response)
+        if snapshot.status is not ResponseType.OK or snapshot.execution is None:
+            raise RuntimeError(f'Cannot observe original execution {execution_id}: {response}')
+        if snapshot.execution.execution_id != execution_id:
+            raise ValueError('The observer received another execution identity')
+        return snapshot.execution
+
+    def terminal_record(self, execution_id: str, deadline: OperationDeadline) -> ExecutionRecord:
+        if not self.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
+            raise ConnectionError(f'The original server for execution {execution_id} is unavailable; not starting one')
+        # Subscribe before the single status read, closing the completion/registration race.
+        self._ensure_progress_subscription(timeout_ms=deadline.remaining_milliseconds())
+        record = self.original_record(
+            self.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id,
+        )
+        if ExecutionStatus(record.status).is_terminal:
+            return record
+        print(
+            f'nra: observing original execution {execution_id}; server status {record.status}',
+            file=sys.stderr,
+            flush=True,
+        )
+        response = self._wait_for_terminal(execution_id, deadline.remaining_seconds())
+        if response is None:
+            raise TimeoutError(
+                f'No terminal notification for original execution {execution_id} before the observation deadline; '
+                'this is an observation timeout, not a source-check verdict'
+            )
+        return self.original_record(response, execution_id)
+
+    @classmethod
+    @contextmanager
+    def read_terminal(cls, request: HeavyRequest, seconds: float, execution_id: str) -> Iterator[ExecutionRecord]:
+        deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'observe original execution {execution_id}')
+        # Old requests retain the endpoint fingerprint but not the original launch root.
+        # One read of that endpoint supplies the root; cwd and the source archive do not.
+        config = HeavyRunConfig(code=request.code)
+        endpoints: list[PongResponse] = cls.scan_servers(
+            (config.default_port,), config=config, timeout_ms=deadline.remaining_milliseconds(),
+        )
+        if len(endpoints) != 1 or endpoints[0].launch is None:
+            raise ConnectionError(
+                f'The original endpoint for operation {request.operation.hex} has no readable launch root; '
+                'its outcome remains UNKNOWN and no server will be started'
+            )
+        client = cls.for_operation(request, code_root=Path(endpoints[0].launch.code_root))
+        try:
+            yield client.terminal_record(execution_id, deadline)
+        finally:
+            client.disconnect()
+
+
+def _wait_seconds(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError('wait seconds must be finite and positive')
+    return seconds
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -19,24 +108,49 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('operation', type=OperationIdentity.parse)
     parser.add_argument('--receipt-home', type=Path, default=ReceiptJournal.default().home)
     parser.add_argument('--show-output', action='store_true', help='Print the recorded CLI output and return its exit code; execute nothing')
+    parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Wait up to SECONDS for the original terminal subscription; never submit a request')
     args = parser.parse_args(argv)
     journal = ReceiptJournal(args.receipt_home)
     owner = journal.owner(args.operation)
     source = journal.source(args.operation)
-    if owner != RuntimeRef.running() or source != ChildSearchPath.package_directory():
+    if owner != RuntimeRef.running():
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
         if args.show_output:
             arguments.append('--show-output')
-        entry = (
-            f'import sys; sys.path.insert(0, {str(source.parent)!r}); '
-            f'from {main.__module__} import {main.__name__}; raise SystemExit({main.__name__}())'
+        if args.wait is not None:
+            arguments.extend(('--wait', str(args.wait)))
+        # Keep the current observer, but use the interpreter that owns the original receipt.
+        # No receipt fields or original request/source artifacts are rewritten.
+        command = ChildSearchPath.this_package().isolated_argv(
+            f'from {main.__module__} import {main.__name__}; raise SystemExit({main.__name__}())',
+            *arguments,
         )
-        return subprocess.run([str(owner.python), '-I', '-c', entry, *arguments]).returncode
+        command[0] = str(owner.python)
+        return subprocess.run(command).returncode
     receipt = journal.read(args.operation)
-    if args.show_output:
-        return receipt.answer().replay()
-    print(json.dumps({**receipt.summary(), 'runtime': str(owner.root)}, sort_keys=True))
-    return 0
+    with ExitStack() as observation:
+        observer_exit = 0
+        if args.wait is not None:
+            try:
+                receipt = receipt.wait_for_terminal(
+                    lambda execution_id: observation.enter_context(
+                        OriginalOperationClient.read_terminal(receipt.request, args.wait, execution_id)
+                    )
+                )
+            except TimeoutError as error:
+                print(f'nra: {error}', file=sys.stderr, flush=True)
+                observer_exit = 124
+        # A remote terminal record remains authoritative if observer cleanup fails.
+        # Present that record first; cleanup errors still fail this observer command.
+        if args.show_output and observer_exit == 0:
+            return receipt.answer().replay()
+        print(json.dumps({
+            **receipt.summary(),
+            'runtime': str(owner.root),
+            'source_directory': str(source),
+            'observer_source_directory': str(ChildSearchPath.package_directory()),
+        }, sort_keys=True), flush=True)
+        return observer_exit
 
 
 if __name__ == '__main__':

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from zmqruntime.messages import ExecutionRecord
+from zmqruntime.messages import ExecutionRecord, ExecutionStatus
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
@@ -30,7 +30,17 @@ class RunReceipt:
         return AdmittedRun(self.request, execution_id)
 
     def completed(self, record: ExecutionRecord) -> RunReceipt:
+        if record.subject_id != self.request.operation.hex:
+            raise ValueError('The terminal record belongs to another NRA operation')
+        if not ExecutionStatus(record.status).is_terminal:
+            raise ValueError('An NRA terminal receipt needs a terminal execution record')
         return TerminalRun(self.request, record)
+
+    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
+        raise RuntimeError(
+            f'Operation {self.request.operation.hex} has no admitted execution id; '
+            'its outcome remains UNKNOWN and must not be replayed'
+        )
 
     def local_completed(self, answer: HeavyAnswer) -> RunReceipt:
         return LocalCompletedRun(self.request, answer)
@@ -65,12 +75,27 @@ class AdmittedRun(SubmittedRun):
             raise RuntimeError('One NRA operation was admitted as two executions')
         return self
 
+    def completed(self, record: ExecutionRecord) -> RunReceipt:
+        if record.execution_id != self.execution_id:
+            raise ValueError('The terminal record belongs to another admitted execution')
+        return super().completed(record)
+
+    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
+        return self.completed(wait(self.execution_id))
+
     def summary(self) -> dict[str, object]:
         return {**super().summary(), 'execution_id': self.execution_id}
 
 
+class AnsweredRun(RunReceipt):
+    """A retained answer needs no server connection or further observation."""
+
+    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> RunReceipt:
+        return self
+
+
 @dataclass(frozen=True)
-class TerminalRun(RunReceipt):
+class TerminalRun(AnsweredRun):
     record: ExecutionRecord
 
     def admitted(self, execution_id: str) -> RunReceipt:
@@ -91,7 +116,7 @@ class TerminalRun(RunReceipt):
 
 
 @dataclass(frozen=True)
-class LocalCompletedRun(RunReceipt):
+class LocalCompletedRun(AnsweredRun):
     result: HeavyAnswer
 
     def admitted(self, execution_id: str) -> RunReceipt:
