@@ -121,6 +121,8 @@ Inspect the returned patch, not the result's count-only repr. This example previ
 
 To keep operations in one recipe against the same source index, put them in `RefactorRecipe(recipe_id=..., operations=...)`, wrap it in `CodemodPlanDocument(recipes=(recipe,))`, and pass that document to `run_codemod`. Passing `recipe.operations` instead makes separate stages. Use the list/sequence form when a later selector must see an earlier projected declaration or alias. Stage boundaries affect name lookup and insertion positions, not just performance; a sequential run does not prove same-recipe edit coalescence. See the maintained [batching guide](references/batching.md).
 
+For a focused change on an owned copy of frozen source, select the destination's qualified declaration with `PatchTargetOperation`; do not trust a textual hunk to choose between identical sibling methods. The [qualified-transplant recipe](references/qualified-transplant.md) retains the archive and unrelated peer bytes and exercises the actual consumer. A successful apply is not a class-ownership or arbitrary behavior-preservation certificate.
+
 Check cold family registration after an extraction or move. Rewriting a consumer's only import of a module can also remove the initialization that registered a different family member. Lexically clean callers do not prove that effect survives. Preserve the required initialization edge; neither an alias nor a blanket old-import insertion proves it.
 
 **When a codemod needs input, read its `file:line` explanation.** Supply the missing evidence rather than guessing:
