@@ -2,7 +2,9 @@
 whose receiver is typed to the family.
 
 The member is the one a class declares in its body: a method (any decorators), a property, a
-field `name: T`, or a class attribute or enum member `NAME = value`. Its family is the class and
+field `name: T`, or a class attribute or enum member `NAME = value`. A constructor-owned
+instance member instead starts at a receiver write proved by the existing binding authority.
+Its family is the class and
 every class below it; each of them that declares the member again is renamed with it, so
 dispatch inside the family is unchanged. A read `receiver.member` is renamed when its receiver
 is the family, by the class binding, the declarations or the type checker (the same typing
@@ -424,13 +426,13 @@ class RenamedMember(FamilyMember):
             ),
             None,
         )
+        renamed: RenamedMember
         if declaration is None:
-            raise NeedsInput(
-                f"renaming needs {member_name!r} declared in the body of {source_class.qualname!r} "
-                "as a method, property, field or class attribute",
-                NeededInput.SOURCE_CHANGE,
+            renamed = RenamedInstanceAttribute.from_constructor(
+                snapshot, source_class, member_name, new_name
             )
-        renamed = cls(snapshot, source_class, declaration, member_name, new_name)
+        else:
+            renamed = cls(snapshot, source_class, declaration, member_name, new_name)
         if (field_declaration := renamed._annotated_dataclass_field) is not None:
             renamed = RenamedDataclassField(snapshot, source_class, field_declaration, member_name, new_name)
         CodemodProgress.phase(f"proving every lookup of {member_name!r} stays inside its family")
@@ -534,6 +536,13 @@ class RenamedMember(FamilyMember):
 
         return tuple(self.answer(receiver.site, binding) for receiver, binding in reached if receiver.site)
 
+    def annotation_replacements(
+        self, annotation_source: str,
+    ) -> dict[str, list[SourceTextSpanReplacement]]:
+        return _field_annotation_replacements(
+            self.snapshot, self.declaring_bodies, self.member_name, annotation_source
+        )
+
     def replacements(self) -> dict[str, list[SourceTextSpanReplacement]]:
         """Every span the rename rewrites, by file."""
 
@@ -568,6 +577,128 @@ class RenamedMember(FamilyMember):
             ]
             for file_path, found in spans.items()
         }
+
+
+@dataclass(frozen=True)
+class RenamedInstanceAttribute(RenamedMember):
+    """An instance member introduced by a proved constructor receiver write.
+
+    Writes and reads use the same receiver-binding proof as other member renames;
+    a constructor write is not a class attribute or a generated dataclass keyword.
+    """
+
+    INSTANCE_LAYOUT_MEMBERS: ClassVar[frozenset[str]] = frozenset({
+        "__getattribute__", "__getattr__", "__setattr__", "__delattr__", "__slots__",
+        "__init_subclass__",
+    })
+
+    @classmethod
+    def from_constructor(
+        cls, snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget,
+        member_name: str, new_name: str,
+    ) -> RenamedInstanceAttribute:
+        constructors = tuple(
+            statement for statement in source_class.node.body
+            if isinstance(statement, ast.FunctionDef) and statement.name == "__init__"
+        )
+        if len(constructors) != 1 or constructors[0].decorator_list:
+            raise NeedsInput(
+                f"renaming {source_class.qualname}.{member_name} needs one undecorated "
+                "constructor introducing the instance member",
+                NeededInput.PROOF,
+            )
+        constructor = constructors[0]
+        parameters = (*constructor.args.posonlyargs, *constructor.args.args)
+        if not parameters:
+            raise NeedsInput("an instance constructor needs its receiver parameter", NeededInput.PROOF)
+        parsed = snapshot.parsed_module_for_source_path(source_class.file_path)
+        index = parsed.fact(ModuleNodeIndex)
+        for attribute in index.attributes_by_attr.get(member_name, ()):
+            if not (
+                isinstance(attribute.ctx, ast.Store)
+                and isinstance(attribute.value, ast.Name)
+                and attribute.value.id == parameters[0].arg
+                and index.scope_of(attribute) is constructor
+            ):
+                continue
+            declaration = index.parents.get(attribute)
+            if not isinstance(declaration, (ast.Assign, ast.AnnAssign)):
+                raise NeedsInput(
+                    f"{source_class.file_path}:{attribute.lineno} needs a direct constructor assignment",
+                    NeededInput.PROOF,
+                )
+            renamed = cls(snapshot, source_class, declaration, member_name, new_name)
+            receiver = TypedReceiver(
+                parsed, attribute.value, attribute,
+                f"{source_class.file_path}:{attribute.lineno}",
+                MethodReference(source_class.file_path, attribute, None),
+            )
+            if renamed.reaching((receiver,)):
+                return renamed
+        raise NeedsInput(
+            f"renaming needs {member_name!r} declared by {source_class.qualname!r} "
+            "in its class body or on its proved constructor receiver",
+            NeededInput.SOURCE_CHANGE,
+        )
+
+    @cached_property
+    def is_enum(self) -> bool:
+        return False
+
+    @property
+    def _annotated_dataclass_field(self) -> None:
+        return None
+
+    def annotation_replacements(
+        self, annotation_source: str,
+    ) -> dict[str, list[SourceTextSpanReplacement]]:
+        raise NeedsInput(
+            f"{self.where} needs constructor annotation migration to {annotation_source!r}; "
+            "class-body annotation replacement does not retype instance assignments",
+            NeededInput.OPERATION,
+        )
+
+    def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
+        binding.require_instance_member(f"{site.file_path}:{site.attribute.lineno}")
+        return super().answer(site, binding)
+
+    def require_dispatch_inside_family(self) -> None:
+        super().require_dispatch_inside_family()
+        classes = self.index.classes_by_symbol
+        for symbol in sorted(self.lineage):
+            if symbol not in classes:
+                continue
+            target = ResolvedClassTarget.from_rewrite_target(
+                self.snapshot,
+                SourceRewriteTarget.for_symbol(classes[symbol].file_path, classes[symbol].qualname),
+            )
+            if target.node.decorator_list or target.node.keywords:
+                raise NeedsInput(
+                    f"{self.where} needs the class-creation effects at {symbol} proved "
+                    "before treating its constructor writes as ordinary instance storage",
+                    NeededInput.PROOF,
+                )
+            if self.member_name in classes[symbol].member_binding_names:
+                raise NeedsInput(
+                    f"{self.where} needs the class-body redeclaration at {symbol} proved "
+                    "together with its constructor writes; descriptor and generated-field "
+                    "behavior is not an instance-only rename",
+                    NeededInput.PROOF,
+                )
+            hooks = classes[symbol].member_binding_names & self.INSTANCE_LAYOUT_MEMBERS
+            if hooks:
+                raise NeedsInput(
+                    f"{self.where} needs the instance attribute behavior of "
+                    f"{symbol}: {', '.join(sorted(hooks))}",
+                    NeededInput.PROOF,
+                )
+        foreign, opaque = self._foreign_ancestors
+        if foreign or opaque:
+            raise NeedsInput(
+                f"{self.where} needs native instance layout and attribute behavior "
+                f"of its non-scanned bases: {', '.join(sorted(foreign)) or 'unresolved bases'}",
+                NeededInput.PROOF,
+            )
 
 
 @dataclass(frozen=True)
@@ -847,7 +978,7 @@ def _field_annotation_replacements(
 class RenameClassMemberOperation(
     AnnotatedRenamePayloadMixin, RepositorySourceReprovedOperation
 ):
-    """Rename `member_name` of the target class to `new_name`: its declaration there and in
+    """Rename `member_name` of the target class to `new_name`: its class-body or constructor declaration and
     every family class that declares it again, every read whose receiver the class binding,
     the declarations or the type checker types to the family, `super()` reads from the
     family, and, for a dataclass field, the keyword of every proved construction. Optionally
@@ -901,9 +1032,7 @@ class RenameClassMemberOperation(
         replacements = renamed.replacements()
         annotated_files: set[str] = set()
         if annotation_source is not None:
-            annotation_replacements = _field_annotation_replacements(
-                snapshot, renamed.declaring_bodies, self.member_name, annotation_source
-            )
+            annotation_replacements = renamed.annotation_replacements(annotation_source)
             for file_path, ann_reps in annotation_replacements.items():
                 replacements.setdefault(file_path, []).extend(ann_reps)
                 annotated_files.add(file_path)
