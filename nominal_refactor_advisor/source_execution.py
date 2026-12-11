@@ -135,6 +135,7 @@ from nominal_refactor_advisor.native_call import (
     SignatureCallAuthorityABC,
 )
 from nominal_refactor_advisor.product_flow import (
+    AttributeResultValue,
     CompactAttributeTarget,
     CompactBranchPredicateResolverABC,
     CompactBindingValueResolverABC,
@@ -2598,6 +2599,28 @@ class SourceExecutionKernel(
                 cause=error,
             )
         return result
+
+    def _attribute_result_value_resolution(
+        self, value: AttributeResultValue, context: ValueQuery,
+    ) -> CapturedReferenceResolution:
+        read, pending = context
+        source = self.effects.source
+        operation = source.value_operation(read)
+        receiver = CompactFlowValue(read.context, value.receiver_use)
+        receiver_operation = source.value_operation(receiver)
+        if (
+            not isinstance(read.use, CompactValueUse)
+            or read.use.value is not value
+            or not isinstance(operation.node, ast.Attribute)
+            or operation.node.attr != value.attribute_name
+            or receiver_operation.node is not operation.node.value
+            or not value.receiver_use.position.dominates(read.use.position)
+        ):
+            raise ValueError("Attribute access requires its original receiver production")
+        resolution = self._read_use(value.receiver_use, read.context, pending)
+        return resolution.access(
+            self, value.attribute_name, read.context, read.use.position, pending,
+        )
 
     def _evaluated_callable_value_resolution(
         self, value: CompactValueUse, context: ValueQuery,

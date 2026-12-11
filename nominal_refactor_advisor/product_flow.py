@@ -2256,6 +2256,12 @@ class CompactValueResolverABC(
         """Retained operands do not establish the subscription's native result."""
         return self._unproved_value_resolution(context)
 
+    def _attribute_result_value_resolution(
+        self, value: AttributeResultValue, context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        """Retained receiver/name inputs alone do not prove attribute access."""
+        return self._unproved_value_resolution(context)
+
     def _evaluated_callable_value_resolution(
         self, value: CompactValueUse, context: ResolutionContextT,
     ) -> TargetResolutionT:
@@ -2321,6 +2327,23 @@ class CompactTupleValue(
         context: ResolutionContextT,
     ) -> TargetResolutionT:
         return resolver._tuple_value_resolution(self, context)
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class AttributeResultValue(
+    DataclassGraphValue, NonLexicalValueShape, CompactResolvableValue
+):
+    """One attribute result with its original, already evaluated receiver."""
+
+    receiver_use: CompactValueUse
+    attribute_name: str
+
+    def resolve_value(
+        self,
+        resolver: CompactValueResolverABC[ResolutionContextT, TargetResolutionT],
+        context: ResolutionContextT,
+    ) -> TargetResolutionT:
+        return resolver._attribute_result_value_resolution(self, context)
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -4357,11 +4380,11 @@ class _CompactFlowCollector(
 
     def _capture_callable_value(self, expression: ast.expr) -> CompactValueUse:
         if isinstance(expression, ast.Attribute):
-            # The terminal callable reference is recorded by visit_Call. Evaluate
-            # its receiver once, without adding a duplicate reference for this node.
-            self._visit_reference_evaluation(expression)
+            # The terminal callable reference is recorded by visit_Call. Retain
+            # the receiver's original value without replay or a duplicate access.
+            receiver_use = self._capture_value(expression.value)
             return self._capture_evaluated_value(
-                expression, CompactValueExpression.project(expression),
+                expression, AttributeResultValue(receiver_use, expression.attr),
             )
         return self._capture_value(expression)
 
