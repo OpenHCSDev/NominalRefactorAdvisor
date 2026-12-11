@@ -3421,18 +3421,18 @@ _LINE_IN_MESSAGE = re.compile(r"\bline \d+")
 
 
 def child_type_errors(
-    states: tuple[tuple[tuple[str, str, str], ...], ...],
+    states: tuple[tuple[tuple[str, str, str], ...], ...], inputs: PythonModuleInputs,
 ) -> tuple[dict[str, tuple[str, ...]], ...]:
-    """`TypeErrors.in_child`'s child: each state's errors through `TypeErrors.of`, in one scan."""
+    """Build each state in one scan under its caller's retained input authority."""
 
-    with ScanCache.isolated_scope():
+    with inputs.activated(), ScanCache.isolated_scope():
         return tuple(dict(TypeErrors.of(TextState(texts)).by_file) for texts in states)
 
 
 _TYPE_ERRORS_CHILD = (
     f"import os, pickle, sys; from {__name__} import {child_type_errors.__name__}; "
     f"sys.stdout.buffer.write(pickle.dumps({child_type_errors.__name__}("
-    "pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
+    "*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
 )
 """The command `TypeErrors.in_child` runs: a plain interpreter that imports only this module, so it
 never re-runs the caller's main script the way a `multiprocessing` spawn does. It leaves by
@@ -3538,10 +3538,15 @@ class TypeErrors:
     def in_child(cls, states: Sequence[SourceState]) -> tuple[TypeErrors, ...]:
         """The errors of each state's build, in order, computed by `of` in one child process:
         the first state seeds the fine-grained engine and the rest update it, as in this process,
-        but the mypy graph (~770 MB for NRA's own tree) lives and dies in the child."""
+        but the mypy graph (~770 MB for NRA's own tree) lives and dies in the child.
+        The active input authority travels once alongside all candidate states;
+        their source overlays do not replace its retained provider bytes.
+        """
 
         cls.require_available()
-        request = pickle.dumps(tuple(state.state for state in states))
+        request = pickle.dumps((
+            tuple(state.state for state in states), PythonModuleInputs.current(),
+        ))
         child = subprocess.run(
             ChildSearchPath.this_package().isolated_argv(_TYPE_ERRORS_CHILD),
             input=request,

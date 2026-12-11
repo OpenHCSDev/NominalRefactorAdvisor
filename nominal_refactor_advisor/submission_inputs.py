@@ -582,6 +582,10 @@ class SubmittedSourceCorpus(PythonModuleInputs):
     root_sources: tuple[SubmittedSourceRoot, ...]
     files: tuple[SubmittedModule, ...]
 
+    def __getstate__(self) -> dict[str, object]:
+        """Transport retained inputs, not derived parser/query caches, to children."""
+        return {'root_sources': self.root_sources, 'files': self.files}
+
     @classmethod
     def capture(cls, roots: Iterable[Path]) -> SubmittedSourceCorpus:
         logical_roots = tuple(dict.fromkeys(lexical_absolute_path(root) for root in roots))
