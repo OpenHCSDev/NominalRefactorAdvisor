@@ -15,6 +15,7 @@ from mypy.api import run as run_mypy
 from nominal_refactor_advisor import runtime_layout
 from nominal_refactor_advisor.native_compilation import NativePythonCompilation
 from nominal_refactor_advisor.runtime_layout import RuntimeManifest, RuntimeRef
+from nominal_refactor_advisor.runtime_scripts import install_isolated_scripts
 
 
 def process_main() -> int:
@@ -25,6 +26,8 @@ def process_main() -> int:
     parser.add_argument("wheel_sha256")
     args = parser.parse_args()
     ref = RuntimeRef.running()
+    if ref.manifest_path.exists():
+        raise FileExistsError(f"{ref.root}: refusing to mutate a recorded runtime")
     source_path = Path(runtime_layout.__file__).resolve(strict=True)
     if not source_path.is_relative_to(ref.root):
         raise ValueError(f"Runtime imported {source_path} outside {ref.root}")
@@ -32,6 +35,7 @@ def process_main() -> int:
     if not Path(str(package.locate_file(""))).resolve().is_relative_to(ref.root):
         raise ValueError(f"Distribution {args.package} is outside {ref.root}")
 
+    install_isolated_scripts(ref.python, ref.python.parent, package.entry_points)
     for entry in package.entry_points:
         if entry.group == "console_scripts":
             if not callable(entry.load()):

@@ -122,7 +122,7 @@ class _FromCheckoutSubcommand(_FastSubcommand):
         checkout = Path(argv[0]).resolve()
         if not (checkout / __package__ / "__init__.py").is_file():
             raise SystemExit(f"nra --from: {checkout} has no {__package__} package")
-        os.execv(sys.executable, [sys.executable, "-c", _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
+        os.execv(sys.executable, [sys.executable, "-I", "-c", _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
 
 
 # The child puts the checkout first on its path, drops it from argv, and checks the

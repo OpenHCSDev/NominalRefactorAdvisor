@@ -139,6 +139,9 @@ class RuntimePublication:
         for name in self.ref.command_names:
             if not self.ref.script(name).is_file():
                 raise ValueError(f"{self.ref.root}: missing declared script {name}")
+        self.settings.run([
+            self.ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_scripts",
+        ], cwd=self.ref.root)
         for arguments in (("--help",), ("query", "--help"), ("runtime",)):
             self.settings.run([self.ref.script("nra"), *arguments], cwd=self.ref.root)
 
