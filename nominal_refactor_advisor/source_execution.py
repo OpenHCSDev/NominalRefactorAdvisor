@@ -145,6 +145,7 @@ from nominal_refactor_advisor.product_flow import (
     CompactDefinitionResolverABC,
     CompactDefinitionSource,
     CompactDefinitionTarget,
+    CompactDescriptorAccess,
     CompactEvaluatedAssignment,
     CompactEvaluatedResult,
     CompactFlowContext,
@@ -432,6 +433,16 @@ class SourceDefinitionResultABC(CapturedReferenceResolution, SourceInstalledRetu
     """Availability of a definition result, independent of raw object identity."""
 
     creation: SourceDefinitionEntry
+
+    def native_descriptor_constructor(self) -> NativeDeclaration:
+        """Require the original native wrapper, not a decorator's source name."""
+        self.require_closed()
+        raise ValueError("Native descriptor construction remains unproved")
+
+    def native_method_descriptor(self) -> SourceNativeDecoratorApplication:
+        """Require an admitted native descriptor over this original raw function."""
+        self.require_closed()
+        raise ValueError("Native raw-function descriptor binding remains unproved")
 
     def require_available_in(self, prefix: AdmittedExecutionPrefixABC) -> None:
         """Authenticate a supplied canonical cut containing this original definition."""
@@ -760,6 +771,10 @@ class SourceFunctionActivationABC(ABC):
 class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC):
     """An original source-function invocation, not an assumed body activation."""
 
+    @property
+    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
+        return (self.callee.declaration,)
+
     @cached_property
     def callee(self) -> SourceCreatedFunctionCapture:
         value = super().callee
@@ -994,6 +1009,30 @@ class SourceNativeDecoratorApplication(
     def descriptor_argument(self) -> NativeDescriptorArgumentABC:
         return cast(NativeDescriptorArgumentABC, self.argument)
 
+    def native_descriptor_constructor(self) -> NativeDeclaration:
+        self.require_closed()
+        declaration = self.callee.require_native(NativeDescriptorResult.native_declarations)
+        NativeCreationBackend.current().require_descriptor_wrapping(declaration)
+        return declaration
+
+    def native_method_descriptor(self) -> SourceNativeDecoratorApplication:
+        self.native_descriptor_constructor()
+        if self.argument is not self.creation:
+            raise ValueError("Native method descriptor does not wrap its original raw function")
+        self.creation.require_descriptor_argument()
+        return self
+
+    def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
+        if not isinstance(other, SourceNativeDecoratorApplication):
+            return False
+        self.native_descriptor_constructor()
+        other.native_descriptor_constructor()
+        return (
+            self.creation.execution is other.creation.execution
+            and self.creation.node is other.creation.node
+            and self.index == other.index
+        )
+
     def require_closed(self) -> None:
         _ = self.native_value
         self.descriptor_argument.require_descriptor_argument()
@@ -1195,6 +1234,58 @@ class SourceObjectConstruction(DefaultObjectConstruction):
         if not isinstance(self.callee, InstanceProtocolEvidenceABC):
             raise ValueError("Callee has no instance protocol evidence")
         return self.callee
+
+
+class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectConstruction):
+    """A declaration-bound initializer signature, not an instance or body result.
+
+    The original class capture supplies its admitted creation and C3 namespace
+    cut. Only default allocation and a plain source function are projected here;
+    arbitrary later type storage, external callers and lifetime stay separate.
+    """
+
+    initializer_name: ClassVar[str] = (
+        DefaultObjectConstruction.native_constructor.declaration.__init__.__name__
+    )
+
+    @property
+    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
+        return (self.initializer.declaration,)
+
+    @cached_property
+    def callee(self) -> SourceCreatedClassCapture:
+        value = super().callee
+        if not isinstance(value, SourceCreatedClassCapture):
+            raise ValueError("Initializer signature needs its original source class")
+        return value
+
+    @cached_property
+    def initializer(self) -> SourceCreatedFunctionCapture:
+        self.require_original_operation()
+        self.callee.require_closed()
+        self.require_instance_hooks(self.allocation_hooks)
+        name = self.initializer_name
+        for ancestor in self.callee.entry.mro_type.declarations:
+            inventory = NamespaceMemberInventory(
+                self.environment.kernel, ancestor, ancestor.completion_prefix
+            )
+            if name not in inventory.names:
+                continue
+            value = ancestor.completion_member(name)
+            if not isinstance(value, SourceCreatedFunctionCapture):
+                raise ValueError("Initializer signature needs a plain source function")
+            value.require_closed()
+            return value
+        raise ValueError("Class call has no source initializer declaration")
+
+    @property
+    def signature(self) -> CompactFunctionSignature:
+        signature = self.initializer.declaration.signature_for_access(
+            CompactDescriptorAccess.INSTANCE
+        )
+        if signature is None:
+            raise ValueError("Initializer descriptor does not prove argument binding")
+        return signature
 
 
 class SourceNativeStorageABC(
@@ -2936,6 +3027,40 @@ class SourceClassBodyEntryABC(
         """Discharge the selected native fresh empty exact-dict preparation law."""
         raise NotImplementedError
 
+    def require_class_installation_at(
+        self,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> AdmittedExecutionPrefixABC:
+        """Join this activation's original class installation to its actual use cut."""
+        if resolver is not self.execution.kernel:
+            raise ValueError("Class installation belongs to another execution admission")
+        self.require_installed_result()
+        prefix = self.created_result.require_available_at(resolver, context, position)
+        self.created_result.require_native_installation(prefix)
+        return prefix
+
+    def default_instance_field_at(
+        self,
+        name: str,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> None:
+        """Require ordinary instance access/storage, not a new constructor or lifetime."""
+        raise ValueError("Selected metaclass instance field protocol remains unproved")
+
+    def stored_descriptor_at(
+        self,
+        method: ast.FunctionDef | ast.AsyncFunctionDef,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> SourceDefinitionResultABC:
+        """Require this constructor's member storage at the original use cut."""
+        raise ValueError("Selected metaclass descriptor storage remains unproved")
+
     @classmethod
     def for_definition(
         cls, execution: SourceExecutionABC, node: ast.ClassDef
@@ -3310,6 +3435,58 @@ class SourceClassEntry(SourceClassBodyEntryABC):
     def require_native_preparation(self) -> None:
         """Retain ordinary base/MRO admission before exposing the frame."""
         _ = self.mro_type
+
+    def stored_descriptor_at(
+        self,
+        method: ast.FunctionDef | ast.AsyncFunctionDef,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> SourceDefinitionResultABC:
+        """Join one original wrapped method to unchanged ordinary type storage.
+
+        Availability admits the actual use prefix, not merely class completion.
+        Opaque class writes remain unadmitted; this supplies no external-use or
+        future-activation closure for a refactoring.
+        """
+        definition = SourceCreatedFunctionCapture(self.execution, method)
+        definition.require_original_operation()
+        if (
+            definition.parent_context.flow.owner is not self.context.flow.owner
+            or method.name != definition.definition.target.bound_name
+        ):
+            raise ValueError("Descriptor definition differs from its original class binding")
+        self.require_class_installation_at(resolver, context, position)
+        result = definition.creation_results[-1]
+        constructor = result.native_descriptor_constructor()
+        actual = self.completion_member(method.name)
+        if not result.proves_same_object(actual):
+            raise ValueError("Completed class member differs from its original descriptor")
+        NativeCreationBackend.current().require_type_descriptor_storage(method.name, constructor)
+        return result
+
+    def default_instance_field_at(
+        self,
+        name: str,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> None:
+        NativeCreationBackend.current().require_plain_instance_field(name)
+        self.require_class_installation_at(resolver, context, position)
+        self.require_absent_native_hooks(DefaultObjectConstruction.construction_hooks)
+        self.require_absent_native_hooks((
+            NativeDeclaration(object.__getattribute__),
+            NativeDeclaration(object.__setattr__),
+        ))
+        for ancestor in self.mro_type.declarations:
+            names = NamespaceMemberInventory(
+                self.execution.kernel, ancestor, ancestor.completion_prefix
+            ).names
+            if CPythonClassConstructionField.SLOTS.value in names:
+                raise ValueError("Source instance slot layout remains unproved")
+            if name in names:
+                raise ValueError("Source instance field already has a class member")
 
     def _created_result(self) -> SourceCreatedClassCapture:
         return SourceCreatedClassCapture(self)

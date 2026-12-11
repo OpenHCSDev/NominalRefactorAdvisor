@@ -29,6 +29,36 @@ WorkItemT = TypeVar("WorkItemT")
 WorkResultT = TypeVar("WorkResultT")
 
 
+class ChildProcessGroup(ABC):
+    """The cancellation group a speculative child belongs to before reading inputs."""
+
+    @abstractmethod
+    def enter_child(self) -> None: ...
+
+
+class InheritedProcessGroup(ChildProcessGroup):
+    """Ordinary descendants retain their parent's cancellation group."""
+
+    def enter_child(self) -> None:
+        return None
+
+
+@dataclass(frozen=True)
+class OwnedProcessGroup(ChildProcessGroup):
+    """A child forked by a shared seed belongs to the requesting job, not that seed."""
+
+    owner: ProcessIdentity
+
+    def enter_child(self) -> None:
+        if self.owner.is_alive() is not True:
+            raise ProcessLookupError(f'Cancellation owner {self.owner} is no longer alive')
+        os.setpgid(0, self.owner.pid)
+        # Cancellation may race the join. A dead or replaced leader must never
+        # start a later comparison after the group's kill signal has passed.
+        if self.owner.is_alive() is not True:
+            raise ProcessLookupError(f'Cancellation owner {self.owner} exited during the group join')
+
+
 def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext | None:
     """Use copy-on-write workers for AST-heavy analysis pools on Linux.
 

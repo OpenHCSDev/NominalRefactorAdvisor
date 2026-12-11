@@ -59,6 +59,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.worker_plan import ChildProcessGroup, InheritedProcessGroup
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
     InferredReceiverType,
@@ -3171,10 +3172,12 @@ class FineGrainedTypeErrors:
         if not _fine_grained_update_fits(len(changed) + len(removed), self._path_by_module):
             return None
         if sys.platform.startswith("linux") and len(self._path_by_module) >= 16:
-            return self._errors_for_forked(changed, removed)
+            return self._errors_for_forked(changed, removed, InheritedProcessGroup())
         return self._errors_for_in_place(changed, removed)
 
-    def forked_errors_for(self, sources: SourceState) -> tuple[int, TypeErrors | None]:
+    def forked_errors_for(
+        self, sources: SourceState, child_group: ChildProcessGroup = InheritedProcessGroup(),
+    ) -> tuple[int, TypeErrors | None]:
         """How many modules `sources` changes or removes against this build, and the errors of
         their build from one fine-grained update in a forked child, so this build stays exactly
         as it was whatever the update does. The errors are None when the update failed or the
@@ -3186,12 +3189,13 @@ class FineGrainedTypeErrors:
             return delta, TypeErrors.from_errors_by_file(self._errors_by_file)
         if not _fine_grained_update_fits(delta, self._path_by_module):
             return delta, None
-        return delta, self._errors_for_forked(changed, removed)
+        return delta, self._errors_for_forked(changed, removed, child_group)
 
     def _errors_for_forked(
         self,
         changed: list[tuple[str, str, str]],
         removed: list[tuple[str, str]],
+        child_group: ChildProcessGroup,
     ) -> TypeErrors | None:
         """Evaluate one speculative delta in a COW child so the parent engine
         stays at its clean baseline (no revert work and no ICE corruption)."""
@@ -3205,6 +3209,7 @@ class FineGrainedTypeErrors:
                 gc.disable()
                 try:
                     try:
+                        child_group.enter_child()
                         self._options.export_types = False
                         self._manager.manager.options.export_types = False
                         result = self._errors_for_in_place(changed, removed)
