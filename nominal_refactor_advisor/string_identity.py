@@ -21,16 +21,18 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
+from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
+from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 DECLARED_NAME_ATTRIBUTES = frozenset({"declared_name", "family_name"})
@@ -89,13 +91,30 @@ class _FlattenedName(ast.NodeVisitor):
         return bool(self.names) and self.literal_text
 
 
+@dataclass(frozen=True)
+class KeyedValueSite:
+    """A literal-key write, retaining its RHS location without guessing its type."""
+
+    key: str
+    site: TextSite
+    span: SourceByteSpan
+
+
+@dataclass(frozen=True)
+class NominalKeyedValue:
+    """A keyed write whose selected call declares a nominal instance result."""
+
+    value: KeyedValueSite
+    value_class: str
+
+
 @dataclass
 class StringIdentitySites(ast.NodeVisitor):
     """One module's sites for the three rules, and the keys its functions return."""
 
     path: str
     lines: list[str]
-    keyed: list[tuple[str, str, TextSite]]
+    keyed: list[KeyedValueSite]
     compared: list[tuple[str, TextSite]]
     flattened: dict[TextSite, str]
     returned_keys: set[str]
@@ -116,13 +135,35 @@ class StringIdentitySites(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        chain = ExpressionReference.decoded(node.value).callee.attribute_chain or ()
-        constructor = chain[0] if chain and chain[0][:1].isupper() else ""
         for target in node.targets:
             for key in _SubscriptKey.of(target):
-                if constructor:
-                    self.keyed.append((constructor, key, self.site(node)))
+                self.keyed.append(
+                    KeyedValueSite(key, self.site(node), SourceByteSpan.require_node(node.value))
+                )
         self.generic_visit(node)
+
+    def nominal_keyed_values(
+        self, module: ParsedModule, repository: SourceProductFlowRepository
+    ) -> Iterator[NominalKeyedValue]:
+        """Join exact RHS calls to the existing lexical callee/return authority.
+
+        Unresolved targets and returns supply no nominal-instance proof; they
+        never become a family merely because their spelling starts uppercase.
+        """
+        if not self.keyed:
+            return
+        by_span: dict[SourceByteSpan, list[KeyedValueSite]] = defaultdict(list)
+        for value in self.keyed:
+            by_span[value.span].append(value)
+        for context in repository.source_projection(module).compact.flow_contexts:
+            for call in context.flow.calls:
+                values = by_span.get(call.source_span)
+                if values is None:
+                    continue
+                target = call.target_use.resolve(repository, context)
+                value_class = target.declared_result_class_symbol(repository, context, call)
+                if value_class is not None:
+                    yield from (NominalKeyedValue(value, value_class) for value in values)
 
     def visit_Compare(self, node: ast.Compare) -> None:
         if _EqualityOperator.any_of(node.ops):
@@ -243,7 +284,7 @@ class DeclaredNameFlattenedToText(TextSiteFinding):
 @dataclass(frozen=True)
 class LiteralKeyedFamily(TextSiteFinding):
     site: TextSite
-    constructor: str
+    value_class: str
     key: str
     keys: tuple[str, ...]
     modules: tuple[str, ...]
@@ -260,8 +301,8 @@ class LiteralKeyedFamily(TextSiteFinding):
     @property
     def summary(self) -> str:
         return (
-            f"`[\"{self.key}\"] = {self.constructor}...`: {len(self.keys)} literal keys over "
-            f"`{self.constructor}` in {len(self.modules)} modules "
+            f"`[\"{self.key}\"]` holds declared `{self.value_class}` instances: "
+            f"{len(self.keys)} literal keys in {len(self.modules)} modules "
             f"({', '.join(f'`{key}`' for key in self.keys[:6])}). Declare the family."
         )
 
@@ -297,7 +338,13 @@ def string_identity_written(
     """The three rules over `modules` (repository-relative path, parse); a site counts when its
     file is in `changed` and its line's text is absent from that file's base copy."""
 
-    sites = [StringIdentitySites.of(path, module) for path, module in modules]
+    parsed_sites = [(module, StringIdentitySites.of(path, module)) for path, module in modules]
+    repository = SourceProductFlowRepository(tuple(module for module, _ in parsed_sites))
+    keyed_by_path = {
+        sites.path: tuple(sites.nominal_keyed_values(module, repository))
+        for module, sites in parsed_sites
+    }
+    sites = [sites for _, sites in parsed_sites]
     base_lines = {
         path: frozenset(line.strip() for line in source.splitlines())
         for path, source in base_sources.items()
@@ -306,11 +353,11 @@ def string_identity_written(
     def written(site: TextSite) -> bool:
         return site.path in changed and site.text not in base_lines.get(site.path, frozenset())
 
-    keys_by_constructor: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    keys_by_class: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     returners: dict[str, set[str]] = defaultdict(set)
     for module in sites:
-        for constructor, key, site in module.keyed:
-            keys_by_constructor[constructor][key].add(site.path)
+        for keyed in keyed_by_path[module.path]:
+            keys_by_class[keyed.value_class][keyed.value.key].add(keyed.value.site.path)
         for key in module.returned_keys:
             returners[key].add(module.path)
     findings: list[DiffGateFinding] = []
@@ -320,12 +367,15 @@ def string_identity_written(
             for site, name in module.flattened.items()
             if written(site)
         )
-        for constructor, key, site in module.keyed:
-            family = keys_by_constructor[constructor]
+        for keyed in keyed_by_path[module.path]:
+            family = keys_by_class[keyed.value_class]
             spread = sorted({path for paths in family.values() for path in paths})
-            if len(spread) >= 2 and written(site):
+            if len(spread) >= 2 and written(keyed.value.site):
                 findings.append(
-                    LiteralKeyedFamily(site, constructor, key, tuple(sorted(family)), tuple(spread))
+                    LiteralKeyedFamily(
+                        keyed.value.site, keyed.value_class, keyed.value.key,
+                        tuple(sorted(family)), tuple(spread),
+                    )
                 )
         findings.extend(
             ComparesReturnedKey(site, literal, tuple(sorted(returners[literal])))

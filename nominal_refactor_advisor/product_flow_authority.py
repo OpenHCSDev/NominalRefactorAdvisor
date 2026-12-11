@@ -74,7 +74,10 @@ from nominal_refactor_advisor.collection_algebra import (
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
-from nominal_refactor_advisor.native_compilation import NativePythonCompilation
+from nominal_refactor_advisor.native_compilation import (
+    NativeFunctionExecutionMode,
+    NativePythonCompilation,
+)
 from nominal_refactor_advisor.source_identity import source_path_text
 from nominal_refactor_advisor.product_flow import (
     CompactFunctionBindingKind,
@@ -167,6 +170,15 @@ class CompactCallTargetResolution(ABC):
         """A classmethod declared to return `Self`; no declaration proves it."""
         return False
 
+    def declared_result_class_symbol(
+        self,
+        repository: ProductFlowRepository,
+        context: CompactFlowContext,
+        call: CompactFunctionCall,
+    ) -> str | None:
+        """The nominal instance type this selected call declares, if proved."""
+        return None
+
     def declared_off_line(self, line: int) -> bool:
         """A declaration at another line than the selected binding."""
         return False
@@ -222,6 +234,14 @@ class ResolvedCompactClassTarget(CompactCallTargetResolution):
     def possible_symbols(self) -> tuple[str, ...]:
         return (self.resolved_declaration.symbol,)
 
+    def declared_result_class_symbol(
+        self,
+        repository: ProductFlowRepository,
+        context: CompactFlowContext,
+        call: CompactFunctionCall,
+    ) -> str:
+        return self.resolved_declaration.symbol
+
     def resolve_construction(
         self,
         repository: ProductFlowRepository,
@@ -261,6 +281,25 @@ class ResolvedCompactFunctionTarget(CompactCallTargetResolution):
             is CompactFunctionBindingKind.CLASS_METHOD
             and self.resolved_declaration.return_annotation_expression in self_types
         )
+
+    def declared_result_class_symbol(
+        self,
+        repository: ProductFlowRepository,
+        context: CompactFlowContext,
+        call: CompactFunctionCall,
+    ) -> str | None:
+        if self.declaration.execution.mode is not NativeFunctionExecutionMode.ORDINARY:
+            return None
+        declared = repository.declared_return_class_symbol_for(
+            CompactResolvedFunctionCall(context, call, self)
+        )
+        if declared is not None:
+            return declared
+        reference = call.target_use.target.lexical_reference
+        if reference is None:
+            return None
+        owner = repository._self_returning_receiver(context, reference, line=call.line)
+        return None if owner is None else owner.symbol
 
     def declared_off_line(self, line: int) -> bool:
         return self.resolved_declaration.line != line
@@ -1248,7 +1287,13 @@ class ProductFlowRepository(
             self._local_function_target_resolution(context, target),
             (target.attribute_name,),
         )
-        owner = self._self_returning_receiver(context, target)
+        receiver_call = target.receiver_call
+        if receiver_call is None:
+            return unknown
+        reference = receiver_call.lexical_reference
+        if reference is None:
+            return unknown
+        owner = self._self_returning_receiver(context, reference, line=target.receiver_line)
         if owner is None:
             return unknown
         return self._class_method_resolution(
@@ -1258,16 +1303,16 @@ class ProductFlowRepository(
     def _self_returning_receiver(
         self,
         context: CompactFlowContext,
-        target: ReceiverAttributeCallTargetReference,
+        reference: LexicalValueReference,
+        *,
+        line: int,
     ) -> CompactIndexedClass | None:
-        receiver_call = target.receiver_call
-        reference = None if receiver_call is None else receiver_call.lexical_reference
-        if reference is None or not reference.attribute_path:
+        if not reference.attribute_path:
             return None
         owner = self._class_for_reference(
             context,
             LexicalValueReference(reference.root_name, reference.attribute_path[:-1]),
-            line=target.receiver_line,
+            line=line,
         )
         if owner is None:
             return None
