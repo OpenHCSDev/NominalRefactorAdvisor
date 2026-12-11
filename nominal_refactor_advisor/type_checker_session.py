@@ -863,7 +863,7 @@ class TypeCheckerSession(ABC):
                 or hash_digest(observed) != state.source_hash
             ):
                 raise ValueError(f'Compiler provider hash differs from its graph state: {path}')
-            identity = PythonModulePathIdentity(path, module_name)
+            identity = PythonModulePathIdentity.from_compiler_path(path, module_name)
             resolved = identity.resolved_path
             _ = identity.declared_import_root
             _ = identity.declared_resolved_path
