@@ -64,7 +64,11 @@ Read each operation's configured proof and every resulting diff before applying 
 | Make `if TYPE_CHECKING:` imports real | `nra codemod promote-guarded-import FILE` |
 | Rewrite an expression shape everywhere | `nra codemod replace-pattern 'json.dumps($X)' 'dump($X)'` |
 
-`extract-mixin` accepts one real source. It proves that the selected declarations can move, creates the provider, proves any relocation/import changes, then proves composition into every selected source. Additional sources must declare the selected members identically. The SDK uses the same selection constructor:
+### Select read paths; keep proof coverage separate
+
+Shared codemod `--root` selects source files or directory roots to read (repeatable; default `.`). Automatic context can expand those selections to enclosing package roots; `--no-auto-context` disables that widening. Admission separately includes enclosing repositories as reader inputs, even with `--no-auto-context`; selected paths are not the final reader scope. These controls do not establish the complete set of observers whose behavior must survive. Neither a single-file root nor disabled widening certifies complete observer/member coverage or guarantees lower capacity requirements. Include the context needed by the operation's proof and keep missing evidence OPEN.
+
+`extract-mixin` accepts one real source. It proves that the selected declarations can move, creates the provider, proves any relocation/import changes, then proves composition into every selected source. Additional sources must declare the selected members identically. When `--to FILE:Mixin` names the anchor's existing module, it skips relocation only: outside-observer obligations and member/C3/dataclass composition proofs remain. A same-file destination does not establish narrow completeness or capacity relief. The SDK uses the same selection constructor:
 
 ```python
 from nominal_refactor_advisor.codemod_cli import run_codemod

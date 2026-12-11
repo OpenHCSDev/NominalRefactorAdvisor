@@ -2537,7 +2537,12 @@ def _add_shared_codemod_flags(
         "--root",
         action="append",
         default=_default([]),
-        help="Repository root(s) to rewrite imports across (default: .)",
+        help=(
+            "Select source file(s) or directory root(s) to read (repeatable; default: .). "
+            "Automatic context may widen these paths to enclosing package roots; "
+            "admission also includes enclosing repositories as reader inputs. "
+            "Selection is not proof of complete observer/member coverage or a capacity guarantee."
+        ),
     )
     parser.add_argument(
         "--apply",
@@ -2573,7 +2578,12 @@ def _add_shared_codemod_flags(
         "--no-auto-context",
         action="store_true",
         default=_default(False),
-        help="Keep exact --root paths without widening to enclosing package roots",
+        help=(
+            "Disable automatic widening of selected --root read paths to enclosing package roots. "
+            "Admission still includes enclosing repositories as reader inputs. "
+            "This does not discharge outside-observer, member or C3 proof obligations, "
+            "or guarantee lower capacity requirements."
+        ),
     )
 
 
