@@ -684,13 +684,26 @@ class _QuerySource(ABC):
         self.identity = identity
         self.source_path = source_path
 
-    @abstractmethod
     def compile(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> _BoundQuerySummary:
-        """Bind the current source without changing the shared semantic facts."""
+        """Every source binds its shared facts through the same final step."""
+        return self.bind(self.module_summary(summaries, roots))
 
-    def bind(self, summary: ModuleSummary, mtime_ns: int, byte_size: int) -> _BoundQuerySummary:
+    @abstractmethod
+    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
+        """Supply facts from this source's admitted input."""
+
+    @property
+    def mtime_ns(self) -> int:
+        return 0
+
+    @property
+    @abstractmethod
+    def byte_size(self) -> int: ...
+
+    def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
         return _BoundQuerySummary(
-            summary.at_source(self.source_path, mtime_ns=mtime_ns, byte_size=byte_size), summary
+            summary.at_source(self.source_path, mtime_ns=self.mtime_ns, byte_size=self.byte_size),
+            summary,
         )
 
 
@@ -699,14 +712,27 @@ class _DiskQuerySource(_QuerySource):
         super().__init__(identity, identity.resolved_file_path)
         self.stamps = stamps
 
-    def compile(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> _BoundQuerySummary:
-        stat = self.identity.path.stat()
+    @cached_property
+    def source_stat(self) -> os.stat_result:
+        """One disk reader's observed stamp, shared by authentication and binding."""
+        return self.identity.path.stat()
+
+    @property
+    def mtime_ns(self) -> int:
+        return self.source_stat.st_mtime_ns
+
+    @property
+    def byte_size(self) -> int:
+        return self.source_stat.st_size
+
+    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
+        stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
         if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
             inputs = ModuleSummaryInput.from_digest(self.identity, stamp.syntax_digest, roots)
             summary = summaries.get(inputs)
             if summary is not None:
-                return self.bind(summary, stat.st_mtime_ns, stat.st_size)
+                return summary
         text = self.identity.path.read_text(encoding="utf-8", errors="replace")
         tree = ast.parse(text, filename=self.source_path)
         summaries.parsed_count += 1
@@ -714,7 +740,7 @@ class _DiskQuerySource(_QuerySource):
         self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
             stat.st_mtime_ns, stat.st_size, inputs.syntax_digest
         )
-        return self.bind(summary, stat.st_mtime_ns, stat.st_size)
+        return summary
 
 
 class _CapturedQuerySource(_QuerySource):
@@ -728,9 +754,13 @@ class _CapturedQuerySource(_QuerySource):
         )
         self.module = module
 
-    def compile(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> _BoundQuerySummary:
+    @property
+    def byte_size(self) -> int:
+        return len(self.module.source.encode("utf-8"))
+
+    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
         _inputs, summary = summaries.for_tree(self.identity, self.module.module, roots)
-        return self.bind(summary, 0, len(self.module.source.encode("utf-8")))
+        return summary
 
 
 class _RecordedQuerySource(_QuerySource):
@@ -743,10 +773,23 @@ class _RecordedQuerySource(_QuerySource):
         self.record = record
         self.summary = summary
 
-    def compile(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> _BoundQuerySummary:
+    @property
+    def mtime_ns(self) -> int:
+        return self.record.mtime_ns
+
+    @property
+    def byte_size(self) -> int:
+        return self.record.byte_size
+
+    def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
+        if summary is self.summary:
+            return _BoundQuerySummary(self.record, summary)
+        return super().bind(summary)
+
+    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
         if self.summary.inputs.repo_roots == roots:
             summaries.hit_count += 1
-            return _BoundQuerySummary(self.record, self.summary)
+            return self.summary
         inputs = ModuleSummaryInput.from_digest(
             self.identity, self.summary.inputs.syntax_digest, roots
         )
@@ -759,7 +802,7 @@ class _RecordedQuerySource(_QuerySource):
             # Retain the certified original bytes. Re-pickling an equal AST can
             # change incidental object sharing and manufacture a new identity.
             summary = summaries.for_input(inputs, tree, syntax)
-        return self.bind(summary, self.record.mtime_ns, self.record.byte_size)
+        return summary
 
 
 @dataclass(frozen=True)
