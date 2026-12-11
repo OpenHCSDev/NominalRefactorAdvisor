@@ -224,9 +224,8 @@ class CompactCallTargetResolution(ABC):
         context: CompactFlowContext,
         call: CompactFunctionCall,
     ) -> SourceInitializerSignatureCall | None:
-        return environment.call_authority(
-            context, call
-        ).initializer_signature_projection()
+        environment.call_authority(context, call).initializer_signature_projection()
+        return None
 
     def resolve_call(
         self, context: CompactFlowContext, call: CompactFunctionCall
