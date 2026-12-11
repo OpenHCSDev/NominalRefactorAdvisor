@@ -101,9 +101,7 @@ def type_errors_written(
     for error in head.introduced_since(base):
         if any(artifact in error.message for artifact in UNANALYZED_BASE_ARTIFACTS):
             continue
-        by_line[(Path(error.path).resolve().relative_to(repo_root).as_posix(), error.line)].append(
-            error
-        )
+        by_line[(Path(error.path).resolve().as_posix(), error.line)].append(error)
     return tuple(
         TypeErrorsWritten(path, line, tuple(errors))
         for (path, line), errors in sorted(by_line.items())

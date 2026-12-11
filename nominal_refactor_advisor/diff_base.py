@@ -2695,24 +2695,12 @@ def run_diff_base_analysis(
             scanned=anchor_analysis_root,
         ):
             t_head = time.perf_counter()
-            if head_scope is None:
-                head_modules = (
-                    parse_python_module_roots(
-                        base_scope.analysis_roots,
-                        cache_dir=cache_dir,
-                        use_parse_cache=use_parse_cache,
-                        source_policy=source_policy,
-                    )
-                    if base_scope is not None and base_scope.has_report_filter
-                    else ParsedModuleSet.of(())
-                )
-            else:
-                head_modules = parse_python_module_roots(
-                    head_scope.analysis_roots,
-                    cache_dir=cache_dir,
-                    use_parse_cache=use_parse_cache,
-                    source_policy=source_policy,
-                )
+            head_modules = parse_python_module_roots(
+                anchor_scope.analysis_roots,
+                cache_dir=cache_dir,
+                use_parse_cache=use_parse_cache,
+                source_policy=source_policy,
+            )
             head_input = DiffSourceInput.captured(head_modules, _module_sources_digest(head_modules))
             head_query_index = RepositoryQueryIndex.load(
                 repo_root, include_tests=True, parsed_modules=head_modules.modules
@@ -2767,20 +2755,18 @@ def run_diff_base_analysis(
                 head_seconds = round(time.perf_counter() - t_head, 3)
 
                 t_base = time.perf_counter()
+                base_modules = _project_base_modules(
+                    repo_root,
+                    base_commit,
+                    head_modules,
+                    anchor_scope.analysis_roots,
+                    source_policy,
+                    git_changes=git_changes,
+                    untracked_paths=untracked_paths,
+                )
                 if base_scope is None:
-                    base_modules = ParsedModuleSet.of(())
                     base_findings: tuple[RefactorFinding, ...] = ()
                 else:
-                    base_modules = _project_base_modules(
-                        repo_root,
-                        base_commit,
-                        head_modules,
-                        base_scope.analysis_roots,
-                        source_policy,
-                        git_changes=git_changes,
-                        untracked_paths=untracked_paths,
-                    )
-
                     base_result = analyze_modules_with_cache(
                         base_scope.analysis_roots,
                         base_modules,
@@ -2898,7 +2884,7 @@ def run_diff_base_analysis(
                 )
                 base_input = DiffSourceInput.captured(base_modules, _module_sources_digest(base_modules))
                 written_text_findings = tuple(
-                    written.finding()
+                    _normalize_finding_paths(written.finding(), repo_root)
                     for written in (
                         *unresolved_names_written(repo_root, changed_files, base_sources_by_path),
                         *string_identity_written(
