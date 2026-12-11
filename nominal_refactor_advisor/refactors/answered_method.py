@@ -566,8 +566,9 @@ class AnsweredMethod:
                 if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and (
                     node.value.func.id == "super"
                 ):
-                    if _enclosing_class(snapshot, parsed.file_path, node, parents) in self.family:
-                        receivers.append(self.super_read(TypedReceiver(parsed, node.value, node, where, site)))
+                    receivers.extend(self.super_references(
+                        TypedReceiver(parsed, node.value, node, where, site), parents,
+                    ))
                     continue
                 receivers.append(TypedReceiver(parsed, node.value, node, where, site))
         return receivers
@@ -577,6 +578,16 @@ class AnsweredMethod:
         by default the proof needs it gone, since no receiver typing sees it."""
 
         raise ValueError(f"{where} reaches {self.name!r} by a string")
+
+    def super_references(
+        self, receiver: TypedReceiver, parents: dict[ast.AST, ast.AST],
+    ) -> tuple[TypedReceiver, ...]:
+        """The existing family policy; native per-invocation consumers may defer it."""
+        if _enclosing_class(
+            self.snapshot, receiver.parsed.file_path, receiver.anchor, parents,
+        ) in self.family:
+            return (self.super_read(receiver),)
+        return ()
 
     def super_read(self, receiver: TypedReceiver) -> TypedReceiver:
         """A `super()` read of the member from inside the family: by default the proof

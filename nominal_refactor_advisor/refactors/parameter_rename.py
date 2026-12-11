@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import keyword as keyword_module
 from dataclasses import dataclass
+from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
@@ -36,10 +37,103 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
+from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallResolution
+from nominal_refactor_advisor.refactors.answered_method import (
+    AnsweredMethod,
+    AnsweredUse,
+    MethodCall,
+    TypedReceiver,
+)
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+
+
+class ParameterMethodCalls(AnsweredMethod):
+    """Keep super-shaped reads until the original native invocation names its ABI.
+
+    Lexical membership is neither a destination nor an exclusion proof. In
+    particular, an explicit super call outside the family still needs binding.
+    Other member operations retain AnsweredMethod's existing super policy.
+    """
+
+    def super_references(
+        self, receiver: TypedReceiver, parents: dict[ast.AST, ast.AST],
+    ) -> tuple[TypedReceiver, ...]:
+        return (receiver,)
+
+    @cached_property
+    def calls_by_target(self) -> dict[
+        tuple[str, SourceByteSpan], list[CompactFunctionCallResolution]
+    ]:
+        grouped: dict[tuple[str, SourceByteSpan], list[CompactFunctionCallResolution]] = {}
+        for resolution in self.snapshot.product_flow_repository.function_call_resolutions:
+            key = (resolution.context.file_path, resolution.call.target_use.source_span)
+            grouped.setdefault(key, []).append(resolution)
+        return grouped
+
+    def answering_parameter_calls(
+        self, keyword: str, targets: frozenset[tuple[str, SourceByteSpan]],
+    ) -> tuple[AnsweredUse, ...]:
+        repository = self.snapshot.product_flow_repository
+        declarations = tuple(
+            declaration
+            for projection in repository.product_projections
+            for declaration in projection.function_declarations
+            if (declaration.execution.compilation.file_path, declaration.source_span) in targets
+        )
+        for target in targets:
+            if sum(
+                (declaration.execution.compilation.file_path, declaration.source_span) == target
+                for declaration in declarations
+            ) != 1:
+                raise NeedsInput("Parameter target needs one exact native declaration", NeededInput.PROOF)
+        executions = tuple(
+            (declaration.execution.compilation, declaration.source_span)
+            for declaration in declarations
+        )
+        ordinary: list[TypedReceiver] = []
+        native: list[AnsweredUse] = []
+        for receiver in self.references():
+            if not receiver.may_pass_keyword(keyword):
+                continue
+            if ExpressionReference.decoded(receiver.expression).callee.attribute_chain != ("super",):
+                ordinary.append(receiver)
+                continue
+            site = receiver.site
+            if site is None or site.call is None:
+                raise NeedsInput(f"{receiver.where} needs original super invocation binding", NeededInput.PROOF)
+            resolutions = self.calls_by_target.get(
+                (site.file_path, SourceByteSpan.require_node(site.attribute))
+            )
+            if resolutions is None or len(resolutions) != 1:
+                raise NeedsInput(f"{receiver.where} needs one exact super call flow", NeededInput.PROOF)
+            resolution = resolutions[0]
+            try:
+                bound = resolution.target_resolution.require_signature_binding(
+                    repository.native_reference_environment(receiver.parsed),
+                    resolution.context, resolution.call,
+                )
+            except (TypeError, ValueError) as error:
+                raise NeedsInput(
+                    f"{receiver.where} super destination needs native binding: {error}",
+                    NeededInput.PROOF,
+                ) from error
+            selected = tuple(
+                declaration for declaration in bound
+                if (declaration.execution.compilation, declaration.source_span) in executions
+            )
+            if selected and len(selected) != len(bound):
+                raise NeedsInput(f"{receiver.where} super destination has mixed declarations", NeededInput.PROOF)
+            if selected:
+                native.append(MethodCall(site.file_path, site.attribute, site.call))
+        uses = (*self.answered_uses(self.reaching(ordinary)), *native)
+        if any(
+            other is not use and other.node in ast.walk(use.node)
+            for use in uses for other in uses
+        ):
+            raise ValueError("Parameter calls nest one answered use inside another")
+        return uses
 
 
 def all_parameter_names(args: ast.arguments) -> frozenset[str]:
@@ -539,10 +633,10 @@ class RenameFunctionParameterOperation(
         ]
 
         is_method = "." in target.qualname
-        answered: AnsweredMethod | None = None
+        answered: ParameterMethodCalls | None = None
         if is_method:
             source_class, method_name = declaring_class(snapshot, target.file_path, target.qualname)
-            answered = AnsweredMethod(snapshot, source_class, fn_node)
+            answered = ParameterMethodCalls(snapshot, source_class, fn_node)
             for override_path, override_fn in overriding_declarations(answered, method_name):
                 override_located = _locate_parameter(override_fn, self.parameter_name)
                 if override_located is not None:
@@ -586,7 +680,15 @@ class RenameFunctionParameterOperation(
         if self.new_name != self.parameter_name and not is_posonly:
             if answered is not None:
                 try:
-                    uses = answered.answering_calls_by_keyword(self.parameter_name)
+                    uses = answered.answering_parameter_calls(
+                        self.parameter_name,
+                        frozenset(
+                            (path, SourceByteSpan.require_node(fn))
+                            for path, fn, _ in method_targets
+                        ),
+                    )
+                except NeedsInput:
+                    raise
                 except ValueError as error:
                     raise NeedsInput(
                         f"renaming parameter `{target.qualname}({self.parameter_name})` needs {error}",
