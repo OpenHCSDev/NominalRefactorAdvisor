@@ -33,6 +33,7 @@ from functools import (
 import inspect
 from operator import attrgetter
 from types import (
+    CellType,
     CodeType,
     FunctionType,
 )
@@ -3813,6 +3814,12 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Conditional empty custom storage at raw native function creation only."""
         raise ValueError("Native fresh function namespace remains unproved")
 
+    def require_class_cell_result_check(
+        self, compilation: NativeCompilationIdentity,
+    ) -> None:
+        """Conditional equality at the builder's successful type/cell check only."""
+        raise ValueError("Native class-cell result check remains unproved")
+
     def function_closure_arguments(
         self, compilation: NativeCompilationIdentity,
         execution: NativeFunctionExecution, value: NativeProducedValue,
@@ -5227,6 +5234,19 @@ class CPython314CreationBackend(
     @cached_property
     def annotate_flag(self) -> int:
         return 1 << self.native_attributes.index("annotate")
+
+    def require_class_cell_result_check(
+        self, compilation: NativeCompilationIdentity,
+    ) -> None:
+        # CPython 3.14 bltinmodule.c builtin___build_class__: for a normal type
+        # result and original body-returned cell, disagreement sets cls=NULL.
+        # This is the comparison cut, BEFORE cleanup, not later cell storage.
+        if compilation.interpreter != InterpreterBuild.running():
+            raise ValueError("Class-cell check belongs to another interpreter")
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Class-cell check requires its actual native backend")
+        self.require_static_type_release(type)
+        self.require_static_type_release(CellType)
 
     def function_closure_arguments(
         self, compilation: NativeCompilationIdentity,

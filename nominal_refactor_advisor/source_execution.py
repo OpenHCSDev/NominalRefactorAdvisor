@@ -1520,6 +1520,33 @@ class SourceFreshCellCapture(SourceNativeCaptureABC):
 
 
 @dataclass(frozen=True, eq=False)
+class SourceClassCellResultCheck:
+    """A PAST native builder comparison, never a current cell read.
+
+    Successful ordinary type construction checks the original returned cell
+    against the raw class result. Cleanup, decorators and subsequent mutation
+    need separate transport proof. This receipt is deliberately NOT a captured
+    runtime value or a source-function activation.
+    """
+
+    raw_class: SourceCreatedClassCapture
+    cell: CapturedReferenceResolution
+
+    def require_closed(self) -> None:
+        self.raw_class.entry.require_class_cell_result_check(self)
+
+    @property
+    def checked_contents(self) -> SourceCreatedClassCapture:
+        self.require_closed()
+        return self.raw_class
+
+    @property
+    def native_cell(self) -> NativeProducedValue:
+        self.require_closed()
+        return self.raw_class.entry.native_tail.receipt.value
+
+
+@dataclass(frozen=True, eq=False)
 class SourceAnnotationNamespace(EmptyDictionaryCreation):
     """Fresh class-entry annotation storage; ordinary item mutations own its contents."""
 
@@ -2956,6 +2983,12 @@ class SourceClassBodyEntryABC(
         "capture.prologue.bindings"
     )
 
+    def require_class_cell_result_check(
+        self, check: SourceClassCellResultCheck,
+    ) -> None:
+        """Only an admitted ordinary type result supplies the builder check."""
+        raise ValueError("Source class-cell result check remains unproved")
+
     def require_construction_inputs(self) -> None:
         """Validate actual prepared values, without claiming constructor effects."""
         tail = self.native_tail
@@ -3471,6 +3504,27 @@ class EntryOnlyNamespaceContinuation(PreparedNamespaceContinuationABC):
 
 class SourceClassEntry(SourceClassBodyEntryABC):
     """Ordinary native type construction over the actual prepared body."""
+
+    def require_class_cell_result_check(
+        self, check: SourceClassCellResultCheck,
+    ) -> None:
+        if check.raw_class.entry is not self:
+            raise ValueError("Class-cell check belongs to another class creation")
+        check.raw_class.require_closed()
+        _ = check.raw_class.native_construction
+        field = CPythonClassConstructionField.CLASS_CELL
+        check.cell.require_class_construction_field(field, self)
+        tail = self.native_tail
+        bindings = tuple(
+            binding for binding in tail.native_bindings if binding.name == field.value
+        )
+        if len(bindings) != 1:
+            raise ValueError("Class-cell check requires one original field store")
+        if bindings[0].value is not tail.receipt.value:
+            raise ValueError("Construction cell differs from original body return")
+        NativeCreationBackend.current().require_class_cell_result_check(
+            self.capture.body.compilation,
+        )
 
     def require_native_preparation(self) -> None:
         """Retain ordinary base/MRO admission before exposing the frame."""
