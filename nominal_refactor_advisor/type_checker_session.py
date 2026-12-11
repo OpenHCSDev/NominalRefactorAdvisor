@@ -48,7 +48,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     statement_start_line,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, PythonModuleInputs, SourceModule, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import FileStat, ParsedModule, ParsedModuleFact, PythonModuleInputs, SourceModule, suspend_cyclic_gc
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
@@ -59,6 +59,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.submission_inputs import SubmittedModule, SubmittedSourceCorpus
 from nominal_refactor_advisor.worker_plan import ChildProcessGroup, InheritedProcessGroup
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
@@ -829,6 +830,66 @@ class TypeCheckerSession(ABC):
             TypeCheckerTiming(build_seconds=perf_counter() - started)
         )
         return session
+
+    @staticmethod
+    def capture_compiler_providers(
+        corpus: SubmittedSourceCorpus, graph: Mapping[str, State], filesystem: FileSystemCache,
+    ) -> SubmittedSourceCorpus:
+        """Capture a successor corpus from actual, still-current compiler reads.
+
+        This does not mutate a submitted receipt or certify fresh resolution.
+        Unseen providers, negative lookups and generative readers stay OPEN.
+        """
+        files = {source.identity.resolved_path: source for source in corpus.files}
+        hash_digest = importlib.import_module('mypy.util').hash_digest
+        for module_name, state in graph.items():
+            if state.path is None:
+                continue
+            path = Path(state.path)
+            if path.suffix not in ('.py', '.pyi'):
+                raise ValueError(f'Compiler provider is not retained Python source: {path}')
+            if state.path not in filesystem.read_cache:
+                raise ValueError(f'Compiler provider has no original byte observation: {path}')
+            observed = filesystem.read_cache[state.path]
+            if (
+                filesystem.hash_cache.get(state.path) != state.source_hash
+                or hash_digest(observed) != state.source_hash
+            ):
+                raise ValueError(f'Compiler provider hash differs from its graph state: {path}')
+            identity = PythonModulePathIdentity(path, module_name)
+            resolved = identity.resolved_path
+            _ = identity.declared_import_root
+            _ = identity.declared_resolved_path
+            if resolved in files:
+                if files[resolved].content != observed:
+                    raise ValueError(f'Compiler provider differs from retained source: {path}')
+                continue
+            # This is a NEW capture, not retroactive evidence about an old import.
+            # Revalidate newly added live providers against the compiler observation.
+            status = path.stat()
+            content = path.read_bytes()
+            after = path.stat()
+            before_signature = (
+                status.st_dev, status.st_ino, status.st_mode,
+                status.st_size, status.st_mtime_ns, status.st_ctime_ns,
+            )
+            after_signature = (
+                after.st_dev, after.st_ino, after.st_mode,
+                after.st_size, after.st_mtime_ns, after.st_ctime_ns,
+            )
+            if (
+                before_signature != after_signature
+                or content != observed
+                or len(content) != status.st_size
+            ):
+                raise ValueError(f'Compiler provider changed since its observed read: {path}')
+            if path.resolve() != resolved:
+                raise ValueError(f'Compiler provider association changed during capture: {path}')
+            files[resolved] = SubmittedModule(
+                identity, content,
+                FileStat(path=str(path), mtime_ns=status.st_mtime_ns, size=status.st_size),
+            )
+        return SubmittedSourceCorpus(corpus.root_sources, tuple(files.values()))
 
     @staticmethod
     def compiler_filesystem() -> FileSystemCache:
