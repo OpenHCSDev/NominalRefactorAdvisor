@@ -24,7 +24,7 @@ from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedGitRef, SubmittedSourceCorpus
+from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
 
 
 class _Cli(Protocol):
@@ -108,8 +108,11 @@ class AnalysisRequest(HeavyRequest):
 class DiffAnalysisRequest(AnalysisRequest):
     """A diff request retains its submitted Git identities, not just a ref spelling."""
 
-    submitted_ref: SubmittedGitRef
-    invocation: DiffInvocation
+    diff_inputs: SubmittedDiffInputs
+
+    def invoke(self) -> int:
+        with self.diff_inputs.activated():
+            return super().invoke()
 
 
 class AnalysisInvocation(ABC):
