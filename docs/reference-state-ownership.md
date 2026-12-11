@@ -16,3 +16,11 @@ Against parent `fcf0c3a77c4afeabe05d10af546bf7f7b5e3d513`:
 - Full source copies, hashes, application outputs and errors are retained under the owned checkout's `.verification/reference-state-native-v2/`, `reference-state-typing-v1/` and `reference-state-ruff-v1.json`.
 
 Current archived ScopeSettings still declares `parents`. Current archived Core already declares `_tag_names`, so the old `_tag_set` selector is stale there. Neither source inspection nor this refactor establishes ScopeSettings admission, resolves historical ambiguous imports, or provides public self-diff NEW0.
+
+## Constructor/main reconciliation
+
+Code checkpoint `f7711b85` joins main `e86bd315`, including constructor merge `73073748`. Six central constructor/activation/signature classes are AST-identical to main. Current initializer hook checks, canonical import store, availability conditions and `callee_prefix` protocol remain intact.
+
+The same eight program/reference/native-preview records match the qualified parent exactly; all previews still refuse. The namespace application still matches all 13 retained fetch/reachability records, including empty/malformed controls. Focused three-source mypy is **17 → 14, introduced0**, comparing separate physical main/join source contexts (all 21 differing Python files authenticated before each compiler process). Five-source Ruff is **15 → 15, introduced0**. No heavyweight audit was submitted.
+
+Joined receipts: `.verification/reference-state-joined-f7711b85/`, `dynamic-fetch-joined-f7711b85/`, `reconcile-typing-f7711b85/`, `reconcile-ruff-f7711b85.json`, and `reconcile-constructor-model-e86bd315.log`. These checks do not certify a complete repository audit or successful ScopeSettings rename.
