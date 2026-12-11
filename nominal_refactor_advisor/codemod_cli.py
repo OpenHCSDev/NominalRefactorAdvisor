@@ -88,11 +88,9 @@ from nominal_refactor_advisor.refactors.module_move import (
     DependencyClosureModuleSymbolSelectionOperationABC,
     DissolveModuleOperation,
     PromoteGuardedImportOperation,
-    ExtractSymbolClosureToNewModuleOperation,
-    MoveSymbolClosureToModuleOperation,
+    ExtractSymbolClosureOperation,
     RelocateModuleToNewModuleOperation,
-    RelocateSymbolClosureToModuleOperation,
-    RelocateSymbolClosureToNewModuleOperation,
+    RelocateSymbolClosureOperation,
     WholeModuleRelocationOperationABC,
 )
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import DestinationRegistrationWiring
@@ -417,33 +415,9 @@ def extract_symbol_closure_operation(
     )
     resolved_source = _resolved_posix(source_path)
     resolved_destination = _resolved_posix(destination_path)
-    destination_exists = Path(resolved_destination).exists()
     target = SourceRewriteTarget(file_path=resolved_source)
-    if destination_exists:
-        if preserve_exports:
-            return MoveSymbolClosureToModuleOperation(
-                target=target,
-                destination_path=resolved_destination,
-                root_symbol_qualnames=root_names,
-                maximum_moved_symbol_count=max_symbols,
-                stop_at_source_symbols=stop_names,
-                registration_wiring=resolved_wiring,
-                registration_anchors=resolved_anchors,
-                rationale=rationale,
-            )
-        return RelocateSymbolClosureToModuleOperation(
-            target=target,
-            destination_path=resolved_destination,
-            root_symbol_qualnames=root_names,
-            maximum_moved_symbol_count=max_symbols,
-            stop_at_source_symbols=stop_names,
-            registration_wiring=resolved_wiring,
-            registration_anchors=resolved_anchors,
-            prune_source_exports=prune_source_exports,
-            rationale=rationale,
-        )
     if preserve_exports:
-        return ExtractSymbolClosureToNewModuleOperation(
+        return ExtractSymbolClosureOperation(
             target=target,
             destination_path=resolved_destination,
             root_symbol_qualnames=root_names,
@@ -454,7 +428,7 @@ def extract_symbol_closure_operation(
             registration_anchors=resolved_anchors,
             rationale=rationale,
         )
-    return RelocateSymbolClosureToNewModuleOperation(
+    return RelocateSymbolClosureOperation(
         target=target,
         destination_path=resolved_destination,
         root_symbol_qualnames=root_names,
