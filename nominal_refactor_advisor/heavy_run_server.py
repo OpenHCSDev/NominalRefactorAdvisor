@@ -35,16 +35,17 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import wraps
 from importlib import import_module
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionServer, ExecutionWaitResult
 from zmqruntime.execution.responses import ExecutionSubmissionResponse
 from zmqruntime.messages import (
+    EndpointAudience,
     EndpointLaunch,
     EndpointLaunchMismatchError,
     ExecuteRequest,
@@ -168,10 +169,11 @@ class HeavyRunConfig(ZMQConfig):
     directories there, which removed a live server's sockets."""
 
     app_name: str = "nra"
+    code: str = field(default_factory=code_identity)
 
     def socket_root(self) -> Path:
         cache_home = str(advisor_cache_layout.persistent_cache_home().resolve())
-        digest = hashlib.sha256(f"{cache_home}:{code_identity()}".encode()).hexdigest()[:12]
+        digest = hashlib.sha256(f"{cache_home}:{self.code}".encode()).hexdigest()[:12]
         runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
         return Path(runtime) / f"nra-heavy-run-{digest}"
 
@@ -313,14 +315,29 @@ class HeavyRunServer(ExecutionServer):
         return super().has_unfinished_work() or lingering
 
 
+@dataclass(eq=False)
 class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     """A heavy run's side: start the host's server when none runs, submit, wait for the answer."""
 
+    config: HeavyRunConfig = field(default_factory=HeavyRunConfig)
+    endpoint_root: Path = field(default_factory=lambda: Path(HeavyRunClient.code_root()))
     connect_seconds: ClassVar[float] = 60.0
 
-    def __init__(self) -> None:
-        config = HeavyRunConfig()
-        super().__init__(config.default_port, persistent=True, config=config)
+    def __post_init__(self) -> None:
+        super().__init__(self.config.default_port, persistent=True, config=self.config)
+
+    @classmethod
+    def for_operation(cls, request: HeavyRequest, *, code_root: Path) -> Self:
+        """Observe its original endpoint; construction neither connects nor submits.
+
+        code_root is the original server launch root, never an archive location.
+        """
+        return cls(config=HeavyRunConfig(code=request.code), endpoint_root=code_root)
+
+    def launch(self) -> EndpointLaunch:
+        return EndpointLaunch.by_this_process(
+            str(self.endpoint_root), EndpointAudience.of_persistent(self.persistent),
+        )
 
     def serialize_task(self, task: HeavyRequest, config: None) -> ExecuteRequest:
         return ExecuteRequest(subject_id=task.operation.hex, pipeline_code=task.source(), config_params={})
