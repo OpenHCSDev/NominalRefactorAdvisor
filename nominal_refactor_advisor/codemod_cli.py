@@ -215,6 +215,7 @@ def _respect_explicit_split_subtrees(
     return tuple(refined)
 
 
+@ScanCache.scope()
 def snapshot_from_paths(
     paths: str | Path | Iterable[str | Path] = ".",
     *,
