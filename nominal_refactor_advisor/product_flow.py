@@ -4232,6 +4232,10 @@ class _CompactFlowCollector(
 ):
     """Collect one source scope without descending into nested scope bodies."""
 
+    event_index: int
+    evaluation_path: tuple[CompactEvaluationBranch, ...]
+    mutation_targets: _CompactMutationTargetCollector
+
     declaration_collector_type: ClassVar[type[_DeclarationCollector]] = (
         _DeclarationCollector
     )
@@ -4422,7 +4426,7 @@ class _CompactFlowCollector(
         self.branch_path: tuple[CompactControlBranch, ...] = ()
         self.statement_index = 0
         self.event_index = 0
-        self.evaluation_path: tuple[CompactEvaluationBranch, ...] = ()
+        self.evaluation_path = ()
         self.call_results: dict[int, CompactValueDestination] = {}
         self.mutation_kind = CompactMutationKind.ASSIGNMENT
         self.mutation_targets = _CompactMutationTargetCollector(self)
