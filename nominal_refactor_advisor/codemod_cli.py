@@ -12,6 +12,7 @@ import argparse
 import ast
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 import json
 from pathlib import Path
 import sys
@@ -28,7 +29,7 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     parse_python_module_roots,
 )
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.codemod_module_declarations import (
     ModuleSymbolTable,
@@ -2610,7 +2611,10 @@ def _relative_display(path_text: str, cwd: Path) -> str:
         return path_text
 
 
-def run_codemod_argv(argv: Sequence[str]) -> int:
+def run_codemod_argv(
+    argv: Sequence[str], *,
+    execution_options: SubmittedCodemodExecutionOptions | None = None,
+) -> int:
     """Execute `nra codemod <verb> ...` directly in Python without JSON round-trips."""
 
     parser = _build_codemod_parser()
@@ -2624,7 +2628,25 @@ def run_codemod_argv(argv: Sequence[str]) -> int:
         parser.print_help()
         return 2
 
-    return _execute_codemod_argv(CodemodInvocation(("codemod", *argv), args, verb_cls))
+    return _execute_codemod_argv(CodemodInvocation(
+        ("codemod", *argv), args, verb_cls, submitted_options=execution_options,
+    ))
+
+
+@dataclass(frozen=True)
+class SubmittedCodemodExecutionOptions(ExecutionOptions):
+    """The native codemod entry's normalized reader and publication choices."""
+
+    roots: tuple[str, ...]
+    source_policy: PythonSourcePathPolicy
+    auto_context: bool
+    exclude_paths: tuple[str, ...]
+    apply: bool
+    json: bool
+    diff: bool
+
+    def invoke(self) -> int:
+        return run_codemod_argv(tuple(sys.argv[2:]), execution_options=self)
 
 
 @dataclass(frozen=True)
@@ -2632,10 +2654,23 @@ class CodemodInvocation(AnalysisInvocation):
     argv: tuple[str, ...]
     args: argparse.Namespace
     verb_cls: type[CodemodCliVerb]
+    submitted_options: SubmittedCodemodExecutionOptions | None = field(default=None, kw_only=True)
+
+    @cached_property
+    def execution_options(self) -> SubmittedCodemodExecutionOptions:
+        if self.submitted_options is not None:
+            return self.submitted_options
+        return SubmittedCodemodExecutionOptions(
+            roots=tuple(self.args.root) if self.args.root else (".",),
+            source_policy=PythonSourcePathPolicy(include_tests=not bool(self.args.exclude_tests)),
+            auto_context=not bool(self.args.no_auto_context),
+            exclude_paths=tuple(self.args.exclude_path) if self.args.exclude_path else (),
+            apply=bool(self.args.apply), json=bool(self.args.json), diff=bool(self.args.diff),
+        )
 
     @property
     def roots(self) -> tuple[str, ...]:
-        return tuple(self.args.root) if self.args.root else (".",)
+        return self.execution_options.roots
 
     @property
     def path_scope(self) -> AnalysisPathScope:
@@ -2644,7 +2679,7 @@ class CodemodInvocation(AnalysisInvocation):
     def _live_path_scope(self) -> AnalysisPathScope:
         return AnalysisPathScope.from_requested_roots(
             tuple(Path(root) for root in self.roots),
-            auto_context=not bool(self.args.no_auto_context),
+            auto_context=self.execution_options.auto_context,
         )
 
     @property
@@ -2661,22 +2696,22 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     """Only a parsed executable command enters heavy admission."""
     args = invocation.args
     verb_cls = invocation.verb_cls
-    roots = invocation.roots
-    excluded = tuple(args.exclude_path) if args.exclude_path else ()
+    options = invocation.execution_options
+    roots = options.roots
     try:
         with CodemodProgress.run():
             CodemodProgress.phase(f"parsing {', '.join(map(str, roots))}")
             snapshot = snapshot_from_paths(
                 roots,
-                include_tests=not bool(args.exclude_tests),
-                auto_context=not bool(args.no_auto_context),
-                exclude_paths=excluded,
+                include_tests=options.source_policy.include_tests,
+                auto_context=options.auto_context,
+                exclude_paths=options.exclude_paths,
             )
             CodemodProgress.phase(f"parsed {len(snapshot.parsed_modules)} modules; proving `{args.verb}`")
             operations = verb_cls.build_operations(args, snapshot)
             result = run_codemod(
                 operations,
-                apply=bool(args.apply),
+                apply=options.apply,
                 snapshot=snapshot,
             )
     except (
@@ -2685,7 +2720,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         FileNotFoundError,
         ValueError,
     ) as error:
-        if args.json:
+        if options.json:
             print(
                 json.dumps(
                     {
@@ -2706,7 +2741,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     modified = tuple(
         path for path in result.changed_file_paths if path not in set(created)
     )
-    if args.json:
+    if options.json:
         payload: dict[str, object] = {
             "ok": result.is_clean,
             "applied": result.applied,
@@ -2720,7 +2755,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             "deleted_files": list(deleted),
             "written_files": list(result.written_paths),
         }
-        if args.diff:
+        if options.diff:
             payload["unified_diff"] = result.unified_diff()
         print(json.dumps(payload, indent=2))
         return 0 if result.is_clean else 1
@@ -2743,7 +2778,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
         print(f"  - {_relative_display(path, cwd)}")
     if not result.applied:
         print("Re-run with --apply to write these edits.")
-    if args.diff:
+    if options.diff:
         diff_text = result.unified_diff()
         if diff_text:
             print(diff_text, end="" if diff_text.endswith("\n") else "\n")

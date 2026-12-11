@@ -85,16 +85,24 @@ class HeavyRequest(ABC):
         return request
 
 
+class ExecutionOptions(ABC):
+    """Resolved options execute through their original command-line owner."""
+
+    @abstractmethod
+    def invoke(self) -> int: ...
+
+
 @dataclass(frozen=True, kw_only=True)
 class AnalysisRequest(HeavyRequest):
     """An analysis belongs to its resolved input root, independently of launch cwd."""
 
     scope: SubmittedAnalysisPathScope
     reader_roots: tuple[Path, ...]
+    execution_options: ExecutionOptions
 
     def invoke(self) -> int:
         with self.scope.activated():
-            return super().invoke()
+            return self.execution_options.invoke()
 
     def capture_inputs(self) -> SubmittedSourceCorpus:
         return SubmittedSourceCorpus.capture(self.reader_roots)
@@ -146,6 +154,12 @@ class AnalysisInvocation(ABC):
         )))
 
     @property
+    @abstractmethod
+    def execution_options(self) -> ExecutionOptions:
+        """The options already resolved by this invocation's declared owner."""
+        raise NotImplementedError
+
+    @property
     def request_owner(self) -> AnalysisInvocation:
         return self
 
@@ -154,6 +168,7 @@ class AnalysisInvocation(ABC):
             argv=self.argv,
             scope=SubmittedAnalysisPathScope.capture(self.path_scope),
             reader_roots=self.reader_roots,
+            execution_options=self.execution_options,
         )
 
     @property

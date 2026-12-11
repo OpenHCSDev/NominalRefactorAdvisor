@@ -94,7 +94,7 @@ from nominal_refactor_advisor.cache_paths import (
     default_parse_cache_dir,
     maintain_default_cache,
 )
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, DiffAnalysisRequest
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, DiffAnalysisRequest, ExecutionOptions
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
@@ -2557,6 +2557,79 @@ class SingleRootModeAuthority:
             self.parser.error(f"{self.option_name} accepts exactly one path root")
 
 
+class CliExecutionOptions(ABC):
+    """The CLI owns normalization of both live and submitted invocations."""
+
+    @abstractmethod
+    def resolve(self, invocation: CliArguments) -> SubmittedCliExecutionOptions: ...
+
+
+@dataclass(frozen=True)
+class ParsedCliExecutionOptions(CliExecutionOptions):
+    """Resolve parser inputs once, before the request enters admission."""
+
+    def resolve(self, invocation: CliArguments) -> SubmittedCliExecutionOptions:
+        parser, args = invocation.parser, invocation.args
+        JsonDocumentInputSet.from_option_paths((
+            ("--codemod-plan", (args.codemod_plan,)),
+            ("--codemod-resolve-selector", (args.codemod_resolve_selector,)),
+            ("--codemod-target-source", (args.codemod_target_source,)),
+        )).require_at_most_one_stdin(parser)
+        try:
+            profile = JsonPayloadProfile.from_cli_value(args.json_payload)
+        except ValueError as error:
+            parser.error(str(error))
+        overlap = JsonPayloadStructuralOverlapPolicy(
+            explicit_request=args.include_structural_overlap,
+            json_enabled=args.json, payload_profile=profile,
+        )
+        mode = CodemodExecutionMode.from_namespace(args, parser)
+        sequence = (invocation.selected_command_type or CliCommand).scan_plan_sequence(args)
+        config = DetectorConfig.from_namespace(args)
+        policy = PythonSourcePathPolicy(include_tests=(
+            args.include_tests
+            or any(PythonSourcePathPolicy.is_test_path(root) for root in (
+                *invocation.requested_paths, *args.context_roots,
+            ))
+            or (invocation.selected_command_type is None and mode.exact_recipe_execution(
+                sequence, projects_findings=args.codemod_project_findings,
+            ))
+        ))
+        selected = invocation.selected_command_type
+        if selected is not None:
+            config = selected.scan_detector_config(args, config)
+            policy = selected.scan_policy(args, policy, invocation.analysis_roots, config)
+        cache_dir = ParseCacheDirAuthority(
+            root=invocation.cache_root, requested_parse_cache_dir=args.cache_dir,
+            use_parse_cache=args.use_parse_cache,
+        ).parse_cache_dir()
+        return SubmittedCliExecutionOptions(
+            config, policy, mode, sequence, profile, overlap,
+            ParseCacheDirectory(parse_cache_dir=cache_dir, use_parse_cache=args.use_parse_cache),
+            args.analysis_workers,
+        )
+
+
+@dataclass(frozen=True)
+class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
+    """The original owners' resolved values, including parsed plan contents."""
+
+    detector_config: DetectorConfig
+    source_policy: PythonSourcePathPolicy
+    execution_mode: CodemodExecutionMode
+    codemod_plan_sequence: CodemodPlanSequence
+    json_payload_profile: JsonPayloadProfile
+    structural_overlap_policy: JsonPayloadStructuralOverlapPolicy
+    parse_cache: ParseCacheDirectory
+    analysis_workers: int
+
+    def resolve(self, invocation: CliArguments) -> SubmittedCliExecutionOptions:
+        return self
+
+    def invoke(self) -> int:
+        return main(execution_options=self)
+
+
 @dataclass(frozen=True)
 class CliArguments(AnalysisInvocation):
     """One parsed invocation and its declaration-derived execution context."""
@@ -2564,9 +2637,13 @@ class CliArguments(AnalysisInvocation):
     parser: argparse.ArgumentParser
     args: argparse.Namespace
     argv: tuple[str, ...]
+    options: CliExecutionOptions = field(default_factory=ParsedCliExecutionOptions, kw_only=True)
 
     @classmethod
-    def from_argv(cls, argv: tuple[str, ...]) -> Self:
+    def from_argv(
+        cls, argv: tuple[str, ...], *,
+        execution_options: CliExecutionOptions = ParsedCliExecutionOptions(),
+    ) -> Self:
         parser = argparse.ArgumentParser(
             usage=(
                 "nra query <verb> [TARGET] [ROOT] | "
@@ -2590,7 +2667,7 @@ class CliArguments(AnalysisInvocation):
             spec.add_to_parser(parser)
         args = parser.parse_args(argv)
         SearchBudgetArguments.require_search(parser, args)
-        invocation = cls(parser, args, argv)
+        invocation = cls(parser, args, argv, options=execution_options)
         invocation.require_valid()
         return invocation
 
@@ -2614,23 +2691,28 @@ class CliArguments(AnalysisInvocation):
     @property
     def request_owner(self) -> AnalysisInvocation:
         owner = self.selected_command_type
-        return self if owner is None else owner(self.parser, self.args, self.argv)
+        return self if owner is None else owner.request_invocation(self)
 
     @cached_property
+    def execution_options(self) -> SubmittedCliExecutionOptions:
+        options = self.options.resolve(self)
+        self.args.include_structural_overlap = options.structural_overlap_policy.include_structural_overlap
+        self.args.json = options.structural_overlap_policy.json_enabled
+        self.args.use_parse_cache = options.parse_cache.use_parse_cache
+        self.args.analysis_workers = options.analysis_workers
+        return options
+
+    @property
     def execution_mode(self) -> CodemodExecutionMode:
-        return CodemodExecutionMode.from_namespace(self.args, self.parser)
+        return self.execution_options.execution_mode
 
-    @cached_property
+    @property
     def detector_config(self) -> DetectorConfig:
-        return DetectorConfig.from_namespace(self.args)
+        return self.execution_options.detector_config
 
-    @cached_property
+    @property
     def codemod_plan_sequence(self) -> CodemodPlanSequence:
-        return (
-            load_codemod_plan_sequence(self.args.codemod_plan)
-            if self.args.codemod_plan is not None
-            else CodemodPlanSequence()
-        )
+        return self.execution_options.codemod_plan_sequence
 
     @cached_property
     def requested_paths(self) -> tuple[Path, ...]:
@@ -2654,29 +2736,9 @@ class CliArguments(AnalysisInvocation):
             auto_context=self.args.auto_context_root,
         )
 
-    @cached_property
+    @property
     def source_policy(self) -> PythonSourcePathPolicy:
-        """Include tests when asked, when a test path was passed directly, or when
-        executing an explicit recipe plan without finding analysis or guards."""
-
-        explicit_roots = (
-            *self.requested_paths,
-            *self.args.context_roots,
-        )
-        include_tests = (
-            self.args.include_tests
-            or any(
-                PythonSourcePathPolicy.is_test_path(root) for root in explicit_roots
-            )
-            or (
-                self.selected_command_type is None
-                and self.execution_mode.exact_recipe_execution(
-                    self.codemod_plan_sequence,
-                    projects_findings=self.args.codemod_project_findings,
-                )
-            )
-        )
-        return PythonSourcePathPolicy(include_tests=include_tests)
+        return self.execution_options.source_policy
 
     @property
     def analysis_roots(self) -> tuple[Path, ...]:
@@ -2686,13 +2748,9 @@ class CliArguments(AnalysisInvocation):
     def cache_root(self) -> Path:
         return self.path_scope.primary_analysis_root
 
-    @cached_property
+    @property
     def configured_parse_cache_dir(self) -> Path | None:
-        return ParseCacheDirAuthority(
-            root=self.cache_root,
-            requested_parse_cache_dir=self.args.cache_dir,
-            use_parse_cache=self.args.use_parse_cache,
-        ).parse_cache_dir()
+        return self.execution_options.parse_cache.parse_cache_dir
 
     @property
     def installed_family_cache_dir(self) -> Path | None:
@@ -2772,6 +2830,18 @@ class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
             cls.reject_unexpected_plan_input(parser)
 
     @classmethod
+    def scan_plan_sequence(cls, args: argparse.Namespace) -> CodemodPlanSequence:
+        return (
+            load_codemod_plan_sequence(args.codemod_plan)
+            if args.codemod_plan is not None else CodemodPlanSequence()
+        )
+
+    @classmethod
+    def request_invocation(cls, invocation: CliArguments) -> AnalysisInvocation:
+        """Prepared-scan commands get their scan state only during execution."""
+        return invocation
+
+    @classmethod
     def run_before_scan(cls, invocation: CliArguments) -> int | None:
         return None
 
@@ -2845,8 +2915,20 @@ class CliEarlyExitCommand(CliCommand):
         return None
 
     @classmethod
+    def scan_plan_sequence(cls, args: argparse.Namespace) -> CodemodPlanSequence:
+        """Early commands own their input documents; they execute no scan plan."""
+        return CodemodPlanSequence()
+
+    @classmethod
+    def request_invocation(cls, invocation: CliArguments) -> Self:
+        return cls(
+            invocation.parser, invocation.args, invocation.argv,
+            options=invocation.execution_options,
+        )
+
+    @classmethod
     def run_before_scan(cls, invocation: CliArguments) -> int | None:
-        return cls(invocation.parser, invocation.args, invocation.argv).run()
+        return cls.request_invocation(invocation).run()
 
 
 class CliReportCommand(CliEarlyExitCommand):
@@ -2934,6 +3016,7 @@ class DiffBaseCliCommand(CliReportCommand):
             argv=self.argv,
             scope=SubmittedAnalysisPathScope.capture(self.path_scope),
             reader_roots=self.reader_roots,
+            execution_options=self.execution_options,
             diff_inputs=SubmittedDiffInputs.capture(
                 self.diff_invocation, self.args.diff_base, self.source_policy,
             ),
@@ -5172,25 +5255,7 @@ def _scan_main(
 
     parser, args = invocation.parser, invocation.args
     config = invocation.detector_config
-    try:
-        json_payload_profile = JsonPayloadProfile.from_cli_value(args.json_payload)
-    except ValueError as error:
-        parser.error(str(error))
-    structural_overlap_policy = JsonPayloadStructuralOverlapPolicy(
-        explicit_request=args.include_structural_overlap,
-        json_enabled=args.json,
-        payload_profile=json_payload_profile,
-    )
-    args.include_structural_overlap = (
-        structural_overlap_policy.include_structural_overlap
-    )
-    JsonDocumentInputSet.from_option_paths(
-        (
-            ("--codemod-plan", (args.codemod_plan,)),
-            ("--codemod-resolve-selector", (args.codemod_resolve_selector,)),
-            ("--codemod-target-source", (args.codemod_target_source,)),
-        )
-    ).require_at_most_one_stdin(parser)
+    json_payload_profile = invocation.execution_options.json_payload_profile
     codemod_requested = (
         args.codemod_plan is not None
         or codemod_execution_mode.requested
@@ -5223,15 +5288,9 @@ def _scan_main(
     parse_cache_dir = invocation.configured_parse_cache_dir
     if args.use_parse_cache and args.cache_dir is None:
         maintain_default_cache()
-    parse_cache = ParseCacheDirectory(
-        parse_cache_dir=parse_cache_dir,
-        use_parse_cache=args.use_parse_cache,
-    )
+    parse_cache = invocation.execution_options.parse_cache
     analysis_cache_dir = parse_cache.analysis_cache_dir
     source_policy = invocation.source_policy
-    if selected_command_type is not None:
-        config = selected_command_type.scan_detector_config(args, config)
-        source_policy = selected_command_type.scan_policy(args, source_policy, roots, config)
     semantic_descent_cache_context = SemanticDescentGraphCacheContext.from_parse_cache(
         roots,
         parse_cache,
@@ -5486,6 +5545,7 @@ def _scan_main(
             parse_cache_dir,
             semantic_descent_analysis_source,
             codemod_execution_request,
+            options=invocation.execution_options,
         ).run()
 
     if args.include_structural_overlap:
@@ -5705,13 +5765,16 @@ def run_fix_argv(argv: tuple[str, ...]) -> int:
 
 
 @ScanCache.scope()
-def main(*, hard_exit_on_deadline: bool = False) -> int:
+def main(
+    *, hard_exit_on_deadline: bool = False,
+    execution_options: CliExecutionOptions = ParsedCliExecutionOptions(),
+) -> int:
     """Parse once, then apply the selected declaration's scan budget policy."""
     if len(sys.argv) >= 2 and sys.argv[1] == "query":
         return run_query_argv(tuple(sys.argv[2:]))
     if len(sys.argv) >= 2 and sys.argv[1] == "codemod":
         return run_codemod_argv(tuple(sys.argv[2:]))
-    invocation = CliArguments.from_argv(tuple(sys.argv[1:]))
+    invocation = CliArguments.from_argv(tuple(sys.argv[1:]), execution_options=execution_options)
     request = invocation.scan_deadline_request
     if request is None:
         return _main_without_deadline(invocation)
