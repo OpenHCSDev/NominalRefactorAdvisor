@@ -81,11 +81,10 @@ agent-comms source and is not an automatically extracted rewrite.
 
 1. `SourceModule` parses the exact reviewed BEFORE fixture. The heuristic
    string-ladder detector reports two source-spelled arms, their order and
-   chain-local else. The dedicated
-   [`tests/test_string_dispatch_ownership_lead.py`](../../../tests/test_string_dispatch_ownership_lead.py)
-   separately records ACP-shaped conjunctions and distinct decision roots
-   without pretending to resolve their effects or semantics. The tests assert
-   `FindingRecipeEvaluator.for_finding(lead) is None`.
+   chain-local else. Inspect the current lead declaration and retained source
+   observations separately for guarded conjunctions and distinct decision roots;
+   the action fixture does not certify those broader cases or their effects.
+   A source lead without a recipe is not an automatic migration.
 2. A separately authored, source-bound `ActionRehearsal` invokes the existing
    NRA `CodemodPlanSequence`: ensure imports (two stages), insert public
    Request/SetGoal/ClearGoal declarations, exact-patch `Rpc.handle`, and run a

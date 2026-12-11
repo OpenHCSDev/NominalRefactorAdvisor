@@ -290,7 +290,7 @@ obligations. Snapshot state can be deliberately independent, not a mirror to del
 
 For each application show: **old independent edit sites → new determining
 operation/declaration → derived consumers → one new-case experiment**. Keep
-NRA's [canonical pattern catalog](../../../docs/source/api/pattern_catalog.rst)
+NRA's [canonical pattern catalog](../docs/source/api/pattern_catalog.rst)
 and registered DSL operations as the tool authorities; this cookbook is the
 agent's judgment training, not a claim that every example has an automatic
 recipe. See [ownership-to-DSL](ownership-to-dsl.md) for simulation/application gates.
