@@ -1929,7 +1929,7 @@ class NewClassDestination:
 class ExtractMixinCodemodVerb(CodemodCliVerb):
     verb_name = "extract-mixin"
     help_text = (
-        "Declare members several classes declare identically once on a new mixin "
+        "Extract members from one class or identical declarations from several classes into a new mixin "
         "(in a new or existing module) and make each class compose it, proving C3, "
         "every member's owner, dataclass field order (kw_only) and imports"
     )
@@ -1938,7 +1938,7 @@ class ExtractMixinCodemodVerb(CodemodCliVerb):
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
             "--members", required=True, action="append",
-            help="Comma-separated member names every --from class declares identically",
+            help="Comma-separated members to move; additional --from classes must declare them identically",
         )
         parser.add_argument(
             "--from", dest="sources", required=True, action="append",
@@ -1951,7 +1951,7 @@ class ExtractMixinCodemodVerb(CodemodCliVerb):
         )
         parser.add_argument(
             "--doc", default="",
-            help="The mixin's one-line docstring: what it owns (default names the members and classes)",
+            help="The mixin's one-line docstring: what it owns (default names the selected members)",
         )
 
     @classmethod
@@ -1963,8 +1963,8 @@ class ExtractMixinCodemodVerb(CodemodCliVerb):
         sources = tuple(
             _resolve_class_reference(spec, snapshot) for spec in _split_symbol_list(args.sources)
         )
-        if len(sources) < 2:
-            raise ValueError("extract-mixin needs at least two --from classes")
+        if not sources:
+            raise ValueError("extract-mixin needs at least one --from class")
         destination = NewClassDestination.parsed(args.destination)
         home_module = destination.module_name(snapshot)
         anchor_module = snapshot.module_import_graph.required_module_name_for_file_path(
@@ -1972,19 +1972,11 @@ class ExtractMixinCodemodVerb(CodemodCliVerb):
         )
         members = _split_symbol_list(args.members)
         return (
-            ExtractMixinOperation(
-                target=sources[0],
+            ExtractMixinOperation.from_sources(
+                sources=sources,
                 member_names=members,
                 mixin_name=destination.class_name,
-                docstring=args.doc
-                or f"The {', '.join(members)} declarations "
-                + ", ".join(
-                    spec.rpartition(":")[2].rpartition(".")[2]
-                    for spec in _split_symbol_list(args.sources)
-                )
-                + " share.",
-                composers=sources,
-                extracted_from=sources,
+                docstring=args.doc or f"Own the {', '.join(members)} declarations.",
                 home_module=None if home_module == anchor_module else home_module,
             ),
         )

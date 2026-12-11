@@ -25,6 +25,21 @@ Scan-backed Frontier Surface
    :members:
 
 
+Explicit Member Extraction
+--------------------------
+
+One real source class is sufficient for an explicit mixin extraction. Additional
+sources must declare the selected members identically. Construct the operation
+with ``ExtractMixinOperation.from_sources`` and preview it through
+``nominal_refactor_advisor.codemod_cli.run_codemod``. The operation retains member
+movement/binding, owner-bound-value, relocation/import-cycle and composition
+proofs; it does not obtain authority from a fabricated overlap candidate.
+Unresolved native premises remain unresolved.
+
+.. automodule:: nominal_refactor_advisor.refactors.extract_mixin
+   :members: ExtractMixinOperation
+
+
 Codemod Candidate Surface
 -------------------------
 
