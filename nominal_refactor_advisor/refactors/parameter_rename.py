@@ -18,7 +18,7 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_payload import (
     RequiredStringPayloadValueCodec,
@@ -35,9 +35,12 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.local_dataflow import FunctionNode
+from nominal_refactor_advisor.native_call import CallAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
+from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
+from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 
 def all_parameter_names(args: ast.arguments) -> frozenset[str]:
@@ -55,13 +58,10 @@ def all_parameter_names(args: ast.arguments) -> frozenset[str]:
 def _locate_parameter(
     fn: FunctionNode,
     parameter_name: str,
-) -> tuple[ast.arg, bool] | None:
-    for arg in fn.args.posonlyargs:
+) -> ast.arg | None:
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
         if arg.arg == parameter_name:
-            return arg, True
-    for arg in (*fn.args.args, *fn.args.kwonlyargs):
-        if arg.arg == parameter_name:
-            return arg, False
+            return arg
     return None
 
 
@@ -341,6 +341,78 @@ def _top_level_function_call_replacements(
             )
 
 
+def _method_call_keyword_replacements(
+    answered: AnsweredMethod,
+    initializer_declarations: frozenset[FunctionNode],
+    member_receivers: frozenset[tuple[str, SourceByteSpan]],
+    member_targets: frozenset[tuple[str, SourceByteSpan]],
+    parameter_name: str,
+    new_name: str,
+    geometries: dict[str, SourceTextGeometry],
+    out: dict[str, list[SourceTextSpanReplacement]],
+) -> None:
+    snapshot = answered.snapshot
+    repository = snapshot.product_flow_repository
+    if initializer_declarations:
+        class_symbols = frozenset((answered.symbol, *answered.descendants))
+        try:
+            repository.require_tracked_class_uses(
+                class_symbols, member_receivers=member_receivers
+            )
+        except ValueError as error:
+            raise NeedsInput(
+                f"Initializer caller coverage needs {error}", NeededInput.PROOF
+            ) from error
+    for resolution in repository.function_call_resolutions:
+        if not any(
+            argument.is_unpacked or argument.name == parameter_name
+            for argument in resolution.call.arguments.keywords
+        ):
+            continue
+        parsed = snapshot.parsed_module_for_source_path(resolution.context.file_path)
+        try:
+            authority: CallAuthority
+            environment = repository.native_reference_environment(parsed)
+            if (
+                resolution.context.file_path,
+                resolution.call.target_use.source_span,
+            ) in member_targets:
+                authority = environment.call_authority(
+                    resolution.context, resolution.call
+                )
+            elif initializer_declarations:
+                initializer = resolution.target_resolution.initializer_signature_call(
+                    environment, resolution.context, resolution.call
+                )
+                if initializer is None or initializer.initializer.node not in initializer_declarations:
+                    continue
+                authority = initializer
+            else:
+                continue
+            bound_declarations = authority.require_signature_binding()
+            if not any(
+                name == parameter_name
+                for declaration in bound_declarations
+                for _, name, _ in declaration.call_signature.binding_interface
+            ):
+                continue
+        except ValueError as error:
+            raise NeedsInput(
+                f"{parsed.file_path}:{resolution.call.line} call keyword "
+                f"{parameter_name!r} needs {error}",
+                NeededInput.PROOF,
+            ) from error
+        _collect_call_keyword_replacements(
+            parsed.file_path,
+            geometry_for(snapshot, geometries, parsed.file_path),
+            authority.node,
+            bound_declarations[0].identity.qualname,
+            parameter_name,
+            new_name,
+            out,
+        )
+
+
 def _declaration_and_body_replacements(
     snapshot: CodemodSourceSnapshot,
     file_path: str,
@@ -462,13 +534,12 @@ class RenameFunctionParameterOperation(
                 NeededInput.SOURCE_CHANGE,
             )
 
-        located = _locate_parameter(fn_node, self.parameter_name)
-        if located is None:
+        primary_arg = _locate_parameter(fn_node, self.parameter_name)
+        if primary_arg is None:
             raise NeedsInput(
                 f"{target.file_path}:{fn_node.lineno} `{target.qualname}` declares no parameter {self.parameter_name!r}",
                 NeededInput.SOURCE_CHANGE,
             )
-        primary_arg, is_posonly = located
 
         geometries: dict[str, SourceTextGeometry] = {}
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
@@ -483,9 +554,9 @@ class RenameFunctionParameterOperation(
             source_class, method_name = declaring_class(snapshot, target.file_path, target.qualname)
             answered = AnsweredMethod(snapshot, source_class, fn_node)
             for override_path, override_fn in overriding_declarations(answered, method_name):
-                override_located = _locate_parameter(override_fn, self.parameter_name)
-                if override_located is not None:
-                    method_targets.append((override_path, override_fn, override_located[0]))
+                override_arg = _locate_parameter(override_fn, self.parameter_name)
+                if override_arg is not None:
+                    method_targets.append((override_path, override_fn, override_arg))
 
         if self.new_name != self.parameter_name:
             for decl_path, decl_fn, _ in method_targets:
@@ -522,7 +593,17 @@ class RenameFunctionParameterOperation(
                     replacements_by_file,
                 )
 
-        if self.new_name != self.parameter_name and not is_posonly:
+        keyword_declarations = frozenset(
+            decl_fn
+            for _, decl_fn, _ in method_targets
+            if any(
+                name == self.parameter_name
+                for _, name, _ in CompactFunctionSignature.from_arguments(
+                    decl_fn.args
+                ).binding_interface
+            )
+        )
+        if self.new_name != self.parameter_name and keyword_declarations:
             if answered is not None:
                 try:
                     uses = answered.answering_calls_by_keyword(self.parameter_name)
@@ -531,25 +612,24 @@ class RenameFunctionParameterOperation(
                         f"renaming parameter `{target.qualname}({self.parameter_name})` needs {error}",
                         NeededInput.SOURCE_CHANGE,
                     ) from error
-                parsed_by_path: dict[str, ParsedModule] = {
-                    parsed.file_path: parsed for parsed in snapshot.parsed_modules
-                }
-                for use in uses:
-                    parsed = parsed_by_path[use.file_path]
-                    parent = parsed.syntax_index.parent_by_node.get(use.attribute)
-                    if parent is None:
-                        continue
-                    for direct_call in DirectCallProbe.matched_calls(parent, use.attribute):
-                        geometry = geometry_for(snapshot, geometries, use.file_path)
-                        _collect_call_keyword_replacements(
-                            use.file_path,
-                            geometry,
-                            direct_call,
-                            target.qualname,
-                            self.parameter_name,
-                            self.new_name,
-                            replacements_by_file,
-                        )
+                _method_call_keyword_replacements(
+                    answered,
+                    frozenset(decl_fn for _, decl_fn, _ in method_targets)
+                    if fn_node.name == SourceInitializerSignatureCall.initializer_name
+                    else frozenset(),
+                    frozenset(
+                        (use.file_path, SourceByteSpan.require_node(use.attribute.value))
+                        for use in uses
+                    ),
+                    frozenset(
+                        (use.file_path, SourceByteSpan.require_node(use.attribute))
+                        for use in uses
+                    ),
+                    self.parameter_name,
+                    self.new_name,
+                    geometries,
+                    replacements_by_file,
+                )
             else:
                 decl_module = snapshot.parsed_module_for_source_path(target.file_path)
                 target_symbol = f"{decl_module.module_name}.{fn_node.name}"

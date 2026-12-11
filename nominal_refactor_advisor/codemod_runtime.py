@@ -44,6 +44,7 @@ from typing import (
     cast,
 )
 
+from nominal_refactor_advisor.codemod_call_binding import ChangedCallBindingProof
 from nominal_refactor_advisor.codemod_composed_imports import composed_import_report
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.type_checker_session import DeferredTypeChecker, SourceTexts, TypeErrors
@@ -1856,6 +1857,14 @@ class CodemodPlanDocumentPreflight:
         )
         if composed is not None:
             reports.append(composed)
+        binding = ChangedCallBindingProof(
+            self.rewrite_snapshot.product_flow_repository,
+            after_snapshot_projection.snapshot.product_flow_repository,
+            tuple(after_snapshot_projection.snapshot.parsed_modules),
+            tuple(self.rewrite_snapshot.parsed_modules),
+        ).report()
+        if binding is not None:
+            reports.append(binding)
         if not reports:
             return candidate
         return replace(

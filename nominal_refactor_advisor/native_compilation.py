@@ -3681,6 +3681,25 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Require a supported native wrapper over independently proved metadata."""
         raise ValueError("Native descriptor wrapping remains unproved")
 
+    def require_type_descriptor_storage(
+        self, name: str, constructor: NativeDeclaration
+    ) -> None:
+        """Conditional preservation by ordinary type construction, not activation.
+
+        The caller independently proves the actual builder, bases, namespace
+        and completed construction. Later effects and escaped uses require
+        their own original execution/domain evidence.
+        """
+        raise ValueError("Native type descriptor storage remains unproved")
+
+    def require_plain_instance_field(self, name: str) -> None:
+        """Conditional ordinary instance storage, not allocation or lifetime evidence.
+
+        Source evidence must supply ordinary class construction, no slots or
+        conflicting class member, and default instance getter/setter protocols.
+        """
+        raise ValueError("Native plain instance field storage remains unproved")
+
     def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
         """Require fresh descriptor construction and owner-independent name installation."""
         raise ValueError("Native cached descriptor construction remains unproved")
@@ -3727,6 +3746,12 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     ) -> None:
         """Conditional empty custom storage at raw native function creation only."""
         raise ValueError("Native fresh function namespace remains unproved")
+
+    def deferred_function_annotator(
+        self, compilation: NativeCompilationIdentity, value: NativeProducedValue
+    ) -> NativeFunctionValue:
+        """Authenticate deferred helper storage, without evaluating annotations."""
+        raise ValueError("Native deferred function annotations remain unproved")
 
     def require_nonabstract_member_type(self, value_type: type) -> None:
         """Require inert absence of ABCMeta's marker in the native type lookup.
@@ -4680,6 +4705,10 @@ class CPythonClassConstruction(NativeCreationBackend):
         for owner in (object, str, int, bool, tuple, list, dict)
     )
     abstract_member_marker = "__isabstractmethod__"
+    implicit_instance_members: ClassVar[frozenset[str]] = frozenset((
+        "__dict__", "__weakref__",
+    ))
+    """type_new's generated instance-layout descriptors, not prepared body keys."""
 
     def require_type_query(self, declaration: NativeDeclaration) -> None:
         # type(x) reads Py_TYPE(x); unlike three-operand type(), it neither
@@ -4692,6 +4721,34 @@ class CPythonClassConstruction(NativeCreationBackend):
         if declaration not in self.descriptor_wrappers:
             raise ValueError("Descriptor wrapping has no supported native contract")
         self.require_static_type_mro(declaration.declaration)
+
+    def require_type_descriptor_storage(
+        self, name: str, constructor: NativeDeclaration
+    ) -> None:
+        # type_new copies an exact prepared dictionary. An already wrapped
+        # native descriptor is not one of its automatic function adaptations.
+        # Construction fields and native metaclass precedence need other laws;
+        # neither is silently treated as an ordinary stored member here.
+        self.require_dictionary_key(name)
+        self.require_descriptor_wrapping(constructor)
+        self.require_static_type_mro(type)
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Type storage requires its actual interpreter backend")
+        if self.class_construction_fields(frozenset((name,))):
+            raise ValueError("Type construction field storage remains unproved")
+        if NativeClassMroDeclaration(type).member_owner(name) is not None:
+            raise ValueError("Native metaclass member precedence remains unproved")
+
+    def require_plain_instance_field(self, name: str) -> None:
+        self.require_dictionary_key(name)
+        self.require_static_type_mro(object)
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Instance storage requires its actual interpreter backend")
+        if (
+            name in self.implicit_instance_members
+            or NativeClassMroDeclaration(object).member_owner(name) is not None
+        ):
+            raise ValueError("Native object member storage remains unproved")
 
     def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
         if declaration not in CachedPropertyDescriptor.native_declarations:
@@ -5088,6 +5145,28 @@ class CPython314CreationBackend(
     def annotate_flag(self) -> int:
         return 1 << self.native_attributes.index("annotate")
 
+    def deferred_function_annotator(
+        self, compilation: NativeCompilationIdentity, value: NativeProducedValue
+    ) -> NativeFunctionValue:
+        self.require_fresh_function_namespace(compilation)
+        annotators: list[NativeFunctionValue] = []
+        while isinstance(value, NativeFunctionAttributeValue):
+            if value.attribute_flag == self.annotate_flag:
+                if len(value.inputs) != 2:
+                    raise ValueError("Native annotation attachment has unknown operands")
+                annotator, function = value.inputs
+                if not isinstance(annotator, NativeFunctionValue) or not isinstance(
+                    function, NativeFunctionValue
+                ):
+                    raise ValueError("Native annotation attachment requires original functions")
+                if annotator.creation is function.creation:
+                    raise ValueError("Native annotator must have its own creation")
+                annotators.append(annotator)
+            value = value.function
+        if len(annotators) != 1:
+            raise ValueError("Native function requires one deferred annotation attachment")
+        return annotators[0]
+
     @cached_property
     def attribute_flags(self) -> frozenset[int]:
         return frozenset(1 << index for index, _ in enumerate(self.native_attributes))
@@ -5357,6 +5436,18 @@ class NativePythonCompilation(SourceLineSegmentAuthority):
         self.execution_outcome.require_function(receipt)
         receipt.require_creation()
         NativeCreationBackend.current().require_fresh_function_namespace(self.identity)
+
+    def deferred_function_annotator(
+        self, receipt: NativeFunctionExecution
+    ) -> NativeFunctionValue:
+        """Join the original installed header to its backend's deferred-slot law."""
+        self.execution_outcome.require_function(receipt)
+        value = receipt.require_installation().value
+        if value is None:
+            raise ValueError("Native function annotation header has no installed operand")
+        return NativeCreationBackend.current().deferred_function_annotator(
+            self.identity, value
+        )
 
     def constant_store_for(
         self, source_span: SourceByteSpan, name: str

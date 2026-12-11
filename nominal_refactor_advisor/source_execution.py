@@ -44,6 +44,7 @@ from nominal_refactor_advisor.captured_reference import (
     InitialNativeFrame,
     InitialNativeIsland,
     InstanceProtocolEvidenceABC,
+    ImportQuery,
     NamespaceContentsABC,
     NamespaceCreationEvidenceABC,
     NamespaceEvidenceABC,
@@ -118,6 +119,7 @@ from nominal_refactor_advisor.native_compilation import (
     SourceNativeFrameOrigin,
 )
 from nominal_refactor_advisor.native_declarations import (
+    NativeConstantContentsABC,
     NativeDeclaration,
     NativeDeclarationFamily,
     NativeDictionaryKey,
@@ -145,6 +147,7 @@ from nominal_refactor_advisor.product_flow import (
     CompactDefinitionResolverABC,
     CompactDefinitionSource,
     CompactDefinitionTarget,
+    CompactDescriptorAccess,
     CompactEvaluatedAssignment,
     CompactEvaluatedResult,
     CompactFlowContext,
@@ -179,7 +182,13 @@ from nominal_refactor_advisor.product_flow import (
 )
 from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthority
 from nominal_refactor_advisor.source_entry import (
+    DeclaredNativeOperationBehavior,
+    DeclaredOperationCompletion,
+    DeclaredOperationCondition,
+    SourceDefinitionAvailabilityABC,
     ImportedSourceModuleEntryPremise,
+    SourceImportEffects,
+    SourceMemberImportAuthorityABC,
     SourceExecutionEntryABC,
     SourceModuleEntryPremise,
 )
@@ -428,10 +437,22 @@ class SourceDefinitionEntry(
         raise ValueError("Definition result application chain remains unproved")
 
 
-class SourceDefinitionResultABC(CapturedReferenceResolution, SourceInstalledReturnABC):
+class SourceDefinitionResultABC(
+    CapturedReferenceResolution, SourceInstalledReturnABC, SourceDefinitionAvailabilityABC
+):
     """Availability of a definition result, independent of raw object identity."""
 
     creation: SourceDefinitionEntry
+
+    def native_descriptor_constructor(self) -> NativeDeclaration:
+        """Require the original native wrapper, not a decorator's source name."""
+        self.require_closed()
+        raise ValueError("Native descriptor construction remains unproved")
+
+    def native_method_descriptor(self) -> SourceNativeDecoratorApplication:
+        """Require an admitted native descriptor over this original raw function."""
+        self.require_closed()
+        raise ValueError("Native raw-function descriptor binding remains unproved")
 
     def require_available_in(self, prefix: AdmittedExecutionPrefixABC) -> None:
         """Authenticate a supplied canonical cut containing this original definition."""
@@ -451,6 +472,15 @@ class SourceDefinitionResultABC(CapturedReferenceResolution, SourceInstalledRetu
         if isinstance(prefix, OpenCapturedReference):
             prefix.require_closed()
         self.require_available_in(prefix)
+        return prefix
+
+    def require_available_for(self, authority: CallAuthority) -> AdmittedExecutionPrefixABC:
+        """Consume the original caller's bounded definition-use relation."""
+        environment = authority.environment
+        if not isinstance(environment, SourceExecutionABC):
+            raise TypeError("Definition use requires its original source execution")
+        prefix = authority.prefix
+        environment.entry.require_definition_available(authority, self, prefix)
         return prefix
 
     def require_installation_name(
@@ -700,7 +730,7 @@ class SourceFunctionActivationABC(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def activation_prefix(
+    def callee_prefix(
         self, child: AdmittedExecutionPrefixABC
     ) -> AdmittedExecutionPrefixABC:
         """Join the actual invocation cut to a fresh callee interval."""
@@ -760,6 +790,10 @@ class SourceFunctionActivationABC(ABC):
 class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC):
     """An original source-function invocation, not an assumed body activation."""
 
+    @property
+    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
+        return (self.callee.declaration,)
+
     @cached_property
     def callee(self) -> SourceCreatedFunctionCapture:
         value = super().callee
@@ -770,9 +804,7 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
     @property
     def caller_prefix(self) -> AdmittedExecutionPrefixABC:
         function = self.callee
-        prefix = function.require_available_at(
-            self.environment.kernel, self.context, self.call.position
-        )
+        prefix = function.require_available_for(self)
         function.execution.entry.require_external_noninterference(prefix)
         return prefix
 
@@ -796,7 +828,7 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
     def require_argument_value(self, value: CapturedReferenceResolution) -> None:
         value.require_closed()
 
-    def activation_prefix(
+    def callee_prefix(
         self, child: AdmittedExecutionPrefixABC
     ) -> AdmittedExecutionPrefixABC:
         return FunctionInvocationPrefix(
@@ -994,6 +1026,30 @@ class SourceNativeDecoratorApplication(
     def descriptor_argument(self) -> NativeDescriptorArgumentABC:
         return cast(NativeDescriptorArgumentABC, self.argument)
 
+    def native_descriptor_constructor(self) -> NativeDeclaration:
+        self.require_closed()
+        declaration = self.callee.require_native(NativeDescriptorResult.native_declarations)
+        NativeCreationBackend.current().require_descriptor_wrapping(declaration)
+        return declaration
+
+    def native_method_descriptor(self) -> SourceNativeDecoratorApplication:
+        self.native_descriptor_constructor()
+        if self.argument is not self.creation:
+            raise ValueError("Native method descriptor does not wrap its original raw function")
+        self.creation.require_descriptor_argument()
+        return self
+
+    def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
+        if not isinstance(other, SourceNativeDecoratorApplication):
+            return False
+        self.native_descriptor_constructor()
+        other.native_descriptor_constructor()
+        return (
+            self.creation.execution is other.creation.execution
+            and self.creation.node is other.creation.node
+            and self.index == other.index
+        )
+
     def require_closed(self) -> None:
         _ = self.native_value
         self.descriptor_argument.require_descriptor_argument()
@@ -1053,7 +1109,7 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
             )
         value.require_definition_application_argument()
 
-    def activation_prefix(
+    def callee_prefix(
         self, child: AdmittedExecutionPrefixABC
     ) -> AdmittedExecutionPrefixABC:
         _ = self.caller_prefix
@@ -1195,6 +1251,62 @@ class SourceObjectConstruction(DefaultObjectConstruction):
         if not isinstance(self.callee, InstanceProtocolEvidenceABC):
             raise ValueError("Callee has no instance protocol evidence")
         return self.callee
+
+
+class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectConstruction):
+    """A declaration-bound initializer signature, not an instance or body result.
+
+    The original class capture supplies its admitted creation and C3 namespace
+    cut. Only default allocation and a plain source function are projected here;
+    arbitrary later type storage, external callers and lifetime stay separate.
+    """
+
+    initializer_name: ClassVar[str] = (
+        DefaultObjectConstruction.native_constructor.declaration.__init__.__name__
+    )
+
+    @property
+    def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
+        return (self.initializer.declaration,)
+
+    def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
+        self.callee.require_available_for(self)
+        self.callee.entry.require_absent_native_hooks(hooks)
+
+    @cached_property
+    def callee(self) -> SourceCreatedClassCapture:
+        value = super().callee
+        if not isinstance(value, SourceCreatedClassCapture):
+            raise ValueError("Initializer signature needs its original source class")
+        return value
+
+    @cached_property
+    def initializer(self) -> SourceCreatedFunctionCapture:
+        self.require_original_operation()
+        self.callee.require_closed()
+        self.require_instance_hooks(self.allocation_hooks)
+        name = self.initializer_name
+        for ancestor in self.callee.entry.mro_type.declarations:
+            inventory = NamespaceMemberInventory(
+                self.environment.kernel, ancestor, ancestor.completion_prefix
+            )
+            if name not in inventory.names:
+                continue
+            value = ancestor.completion_member(name)
+            if not isinstance(value, SourceCreatedFunctionCapture):
+                raise ValueError("Initializer signature needs a plain source function")
+            value.require_closed()
+            return value
+        raise ValueError("Class call has no source initializer declaration")
+
+    @property
+    def signature(self) -> CompactFunctionSignature:
+        signature = self.initializer.declaration.signature_for_access(
+            CompactDescriptorAccess.INSTANCE
+        )
+        if signature is None:
+            raise ValueError("Initializer descriptor does not prove argument binding")
+        return signature
 
 
 class SourceNativeStorageABC(
@@ -1845,8 +1957,21 @@ class SourceBindingReturnABC(SourceEventReturnABC, SourceInstalledReturnABC):
     event = AliasProperty[CompactMutation]("binding")
 
 
-class SourceImportStoreABC(SourceBindingReturnABC):
+class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC):
     """Original import request, its admitted source binding and native transfer."""
+
+    environment = AliasProperty[NativeReferenceEnvironment]("execution")
+    activation_context = AliasProperty[CompactFlowContext]("native_frame_context")
+    activation_prefix = AliasProperty[AdmittedExecutionPrefixABC](
+        "native_frame_prefix"
+    )
+
+    @property
+    def activation_position(self) -> CompactFlowPosition:
+        return self.binding.position
+
+    def require_operation_kind(self) -> None:
+        _ = self.origin
 
     @property
     def origin(self) -> ImportedNameOrigin:
@@ -1867,6 +1992,45 @@ class SourceImportStoreABC(SourceBindingReturnABC):
     @abstractmethod
     def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
         raise NotImplementedError
+
+    def require_native_importer(self) -> None:
+        """Authenticate the original builtin slot without admitting its effects."""
+        self.require_original_operation()
+        prefix = self.native_frame_prefix
+        importer = self.execution.kernel._slot(
+            prefix.endpoint.frame.builtins,
+            self.execution.native_import.declaration.__name__,
+            self.native_frame_context,
+            self.activation_position,
+            frozenset(),
+        )
+        if importer is None:
+            raise ValueError("Native import slot is absent")
+        importer.require_native_identity(self.execution.native_import)
+
+    def require_declared_effects(self) -> None:
+        """Consume this import's effect premise, independently of its result."""
+        self.require_native_importer()
+        self.require_original_request(self.production)
+        self.execution.entry.require_protocol_behavior(self, SourceImportEffects)
+
+    @property
+    def declared_result_namespace(self) -> NamespaceEvidenceABC:
+        """Consume an explicit result relation at the original native import cut.
+
+        This does not admit importer effects, installation, cleanup or availability
+        at any later source cut. Default completion/effect conditions cannot supply it.
+        """
+        store = self.production
+        request = self.require_original_request(store)
+        return self.execution.entry.require_import_namespace(
+            self, request, NativeCaptureSite(store.frame, request.instruction_offset)
+        )
+
+    def registered_namespace(self, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
+        """Query supplied registration, never cleanup or later frame retention."""
+        self.require_native_importer()
+        return self.execution.entry.require_import_registration(self, cut)
 
     def require_native_installation(
         self, prefix: AdmittedExecutionPrefixABC
@@ -1894,14 +2058,24 @@ class SourceModuleImportStore(SourceImportStoreABC):
         return value
 
 
-class SourceMemberImportStore(SourceImportStoreABC):
-    def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
+class SourceMemberImportStore(SourceImportStoreABC, SourceMemberImportAuthorityABC):
+    def require_original_member(self, store: NativeValueStore) -> NativeImportMemberValue:
         value = store.value
         if (
             not isinstance(value, NativeImportMemberValue)
             or value.name != self.origin.alias.name
         ):
             raise ValueError("Member import differs from its original source alias")
+        return value
+
+    @property
+    def declared_member_value(self) -> CapturedReferenceResolution:
+        """Consume the native member-read law separately from importer behavior."""
+        self.require_native_importer()
+        return self.execution.entry.require_import_member(self)
+
+    def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
+        value = self.require_original_member(store)
         (module,) = value.inputs
         store.require_value(module)
         if not isinstance(module, NativeImportValue):
@@ -1934,13 +2108,18 @@ class SourceMemberImportStore(SourceImportStoreABC):
             raise ValueError(
                 "Import cleanup does not release its original module operand"
             )
+        self.execution.entry.require_import_cleanup_registration(
+            self, prefix, NativeCaptureSite(store.frame, release.instruction_offset)
+        )
+        return release.instruction_offset
+
+    def require_initial_registration(self, prefix: AdmittedExecutionPrefixABC) -> None:
         self.execution.initial.require_registered_module_retention(
             self.execution.kernel.member_import_module_name(
-                origin, (self.native_frame_context, self.binding, frozenset())
+                self.origin, (self.native_frame_context, self.binding, frozenset())
             ),
             prefix,
         )
-        return release.instruction_offset
 
 
 class SourceDeletionReturn(SourceBindingReturnABC):
@@ -2360,6 +2539,21 @@ class SourceExecutionKernel(
     """Resolve source-created identity through the admitted creation owner."""
 
     effects: SourceExecutionABC
+
+    def _member_import_resolution(
+        self,
+        origin: ImportedNameOrigin,
+        context: ImportQuery,
+    ) -> CapturedReferenceResolution:
+        flow_context, binding, _ = context
+        operation = self.effects.source_operation(flow_context, binding)
+        authority = self.effects.import_store(operation)
+        if not isinstance(authority, SourceMemberImportStore):
+            raise ValueError("Member capture requires its original member import")
+        if authority.origin is not origin:
+            raise ValueError("Member capture belongs to another original import origin")
+        native = super()._member_import_resolution(origin, context)
+        return self.effects.entry.resolve_import_member(authority, native)
 
     def require_interval_frame(self, interval: SingleFlowPrefix) -> None:
         context = interval.context
@@ -2936,6 +3130,40 @@ class SourceClassBodyEntryABC(
         """Discharge the selected native fresh empty exact-dict preparation law."""
         raise NotImplementedError
 
+    def require_class_installation_at(
+        self,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> AdmittedExecutionPrefixABC:
+        """Join this activation's original class installation to its actual use cut."""
+        if resolver is not self.execution.kernel:
+            raise ValueError("Class installation belongs to another execution admission")
+        self.require_installed_result()
+        prefix = self.created_result.require_available_at(resolver, context, position)
+        self.created_result.require_native_installation(prefix)
+        return prefix
+
+    def default_instance_field_at(
+        self,
+        name: str,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> None:
+        """Require ordinary instance access/storage, not a new constructor or lifetime."""
+        raise ValueError("Selected metaclass instance field protocol remains unproved")
+
+    def stored_descriptor_at(
+        self,
+        method: ast.FunctionDef | ast.AsyncFunctionDef,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> SourceDefinitionResultABC:
+        """Require this constructor's member storage at the original use cut."""
+        raise ValueError("Selected metaclass descriptor storage remains unproved")
+
     @classmethod
     def for_definition(
         cls, execution: SourceExecutionABC, node: ast.ClassDef
@@ -3311,6 +3539,58 @@ class SourceClassEntry(SourceClassBodyEntryABC):
         """Retain ordinary base/MRO admission before exposing the frame."""
         _ = self.mro_type
 
+    def stored_descriptor_at(
+        self,
+        method: ast.FunctionDef | ast.AsyncFunctionDef,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> SourceDefinitionResultABC:
+        """Join one original wrapped method to unchanged ordinary type storage.
+
+        Availability admits the actual use prefix, not merely class completion.
+        Opaque class writes remain unadmitted; this supplies no external-use or
+        future-activation closure for a refactoring.
+        """
+        definition = SourceCreatedFunctionCapture(self.execution, method)
+        definition.require_original_operation()
+        if (
+            definition.parent_context.flow.owner is not self.context.flow.owner
+            or method.name != definition.definition.target.bound_name
+        ):
+            raise ValueError("Descriptor definition differs from its original class binding")
+        self.require_class_installation_at(resolver, context, position)
+        result = definition.creation_results[-1]
+        constructor = result.native_descriptor_constructor()
+        actual = self.completion_member(method.name)
+        if not result.proves_same_object(actual):
+            raise ValueError("Completed class member differs from its original descriptor")
+        NativeCreationBackend.current().require_type_descriptor_storage(method.name, constructor)
+        return result
+
+    def default_instance_field_at(
+        self,
+        name: str,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> None:
+        NativeCreationBackend.current().require_plain_instance_field(name)
+        self.require_class_installation_at(resolver, context, position)
+        self.require_absent_native_hooks(DefaultObjectConstruction.construction_hooks)
+        self.require_absent_native_hooks((
+            NativeDeclaration(object.__getattribute__),
+            NativeDeclaration(object.__setattr__),
+        ))
+        for ancestor in self.mro_type.declarations:
+            names = NamespaceMemberInventory(
+                self.execution.kernel, ancestor, ancestor.completion_prefix
+            ).names
+            if CPythonClassConstructionField.SLOTS.value in names:
+                raise ValueError("Source instance slot layout remains unproved")
+            if name in names:
+                raise ValueError("Source instance field already has a class member")
+
     def _created_result(self) -> SourceCreatedClassCapture:
         return SourceCreatedClassCapture(self)
 
@@ -3532,7 +3812,7 @@ class SourceExecutionABC(
     source = AliasProperty[SourceProductFlowProjection]("entry.source")
     initial = AliasProperty[InitialNativeIsland]("entry.initial")
 
-    native_import: ClassVar[NativeDeclaration] = NativeDeclaration(builtins.__import__)
+    native_import: ClassVar[NativeDeclaration] = SourceImportEffects.native_declarations[0]
 
     @property
     def fast_local_bindings(self) -> tuple[NativeBindingTransfer, ...]:
@@ -3625,28 +3905,28 @@ class SourceExecutionABC(
         self._require_storage_operation(operation)
         return self.kernel.assignment_value(context, mutation)
 
-    def require_import_operation(self, operation: SourceFlowOperation) -> None:
+    def import_store(self, operation: SourceFlowOperation) -> SourceImportStoreABC:
+        """Select the existing original import owner, never a second resolver."""
         mutation = operation.event
         if not isinstance(mutation, CompactMutation) or not isinstance(
             mutation.target, CompactImportTarget
         ):
             raise ValueError("Import proof requires an actual import binding operation")
-        context = self.context_for_owner(operation.owner)
-        if self.source_operation(context, mutation) is not operation:
+        authority = SourceCompletionResolver(self).resolve(mutation)
+        if (
+            not isinstance(authority, SourceImportStoreABC)
+            or authority.operation is not operation
+        ):
             raise ValueError("Import proof requires the original source operation")
-        prefix = self.required_prefix(context, operation.position)
-        importer = self.kernel._slot(
-            prefix.endpoint.frame.builtins,
-            self.native_import.declaration.__name__,
-            context,
-            operation.position,
-            frozenset(),
-        )
-        if importer is None:
-            raise ValueError("Native import slot is absent")
-        importer.require_native_identity(self.native_import)
-        mutation.target.origin.resolve(
-            self.kernel, (context, mutation, frozenset())
+        authority.require_original_operation()
+        return authority
+
+    def require_import_operation(self, operation: SourceFlowOperation) -> None:
+        authority = self.import_store(operation)
+        authority.require_native_importer()
+        authority.origin.resolve(
+            self.kernel,
+            (authority.native_frame_context, authority.binding, frozenset()),
         ).require_closed()
         self._require_binding_operation(operation)
 
@@ -4066,7 +4346,7 @@ class SourceFunctionEntry(
         self, position: CompactFlowPosition | None, kernel: CapturedReferenceKernel
     ) -> AdmittedExecutionPrefixABC:
         self.require_admitted(kernel.initial)
-        return self.activation.activation_prefix(
+        return self.activation.callee_prefix(
             CapturedFlowPrefix(self.context, self.frame, position, kernel=kernel)
         )
 
@@ -4087,6 +4367,68 @@ class SourceFunctionEntry(
         self, authority: SourceActivationAuthorityABC
     ) -> None:
         self.activation.callee.execution.entry.require_operation_completion(authority)
+
+    def require_definition_available(
+        self,
+        authority: SourceActivationAuthorityABC,
+        value: SourceDefinitionAvailabilityABC,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        self.activation.callee.execution.entry.require_definition_available(
+            authority, value, prefix
+        )
+
+    def require_protocol_behavior(
+        self,
+        authority: SourceActivationAuthorityABC,
+        protocol: type[NativeDeclarationFamily],
+    ) -> None:
+        self.activation.callee.execution.entry.require_protocol_behavior(
+            authority, protocol
+        )
+
+    def require_import_namespace(
+        self,
+        authority: SourceActivationAuthorityABC,
+        request: NativeImportValue,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        return self.activation.callee.execution.entry.require_import_namespace(
+            authority, request, cut
+        )
+
+    def require_import_registration(
+        self,
+        authority: SourceActivationAuthorityABC,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        return self.activation.callee.execution.entry.require_import_registration(
+            authority, cut
+        )
+
+    def require_import_member(
+        self, authority: SourceActivationAuthorityABC
+    ) -> CapturedReferenceResolution:
+        return self.activation.callee.execution.entry.require_import_member(authority)
+
+    def resolve_import_member(
+        self,
+        authority: SourceActivationAuthorityABC,
+        native: CapturedReferenceResolution,
+    ) -> CapturedReferenceResolution:
+        return self.activation.callee.execution.entry.resolve_import_member(
+            authority, native
+        )
+
+    def require_import_cleanup_registration(
+        self,
+        authority: SourceMemberImportAuthorityABC,
+        prefix: AdmittedExecutionPrefixABC,
+        cut: NativeCaptureSite,
+    ) -> None:
+        self.activation.callee.execution.entry.require_import_cleanup_registration(
+            authority, prefix, cut
+        )
 
     def require_native_creator(self, execution: ExactNativeFunctionExecution) -> None:
         self.require_admitted(self.initial)
@@ -4254,11 +4596,310 @@ class SourceFunctionExecution(SourceExecutionABC, CompactBranchPredicateResolver
             raise TypeError("Function execution requires an actual function entry")
 
 
+@dataclass(frozen=True, eq=False)
+class SourceModuleCompletion(SourceNativeFrameResolver):
+    """One module's completed source cut and original native return.
+
+    Completion does not establish which import selected this activation, the
+    module object returned by the loader, or retention after another activation.
+    """
+
+    execution: SourceModuleExecution
+    native_frame_context = AliasProperty[CompactFlowContext]("execution.entry.context")
+
+    @cached_property
+    def native_frame_prefix(self) -> AdmittedExecutionPrefixABC:
+        return self.execution.required_prefix(self.native_frame_context, None)
+
+    @cached_property
+    def source_completion(self) -> SourceCompletedReturnABC:
+        completion = SourceCompletionResolver(self.execution).completed_body(
+            self.native_frame_context
+        )
+        if completion is None:
+            raise ValueError("Event-free module completion needs its native entry return")
+        return completion
+
+    @cached_property
+    def receipt(self) -> NativeReturn:
+        completion = self.source_completion
+        prefix = self.native_frame_prefix
+        if self.execution.require_terminal_evaluation(
+            completion.completion_evaluation
+        ) is not prefix:
+            raise ValueError("Module completion has a different original source cut")
+        receipt = completion.return_continuation(prefix)
+        receipt.frame.resolve(self)
+        if not isinstance(receipt.value, NativeConstantContentsABC):
+            raise ValueError("Module completion has no proven native terminal value")
+        receipt.value.require_constant_contents(None)
+        return receipt
+
+    def require_closed(self) -> None:
+        _ = self.receipt
+
+    def member(self, name: str) -> CapturedReferenceResolution:
+        self.require_closed()
+        value = self.execution.kernel._namespace_resolution(
+            self.execution.entry, name, self.native_frame_prefix, frozenset()
+        )
+        if value is None:
+            raise ValueError("Completed module has no stored member")
+        value.require_closed()
+        return value
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportResult(DeclaredOperationCompletion):
+    """Explicit target-result premise, never inferred from loader metadata.
+
+    The supplier asserts that this original native import returned an exact module
+    whose namespace is the completed activation's entry at validity_cut. Matching
+    these endpoints checks the premise's association, not whether a target run
+    satisfies it. Importer effects, cleanup and subsequent retention are separate.
+    """
+
+    request: NativeImportValue
+    completion: SourceModuleCompletion
+    validity_cut: NativeCaptureSite
+
+    def require_import_namespace(
+        self,
+        authority: SourceActivationAuthorityABC,
+        request: NativeImportValue,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        authority.require_original_operation()
+        if authority.operation is not self.operation:
+            raise ValueError("Import result condition belongs to another operation")
+        event = self.operation.event
+        if not isinstance(event, CompactMutation) or not isinstance(
+            event.target, CompactImportTarget
+        ):
+            raise ValueError("Import result condition requires an original import")
+        if request is not self.request:
+            raise ValueError("Import result condition belongs to another native request")
+        if (
+            cut.frame is not self.validity_cut.frame
+            or cut.instruction_offset != self.validity_cut.instruction_offset
+            or cut.instruction_offset != request.instruction_offset
+        ):
+            raise ValueError("Import result condition has a different native validity cut")
+        if (
+            self.completion.execution.initial
+            is not authority.environment.kernel.initial
+        ):
+            raise ValueError("Import result condition belongs to another native island")
+        self.completion.require_closed()
+        return self.completion.execution.entry
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportMember(DeclaredSourceModuleImportResult):
+    """Supplied no-callback dictionary-slot read at the original IMPORT_FROM.
+
+    The target premise asserts that this member instruction returns the existing
+    completed namespace slot, unchanged since module completion, without invoking
+    attribute hooks or the import fallback. No arbitrary result value is supplied:
+    the completed activation owns the slot and its independently closed value.
+    This law covers this member read only, not importer effects, storage, cleanup,
+    registration or availability after the native instruction.
+    """
+
+    def resolve_import_member(
+        self,
+        authority: SourceActivationAuthorityABC,
+        native: CapturedReferenceResolution,
+    ) -> CapturedReferenceResolution:
+        if not isinstance(authority, SourceMemberImportStore):
+            raise ValueError("Member capture requires its original member import")
+        authority.require_declared_effects()
+        return self.require_import_member(authority)
+
+    def require_import_member(
+        self, authority: SourceActivationAuthorityABC
+    ) -> CapturedReferenceResolution:
+        if not isinstance(authority, SourceMemberImportStore):
+            raise ValueError("Import member read requires its original member store")
+        authority.require_native_importer()
+        store = authority.production
+        member = authority.require_original_member(store)
+        request = authority.require_original_request(store)
+        self.require_import_namespace(
+            authority,
+            request,
+            NativeCaptureSite(store.frame, request.instruction_offset),
+        )
+        if member.instruction_offset <= request.instruction_offset:
+            raise ValueError("Import member read must follow its original module request")
+        return self.completion.member(member.name)
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportRegistration(DeclaredSourceModuleImportResult):
+    """Supplied exact registration from import return through one native suffix.
+
+    The target premise asserts the returned module remains registered under its
+    original requested module association throughout this interval, including
+    member callbacks. A matching continuation authenticates the interval, not
+    that a target satisfies it. No effects, release safety, source binding or
+    subsequent frame availability follow from this contract.
+    """
+
+    continuation: NativeReturn
+
+    def require_import_cleanup_registration(
+        self,
+        authority: SourceMemberImportAuthorityABC,
+        prefix: AdmittedExecutionPrefixABC,
+        cut: NativeCaptureSite,
+    ) -> None:
+        self.require_import_registration(authority, cut)
+
+    def require_import_registration(
+        self,
+        authority: SourceActivationAuthorityABC,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        if not isinstance(authority, SourceImportStoreABC):
+            raise ValueError("Import registration requires its original import store")
+        authority.require_native_importer()
+        store = authority.production
+        request = authority.require_original_request(store)
+        namespace = self.require_import_namespace(
+            authority,
+            request,
+            NativeCaptureSite(store.frame, request.instruction_offset),
+        )
+        continuation = store.require_return()
+        if continuation is not self.continuation:
+            raise ValueError("Import registration belongs to another native continuation")
+        if (
+            cut.frame is not continuation.frame
+            or cut.instruction_offset < request.instruction_offset
+            or cut.instruction_offset > continuation.instruction_offset
+        ):
+            raise ValueError("Import registration cut is outside its native interval")
+        if not (
+            cut.instruction_offset == continuation.instruction_offset
+            or any(
+                value.instruction_offset == cut.instruction_offset
+                for value in continuation.values
+            )
+            or any(
+                binding.instruction_offset == cut.instruction_offset
+                for binding in continuation.stores
+            )
+        ):
+            raise ValueError("Import registration cut has no original native instruction")
+        return namespace
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportBehavior(
+    DeclaredSourceModuleImportResult, DeclaredNativeOperationBehavior
+):
+    """Explicit result and effect premises composed; neither derives the other."""
+
+
+@dataclass(frozen=True)
+class SourceDefinitionUseInventory(SourceNativeOperandInventoryABC, SourceNativeFrameResolver):
+    """The original caller's operand inventory at its canonical pre-call cut."""
+
+    execution: SourceExecutionABC
+    prefix: AdmittedExecutionPrefixABC
+    continuation: NativeReturn
+
+    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC]("prefix")
+    native_frame_prefix = AliasProperty[AdmittedExecutionPrefixABC]("prefix")
+    native_frame_context = AliasProperty[CompactFlowContext](
+        "source_completion_prefix.endpoint.context"
+    )
+
+    def _require_native_production(self, value: NativeProducedValue) -> None:
+        self.continuation.require_value(value)
+
+
+@dataclass(frozen=True)
+class DeclaredImportedDefinitionUse(DeclaredOperationCondition):
+    """Supplied retention of one imported definition through one original call cut.
+
+    The target input asserts the installed imported definition remains the same
+    unmodified definition/protocol input through this invocation's native cut.
+    Association validates the completed export, original import installation and
+    actual native callable operand. It does not observe this target law, promise
+    successful invocation, constrain callbacks or retain later global storage.
+    """
+
+    import_operation: SourceFlowOperation
+    continuation: NativeReturn
+    invocation: NativeCallValue
+
+    def require_definition_available(
+        self,
+        authority: SourceActivationAuthorityABC,
+        value: SourceDefinitionAvailabilityABC,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        if not isinstance(authority, CallAuthority) or not isinstance(
+            value, SourceDefinitionResultABC
+        ):
+            raise TypeError("Imported definition use requires its original source call")
+        execution = authority.environment
+        if not isinstance(execution, SourceExecutionABC):
+            raise TypeError("Imported definition use requires its source execution")
+        authority.require_original_operation()
+        if authority.operation is not self.operation or authority.prefix is not prefix:
+            raise ValueError("Imported definition use belongs to another original cut")
+        event = self.import_operation.event
+        if (
+            execution.source.event_operation(event) is not self.import_operation
+            or not isinstance(event, CompactMutation)
+        ):
+            raise ValueError("Definition retention requires its original import operation")
+        imported = SourceCompletionResolver(execution).resolve(event)
+        if not isinstance(imported, SourceMemberImportStore):
+            raise ValueError("Definition retention requires a member import")
+        execution.require_import_operation(imported.operation)
+        installed = imported.require_native_installation(prefix)
+        imported.native_completion_offset(prefix)
+        if imported.production.require_return() is not self.continuation:
+            raise ValueError("Definition use belongs to another native continuation")
+        self.continuation.require_value(self.invocation)
+        if (
+            self.invocation.source_span != SourceByteSpan.require_node(authority.node)
+            or self.invocation.instruction_offset <= installed.instruction_offset
+        ):
+            raise ValueError("Definition use has a different original native invocation")
+        inventory = SourceDefinitionUseInventory(execution, prefix, self.continuation)
+        self.continuation.frame.resolve(inventory)
+        read = execution.source.reference_reads_by_node[authority.node.func]
+        actual = SourceNativeOperandJoin(inventory, read).require_join(
+            self.invocation.callee
+        )
+        exported = execution.entry.require_import_member(imported)
+        if not actual.proves_same_object(value) or not exported.proves_same_object(value):
+            raise ValueError("Retained definition differs from its imported callable")
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportMemberBehavior(
+    DeclaredSourceModuleImportMember,
+    DeclaredSourceModuleImportRegistration,
+    DeclaredNativeOperationBehavior,
+):
+    """Independent member-read, registration and importer-effect premises."""
+
+
 @dataclass(eq=False)
 class SourceModuleExecution(SourceExecutionABC):
     """Fresh module execution with its declared loader and native entry work."""
 
     entry: SourceModuleEntryPremise
+
+    @cached_property
+    def completion(self) -> SourceModuleCompletion:
+        return SourceModuleCompletion(self)
 
     @cached_property
     def initial_contents(self) -> SourceModuleEntryContents:

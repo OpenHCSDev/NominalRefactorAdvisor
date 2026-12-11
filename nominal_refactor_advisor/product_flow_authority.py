@@ -99,6 +99,7 @@ from nominal_refactor_advisor.product_flow import (
     CompactFunctionCall,
     CompactFunctionDeclaration,
     CompactFunctionTargetResolutionViolation as CompactFunctionTargetResolutionViolation,
+    CompactLocalSignatureObserver,
     CompactMutation,
     CompactMutationResolverABC,
     CompactProductConstruction,
@@ -109,6 +110,11 @@ from nominal_refactor_advisor.product_flow import (
     CompactVariableAnnotationTarget,
     CurrentClassMemberMethodReference,
     SourceProductFlowProjection,
+)
+from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
+from nominal_refactor_advisor.source_execution import (
+    SourceFunctionCall,
+    SourceInitializerSignatureCall,
 )
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -207,6 +213,26 @@ class CompactCallTargetResolution(ABC):
     ) -> CompactCallTargetResolution:
         return self
 
+    def require_signature_binding(
+        self,
+        environment: NativeReferenceEnvironment,
+        context: CompactFlowContext,
+        call: CompactFunctionCall,
+    ) -> tuple[CompactFunctionDeclaration, ...]:
+        return environment.call_authority(context, call).require_signature_binding()
+
+    def initializer_signature_call(
+        self,
+        environment: NativeReferenceEnvironment,
+        context: CompactFlowContext,
+        call: CompactFunctionCall,
+    ) -> SourceInitializerSignatureCall | None:
+        authority = environment.call_authority(context, call)
+        if isinstance(authority, SourceFunctionCall):
+            authority.callee.require_closed()
+            return None
+        raise ValueError("Class-call target is not uniquely selected")
+
     def resolve_call(
         self, context: CompactFlowContext, call: CompactFunctionCall
     ) -> CompactFunctionCallResolution:
@@ -242,6 +268,33 @@ class ResolvedCompactClassTarget(CompactCallTargetResolution):
         call: CompactFunctionCall,
     ) -> str:
         return self.resolved_declaration.symbol
+
+    def require_signature_binding(
+        self,
+        environment: NativeReferenceEnvironment,
+        context: CompactFlowContext,
+        call: CompactFunctionCall,
+    ) -> tuple[CompactFunctionDeclaration, ...]:
+        return self.initializer_signature_call(
+            environment, context, call
+        ).require_signature_binding()
+
+    def initializer_signature_call(
+        self,
+        environment: NativeReferenceEnvironment,
+        context: CompactFlowContext,
+        call: CompactFunctionCall,
+    ) -> SourceInitializerSignatureCall:
+        authority = SourceInitializerSignatureCall.for_call(environment, context, call)
+        entry = authority.callee.entry
+        declaration = self.resolved_declaration
+        if (
+            entry.execution.module.file_path,
+            entry.qualified_name,
+            entry.node.lineno,
+        ) != (declaration.file_path, declaration.symbol, declaration.line):
+            raise ValueError("Class-call capture differs from its selected declaration")
+        return authority
 
     def resolve_construction(
         self,
@@ -648,16 +701,15 @@ class CompactCallableEscape:
 
 @dataclass(frozen=True)
 class CompactDynamicFetch:
-    """One expression that can return a function without naming it as an attribute.
+    """One expression that can return a callable without a direct declaration read.
 
     `getattr(x, name)` with a computed name, `vars(x)`, `x.__dict__`,
     `inspect.getmembers(x)` and `operator.attrgetter`/`methodcaller` fetch any
     attribute of their receiver; `getattr(x, "m")` fetches attribute `m`.
     `attribute_name` is that name, or None for any name; `receiver_classes`
-    the classes whose functions the receiver can hold, or None when the receiver
-    is not proved. Only an attribute can be fetched: a method declared in a
-    class body or a module's top-level function. A nested function is reached
-    only after it escapes as a value, which the escape obligation holds.
+    bounds declaring namespace symbols, or is None when the receiver is not
+    proved. Scope namespace reads can also expose function-local
+    declarations. Reachability includes class values as well as functions.
     """
 
     context: CompactFlowContext
@@ -701,6 +753,26 @@ class CompactFunctionCallIdentity:
         return cls(resolution.context.owner_symbol, resolution.call.position)
 
 
+class CallableSignatureAuthority(ABC):
+    """The parameter surface independently licensed for caller closure."""
+
+    @abstractmethod
+    def parameter_names(
+        self, declaration: CompactFunctionDeclaration
+    ) -> frozenset[str]:
+        raise NotImplementedError
+
+
+class PlainCallableSignatureAuthority(CallableSignatureAuthority):
+    def parameter_names(
+        self, declaration: CompactFunctionDeclaration
+    ) -> frozenset[str]:
+        return declaration.call_signature.plain_required_names
+
+
+PLAIN_CALLABLE_SIGNATURE_AUTHORITY = PlainCallableSignatureAuthority()
+
+
 @dataclass(frozen=True)
 class CompactCallableComponentAuthorityProof:
     """Derive closure obligations on demand from one repository snapshot.
@@ -712,6 +784,7 @@ class CompactCallableComponentAuthorityProof:
     repository: ProductFlowRepository
     participant_parameters: tuple[tuple[str, frozenset[str]], ...]
     component_call_identities: frozenset[CompactFunctionCallIdentity]
+    signature_authority: CallableSignatureAuthority = PLAIN_CALLABLE_SIGNATURE_AUTHORITY
 
     @cached_property
     def participant_symbols(self) -> tuple[str, ...]:
@@ -784,10 +857,8 @@ class CompactCallableComponentAuthorityProof:
             sorted(
                 {
                     symbol
-                    for fetch in self.repository.dynamic_fetches
-                    for symbol in fetch.reaches(
-                        self._participant_symbol_set,
-                        self.repository.function_attribute_owners,
+                    for symbol in self.repository.dynamically_fetched_symbols_within(
+                        self._participant_symbol_set
                     )
                 }
             )
@@ -804,6 +875,7 @@ class CompactCallableComponentAuthorityProof:
                     self.repository.function_declarations_by_symbol[symbol],
                     self.repository.flow_contexts_by_owner_symbol[symbol],
                     parameters,
+                    self.signature_authority,
                 )
             )
         )
@@ -1640,15 +1712,55 @@ class ProductFlowRepository(
         return owners
 
     @cached_property
+    def callable_namespace_owners(self) -> dict[str, str]:
+        """Declaring namespaces, including locals, for function and class values."""
+        symbols = (
+            self.function_declarations_by_symbol.keys()
+            | self.class_index.classes_by_symbol.keys()
+        )
+        return {symbol: symbol.rpartition(".")[0] for symbol in symbols}
+
+    @cached_property
     def dynamic_fetches(self) -> tuple[CompactDynamicFetch, ...]:
         fetches: list[CompactDynamicFetch] = []
+        for resolution in self.function_call_resolutions:
+            fetch = self._dynamic_fetch_call(
+                resolution.context,
+                resolution.call,
+                resolution.target_resolution.possible_symbols,
+            )
+            if fetch is not None:
+                fetches.append(fetch)
         for context in self.flow_contexts:
-            for call in context.flow.calls:
-                fetch = self._dynamic_fetch_call(context, call)
-                if fetch is not None:
-                    fetches.append(fetch)
+            call_targets = frozenset(
+                call.target_use.position for call in context.flow.calls
+            )
             for use in context.flow.callable_reference_uses:
                 reference = use.lexical_reference
+                if (
+                    reference is not None
+                    and use.position not in call_targets
+                    and any(
+                        observer.exposes_namespace_reference(reference)
+                        for observer in CompactLocalSignatureObserver
+                    )
+                ):
+                    fetches.append(CompactDynamicFetch(context, use.line, None, None))
+                if (
+                    reference is not None
+                    and not reference.attribute_path
+                    and reference.root_name in self.NAMESPACE_FETCH_BUILTINS
+                    and use.position not in call_targets
+                    and not self._lexical_binding_exists(context, reference, use.position)
+                ):
+                    fetches.append(
+                        CompactDynamicFetch(
+                            context,
+                            use.line,
+                            None,
+                            self._scope_namespace_owners(context, reference.root_name),
+                        )
+                    )
                 if (
                     reference is not None
                     and reference.attribute_path
@@ -1671,13 +1783,47 @@ class ProductFlowRepository(
                     )
         return tuple(fetches)
 
+    NAMESPACE_FETCH_BUILTINS = frozenset(
+        (BuiltinCallName.GLOBALS, BuiltinCallName.LOCALS, BuiltinCallName.VARS)
+    )
+
+    def _scope_namespace_owners(
+        self, context: CompactFlowContext, name: str
+    ) -> frozenset[str] | None:
+        if name == BuiltinCallName.GLOBALS:
+            return frozenset((context.module_name,))
+        if name == BuiltinCallName.LOCALS:
+            return frozenset((context.owner_symbol,))
+        return None
+
     def _dynamic_fetch_call(
-        self, context: CompactFlowContext, call: CompactFunctionCall
+        self,
+        context: CompactFlowContext,
+        call: CompactFunctionCall,
+        possible_symbols: tuple[str, ...],
     ) -> CompactDynamicFetch | None:
         target = call.target
         name = target.terminal_name
+        if any(
+            observer.exposes_namespace(call, possible_symbols)
+            for observer in CompactLocalSignatureObserver
+        ):
+            return CompactDynamicFetch(context, call.line, None, None)
         if name in self.COMPUTED_FETCH_CALLS:
             return CompactDynamicFetch(context, call.line, None, None)
+        if (
+            isinstance(target, BareCallTargetReference)
+            and (
+                name in (BuiltinCallName.GLOBALS, BuiltinCallName.LOCALS)
+                or (name == BuiltinCallName.VARS and not call.arguments.positional)
+            )
+            and not self._lexical_binding_exists(
+                context, LexicalValueReference(name), call.position
+            )
+        ):
+            return CompactDynamicFetch(
+                context, call.line, None, self._scope_namespace_owners(context, name)
+            )
         if (
             not isinstance(target, BareCallTargetReference)
             or name not in self.COMPUTED_FETCH_BUILTINS
@@ -2083,15 +2229,20 @@ class ProductFlowRepository(
             self, context, call
         )
 
+    @cached_property
+    def incoming_calls_by_symbol(
+        self,
+    ) -> dict[str, tuple[CompactResolvedFunctionCall, ...]]:
+        grouped: dict[str, list[CompactResolvedFunctionCall]] = {}
+        for edge in self.resolved_function_calls:
+            grouped.setdefault(edge.callee.identity.symbol, []).append(edge)
+        return {symbol: tuple(edges) for symbol, edges in grouped.items()}
+
     def incoming_calls_for(
         self,
         function_symbol: str,
     ) -> tuple[CompactResolvedFunctionCall, ...]:
-        return tuple(
-            edge
-            for edge in self.resolved_function_calls
-            if edge.callee.identity.symbol == function_symbol
-        )
+        return self.incoming_calls_by_symbol.get(function_symbol, ())
 
     def declared_return_class_symbol_for(
         self,
@@ -2124,6 +2275,16 @@ class ProductFlowRepository(
             None
             if resolved_call is None
             else self.declared_return_class_symbol_for(resolved_call)
+        )
+
+    def dynamically_fetched_symbols_within(
+        self, symbols: frozenset[str]
+    ) -> frozenset[str]:
+        """Declared callables that a computed namespace fetch can return."""
+        return frozenset(
+            symbol
+            for fetch in self.dynamic_fetches
+            for symbol in fetch.reaches(symbols, self.callable_namespace_owners)
         )
 
     def callable_escapes_for(
@@ -2159,6 +2320,8 @@ class ProductFlowRepository(
         self,
         parameter_names_by_participant: Mapping[str, frozenset[str]],
         component_call_identities: frozenset[CompactFunctionCallIdentity],
+        *,
+        signature_authority: CallableSignatureAuthority = PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
     ) -> CompactCallableComponentAuthorityProof:
         """Capture immutable component inputs; derive obligations when queried."""
 
@@ -2169,6 +2332,7 @@ class ProductFlowRepository(
                 for symbol, parameters in sorted(parameter_names_by_participant.items())
             ),
             component_call_identities=frozenset(component_call_identities),
+            signature_authority=signature_authority,
         )
 
     @staticmethod
@@ -2176,9 +2340,10 @@ class ProductFlowRepository(
         declaration: CompactFunctionDeclaration,
         context: CompactFlowContext,
         parameter_names: frozenset[str],
+        signature_authority: CallableSignatureAuthority = PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
     ) -> bool:
         return (
-            parameter_names <= declaration.call_signature.plain_required_names
+            parameter_names <= signature_authority.parameter_names(declaration)
             and not declaration.signature_decorator_hazard
             and not context.flow.local_signature_is_observed
             and not (
@@ -3043,6 +3208,59 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
     @cached_property
     def class_projections(self) -> tuple[CompactModuleClassHeader, ...]:
         return CompactModuleClassHeader.from_modules(self.modules)
+
+    def require_tracked_class_uses(
+        self,
+        symbols: frozenset[str],
+        *,
+        member_receivers: frozenset[tuple[str, SourceByteSpan]],
+    ) -> None:
+        """Class reads stay in tracked aliases, plain bases or proved member uses."""
+        fetched = self.dynamically_fetched_symbols_within(symbols)
+        if fetched:
+            raise ValueError(
+                "Computed namespace fetch can return constructor classes: "
+                + ", ".join(sorted(fetched))
+            )
+        aliases = {
+            (id(context), alias.source_use.position)
+            for context in self.flow_contexts
+            for alias in context.flow.exact_value_aliases
+        }
+        bases: dict[tuple[str, SourceByteSpan], ast.expr] = {}
+        for module in self.modules:
+            for node in ast.walk(module.module):
+                match node:
+                    case ast.ClassDef(bases=declared_bases):
+                        for declared_base in declared_bases:
+                            bases[
+                                (module.file_path, SourceByteSpan.require_node(declared_base))
+                            ] = declared_base
+        for escape in self.callable_escapes:
+            if not escape.target_resolution.candidate_symbols_within(symbols):
+                continue
+            if (id(escape.context), escape.use.position) in aliases:
+                continue
+            source_read = (escape.context.file_path, escape.use.source_span)
+            if source_read in member_receivers:
+                continue
+            base = bases.get(source_read)
+            if base is None:
+                raise ValueError(
+                    f"Class value escapes tracked calls, aliases and bases at "
+                    f"{escape.context.file_path}:{escape.use.source_span.start_line_index + 1}"
+                )
+            source = self.source_projection_for_module(escape.context.module_name)
+            if source is None:
+                raise ValueError("Class base has no unique original source owner")
+            environment = self.native_reference_environment(source.module)
+            # Header operands use their original AST/native capture join.
+            value = environment.capture(base)
+            value.require_plain_class_base(
+                environment.kernel,
+                escape.context,
+                escape.use.position,
+            )
 
     def captured_value(self, value: CompactFlowValue) -> CapturedReferenceResolution:
         source = self.source_projection_for_module(value.context.module_name)
