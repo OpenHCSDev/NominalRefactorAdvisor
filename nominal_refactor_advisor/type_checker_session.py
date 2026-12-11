@@ -844,6 +844,10 @@ class TypeCheckerSession(ABC):
         # Raise mypy internal errors as Python exceptions instead of calling
         # sys.exit(2) and aborting an entire scan or plan synthesis run.
         options.raise_exceptions = True
+        # Cold rendered diagnostics and fine-grained ErrorInfo must name the same file.
+        options.show_absolute_path = True
+        # The native parser opens disk files instead of the supplied source state.
+        options.native_parser = False
         return options
 
     @staticmethod
@@ -1696,9 +1700,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         options.export_types = True
         options.preserve_asts = True
         options.ignore_errors = False
-        # Force reads through FileSystemCache instead of mypy 2.x's native parser
-        # opening unmodified files directly from disk.
-        options.native_parser = False
 
         unique, shared = TypeCheckerSession.unique_sources(sources, options)
         fscache: FileSystemCache = fscache_mod.FileSystemCache()
@@ -3116,7 +3117,6 @@ class FineGrainedTypeErrors:
         options.export_types = False
         options.preserve_asts = True
         options.ignore_errors = False
-        options.native_parser = False
         return options
 
     @property
