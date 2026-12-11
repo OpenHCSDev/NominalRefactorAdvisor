@@ -1,0 +1,187 @@
+"""Durable heavy-operation outcomes. Reading a receipt never submits its request again."""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import pickle
+import shutil
+import tempfile
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from zmqruntime.messages import ExecutionRecord
+
+from nominal_refactor_advisor.child_search_path import ChildSearchPath
+from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
+from nominal_refactor_advisor.operation_identity import OperationIdentity
+from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
+
+
+@dataclass(frozen=True)
+class RunReceipt:
+    request: HeavyRequest
+
+    def submitted(self) -> RunReceipt:
+        raise RuntimeError(f'Operation {self.request.operation.hex} was already submitted; not replaying it')
+
+    def admitted(self, execution_id: str) -> RunReceipt:
+        return AdmittedRun(self.request, execution_id)
+
+    def completed(self, record: ExecutionRecord) -> RunReceipt:
+        return TerminalRun(self.request, record)
+
+    def local_completed(self, answer: HeavyAnswer) -> RunReceipt:
+        return LocalCompletedRun(self.request, answer)
+
+    def summary(self) -> dict[str, object]:
+        return {'state': type(self).__name__, 'outcome': 'UNKNOWN', 'request': asdict(self.request)}
+
+    def answer(self) -> HeavyAnswer:
+        raise RuntimeError(
+            f'Operation {self.request.operation.hex} has no recorded terminal exit; '
+            'its outcome remains UNKNOWN and must not be replayed'
+        )
+
+
+@dataclass(frozen=True)
+class PreparedRun(RunReceipt):
+    def submitted(self) -> RunReceipt:
+        return SubmittedRun(self.request)
+
+
+@dataclass(frozen=True)
+class SubmittedRun(RunReceipt):
+    pass
+
+
+@dataclass(frozen=True)
+class AdmittedRun(SubmittedRun):
+    execution_id: str
+
+    def admitted(self, execution_id: str) -> RunReceipt:
+        if execution_id != self.execution_id:
+            raise RuntimeError('One NRA operation was admitted as two executions')
+        return self
+
+    def summary(self) -> dict[str, object]:
+        return {**super().summary(), 'execution_id': self.execution_id}
+
+
+@dataclass(frozen=True)
+class TerminalRun(RunReceipt):
+    record: ExecutionRecord
+
+    def admitted(self, execution_id: str) -> RunReceipt:
+        if execution_id != self.record.execution_id:
+            raise RuntimeError('A terminal NRA operation was admitted as another execution')
+        return self
+
+    def completed(self, record: ExecutionRecord) -> RunReceipt:
+        if record.execution_id != self.record.execution_id:
+            raise RuntimeError('A second execution attempted to replace an NRA operation result')
+        return self
+
+    def summary(self) -> dict[str, object]:
+        return {**super().summary(), 'outcome': self.record.status, 'execution': self.record.to_dict()}
+
+    def answer(self) -> HeavyAnswer:
+        return HeavyAnswer.of(self.record)
+
+
+@dataclass(frozen=True)
+class LocalCompletedRun(RunReceipt):
+    result: HeavyAnswer
+
+    def admitted(self, execution_id: str) -> RunReceipt:
+        raise RuntimeError('A locally completed NRA operation cannot be admitted remotely')
+
+    def summary(self) -> dict[str, object]:
+        return {**super().summary(), 'outcome': 'recorded', 'answer': asdict(self.result)}
+
+    def answer(self) -> HeavyAnswer:
+        return self.result
+
+
+@dataclass(frozen=True)
+class ReceiptJournal:
+    """One atomic receipt per operation, with a pinned interpreter owning its format."""
+
+    home: Path
+
+    @classmethod
+    def default(cls) -> ReceiptJournal:
+        return cls(RuntimeLayout.default().operations)
+
+    def directory(self, operation: OperationIdentity) -> Path:
+        return self.home / operation.hex
+
+    def owner(self, operation: OperationIdentity) -> RuntimeRef:
+        return RuntimeRef(self.directory(operation) / 'runtime')
+
+    def source(self, operation: OperationIdentity) -> Path:
+        return (self.directory(operation) / 'source').resolve(strict=True)
+
+    def _capture_source(self, request: HeavyRequest, runtime: RuntimeRef) -> Path:
+        package = ChildSearchPath.package_directory()
+        if package.is_relative_to(runtime.root):
+            return package
+        # A development override is mutable. Keep its code once per fingerprint,
+        # alongside the immutable interpreter, so recovery never imports newer code.
+        archives = self.home / 'sources'
+        archives.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (archives / 'lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            archive = archives / request.code
+            if not archive.exists():
+                pending = Path(tempfile.mkdtemp(dir=archives, prefix='.source-'))
+                shutil.copytree(package, pending / package.name, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+                if code_identity.__wrapped__() != request.code:
+                    raise RuntimeError('NRA source changed before admission; no operation was submitted')
+                os.replace(pending, archive)
+            return archive / package.name
+
+    def prepare(self, request: HeavyRequest) -> None:
+        runtime = RuntimeRef.running()
+        source = self._capture_source(request, runtime)
+        directory = self.directory(request.operation)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        (directory / 'runtime').symlink_to(runtime.root, target_is_directory=True)
+        (directory / 'source').symlink_to(source, target_is_directory=True)
+        self._write(directory, PreparedRun(request))
+
+    def read(self, operation: OperationIdentity) -> RunReceipt:
+        with (self.directory(operation) / 'receipt').open('rb') as source:
+            value: object = pickle.load(source)
+        if not isinstance(value, RunReceipt):
+            raise ValueError('The operation artifact is not an NRA receipt')
+        if value.request.operation != operation:
+            raise ValueError('The operation receipt contains another identity')
+        return value
+
+    def change(
+        self, operation: OperationIdentity, transition: Callable[[RunReceipt], RunReceipt],
+    ) -> RunReceipt:
+        directory = self.directory(operation)
+        with (directory / 'lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            receipt = transition(self.read(operation))
+            if receipt.request.operation != operation:
+                raise ValueError('A receipt transition changed its operation identity')
+            self._write(directory, receipt)
+            return receipt
+
+    @staticmethod
+    def _write(directory: Path, receipt: RunReceipt) -> None:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix='.receipt-', delete=False) as output:
+            pickle.dump(receipt, output)
+            output.flush()
+            os.fsync(output.fileno())
+            pending = Path(output.name)
+        os.replace(pending, directory / 'receipt')
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)

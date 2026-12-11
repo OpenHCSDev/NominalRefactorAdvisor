@@ -23,9 +23,14 @@ class ChildSearchPath:
     excluded: tuple[Path, ...] = ()
 
     @classmethod
+    def package_directory(cls) -> Path:
+        """The package copy imported by this process."""
+        return Path(__file__).resolve().parent
+
+    @classmethod
     def this_package(cls) -> ChildSearchPath:
         """A child that imports the package copy this process imported."""
-        return cls((Path(__file__).resolve().parents[1],))
+        return cls((cls.package_directory().parent,))
 
     def environment(self) -> dict[str, str]:
         """This process's environment with this search path."""
