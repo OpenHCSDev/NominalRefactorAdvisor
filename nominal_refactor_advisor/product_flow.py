@@ -1089,8 +1089,8 @@ class CompactCallTargetReference(FastSlottedState, ABC):
         return ()
 
 
-class LexicalCallableInput:
-    """Lexical call syntax evaluates its receiver without a second value read."""
+class LexicalCallableInput(CompactCallTargetReference):
+    """Call-target family for syntax needing no second callable-value read."""
 
     __slots__ = ()
 
@@ -1101,7 +1101,7 @@ class LexicalCallableInput:
         return None
 
 
-class LexicalCallTargetReference(LexicalCallableInput, CompactCallTargetReference):
+class LexicalCallTargetReference(LexicalCallableInput):
     """Call syntax whose target is supplied by an exact lexical path."""
 
     __slots__ = ()
@@ -1133,7 +1133,7 @@ class LexicalCallTargetReference(LexicalCallableInput, CompactCallTargetReferenc
         )
 
 
-class CurrentClassCallTargetReference(LexicalCallableInput, CompactCallTargetReference):
+class CurrentClassCallTargetReference(LexicalCallableInput):
     """Call target whose terminal method is selected from the current class."""
 
     __slots__ = ()
