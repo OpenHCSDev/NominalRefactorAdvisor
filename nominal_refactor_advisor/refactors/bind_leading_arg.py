@@ -10,11 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, cast
 
-from nominal_refactor_advisor.call_binding import (
-    CompactCallArgument,
-    CompactFunctionSignature,
-    CompactKeywordArgument,
-)
+from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -358,23 +354,10 @@ class _BindingShapeReads(FamilySuperReads):
     signatures: tuple[CompactFunctionSignature, ...] = ()
 
     def references(self) -> list[TypedReceiver]:
-        return [receiver for receiver in super().references() if self.may_bind(receiver)]
-
-    def may_bind(self, receiver: TypedReceiver) -> bool:
-        if not self.signatures or receiver.site is None or receiver.site.call is None:
-            return True
-        call = receiver.site.call
-        if next(StarredArgument.within(call.args), None) is not None or any(
-            keyword.arg is None for keyword in call.keywords
-        ):
-            return True
-        positional = tuple(CompactCallArgument(argument) for argument in call.args)
-        keywords = tuple(CompactKeywordArgument(keyword.arg, keyword.value) for keyword in call.keywords)
-        return any(
-            signature.without_leading_parameters(receiver_count).bind(positional, keywords).is_exact
-            for signature in self.signatures
-            for receiver_count in (0, 1)
-        )
+        return [
+            receiver for receiver in super().references()
+            if receiver.may_bind_signatures(self.signatures)
+        ]
 
 
 @dataclass(frozen=True, kw_only=True)
