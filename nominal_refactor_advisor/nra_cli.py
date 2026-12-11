@@ -22,6 +22,7 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.query import run_query_argv
 from nominal_refactor_advisor.runtime_install import run_bootstrap_argv, run_install_argv
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
+from nominal_refactor_advisor.runtime_update import run_update_argv
 from nominal_refactor_advisor.verify import run_verify_argv
 
 
@@ -77,6 +78,14 @@ class _InstallSubcommand(_FastSubcommand):
     @staticmethod
     def run(argv: Sequence[str]) -> int:
         return run_install_argv(argv)
+
+
+class _UpdateSubcommand(_FastSubcommand):
+    name = "update"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        return run_update_argv(argv)
 
 
 class _BootstrapSubcommand(_FastSubcommand):
