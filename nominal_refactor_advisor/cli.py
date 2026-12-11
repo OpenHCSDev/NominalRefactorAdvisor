@@ -137,6 +137,7 @@ from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipePlan,
     FindingRecipePlanPreflight,
     FindingRecipePlanSimulation,
+    FindingRecipeSynthesisReport,
 )
 from nominal_refactor_advisor.codemod_source_cache import (
     CodemodSourceContext,
