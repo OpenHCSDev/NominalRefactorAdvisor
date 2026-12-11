@@ -123,6 +123,11 @@ class RuntimeLayout:
     def current(self) -> Path:
         return self.home / "current"
 
+    @property
+    def operations(self) -> Path:
+        """Durable admitted-operation receipts; never a swept analysis cache."""
+        return self.home / "operations"
+
     def current_ref(self) -> RuntimeRef:
         root = self.current.resolve(strict=True)
         if not root.is_relative_to(self.runtimes.resolve(strict=True)):
