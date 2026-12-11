@@ -68,6 +68,9 @@ def process_main() -> int:
         environment_sha256=environment_sha256,
         python_tag=tag,
     )
+    # Candidate-local assets are prepared by this wheel, not the older builder
+    # installing it. That makes an installed runtime able to upgrade itself.
+    ref.skills.symlink_to(ref.locate_skills(package).resolve(strict=True), target_is_directory=True)
     manifest.write(ref.manifest_path)
     print(manifest.to_json())
     return 0
