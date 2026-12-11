@@ -10,6 +10,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import code_identity
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
+from nominal_refactor_advisor.submission_inputs import DiffInvocation
 
 
 @dataclass(frozen=True)
@@ -50,22 +51,6 @@ class ReportEnvironment(DataclassJsonReport):
             nra_code_identity=code_identity(),
             nra_package_directory=str(ChildSearchPath.package_directory()),
         )
-
-
-@dataclass(frozen=True)
-class DiffInvocation(DataclassJsonReport):
-    """The public diff API's actual selectors and scope options, before scope expansion."""
-
-    requested_paths: tuple[str, ...]
-    working_directory: str
-    context_roots: tuple[str, ...]
-    auto_context_root: bool
-    class_complete: bool
-    class_complete_allow: tuple[str, ...]
-    target_class_tokens: tuple[str, ...]
-    use_parse_cache: bool
-    cache_dir: str | None
-    analysis_workers: int
 
 
 @dataclass(frozen=True)

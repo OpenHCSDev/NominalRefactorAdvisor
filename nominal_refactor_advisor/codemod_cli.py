@@ -19,8 +19,8 @@ from abc import ABC, abstractmethod
 from typing import ClassVar, cast
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.command_example import CommandExamples
-from nominal_refactor_advisor.analysis import AnalysisPathScope
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.ast_tools import (
@@ -2664,11 +2664,22 @@ class CodemodInvocation(AnalysisInvocation):
         return tuple(self.args.root) if self.args.root else (".",)
 
     @property
-    def cache_root(self) -> Path:
+    def path_scope(self) -> AnalysisPathScope:
+        return InvocationScope.current().resolve(self._live_path_scope)
+
+    def _live_path_scope(self) -> AnalysisPathScope:
         return AnalysisPathScope.from_requested_roots(
             tuple(Path(root) for root in self.roots),
             auto_context=not bool(self.args.no_auto_context),
-        ).primary_analysis_root
+        )
+
+    @property
+    def analysis_roots(self) -> tuple[Path, ...]:
+        return self.path_scope.analysis_roots
+
+    @property
+    def cache_root(self) -> Path:
+        return self.path_scope.primary_analysis_root
 
 
 @heavy_run

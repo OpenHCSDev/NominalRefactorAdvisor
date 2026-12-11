@@ -17,8 +17,10 @@ from nominal_refactor_advisor import sdk_worker
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_server import HeavyRun, HeavyRunClient
+from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment
+from nominal_refactor_advisor.submission_inputs import SubmittedSourceCorpus
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -30,11 +32,15 @@ class SdkScriptRequest(HeavyRequest):
     arguments: tuple[str, ...]
     environment: SdkEnvironment
     timeout: float
+    reader_roots: tuple[Path, ...]
+
+    def capture_inputs(self) -> SubmittedSourceCorpus:
+        return SubmittedSourceCorpus.capture(self.reader_roots)
 
     @classmethod
     def capture(
         cls, script: Path, arguments: Sequence[str], environment: SdkEnvironment,
-        *, timeout: float,
+        *, timeout: float, reader_roots: Sequence[Path],
     ) -> SdkScriptRequest:
         script = script.resolve(strict=True)
         with tokenize.open(script) as source:
@@ -43,6 +49,7 @@ class SdkScriptRequest(HeavyRequest):
             argv=("sdk", str(script), *arguments), cwd=os.getcwd(), code=code_identity(),
             script=str(script), program=program, arguments=tuple(arguments),
             environment=environment, timeout=timeout,
+            reader_roots=tuple(dict.fromkeys(root.resolve(strict=True) for root in reader_roots)),
         )
 
     def invoke(self) -> int:
@@ -75,7 +82,8 @@ class SdkScriptRequest(HeavyRequest):
         main = ModuleType("__main__")
         main.__file__ = self.script
         sys.modules[main.__name__] = main
-        exec(compile(self.program, self.script, "exec"), main.__dict__)
+        with ReceiptJournal.default().read_inputs(self.operation).activated():
+            exec(compile(self.program, self.script, "exec"), main.__dict__)
         return 0
 
 
@@ -90,6 +98,8 @@ def run_sdk_argv(argv: Sequence[str]) -> int:
         help="Project Python whose dependencies/import paths the script uses (defaults to the active venv)",
     )
     parser.add_argument("--timeout", type=float, default=300.0, help="Execution/environment-probe timeout in seconds")
+    parser.add_argument("--root", action="append", type=Path, default=[], help="Consumer source root to capture before queueing (repeatable; default: current directory)")
+    parser.add_argument("--context-root", action="append", type=Path, default=[], help="External consumer context root to capture before queueing (repeatable)")
     parser.add_argument("script", type=Path)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args(argv)
@@ -98,6 +108,7 @@ def run_sdk_argv(argv: Sequence[str]) -> int:
     environment = SdkEnvironment.capture(options.python, timeout=options.timeout)
     request = SdkScriptRequest.capture(
         options.script, options.arguments, environment, timeout=options.timeout,
+        reader_roots=(*options.root, *options.context_root) if options.root else (Path.cwd(), *options.context_root),
     )
     return HeavyRunClient.outcome(request).result(request.invoke)
 
