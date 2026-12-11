@@ -107,7 +107,7 @@ class RuntimeRef:
 
     @property
     def package_skills(self) -> Path:
-        return Path(self.distribution.locate_file(Path(*__package__.split('.')) / "skills"))
+        return Path(str(self.distribution.locate_file(Path(*__package__.split('.')) / "skills")))
 
     @cached_property
     def command_names(self) -> tuple[str, ...]:
