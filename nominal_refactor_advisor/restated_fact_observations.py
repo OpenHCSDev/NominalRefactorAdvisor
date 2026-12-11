@@ -48,6 +48,8 @@ from nominal_refactor_advisor.ast_tools import (
     FocusedSiteModuleFamilyMixin,
     ModuleSyntaxIndex,
     ParsedModule,
+    PythonModuleInputs,
+    SourceModule,
 )
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -2478,19 +2480,25 @@ class UnreachedModules:
         scanned_facts: Sequence[ModuleReferenceFacts],
         candidates: Sequence[ModuleReferenceFacts],
     ) -> tuple[ModuleReferenceFacts, ...]:
-        """Collect reference facts from sibling and test modules in the enclosing
-        repository that were outside this scan (e.g. subdirectory scans or excluded
-        tests), prefiltered by candidate module names and package-walk markers."""
+        """Read candidate references from the admitted consumer context.
 
-        scanned_paths = {
-            os.path.normpath(os.path.abspath(module.file_path))
-            for module in scanned_facts
+        Live readers discover enclosing repositories; submitted readers keep their
+        complete primary/external roster. Candidate names and package-walk markers
+        still filter source before collecting or loading cached reference facts.
+        """
+
+        inputs = PythonModuleInputs.current()
+        seen_paths = {
+            inputs.normalized_path(Path(module.file_path)) for module in scanned_facts
         }
-        repo_roots: set[Path] = set()
-        for module in candidates:
-            root = DeclaredRoot.enclosing_repo_root(Path(module.file_path))
-            if root is not None:
-                repo_roots.add(root)
+
+        def live_repo_roots() -> tuple[Path, ...]:
+            return tuple(sorted({
+                root for module in candidates
+                if (root := DeclaredRoot.enclosing_repo_root(Path(module.file_path))) is not None
+            }))
+
+        repo_roots = inputs.context_roots(live_repo_roots)
         if not repo_roots:
             return ()
         needles = tuple(
@@ -2505,57 +2513,32 @@ class UnreachedModules:
         family_cache_dir = InstalledModule.current_family_cache_dir()
         repo_policy = PythonSourcePathPolicy(include_tests=True)
         extra: list[ModuleReferenceFacts] = []
-        for repo_root in sorted(repo_roots):
-            for dirpath, dirnames, filenames in os.walk(repo_root):
-                dirnames[:] = [
-                    name
-                    for name in dirnames
-                    if repo_policy.allows_directory_name(name)
-                    and not os.path.isfile(os.path.join(dirpath, name, "pyvenv.cfg"))
-                ]
-                for filename in filenames:
-                    if not filename.endswith(".py"):
-                        continue
-                    full_path = os.path.normpath(os.path.join(dirpath, filename))
-                    if full_path in scanned_paths:
-                        continue
-                    path_obj = Path(full_path)
-                    try:
-                        source = path_obj.read_text(encoding="utf-8", errors="ignore")
-                    except OSError:
-                        continue
-                    if not any(needle in source for needle in needles):
-                        continue
-                    rel = path_obj.relative_to(repo_root)
-                    parts = list(rel.with_suffix("").parts)
-                    if parts and parts[0] == "src" and len(parts) > 1:
-                        parts = parts[1:]
-                    if parts and parts[-1] == "__init__":
-                        parts = parts[:-1]
-                    mod_name = ".".join(parts) or path_obj.stem
-                    cache_context = CollectedFamilyCacheContext.from_source(
-                        path=path_obj,
-                        module_name=mod_name,
-                        source=source,
-                        family_cache_dir=family_cache_dir,
-                    )
-                    cached_items = cache_context.load_items(ModuleReferenceFamily)
-                    if cached_items is not None:
-                        extra.extend(cached_items)
-                        continue
-                    try:
-                        tree = ast.parse(source, filename=full_path)
-                    except SyntaxError:
-                        continue
-                    parsed = ParsedModule(
-                        path=path_obj,
-                        module_name=mod_name,
-                        module=tree,
-                        source=source,
-                    )
-                    collected = tuple(ModuleReferenceFamily.collect(parsed))
-                    cache_context.store_items(ModuleReferenceFamily, collected)
-                    extra.extend(collected)
+        for repo_root in repo_roots:
+            for path_obj in inputs.paths(repo_root, repo_policy):
+                resolved = inputs.normalized_path(path_obj)
+                if resolved in seen_paths:
+                    continue
+                seen_paths.add(resolved)
+                source = inputs.read_text(path_obj)
+                if not any(needle in source for needle in needles):
+                    continue
+                identity = inputs.identity(path_obj, repo_root)
+                cache_context = CollectedFamilyCacheContext.from_source(
+                    path=path_obj,
+                    module_name=identity.import_name,
+                    source=source,
+                    family_cache_dir=family_cache_dir,
+                )
+                cached_items = cache_context.load_items(ModuleReferenceFamily)
+                if cached_items is not None:
+                    extra.extend(cached_items)
+                    continue
+                parsed = SourceModule.from_path_identity(
+                    identity, source, family_cache_dir=family_cache_dir,
+                ).parse()
+                collected = tuple(ModuleReferenceFamily.collect(parsed))
+                cache_context.store_items(ModuleReferenceFamily, collected)
+                extra.extend(collected)
         return tuple(extra)
 
 

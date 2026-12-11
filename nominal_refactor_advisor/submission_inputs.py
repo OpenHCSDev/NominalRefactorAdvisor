@@ -641,6 +641,9 @@ class SubmittedSourceCorpus(PythonModuleInputs):
             for identity in source.identities
         }
 
+    def context_roots(self, live: Callable[[], tuple[Path, ...]]) -> tuple[Path, ...]:
+        return self.roots
+
     def query_reader[ReaderT](
         self,
         root: Path,
@@ -649,7 +652,9 @@ class SubmittedSourceCorpus(PythonModuleInputs):
         captured: Callable[[ParsedModuleSet, tuple[Path, ...]], ReaderT],
     ) -> ReaderT:
         source = self._source_root(lexical_absolute_path(root))
-        return captured(self.selected_modules(self.roots, policy), source.source_bases)
+        return captured(
+            self.selected_modules(self.context_roots(lambda: (root,)), policy), source.source_bases,
+        )
 
     def paths(self, root: Path, policy: PythonSourcePathPolicy) -> tuple[Path, ...]:
         root = lexical_absolute_path(root)

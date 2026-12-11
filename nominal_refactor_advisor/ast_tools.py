@@ -611,6 +611,10 @@ class PythonModuleInputs(ABC):
         finally:
             _PYTHON_MODULE_INPUTS.reset(token)
 
+    def context_roots(self, live: Callable[[], tuple[Path, ...]]) -> tuple[Path, ...]:
+        """Context readers use live discovery or the complete submitted roster."""
+        return live()
+
     def query_reader[ReaderT](
         self,
         root: Path,
