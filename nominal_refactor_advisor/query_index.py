@@ -13,7 +13,7 @@ import time
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -28,6 +28,11 @@ from nominal_refactor_advisor.python_module_identity import PythonModulePathIden
 from nominal_refactor_advisor.query_ast import (
     _summarize_module,
     parse_external_module_classes,
+)
+from nominal_refactor_advisor.query_compilation import (
+    ModuleSummary,
+    ModuleSummaryInput,
+    query_runtime_identity,
 )
 from nominal_refactor_advisor.query_records import (
     AccessMode,
@@ -535,167 +540,269 @@ def _tarjan_sccs(
     return sccs
 
 
-def _load_core_cache(
-    cache_path: Path,
-    *,
-    resolved_root: Path,
-    include_tests: bool,
-) -> dict[str, QueryModuleRecord]:
-    if not cache_path.is_file():
-        return {}
-    try:
-        raw = pickle.loads(cache_path.read_bytes())
-    except (OSError, pickle.UnpicklingError, AttributeError, EOFError, ValueError):
-        return {}
-    match raw:
-        case (schema_ver, root_str, cached_inc_tests, cached_mods):
-            if schema_ver != query_cache_revision():
-                return {}
-            if root_str != str(resolved_root):
-                return {}
-            if cached_inc_tests != include_tests:
-                return {}
-            return {m.source_path: m for m in cached_mods}
-        case _:
-            return {}
-
-
-def _load_shard_cache[ShardValueT](
-    shard_path: Path,
-    *,
-    resolved_root: Path,
-    include_tests: bool,
-) -> dict[str, ShardValueT]:
-    if not shard_path.is_file():
-        return {}
-    try:
-        raw = pickle.loads(shard_path.read_bytes())
-    except (OSError, pickle.UnpicklingError, AttributeError, EOFError, ValueError):
-        return {}
-    match raw:
-        case (schema_ver, root_str, cached_inc_tests, mapping):
-            if schema_ver != query_cache_revision():
-                return {}
-            if root_str != str(resolved_root):
-                return {}
-            if cached_inc_tests != include_tests:
-                return {}
-            return dict(mapping)
-        case _:
-            return {}
-
-
 def _write_pickle_atomic(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, suffix=".tmp", delete=False)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp_path.write_bytes(pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))
-        os.replace(tmp_path, path)
-    except OSError:
-        pass
+        with temporary:
+            pickle.dump(payload, temporary, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(temporary.name, path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
 
 
-@dataclass(frozen=True, slots=True)
-class _ShardCachePaths:
-    core: Path
-    refs: Path
-    fields: Path
-    calls: Path
+@dataclass(frozen=True)
+class _SourceSyntaxStamp:
+    mtime_ns: int
+    byte_size: int
+    syntax_digest: str
 
-    @classmethod
-    def for_root(
-        cls,
-        resolved_root: Path,
-        *,
-        include_tests: bool,
-        cache_dir: Path,
-    ) -> _ShardCachePaths:
-        digest = hashlib.sha256(
-            f"{resolved_root}::tests={include_tests}".encode()
-        ).hexdigest()[:20]
-        prefix = f"v{query_cache_revision()}-{digest}"
-        return cls(
-            core=cache_dir / f"{prefix}.core.pkl",
-            refs=cache_dir / f"{prefix}.refs.pkl",
-            fields=cache_dir / f"{prefix}.fields.pkl",
-            calls=cache_dir / f"{prefix}.calls.pkl",
+    def matches(self, mtime_ns: int, byte_size: int) -> bool:
+        return self.mtime_ns == mtime_ns and self.byte_size == byte_size
+
+
+@dataclass
+class _RootSyntaxStamps:
+    """Only checked disk syntax identities; never another copy of module facts."""
+
+    sources: dict[str, _SourceSyntaxStamp]
+
+
+class _ModuleSummaries:
+    """One compilation authority, also used when persistence is disabled."""
+
+    def __init__(self) -> None:
+        self.hit_count = 0
+        self.compiled_count = 0
+        self.parsed_count = 0
+        self._syntax: dict[ModuleSummaryInput, bytes] = {}
+
+    def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
+        return None
+
+    def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
+        """The nonpersistent authority keeps no disk state."""
+
+    def syntax_for(self, inputs: ModuleSummaryInput) -> bytes:
+        """Recover the original positioned syntax only when context changes."""
+        return self._syntax[inputs]
+
+    def store_syntax(self, inputs: ModuleSummaryInput, syntax: bytes) -> None:
+        self._syntax[inputs] = syntax
+
+    def for_tree(
+        self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str]
+    ) -> tuple[ModuleSummaryInput, ModuleSummary]:
+        inputs, syntax = ModuleSummaryInput.capture(identity, tree, roots)
+        return inputs, self.for_input(inputs, tree, syntax)
+
+    def for_input(
+        self, inputs: ModuleSummaryInput, tree: ast.Module, syntax: bytes,
+    ) -> ModuleSummary:
+        summary = self.get(inputs)
+        if summary is None:
+            summary = _summarize_module(inputs, tree)
+            self.compiled_count += 1
+            self.store_syntax(inputs, syntax)
+            self.store(inputs, summary)
+        return summary
+
+    def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
+        return _RootSyntaxStamps({})
+
+    def save_root_stamps(self, root: Path, include_tests: bool, stamps: _RootSyntaxStamps) -> None:
+        """Nonpersistent queries publish no disk syntax stamps."""
+
+
+class _CachedModuleSummaries(_ModuleSummaries):
+    def __init__(self, directory: Path) -> None:
+        super().__init__()
+        self.directory = directory
+
+    def _module_path(self, inputs: ModuleSummaryInput) -> Path:
+        return self.directory / "modules" / f"{inputs.cache_key}.pkl"
+
+    def _syntax_path(self, inputs: ModuleSummaryInput) -> Path:
+        return self.directory / "syntax" / f"{inputs.cache_key}.pkl"
+
+    def syntax_for(self, inputs: ModuleSummaryInput) -> bytes:
+        path = self._syntax_path(inputs)
+        raw: object = pickle.loads(path.read_bytes())
+        if not isinstance(raw, bytes):
+            raise TypeError(f"Invalid syntax certificate at {path}")
+        if hashlib.sha256(raw).hexdigest() != inputs.syntax_digest:
+            raise ValueError(f"Syntax certificate input mismatch at {path}")
+        return raw
+
+    def store_syntax(self, inputs: ModuleSummaryInput, syntax: bytes) -> None:
+        # Publish the input before any fact payload that may later require it.
+        _write_pickle_atomic(self._syntax_path(inputs), syntax)
+
+    def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
+        path = self._module_path(inputs)
+        try:
+            raw: object = pickle.loads(path.read_bytes())
+        except FileNotFoundError:
+            return None
+        if not isinstance(raw, ModuleSummary):
+            raise TypeError(f"Invalid module summary at {path}")
+        if raw.inputs != inputs:
+            raise ValueError(f"Module summary input mismatch at {path}")
+        self.hit_count += 1
+        return raw
+
+    def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
+        _write_pickle_atomic(self._module_path(inputs), summary)
+
+    def _root_path(self, root: Path, include_tests: bool) -> Path:
+        identity = (str(root), include_tests, query_cache_revision(), query_runtime_identity())
+        key = hashlib.sha256(pickle.dumps(identity, protocol=pickle.HIGHEST_PROTOCOL)).hexdigest()
+        return self.directory / "roots" / f"{key}.pkl"
+
+    def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
+        path = self._root_path(root, include_tests)
+        try:
+            raw: object = pickle.loads(path.read_bytes())
+        except FileNotFoundError:
+            return _RootSyntaxStamps({})
+        if not isinstance(raw, _RootSyntaxStamps):
+            raise TypeError(f"Invalid root syntax stamps at {path}")
+        return raw
+
+    def save_root_stamps(self, root: Path, include_tests: bool, stamps: _RootSyntaxStamps) -> None:
+        _write_pickle_atomic(self._root_path(root, include_tests), stamps)
+
+
+@dataclass(frozen=True)
+class _BoundQuerySummary:
+    record: QueryModuleRecord
+    summary: ModuleSummary
+
+
+class _QuerySource(ABC):
+    def __init__(self, identity: PythonModulePathIdentity, source_path: str) -> None:
+        self.identity = identity
+        self.source_path = source_path
+
+    def compile(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> _BoundQuerySummary:
+        """Every source binds its shared facts through the same final step."""
+        return self.bind(self.module_summary(summaries, roots))
+
+    @abstractmethod
+    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
+        """Supply facts from this source's admitted input."""
+
+    @property
+    def mtime_ns(self) -> int:
+        return 0
+
+    @property
+    @abstractmethod
+    def byte_size(self) -> int: ...
+
+    def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
+        return _BoundQuerySummary(
+            summary.at_source(self.source_path, mtime_ns=self.mtime_ns, byte_size=self.byte_size),
+            summary,
         )
 
-    def all_shards_exist(self) -> bool:
-        return all(path.is_file() for path in (self.refs, self.fields, self.calls))
 
+class _DiskQuerySource(_QuerySource):
+    def __init__(self, identity: PythonModulePathIdentity, stamps: _RootSyntaxStamps) -> None:
+        super().__init__(identity, identity.resolved_file_path)
+        self.stamps = stamps
 
-@dataclass(slots=True)
-class _ShardCacheBundle:
-    use_cache: bool
-    refs: dict[str, tuple[ReferenceSiteTuple, ...]]
-    fields: dict[str, tuple[FieldAccessTuple, ...]]
-    calls: dict[str, tuple[CallSiteTuple, ...]]
+    @cached_property
+    def source_stat(self) -> os.stat_result:
+        """One disk reader's observed stamp, shared by authentication and binding."""
+        return self.identity.path.stat()
 
-    @classmethod
-    def load(
-        cls,
-        paths: _ShardCachePaths,
-        *,
-        resolved_root: Path,
-        include_tests: bool,
-        use_cache: bool,
-    ) -> _ShardCacheBundle:
-        if not use_cache:
-            return cls(use_cache=False, refs={}, fields={}, calls={})
-        return cls(
-            use_cache=True,
-            refs=_load_shard_cache(
-                paths.refs,
-                resolved_root=resolved_root,
-                include_tests=include_tests,
-            ),
-            fields=_load_shard_cache(
-                paths.fields,
-                resolved_root=resolved_root,
-                include_tests=include_tests,
-            ),
-            calls=_load_shard_cache(
-                paths.calls,
-                resolved_root=resolved_root,
-                include_tests=include_tests,
-            ),
+    @property
+    def mtime_ns(self) -> int:
+        return self.source_stat.st_mtime_ns
+
+    @property
+    def byte_size(self) -> int:
+        return self.source_stat.st_size
+
+    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
+        stat = self.source_stat
+        stamp = self.stamps.sources.get(self.source_path)
+        if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
+            inputs = ModuleSummaryInput.from_digest(self.identity, stamp.syntax_digest, roots)
+            summary = summaries.get(inputs)
+            if summary is not None:
+                return summary
+        text = self.identity.path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(text, filename=self.source_path)
+        summaries.parsed_count += 1
+        inputs, summary = summaries.for_tree(self.identity, tree, roots)
+        self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
+            stat.st_mtime_ns, stat.st_size, inputs.syntax_digest
         )
+        return summary
 
-    def needs_backfill(self, modules: Sequence[QueryModuleRecord]) -> bool:
-        if not self.use_cache or not modules:
-            return False
-        return not all((self.refs, self.fields, self.calls))
 
-    def missing_shard_for(self, source_path: str) -> bool:
-        return not all(
-            source_path in shard for shard in (self.refs, self.fields, self.calls)
+class _CapturedQuerySource(_QuerySource):
+    def __init__(self, module: ParsedModule) -> None:
+        if not module.path.is_absolute():
+            raise ValueError(f"Captured source identity must be absolute: {module.path}")
+        # The capture owner already fixed this logical identity. Resolving it
+        # again would read symlinks from a live checkout after admission.
+        super().__init__(
+            PythonModulePathIdentity(module.path, module.module_name), module.path.as_posix()
         )
+        self.module = module
 
-    def record_module(
-        self,
-        source_path: str,
-        refs: tuple[ReferenceSiteTuple, ...],
-        fields: tuple[FieldAccessTuple, ...],
-        calls: tuple[CallSiteTuple, ...],
-    ) -> None:
-        self.refs[source_path] = refs
-        self.fields[source_path] = fields
-        self.calls[source_path] = calls
+    @property
+    def byte_size(self) -> int:
+        return len(self.module.source.encode("utf-8"))
 
-    def pruned_to(
-        self,
-        live_paths: set[str],
-    ) -> tuple[
-        dict[str, tuple[ReferenceSiteTuple, ...]],
-        dict[str, tuple[FieldAccessTuple, ...]],
-        dict[str, tuple[CallSiteTuple, ...]],
-    ]:
-        return (
-            {k: v for k, v in self.refs.items() if k in live_paths},
-            {k: v for k, v in self.fields.items() if k in live_paths},
-            {k: v for k, v in self.calls.items() if k in live_paths},
+    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
+        _inputs, summary = summaries.for_tree(self.identity, self.module.module, roots)
+        return summary
+
+
+class _RecordedQuerySource(_QuerySource):
+    """An existing reader retains its syntax certificate for context changes."""
+
+    def __init__(self, record: QueryModuleRecord, summary: ModuleSummary) -> None:
+        super().__init__(
+            PythonModulePathIdentity(Path(record.source_path), record.import_name), record.source_path
         )
+        self.record = record
+        self.summary = summary
+
+    @property
+    def mtime_ns(self) -> int:
+        return self.record.mtime_ns
+
+    @property
+    def byte_size(self) -> int:
+        return self.record.byte_size
+
+    def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
+        if summary is self.summary:
+            return _BoundQuerySummary(self.record, summary)
+        return super().bind(summary)
+
+    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
+        if self.summary.inputs.repo_roots == roots:
+            summaries.hit_count += 1
+            return self.summary
+        inputs = ModuleSummaryInput.from_digest(
+            self.identity, self.summary.inputs.syntax_digest, roots
+        )
+        summary = summaries.get(inputs)
+        if summary is None:
+            syntax = summaries.syntax_for(self.summary.inputs)
+            tree: object = pickle.loads(syntax)
+            if not isinstance(tree, ast.Module):
+                raise TypeError(f"Invalid captured syntax for {self.source_path}")
+            # Retain the certified original bytes. Re-pickling an equal AST can
+            # change incidental object sharing and manufacture a new identity.
+            summary = summaries.for_input(inputs, tree, syntax)
+        return summary
 
 
 @dataclass(frozen=True)
@@ -711,17 +818,6 @@ class QueryIndexIdentity:
 
 
 @dataclass(frozen=True)
-class _CapturedSummaryMatch:
-    """A cold summary matched this exact captured module before projection."""
-
-    module: ParsedModule
-    repo_roots: frozenset[str]
-
-    def matches(self, module: ParsedModule, repo_roots: frozenset[str]) -> bool:
-        return self.module is module and self.repo_roots == repo_roots
-
-
-@dataclass(frozen=True)
 class RepositoryQueryIndex:
     """Incrementally cached static repository index backing all `nra query` verbs."""
 
@@ -731,13 +827,9 @@ class RepositoryQueryIndex:
     parsed_count: int
     load_seconds: float
     include_tests: bool
-    refs_cache_path: Path
-    fields_cache_path: Path
-    calls_cache_path: Path
-    _inline_refs: Mapping[str, tuple[ReferenceSiteTuple, ...]] | None = None
-    _inline_fields: Mapping[str, tuple[FieldAccessTuple, ...]] | None = None
-    _inline_calls: Mapping[str, tuple[CallSiteTuple, ...]] | None = None
-    _fresh_summary_matches: tuple[_CapturedSummaryMatch, ...] = ()
+    _summaries: Mapping[str, ModuleSummary]
+    _summary_authority: _ModuleSummaries
+    _source_bases: tuple[Path, ...] = ()
 
     def captured_identity(self) -> QueryIndexIdentity:
         """Freeze actual module records and all reader shards without rereading sources."""
@@ -767,7 +859,7 @@ class RepositoryQueryIndex:
     def coverage(self) -> str:
         """The trees this index read, so a zero answer says where it looked."""
 
-        vendored = [self.relpath(str(base)) for base in self.vendored_import_bases(self.root)]
+        vendored = [self.relpath(str(base)) for base in self._source_bases]
         return f"{self.root}" + (f" + vendored {', '.join(vendored)}" if vendored else "")
 
     @contextlib.contextmanager
@@ -806,252 +898,125 @@ class RepositoryQueryIndex:
         cache_dir: Path | None = None,
         parsed_modules: Sequence[ParsedModule] = (),
     ) -> RepositoryQueryIndex:
-        """Load every root reader, then apply the supplied captured sources.
-
-        Reuse cold summaries only for matching positioned ASTs, module identity
-        and repository context. Matches are consumed by the inline projection;
-        neither captured sources nor their matches enter the disk cache.
-        """
+        """Read the live root; supplied ASTs replace their disk readers before compilation."""
         t0 = time.perf_counter()
-        captured_by_path = {module.resolved_file_path: module for module in parsed_modules}
-        fresh_matches: list[_CapturedSummaryMatch] = []
         resolved_root = root.resolve()
-        active_cache_dir = cache_dir if cache_dir else default_query_index_cache_dir()
-        shard_paths = _ShardCachePaths.for_root(
-            resolved_root,
-            include_tests=include_tests,
-            cache_dir=active_cache_dir,
-        )
-
+        summaries = cls._summary_store(use_cache, cache_dir)
+        stamps = summaries.root_stamps(resolved_root, include_tests)
+        bases = cls.vendored_import_bases(resolved_root)
         policy = PythonSourcePathPolicy(include_tests=include_tests)
         import_roots = {
             path: base
-            for base in cls.vendored_import_bases(resolved_root)
+            for base in bases
             for path in PythonSourcePathDiscovery(base, source_policy=policy).paths()
         }
         discovered_paths = (
             *PythonSourcePathDiscovery(resolved_root, source_policy=policy).paths(),
             *import_roots,
         )
-
-        cached_by_path = (
-            _load_core_cache(
-                shard_paths.core,
-                resolved_root=resolved_root,
-                include_tests=include_tests,
-            )
-            if use_cache
-            else {}
-        )
-
-        modules: list[QueryModuleRecord] = []
-        misses: list[tuple[Path, str, int, int]] = []
-        seen_paths: set[str] = set()
-        cache_hits = 0
-
+        import_root = resolved_root.parent if resolved_root.is_file() else resolved_root
+        sources: dict[str, _QuerySource] = {}
+        source: _QuerySource
         for path in discovered_paths:
-            fpath = path.as_posix()
-            if fpath in seen_paths:
-                continue
-            seen_paths.add(fpath)
-            try:
-                st = os.stat(fpath)
-            except OSError:
-                continue
-            existing = cached_by_path.get(fpath)
-            if existing and existing.matches_stat(st.st_mtime_ns, st.st_size):
-                modules.append(existing)
-                cache_hits += 1
-            else:
-                misses.append((path, fpath, st.st_mtime_ns, st.st_size))
-
-        deleted_any = len(cached_by_path) != (cache_hits + len(misses))
-        shards_complete = use_cache and shard_paths.all_shards_exist()
-        needs_rebuild = bool(misses) or deleted_any or not shards_complete
-
-        inline_refs: dict[str, tuple[ReferenceSiteTuple, ...]] | None = None
-        inline_fields: dict[str, tuple[FieldAccessTuple, ...]] | None = None
-        inline_calls: dict[str, tuple[CallSiteTuple, ...]] | None = None
-        parsed_count = 0
-
-        if needs_rebuild:
-            bundle = _ShardCacheBundle.load(
-                shard_paths,
-                resolved_root=resolved_root,
-                include_tests=include_tests,
-                use_cache=use_cache,
+            source = _DiskQuerySource(
+                PythonModulePathIdentity.from_path(path, import_roots.get(path, import_root)), stamps
             )
-
-            if bundle.needs_backfill(modules):
-                for rec in modules:
-                    if bundle.missing_shard_for(rec.source_path):
-                        misses.append(
-                            (
-                                Path(rec.source_path),
-                                rec.source_path,
-                                rec.mtime_ns,
-                                rec.byte_size,
-                            )
-                        )
-                reparsing_paths = {m[1] for m in misses}
-                modules = [m for m in modules if m.source_path not in reparsing_paths]
-                cache_hits = len(modules)
-
-            if misses:
-                import_root = (
-                    resolved_root.parent if resolved_root.is_file() else resolved_root
-                )
-                miss_identities = [
-                    (
-                        PythonModulePathIdentity.from_path(
-                            path, import_roots.get(path, import_root)
-                        ),
-                        mtime_ns,
-                        byte_size,
-                    )
-                    for path, _fpath, mtime_ns, byte_size in misses
-                ]
-                repo_roots = frozenset(
-                    [
-                        *(m.import_name.split(".", 1)[0] for m in modules),
-                        *(
-                            ident.import_name.split(".", 1)[0]
-                            for ident, _, _ in miss_identities
-                        ),
-                    ]
-                )
-                for identity, mtime_ns, byte_size in miss_identities:
-                    try:
-                        text = identity.path.read_text(encoding="utf-8", errors="replace")
-                        tree = ast.parse(text, filename=identity.resolved_file_path)
-                        captured = captured_by_path.get(identity.resolved_file_path)
-                        capture_match = (
-                            _CapturedSummaryMatch(captured, repo_roots)
-                            if captured is not None
-                            and identity
-                            == PythonModulePathIdentity(captured.path, captured.module_name)
-                            and ast.dump(tree, include_attributes=True)
-                            == ast.dump(captured.module, include_attributes=True)
-                            else None
-                        )
-                        rec, refs, f_accesses, c_sites = _summarize_module(
-                            identity,
-                            tree,
-                            mtime_ns=mtime_ns,
-                            byte_size=byte_size,
-                            repo_roots=repo_roots,
-                        )
-                    except SyntaxError:
-                        continue
-                    if capture_match is not None:
-                        fresh_matches.append(capture_match)
-                    modules.append(rec)
-                    bundle.record_module(rec.source_path, refs, f_accesses, c_sites)
-                    parsed_count += 1
-
-            live_paths = {m.source_path for m in modules}
-            pruned_refs, pruned_fields, pruned_calls = bundle.pruned_to(live_paths)
-
-            if use_cache:
-                header = (
-                    query_cache_revision(),
-                    str(resolved_root),
-                    include_tests,
-                )
-                _write_pickle_atomic(shard_paths.core, (*header, tuple(modules)))
-                _write_pickle_atomic(shard_paths.refs, (*header, pruned_refs))
-                _write_pickle_atomic(shard_paths.fields, (*header, pruned_fields))
-                _write_pickle_atomic(shard_paths.calls, (*header, pruned_calls))
-            else:
-                inline_refs = pruned_refs
-                inline_fields = pruned_fields
-                inline_calls = pruned_calls
-
-        index = cls(
-            root=resolved_root,
-            modules=tuple(modules),
-            cache_hit_count=cache_hits,
-            parsed_count=parsed_count,
-            load_seconds=time.perf_counter() - t0,
-            include_tests=include_tests,
-            refs_cache_path=shard_paths.refs,
-            fields_cache_path=shard_paths.fields,
-            calls_cache_path=shard_paths.calls,
-            _inline_refs=inline_refs,
-            _inline_fields=inline_fields,
-            _inline_calls=inline_calls,
-            _fresh_summary_matches=tuple(fresh_matches),
+            sources[source.source_path] = source
+        for module in parsed_modules:
+            source = _CapturedQuerySource(module)
+            sources[source.source_path] = source
+        roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in sources.values())
+        index = cls._from_sources(
+            resolved_root, tuple(sources.values()), roots, summaries,
+            include_tests=include_tests, started=t0, source_bases=bases,
         )
-        return index.with_parsed_modules(parsed_modules) if parsed_modules else index
+        stamps.sources = {path: stamp for path, stamp in stamps.sources.items() if path in sources}
+        summaries.save_root_stamps(resolved_root, include_tests, stamps)
+        return index
+
+    @staticmethod
+    def _summary_store(use_cache: bool, cache_dir: Path | None) -> _ModuleSummaries:
+        if use_cache:
+            return _CachedModuleSummaries(
+                cache_dir if cache_dir is not None else default_query_index_cache_dir()
+            )
+        return _ModuleSummaries()
+
+    @classmethod
+    def from_reader_snapshot(
+        cls,
+        root: Path,
+        modules: Sequence[ParsedModule],
+        *,
+        include_tests: bool = False,
+        use_cache: bool = True,
+        cache_dir: Path | None = None,
+        source_bases: tuple[Path, ...] = (),
+    ) -> RepositoryQueryIndex:
+        """Compile the COMPLETE captured reader domain, without source filesystem access.
+
+        The capture owner supplies already-absolute logical identities, the full
+        filtered primary/context roster, and its known vendored source bases.
+        This is not an overlay onto a live discovery.
+        """
+        started = time.perf_counter()
+        if not root.is_absolute():
+            raise ValueError(f"Captured root identity must be absolute: {root}")
+        sources = tuple(_CapturedQuerySource(module) for module in modules)
+        roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in sources)
+        return cls._from_sources(
+            root, sources, roots, cls._summary_store(use_cache, cache_dir),
+            include_tests=include_tests, started=started, source_bases=source_bases,
+        )
+
+    @classmethod
+    def _from_sources(
+        cls, root: Path, sources: Sequence[_QuerySource], roots: frozenset[str],
+        summaries: _ModuleSummaries, *, include_tests: bool, started: float,
+        source_bases: tuple[Path, ...],
+    ) -> RepositoryQueryIndex:
+        hits_before = summaries.hit_count
+        parsed_before = summaries.parsed_count
+        bound = tuple(source.compile(summaries, roots) for source in sources)
+        return cls(
+            root=root,
+            modules=tuple(item.record for item in bound),
+            cache_hit_count=summaries.hit_count - hits_before,
+            parsed_count=summaries.parsed_count - parsed_before,
+            load_seconds=time.perf_counter() - started,
+            include_tests=include_tests,
+            _summaries={item.record.source_path: item.summary for item in bound},
+            _summary_authority=summaries,
+            _source_bases=source_bases,
+        )
 
     def with_parsed_modules(self, modules: Sequence[ParsedModule]) -> RepositoryQueryIndex:
-        """Overlay a parsed source snapshot without rereading its files.
+        """Overlay captures; reclassify EVERY reader if the namespace changes.
 
-        Keep the root's complete reader domain, including tests, while source
-        modules and dependency context supply the authoritative class bodies.
-        Inline shards belong to this projection only; disk caches stay untouched.
+        Existing readers retain positioned syntax certificates, so even a context
+        change cannot send this projection back to live source files.
         """
-        records = {module.source_path: module for module in self.modules}
-        references = dict(self.references_by_path)
-        fields = dict(self.field_accesses_by_path)
-        calls = dict(self.call_sites_by_path)
-        repo_roots = frozenset(
-            name.split(".", 1)[0]
-            for name in (
-                *(module.import_name for module in self.modules),
-                *(module.module_name for module in modules),
-            )
-        )
-        fresh_matches = {
-            match.module.resolved_file_path: match for match in self._fresh_summary_matches
+        started = time.perf_counter()
+        sources: dict[str, _QuerySource] = {
+            record.source_path: _RecordedQuerySource(record, self._summaries[record.source_path])
+            for record in self.modules
         }
         for module in modules:
-            source_path = module.resolved_file_path
-            match = fresh_matches.get(source_path)
-            mtime_ns = 0
-            byte_size = len(module.source.encode("utf-8"))
-            if match is not None and match.matches(module, repo_roots):
-                record = replace(records[source_path], mtime_ns=mtime_ns, byte_size=byte_size)
-            else:
-                record, refs, accesses, call_sites = _summarize_module(
-                    PythonModulePathIdentity(module.path, module.module_name),
-                    module.module,
-                    mtime_ns=mtime_ns,
-                    byte_size=byte_size,
-                    repo_roots=repo_roots,
-                )
-                references[source_path] = refs
-                fields[source_path] = accesses
-                calls[source_path] = call_sites
-            records[record.source_path] = record
-        return replace(
-            self,
-            modules=tuple(records.values()),
-            _inline_refs=references,
-            _inline_fields=fields,
-            _inline_calls=calls,
-            _fresh_summary_matches=(),
+            source = _CapturedQuerySource(module)
+            sources[source.source_path] = source
+        roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in sources.values())
+        return type(self)._from_sources(
+            self.root, tuple(sources.values()), roots, self._summary_authority,
+            include_tests=self.include_tests, started=started, source_bases=self._source_bases,
         )
 
     @cached_property
     def references_by_path(self) -> Mapping[str, tuple[ReferenceSiteTuple, ...]]:
-        if self._inline_refs is not None:
-            return self._inline_refs
-        return _load_shard_cache(
-            self.refs_cache_path,
-            resolved_root=self.root,
-            include_tests=self.include_tests,
-        )
+        return {path: summary.references for path, summary in self._summaries.items()}
 
     @cached_property
     def field_accesses_by_path(self) -> Mapping[str, tuple[FieldAccessTuple, ...]]:
-        if self._inline_fields is not None:
-            return self._inline_fields
-        return _load_shard_cache(
-            self.fields_cache_path,
-            resolved_root=self.root,
-            include_tests=self.include_tests,
-        )
+        return {path: summary.field_accesses for path, summary in self._summaries.items()}
 
     @cached_property
     def _func_return_type_map(self) -> dict[str, tuple[str, str]]:
@@ -1436,13 +1401,7 @@ class RepositoryQueryIndex:
 
     @cached_property
     def call_sites_by_path(self) -> Mapping[str, tuple[CallSiteTuple, ...]]:
-        if self._inline_calls is not None:
-            return self._inline_calls
-        return _load_shard_cache(
-            self.calls_cache_path,
-            resolved_root=self.root,
-            include_tests=self.include_tests,
-        )
+        return {path: summary.call_sites for path, summary in self._summaries.items()}
 
     def relpath(self, source_path: str) -> str:
         path = Path(source_path)
