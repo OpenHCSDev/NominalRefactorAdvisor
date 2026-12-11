@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from abc import ABC
 import ast
 from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
@@ -14,16 +13,20 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import time
 from typing import ClassVar
 
-from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.heavy_run_messages import code_identity
-from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedGitRef
+from nominal_refactor_advisor.submission_inputs import (
+    _GIT_TOPLEVEL_ARGS,
+    DiffInvocation,
+    _GitPythonDiffChanges,
+    _run_git,
+    capture_diff_ref,
+)
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.analysis import (
@@ -104,38 +107,6 @@ from nominal_refactor_advisor.detectors._sibling_family_duplication import (
     find_parallel_unrooted_peers,
     repeated_sibling_methods_for_base,
 )
-
-
-_GIT_TOPLEVEL_ARGS = ("rev-parse", "--show-toplevel")
-
-
-def _run_git(repo_root: Path, args: Sequence[str]) -> str:
-    completed = subprocess.run(
-        ("git", "-C", str(repo_root), *args),
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        check=False,
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise RuntimeError(
-            f"git {' '.join(args)} failed (exit {completed.returncode}): {detail}"
-        )
-    return completed.stdout
-
-
-def capture_diff_ref(requested_paths: Sequence[Path], base_ref: str) -> SubmittedGitRef:
-    """Resolve distinct requested-tip, HEAD and fork-point identities."""
-    anchor = (requested_paths[0] if requested_paths else Path.cwd()).resolve()
-    anchor_dir = anchor if anchor.is_dir() else anchor.parent
-    repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
-    requested_tip = _run_git(
-        repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")
-    ).strip()
-    head_commit = _run_git(repo_root, ("rev-parse", "--verify", "HEAD^{commit}")).strip()
-    merge_base = _run_git(repo_root, ("merge-base", requested_tip, head_commit)).strip()
-    return SubmittedGitRef(repo_root, base_ref, requested_tip, head_commit, merge_base)
 
 
 def _relative_posix(path_text: str, root: Path) -> str:
@@ -255,122 +226,6 @@ class DiffBaseArgumentError(ValueError):
     """A `--diff-base` argument (a `--class` token, a `--class-complete-allow` entry)
     that does not parse: the user's input, reported as a usage error. Every other
     failure inside the analysis is a defect and surfaces with its traceback."""
-
-
-class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
-    """Git `--name-status --no-renames` status decoded once at the git boundary."""
-
-    __registry_key__ = "code"
-    code: ClassVar[str]
-
-    @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del added
-        present.append(rel_path)
-        restore.append(rel_path)
-
-    @classmethod
-    def decode(cls, raw_code: str) -> type[_GitDiffStatus]:
-        return cls.__registry__.get(raw_code, _GitModifiedStatus)
-
-
-class _GitAddedStatus(_GitDiffStatus):
-    code = "A"
-
-    @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del restore
-        present.append(rel_path)
-        added.append(rel_path)
-
-
-class _GitDeletedStatus(_GitDiffStatus):
-    code = "D"
-
-    @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del present, added
-        restore.append(rel_path)
-
-
-class _GitModifiedStatus(_GitDiffStatus):
-    code = "M"
-
-
-@dataclass(frozen=True)
-class _GitPythonDiffChanges:
-    """Git diff against `base_commit` (with `--no-renames`), decoded once at the boundary."""
-
-    present_in_head: tuple[str, ...]
-    restore_from_base: tuple[str, ...]
-    added_since_base: tuple[str, ...]
-    renamed: Mapping[str, str] = field(default_factory=dict)
-    """Each base path git pairs with a head path as a rename (`git diff -M`), old to new: a moved
-    file is the same code, so its base findings and base source are compared at its new path."""
-
-    def head_path(self, base_path: str) -> str:
-        """Where `base_path`'s code lives at head: its rename target, or itself."""
-        return self.renamed.get(base_path, base_path)
-
-    @property
-    def base_path_of(self) -> dict[str, str]:
-        """Each renamed file's head path, to the base path it was moved from."""
-        return {new: old for old, new in self.renamed.items()}
-
-    @staticmethod
-    def renames(repo_root: Path, base_commit: str) -> dict[str, str]:
-        """Git's rename pairs since `base_commit`, old path to new."""
-        output = _run_git(
-            repo_root,
-            ("diff", "-M", "--diff-filter=R", "--name-status", base_commit, "--", "*.py"),
-        )
-        pairs: dict[str, str] = {}
-        for raw_line in output.splitlines():
-            _status, old, new = raw_line.strip().split("\t")
-            pairs[old] = new
-        return pairs
-
-    @classmethod
-    def from_repo(cls, repo_root: Path, base_commit: str) -> _GitPythonDiffChanges:
-        output = _run_git(
-            repo_root,
-            ("diff", "--no-renames", "--name-status", base_commit, "--", "*.py"),
-        )
-        present: list[str] = []
-        restore: list[str] = []
-        added: list[str] = []
-        for raw_line in output.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            raw_code, _, rel_path = line.partition("\t")
-            if not raw_code or not rel_path:
-                continue
-            _GitDiffStatus.decode(raw_code).record(rel_path, present, restore, added)
-        return cls(
-            present_in_head=tuple(sorted(set(present))),
-            restore_from_base=tuple(sorted(set(restore))),
-            added_since_base=tuple(sorted(set(added))),
-            renamed=cls.renames(repo_root, base_commit),
-        )
 
 
 @dataclass(frozen=True)
