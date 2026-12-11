@@ -89,10 +89,11 @@ class ModuleSummary:
 
     The owned record constructor retains its declared field schema. Deferring
     only its source metadata avoids another field roster or forwarding facade.
+    The summary authority retains syntax separately for context changes; normal
+    fact readers do not need to load that certificate.
     """
 
     inputs: ModuleSummaryInput
-    syntax: bytes
     record_factory: partial[QueryModuleRecord]
     references: tuple[ReferenceSiteTuple, ...]
     field_accesses: tuple[FieldAccessTuple, ...]

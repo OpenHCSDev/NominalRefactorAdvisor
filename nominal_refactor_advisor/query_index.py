@@ -575,12 +575,20 @@ class _ModuleSummaries:
         self.hit_count = 0
         self.compiled_count = 0
         self.parsed_count = 0
+        self._syntax: dict[ModuleSummaryInput, bytes] = {}
 
     def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
         return None
 
     def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
         """The nonpersistent authority keeps no disk state."""
+
+    def syntax_for(self, inputs: ModuleSummaryInput) -> bytes:
+        """Recover the original positioned syntax only when context changes."""
+        return self._syntax[inputs]
+
+    def store_syntax(self, inputs: ModuleSummaryInput, syntax: bytes) -> None:
+        self._syntax[inputs] = syntax
 
     def for_tree(
         self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str]
@@ -593,8 +601,9 @@ class _ModuleSummaries:
     ) -> ModuleSummary:
         summary = self.get(inputs)
         if summary is None:
-            summary = _summarize_module(inputs, tree, syntax)
+            summary = _summarize_module(inputs, tree)
             self.compiled_count += 1
+            self.store_syntax(inputs, syntax)
             self.store(inputs, summary)
         return summary
 
@@ -610,8 +619,27 @@ class _CachedModuleSummaries(_ModuleSummaries):
         super().__init__()
         self.directory = directory
 
+    def _module_path(self, inputs: ModuleSummaryInput) -> Path:
+        return self.directory / "modules" / f"{inputs.cache_key}.pkl"
+
+    def _syntax_path(self, inputs: ModuleSummaryInput) -> Path:
+        return self.directory / "syntax" / f"{inputs.cache_key}.pkl"
+
+    def syntax_for(self, inputs: ModuleSummaryInput) -> bytes:
+        path = self._syntax_path(inputs)
+        raw: object = pickle.loads(path.read_bytes())
+        if not isinstance(raw, bytes):
+            raise TypeError(f"Invalid syntax certificate at {path}")
+        if hashlib.sha256(raw).hexdigest() != inputs.syntax_digest:
+            raise ValueError(f"Syntax certificate input mismatch at {path}")
+        return raw
+
+    def store_syntax(self, inputs: ModuleSummaryInput, syntax: bytes) -> None:
+        # Publish the input before any fact payload that may later require it.
+        _write_pickle_atomic(self._syntax_path(inputs), syntax)
+
     def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
-        path = self.directory / "modules" / f"{inputs.cache_key}.pkl"
+        path = self._module_path(inputs)
         try:
             raw: object = pickle.loads(path.read_bytes())
         except FileNotFoundError:
@@ -624,7 +652,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return raw
 
     def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
-        _write_pickle_atomic(self.directory / "modules" / f"{inputs.cache_key}.pkl", summary)
+        _write_pickle_atomic(self._module_path(inputs), summary)
 
     def _root_path(self, root: Path, include_tests: bool) -> Path:
         identity = (str(root), include_tests, query_cache_revision(), query_runtime_identity())
@@ -724,12 +752,13 @@ class _RecordedQuerySource(_QuerySource):
         )
         summary = summaries.get(inputs)
         if summary is None:
-            tree: object = pickle.loads(self.summary.syntax)
+            syntax = summaries.syntax_for(self.summary.inputs)
+            tree: object = pickle.loads(syntax)
             if not isinstance(tree, ast.Module):
                 raise TypeError(f"Invalid captured syntax for {self.source_path}")
             # Retain the certified original bytes. Re-pickling an equal AST can
             # change incidental object sharing and manufacture a new identity.
-            summary = summaries.for_input(inputs, tree, self.summary.syntax)
+            summary = summaries.for_input(inputs, tree, syntax)
         return self.bind(summary, self.record.mtime_ns, self.record.byte_size)
 
 

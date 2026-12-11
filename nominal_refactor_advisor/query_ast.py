@@ -1141,7 +1141,7 @@ class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
 
 
 def _summarize_module(
-    inputs: ModuleSummaryInput, tree: ast.Module, syntax: bytes,
+    inputs: ModuleSummaryInput, tree: ast.Module,
 ) -> ModuleSummary:
     module_name = inputs.import_name
     import_edges, top_bindings = _collect_imports(tree, inputs)
@@ -1281,7 +1281,6 @@ def _summarize_module(
     )
     return ModuleSummary(
         inputs=inputs,
-        syntax=syntax,
         record_factory=record_factory,
         references=tuple(collector.references),
         field_accesses=tuple(collector.field_accesses),
