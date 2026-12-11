@@ -49,6 +49,23 @@ and targets; do not run historical recipes blindly on current source:
   than mirroring one of its fields.
 - `docs/examples/assignment_projection_refactor.py`: inheritance plus field collapse.
 
+## Inventory original import obligations before a package move
+
+`stale-members` queries attribute reads; it is not a bulk broken-import query. Reuse the existing native import authority with the original `CodemodSourceSnapshot` covering all supplied roots:
+
+```python
+from nominal_refactor_advisor.codemod_composed_imports import ModuleTree
+
+tree = ModuleTree(snapshot.parsed_modules)
+for module in tree.modules:
+    for site in tree.unresolved(module):
+        print(site.sentence)
+```
+
+This inventories source-closed imports whose names the tree cannot bind. It does not prove arbitrary runtime exports: modules outside the supplied tree, star imports and module `__getattr__` are not disproved by this check. Runtime-generated fields/exports need their actual producer authority, not fake properties or re-exports.
+
+Retain this original inventory separately from obligations introduced by the projected move. The batch's existing `composed_import_report` owns that comparison; do not build another import checker. Preserve original source and exact stages when reporting a pre-existing-versus-introduced diagnostic gap.
+
 ## Iterate in projected source without writing every stage
 
 With the current CLI and an authored JSON plan, preview the sequence and its
