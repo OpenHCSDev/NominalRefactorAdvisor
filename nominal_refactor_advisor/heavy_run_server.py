@@ -39,7 +39,7 @@ from dataclasses import asdict, dataclass
 from functools import wraps
 from importlib import import_module
 from pathlib import Path
-from typing import ClassVar, Protocol, cast
+from typing import ClassVar
 
 from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionServer, ExecutionWaitResult
@@ -54,7 +54,7 @@ from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.fork_point_types import ForkPointTypes
+from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.heavy_run_messages import (
     HeavyAnswer,
     HeavyRequest,
@@ -139,10 +139,6 @@ class OtherNraCode(RuntimeError):
     """The admitted request failed its code/zygote proof; it is never run a second time."""
 
 
-class _Cli(Protocol):
-    def main(self, *, hard_exit_on_deadline: bool = False) -> int: ...
-
-
 def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
     """Run `request` here, in a worker the zygote forked and admitted for it, as `nra` would in its
     directory, capturing what it prints. A run that raises answers as a process would: its
@@ -150,13 +146,12 @@ def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
     second time. Output a child process writes straight to file descriptors 1 and 2 is not
     captured."""
 
-    cli = cast(_Cli, import_module(".cli", __package__))
     saved_argv, saved_cwd = sys.argv, os.getcwd()
     sys.argv = ["nra", *request.argv]
     try:
         os.chdir(request.cwd)
         with HeavyRun.entered():
-            return HeavyAnswer.capture(lambda: cli.main(hard_exit_on_deadline=False))
+            return HeavyAnswer.capture(request.invoke)
     finally:
         sys.argv = saved_argv
         os.chdir(saved_cwd)
@@ -211,8 +206,8 @@ class HeavyRunServer(ExecutionServer):
     def _warm_zygote(cls) -> None:
         """Warm the CLI imports and result reuse in the zygote once before it forks workers."""
         import_module(".cli", __package__)
+        IssueDetector.registered_detector_types()
         ResultReuse.keep(reports=cls.kept_reports)
-        ForkPointTypes.keep_warm()
         gc.collect()
         gc.freeze()
 
