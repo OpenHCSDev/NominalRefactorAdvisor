@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import os
@@ -12,13 +13,14 @@ import time
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -876,8 +878,10 @@ class RepositoryQueryIndex:
                 )
                 for identity, mtime_ns, byte_size in miss_identities:
                     try:
+                        text = identity.path.read_text(encoding="utf-8", errors="replace")
                         rec, refs, f_accesses, c_sites = _summarize_module(
                             identity,
+                            ast.parse(text, filename=identity.resolved_file_path),
                             mtime_ns=mtime_ns,
                             byte_size=byte_size,
                             repo_roots=repo_roots,
@@ -919,6 +923,44 @@ class RepositoryQueryIndex:
             _inline_refs=inline_refs,
             _inline_fields=inline_fields,
             _inline_calls=inline_calls,
+        )
+
+    def with_parsed_modules(self, modules: Sequence[ParsedModule]) -> RepositoryQueryIndex:
+        """Overlay a parsed source snapshot without rereading its files.
+
+        Keep the root's complete reader domain, including tests, while source
+        modules and dependency context supply the authoritative class bodies.
+        Inline shards belong to this projection only; disk caches stay untouched.
+        """
+        records = {module.source_path: module for module in self.modules}
+        references = dict(self.references_by_path)
+        fields = dict(self.field_accesses_by_path)
+        calls = dict(self.call_sites_by_path)
+        repo_roots = frozenset(
+            name.split(".", 1)[0]
+            for name in (
+                *(module.import_name for module in self.modules),
+                *(module.module_name for module in modules),
+            )
+        )
+        for module in modules:
+            record, refs, accesses, call_sites = _summarize_module(
+                PythonModulePathIdentity(module.path, module.module_name),
+                module.module,
+                mtime_ns=0,
+                byte_size=len(module.source.encode("utf-8")),
+                repo_roots=repo_roots,
+            )
+            records[record.source_path] = record
+            references[record.source_path] = refs
+            fields[record.source_path] = accesses
+            calls[record.source_path] = call_sites
+        return replace(
+            self,
+            modules=tuple(records.values()),
+            _inline_refs=references,
+            _inline_fields=fields,
+            _inline_calls=calls,
         )
 
     @cached_property
