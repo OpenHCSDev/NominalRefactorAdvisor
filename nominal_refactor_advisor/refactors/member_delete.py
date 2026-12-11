@@ -319,12 +319,12 @@ class DeletedMember(FamilyMember):
             try:
                 spans.setdefault(file_path, []).extend(deletion.replacements_for_statements(statements))
             except ValueError as error:
-                refused.append(
-                    NeedsInput(
-                        f"{self.where} needs {file_path}:{body.lineno} edited by hand: {error}",
-                        NeededInput.SOURCE_CHANGE,
-                    )
+                refusal = NeedsInput(
+                    f"{self.where} needs {file_path}:{body.lineno} edited by hand: {error}",
+                    NeededInput.SOURCE_CHANGE,
                 )
+                refusal.__cause__ = error
+                refused.append(refusal)
         for passing, keywords in zip(self.field_calls, self.dropped_keywords, strict=True):
             if keywords:
                 try:

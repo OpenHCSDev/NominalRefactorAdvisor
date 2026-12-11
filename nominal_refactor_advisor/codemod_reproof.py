@@ -43,6 +43,7 @@ from nominal_refactor_advisor.codemod_semantics import (
     CodemodSourceDependencyScope,
 )
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
+from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
 
@@ -70,7 +71,7 @@ class SourceReproofDiagnostic(SourceRewriteTargetPreflightDetail):
     @property
     def message(self) -> str:
         """The selected source target and every retained cause, including its address."""
-        return f"{self.target.to_payload()}: " + " <- ".join(
+        return f"{json_report_object(self.target)}: " + " <- ".join(
             cause.message for cause in self.causes
         )
 
