@@ -193,7 +193,17 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         positional = raw_targets[-1] if len(raw_targets) >= 2 and Path(raw_targets[-1]).is_dir() else None
         if positional is not None:
             return raw_targets[:-1], QueryRoot.resolve(positional, None)
+        cls.require_implicit_root_targets(raw_targets)
         return raw_targets, QueryRoot.resolve(None, None)
+
+    @classmethod
+    def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
+        files = tuple(target for target in targets if Path(target).is_file())
+        if files:
+            raise ValueError(
+                f"Positional file target(s) {files!r} do not select a query root; "
+                "pass a file root explicitly with --root FILE (or --root . to retain all targets)"
+            )
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
@@ -241,6 +251,14 @@ class _BatchTargetQueryVerb(SubtreeScoped):
             return cls.execute_one(index, targets[0], args)
         results = [cls.execute_one(index, target, args) for target in targets]
         return QueryResult.from_batch(index.root, targets, results)
+
+
+class _FileTargetQueryVerb(_BatchTargetQueryVerb):
+    """A file path is a target of this verb, not an implicit query root."""
+
+    @classmethod
+    def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
+        """Accept file targets without changing the caller's chosen root."""
 
 
 class _RootOnlyQueryVerb(QueryVerb):
@@ -510,9 +528,6 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         ]
         if bypasses_found:
             sample_leaf, sample_specs = bypasses_found[0]
-            sample_leaf_file = index.relpath(
-                index.module_source_path(sample_leaf.owner_module)
-            )
             top_spec = sample_specs[0].split(" ", 1)[0]
             lines.append("")
             lines.append(
@@ -520,11 +535,11 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 f"({top_spec}) — check MRO or hoist shared methods with:"
             )
             lines.append("  " + AdoptMixinCodemodVerb.example_command(
-                base=f"<module>:{top_spec}", targets=(f"{index.root / sample_leaf_file}:{sample_leaf.local_qualname}",),
+                base=f"<module>:{top_spec}", targets=(f"{index.module_source_path(sample_leaf.owner_module)}:{sample_leaf.local_qualname}",),
                 root=str(index.root),
             ))
             lines.append("  " + HoistBaseCodemodVerb.example_command(
-                target_file=str(index.root / sample_leaf_file), target_class=sample_leaf.local_qualname,
+                target_file=str(index.module_source_path(sample_leaf.owner_module)), target_class=sample_leaf.local_qualname,
                 root=str(index.root),
             ))
 

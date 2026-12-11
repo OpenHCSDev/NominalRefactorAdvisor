@@ -12,13 +12,13 @@ there, not walked into.
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_verbs.structure import _BatchTargetQueryVerb
+from nominal_refactor_advisor.query_verbs.structure import _FileTargetQueryVerb
 
 
 @dataclass(frozen=True)
@@ -51,9 +51,9 @@ class ImportClosure:
 
         importer: dict[str, str] = {start: "" for start in starts}
         boundary: dict[str, set[str]] = defaultdict(set)
-        queue = list(starts)
+        queue = deque(starts)
         while queue:
-            module = queue.pop(0)
+            module = queue.popleft()
             for dependency in dependencies(module):
                 if stops(dependency):
                     boundary[dependency].add(module)
@@ -86,7 +86,7 @@ class ImportClosure:
         return pulled
 
 
-class ClosureQueryVerb(_BatchTargetQueryVerb):
+class ClosureQueryVerb(_FileTargetQueryVerb):
     verb_name = "closure"
     help_text = (
         "In-repo transitive import closure of modules, with line counts, package `__init__` "

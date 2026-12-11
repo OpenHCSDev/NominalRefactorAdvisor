@@ -48,7 +48,7 @@ from nominal_refactor_advisor.query_verbs.structure import (
     SubtreeScoped,
     SymbolQueryVerb,
     UnscopedQueryVerb,
-    _BatchTargetQueryVerb,
+    _FileTargetQueryVerb,
     _OptionalTargetQueryVerb,
     _RootOnlyQueryVerb,
 )
@@ -1501,7 +1501,7 @@ def _collect_file_mro_alerts(
     return alerts_by_cls
 
 
-class FileContextQueryVerb(_BatchTargetQueryVerb):
+class FileContextQueryVerb(_FileTargetQueryVerb):
     verb_name = "file-context"
     help_text = "Pre-edit family context (MRO, siblings, repeated sibling methods, unrooted peers) for every class in a file"
     target_help = "Python file path or dotted module name"
