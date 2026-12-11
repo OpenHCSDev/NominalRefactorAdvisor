@@ -433,6 +433,11 @@ class SourceDefinitionResultABC(CapturedReferenceResolution, SourceInstalledRetu
 
     creation: SourceDefinitionEntry
 
+    def native_descriptor_constructor(self) -> NativeDeclaration:
+        """Require the original native wrapper, not a decorator's source name."""
+        self.require_closed()
+        raise ValueError("Native descriptor construction remains unproved")
+
     def require_available_in(self, prefix: AdmittedExecutionPrefixABC) -> None:
         """Authenticate a supplied canonical cut containing this original definition."""
         creation = self.creation
@@ -993,6 +998,23 @@ class SourceNativeDecoratorApplication(
     @property
     def descriptor_argument(self) -> NativeDescriptorArgumentABC:
         return cast(NativeDescriptorArgumentABC, self.argument)
+
+    def native_descriptor_constructor(self) -> NativeDeclaration:
+        self.require_closed()
+        declaration = self.callee.require_native(NativeDescriptorResult.native_declarations)
+        NativeCreationBackend.current().require_descriptor_wrapping(declaration)
+        return declaration
+
+    def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
+        if not isinstance(other, SourceNativeDecoratorApplication):
+            return False
+        self.native_descriptor_constructor()
+        other.native_descriptor_constructor()
+        return (
+            self.creation.execution is other.creation.execution
+            and self.creation.node is other.creation.node
+            and self.index == other.index
+        )
 
     def require_closed(self) -> None:
         _ = self.native_value
@@ -2936,6 +2958,16 @@ class SourceClassBodyEntryABC(
         """Discharge the selected native fresh empty exact-dict preparation law."""
         raise NotImplementedError
 
+    def stored_descriptor_at(
+        self,
+        method: ast.FunctionDef | ast.AsyncFunctionDef,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> SourceDefinitionResultABC:
+        """Require this constructor's member storage at the original use cut."""
+        raise ValueError("Selected metaclass descriptor storage remains unproved")
+
     @classmethod
     def for_definition(
         cls, execution: SourceExecutionABC, node: ast.ClassDef
@@ -3310,6 +3342,40 @@ class SourceClassEntry(SourceClassBodyEntryABC):
     def require_native_preparation(self) -> None:
         """Retain ordinary base/MRO admission before exposing the frame."""
         _ = self.mro_type
+
+    def stored_descriptor_at(
+        self,
+        method: ast.FunctionDef | ast.AsyncFunctionDef,
+        resolver: CapturedReferenceKernel,
+        context: CompactFlowContext,
+        position: CompactFlowPosition | None,
+    ) -> SourceDefinitionResultABC:
+        """Join one original wrapped method to unchanged ordinary type storage.
+
+        Availability admits the actual use prefix, not merely class completion.
+        Opaque class writes remain unadmitted; this supplies no external-use or
+        future-activation closure for a refactoring.
+        """
+        if resolver is not self.execution.kernel:
+            raise ValueError("Descriptor storage belongs to another execution admission")
+        definition = SourceCreatedFunctionCapture(self.execution, method)
+        definition.require_original_operation()
+        if (
+            definition.parent_context.flow.owner is not self.context.flow.owner
+            or method.name != definition.definition.target.bound_name
+        ):
+            raise ValueError("Descriptor definition differs from its original class binding")
+        self.require_installed_result()
+        created = self.created_result
+        prefix = created.require_available_at(resolver, context, position)
+        created.require_native_installation(prefix)
+        result = definition.creation_results[-1]
+        constructor = result.native_descriptor_constructor()
+        actual = self.completion_member(method.name)
+        if not result.proves_same_object(actual):
+            raise ValueError("Completed class member differs from its original descriptor")
+        NativeCreationBackend.current().require_type_descriptor_storage(method.name, constructor)
+        return result
 
     def _created_result(self) -> SourceCreatedClassCapture:
         return SourceCreatedClassCapture(self)
