@@ -2414,6 +2414,12 @@ class CompactPositionedReference(DataclassGraphNode, CompactResolvableValue):
 
     position: CompactFlowPosition
 
+    def require_value_production(
+        self, value: CompactValueExpression | CompactResolvableValue,
+    ) -> None:
+        """A reference alone is not an evaluated expression production."""
+        raise ValueError("Reference has no evaluated value production")
+
     def require_native_origin(
         self,
         source: SourceProductFlowProjection,
@@ -2458,6 +2464,12 @@ class CompactValueUse(DataclassGraphValue, CompactPositionedReference):
     value: CompactValueExpression | CompactResolvableValue
     position: CompactFlowPosition
     indexes_source_expression: ClassVar[bool] = True
+
+    def require_value_production(
+        self, value: CompactValueExpression | CompactResolvableValue,
+    ) -> None:
+        if self.value is not value:
+            raise ValueError("Value read has a different original production")
 
     lexical_reference = AliasProperty[LexicalValueReference | None](
         "value.lexical_reference"

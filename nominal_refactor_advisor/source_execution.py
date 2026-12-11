@@ -2608,10 +2608,9 @@ class SourceExecutionKernel(
         operation = source.value_operation(read)
         receiver = CompactFlowValue(read.context, value.receiver_use)
         receiver_operation = source.value_operation(receiver)
+        read.use.require_value_production(value)
         if (
-            not isinstance(read.use, CompactValueUse)
-            or read.use.value is not value
-            or not isinstance(operation.node, ast.Attribute)
+            not isinstance(operation.node, ast.Attribute)
             or operation.node.attr != value.attribute_name
             or receiver_operation.node is not operation.node.value
             or not value.receiver_use.position.dominates(read.use.position)
