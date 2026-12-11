@@ -11,6 +11,7 @@ from abc import ABC
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
+from heapq import nsmallest
 from pathlib import Path
 from typing import ClassVar, Self
 
@@ -335,10 +336,10 @@ def _suggest_close_names(
     *,
     limit: int = 8,
 ) -> tuple[str, ...]:
-    """Rank close-match suggestions combining substring, token overlap, and edit similarity."""
+    """Rank suggestions, pruning impossible fuzzy matches before edit matching."""
 
     cleaned_query = query.strip()
-    if not cleaned_query:
+    if not cleaned_query or limit <= 0:
         return ()
     q_low = cleaned_query.lower()
     q_tail = q_low.rsplit(".", 1)[-1]
@@ -351,10 +352,9 @@ def _suggest_close_names(
         seen.add(cand)
         c_low = cand.lower()
         c_tail = c_low.rsplit(".", 1)[-1]
-        ratio = max(
-            difflib.SequenceMatcher(None, q_low, c_low).ratio(),
-            difflib.SequenceMatcher(None, q_tail, c_tail).ratio(),
-        )
+        if c_low == q_low or c_tail == q_tail:
+            scored.append((0, -1.0, len(cand), cand))
+            continue
         c_tokens = _name_tokens(cand)
         overlap = len(q_tokens & c_tokens)
         token_coverage = overlap / max(len(q_tokens), 1) if q_tokens else 0.0
@@ -363,19 +363,28 @@ def _suggest_close_names(
             if (q_tokens and c_tokens)
             else 0.0
         )
-        if c_low == q_low or c_tail == q_tail:
-            scored.append((0, -1.0, len(cand), cand))
-        elif (
-            len(q_tail) >= 3
-            and (
-                q_tail in c_tail
-                or (len(c_tail) >= max(6, len(q_tail) // 2) and c_tail in q_tail)
-            )
+        substring_match = len(q_tail) >= 3 and (
+            q_tail in c_tail
+            or (len(c_tail) >= max(6, len(q_tail) // 2) and c_tail in q_tail)
+        )
+        token_match = overlap >= 2 and token_coverage >= 0.5
+        matchers = tuple(
+            difflib.SequenceMatcher(None, left, right)
+            for left, right in dict.fromkeys(((q_low, c_low), (q_tail, c_tail)))
+        )
+        # Both quick methods bound ratio from above. Lexically admitted names
+        # still need their exact ratios for ranking, regardless of the bound.
+        if not (substring_match or token_match) and not any(
+            matcher.real_quick_ratio() >= 0.55 and matcher.quick_ratio() >= 0.55
+            for matcher in matchers
         ):
+            continue
+        ratio = max(matcher.ratio() for matcher in matchers)
+        if substring_match:
             scored.append(
                 (1, -(ratio + token_jaccard), abs(len(cand) - len(cleaned_query)), cand)
             )
-        elif (overlap >= 2 and token_coverage >= 0.5) or ratio >= 0.55:
+        elif token_match or ratio >= 0.55:
             scored.append(
                 (
                     2,
@@ -384,8 +393,7 @@ def _suggest_close_names(
                     cand,
                 )
             )
-    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
-    return tuple(item[3] for item in scored[:limit])
+    return tuple(item[3] for item in nsmallest(limit, scored))
 
 
 def normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
