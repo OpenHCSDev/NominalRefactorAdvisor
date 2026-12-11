@@ -536,8 +536,8 @@ wheels = [
 
 [[package]]
 name = "metaclass-registry"
-version = "0.4.1"
-source = { git = "https://github.com/OpenHCSDev/metaclass-registry?rev=main#60138d533ef0758c5f093d9110ba9f5656f0934a" }
+version = "0.5.2"
+source = { git = "https://github.com/OpenHCSDev/metaclass-registry?branch=main#3c140a1171a31293a8e27eb166ad99500657036c" }
 
 [[package]]
 name = "mypy"
@@ -609,10 +609,12 @@ source = { editable = "." }
 dependencies = [
     { name = "metaclass-registry" },
     { name = "mypy" },
+    { name = "psutil" },
     { name = "pycodify" },
     { name = "ruff" },
     { name = "tree-sitter" },
     { name = "tree-sitter-python" },
+    { name = "types-psutil" },
     { name = "typing-extensions" },
     { name = "zmqruntime" },
 ]
@@ -632,17 +634,19 @@ docs = [
 requires-dist = [
     { name = "black", marker = "extra == 'dev'", specifier = ">=26.3" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2" },
-    { name = "metaclass-registry", git = "https://github.com/OpenHCSDev/metaclass-registry?rev=main" },
+    { name = "metaclass-registry", git = "https://github.com/OpenHCSDev/metaclass-registry?branch=main" },
     { name = "mypy", specifier = ">=1.18" },
-    { name = "pycodify", git = "https://github.com/OpenHCSDev/pycodify?rev=main" },
+    { name = "psutil", specifier = ">=5.9" },
+    { name = "pycodify", git = "https://github.com/OpenHCSDev/pycodify?branch=main" },
     { name = "ruff", specifier = ">=0.6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "sphinx", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "sphinx", marker = "extra == 'docs'", specifier = ">=8.0" },
     { name = "tree-sitter", specifier = ">=0.26.1" },
     { name = "tree-sitter-python", specifier = ">=0.25" },
+    { name = "types-psutil", specifier = ">=5.9" },
     { name = "typing-extensions" },
-    { name = "zmqruntime", git = "https://github.com/OpenHCSDev/ZMQRuntime?rev=main" },
+    { name = "zmqruntime", git = "https://github.com/OpenHCSDev/ZMQRuntime?branch=main" },
 ]
 provides-extras = ["dev", "docs"]
 
@@ -786,7 +790,7 @@ wheels = [
 [[package]]
 name = "pycodify"
 version = "0.2.1"
-source = { git = "https://github.com/OpenHCSDev/pycodify?rev=main#4495224c06fdd80fd410c28acb287027101f9fb2" }
+source = { git = "https://github.com/OpenHCSDev/pycodify?branch=main#4495224c06fdd80fd410c28acb287027101f9fb2" }
 
 [[package]]
 name = "pycparser"
@@ -1108,6 +1112,15 @@ wheels = [
 ]
 
 [[package]]
+name = "types-psutil"
+version = "7.2.2.20261206"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/8f/0c4152199af64069de1d2ff8d45f7b5833190216535a20136ce31265e72d/types_psutil-7.2.2.20261206.tar.gz", hash = "sha256:a65f97235ac33751c85cee0c5679f6aa4e70fb874b2913f6ded27e44a8b0c6b7", size = 27694, upload-time = "2026-12-06T09:35:58.279Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f9/cd/e16fe171243bc3b1a6dbbeb9feb1ad841ce56a8ed07cf6fb28d0a0e57ca2/types_psutil-7.2.2.20261206-py3-none-any.whl", hash = "sha256:fbcc8aae1e196d4c46d6f71d65af7a43b457be92fe51fb5360d72794c648c4e5", size = 33478, upload-time = "2026-12-06T09:35:57.358Z" },
+]
+
+[[package]]
 name = "typing-extensions"
 version = "4.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1128,7 +1141,7 @@ wheels = [
 [[package]]
 name = "zmqruntime"
 version = "0.6.8"
-source = { git = "https://github.com/OpenHCSDev/ZMQRuntime?rev=main#963946af412538e4f982ec3a3bce784cdcb95021" }
+source = { git = "https://github.com/OpenHCSDev/ZMQRuntime?branch=main#963946af412538e4f982ec3a3bce784cdcb95021" }
 dependencies = [
     { name = "annotated-types" },
     { name = "metaclass-registry" },
