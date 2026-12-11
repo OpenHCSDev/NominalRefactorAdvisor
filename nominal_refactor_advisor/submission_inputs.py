@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 import re
+import stat
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -499,7 +500,7 @@ class SubmittedSourceRoot:
 
     root: Path
     resolved_root: Path
-    analysis_root: Path
+    mode: int
     identities: tuple[PythonModulePathIdentity, ...]
     source_bases: tuple[Path, ...]
 
@@ -517,9 +518,12 @@ class SubmittedSourceRoot:
             identity.declared_import_root
             identity.declared_resolved_path
         return cls(
-            root, root.resolve(strict=True),
-            PythonModulePathIdentity.analysis_root_for_scan_root(root), identities, source_bases,
+            root, root.resolve(strict=True), root.stat().st_mode, identities, source_bases,
         )
+
+    @property
+    def analysis_root(self) -> Path:
+        return self.root.parent if stat.S_ISREG(self.mode) else self.root
 
     @cached_property
     def _identities_by_path(self) -> dict[Path, PythonModulePathIdentity]:
@@ -689,7 +693,22 @@ class SubmittedSourceCorpus(PythonModuleInputs):
         )
 
     def is_file(self, path: Path) -> bool:
-        return lexical_absolute_path(path) in self._identities_by_logical_path
+        path = lexical_absolute_path(path)
+        if path in self._roots_by_path:
+            return stat.S_ISREG(self._roots_by_path[path].mode)
+        return path in self._identities_by_logical_path
+
+    def exists(self, path: Path) -> bool:
+        path = lexical_absolute_path(path)
+        self._source_root(path).identities_beneath(path)
+        return True
+
+    def is_dir(self, path: Path) -> bool:
+        path = lexical_absolute_path(path)
+        if path in self._roots_by_path:
+            return stat.S_ISDIR(self._roots_by_path[path].mode)
+        self._source_root(path).identities_beneath(path)
+        return path not in self._identities_by_logical_path
 
     def analysis_root(self, root: Path) -> Path:
         root = lexical_absolute_path(root)

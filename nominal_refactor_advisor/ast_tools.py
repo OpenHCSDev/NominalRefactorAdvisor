@@ -647,6 +647,12 @@ class PythonModuleInputs(ABC):
     def is_file(self, path: Path) -> bool: ...
 
     @abstractmethod
+    def exists(self, path: Path) -> bool: ...
+
+    @abstractmethod
+    def is_dir(self, path: Path) -> bool: ...
+
+    @abstractmethod
     def analysis_root(self, root: Path) -> Path: ...
 
     def source_module(self, path: Path, context: PythonModuleParseContext) -> SourceModule:
@@ -677,6 +683,12 @@ class FilesystemPythonModuleInputs(PythonModuleInputs):
 
     def is_file(self, path: Path) -> bool:
         return path.is_file()
+
+    def exists(self, path: Path) -> bool:
+        return path.exists()
+
+    def is_dir(self, path: Path) -> bool:
+        return path.is_dir()
 
     def analysis_root(self, root: Path) -> Path:
         return PythonModulePathIdentity.analysis_root_for_scan_root(root)

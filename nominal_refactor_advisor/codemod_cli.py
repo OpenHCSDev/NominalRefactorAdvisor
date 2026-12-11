@@ -26,6 +26,7 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
+    PythonModuleInputs,
     PythonSourcePathPolicy,
     parse_python_module_roots,
 )
@@ -175,7 +176,7 @@ def _normalize_roots(paths: str | Path | Iterable[str | Path]) -> tuple[Path, ..
 
 
 def _path_excluded(file_path: Path, excluded_roots: tuple[Path, ...]) -> bool:
-    resolved = file_path.resolve()
+    resolved = PythonModuleInputs.current().normalized_path(file_path)
     return any(
         resolved == excluded or resolved.is_relative_to(excluded)
         for excluded in excluded_roots
@@ -193,20 +194,21 @@ def _respect_explicit_split_subtrees(
 
     if len(requested_roots) <= 1:
         return analysis_roots
-    resolved_requested = tuple(root.resolve() for root in requested_roots)
-    if not any(root.is_dir() for root in resolved_requested):
+    inputs = PythonModuleInputs.current()
+    resolved_requested = tuple(inputs.normalized_path(root) for root in requested_roots)
+    if not any(inputs.is_dir(root) for root in requested_roots):
         return analysis_roots
     requested_set = frozenset(resolved_requested)
+    requested_by_parent: dict[Path, list[Path]] = {}
+    for requested in resolved_requested:
+        for parent in requested.parents:
+            requested_by_parent.setdefault(parent, []).append(requested)
     refined: list[Path] = []
     seen: set[Path] = set()
     for root in analysis_roots:
-        resolved = root.resolve()
-        if resolved not in requested_set and resolved.is_dir():
-            children = tuple(
-                req
-                for req in resolved_requested
-                if req != resolved and req.is_relative_to(resolved)
-            )
+        resolved = inputs.normalized_path(root)
+        if resolved not in requested_set and inputs.is_dir(root):
+            children = requested_by_parent.get(resolved, ())
             if children:
                 for child in children:
                     if child not in seen:
@@ -231,7 +233,8 @@ def snapshot_from_paths(
     """Parse one or more repo paths into a `CodemodSourceSnapshot` using the disk cache."""
 
     requested_roots = _normalize_roots(paths)
-    missing = [str(root) for root in requested_roots if not root.exists()]
+    inputs = PythonModuleInputs.current()
+    missing = [str(root) for root in requested_roots if not inputs.exists(root)]
     if missing:
         raise FileNotFoundError(f"codemod root path(s) do not exist: {', '.join(missing)}")
     explicit_context = tuple(Path(root) for root in context_roots)
@@ -249,7 +252,7 @@ def snapshot_from_paths(
         analysis_roots,
         source_policy=PythonSourcePathPolicy(include_tests=include_tests),
     )
-    excluded_roots = tuple(Path(path).resolve() for path in exclude_paths)
+    excluded_roots = tuple(inputs.normalized_path(Path(path)) for path in exclude_paths)
     if excluded_roots:
         modules = ParsedModuleSet(
             tuple(
@@ -2687,12 +2690,19 @@ class CodemodInvocation(AnalysisInvocation):
     def execution_options(self) -> SubmittedCodemodExecutionOptions:
         if self.submitted_options is not None:
             return self.submitted_options
+        inputs = PythonModuleInputs.current()
         return SubmittedCodemodExecutionOptions(
-            roots=tuple(self.args.root) if self.args.root else (".",),
+            roots=tuple(
+                str(inputs.normalized_path(Path(root)))
+                for root in (self.args.root if self.args.root else (".",))
+            ),
             source_policy=PythonSourcePathPolicy(include_tests=not bool(self.args.exclude_tests)),
             verb=self.verb_cls,
             auto_context=not bool(self.args.no_auto_context),
-            exclude_paths=tuple(self.args.exclude_path) if self.args.exclude_path else (),
+            exclude_paths=tuple(
+                str(inputs.normalized_path(Path(path)))
+                for path in (self.args.exclude_path if self.args.exclude_path else ())
+            ),
             apply=bool(self.args.apply), json=bool(self.args.json), diff=bool(self.args.diff),
         )
 
