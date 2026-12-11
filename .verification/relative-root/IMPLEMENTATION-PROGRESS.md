@@ -1,6 +1,6 @@
 # Native ROOT implementation checkpoint
 
-Owner: sol-nra-namespace-proof. Forge41790 assigns both native-domain implementation and module_move integration. Current base: origin/main ab3b4141. This is WIP, not merged/published, not ROOT application, and not NEW0.
+Owner: sol-nra-namespace-proof. Forge41790 assigns both native-domain implementation and module_move integration. Current base: delivered origin/main c957fd7927c677e11a7ca45009bcd9f5cdc7772e. Initial published checkpoint: draft #1071 at 6a5263d2, subsequently rebased locally as 2c5fe1fb; publication of the current head is recorded in the goal receipt. This is WIP, not merged, not successful ROOT application, and not NEW0.
 
 ## Applied worktree changes
 
@@ -54,6 +54,14 @@ Extend the existing original-operation/reference/native-call/subscription/effect
 
 The original ROOT positive and old-root controls and #1053's ten controls remain retained. Their relocation result has not changed yet.
 
-Now: Actual ROOT literal/receiver canonical flow retained, including previously dropped for-iterable graph; inferred-root diagnostic corrected.
-Uncommitted: Eight modified product files, new native_binary.py and refactors/module_string_segment.py, retained .verification/.
-Next: Implement/consume native ROOT completion evidence at this retained function read; importer result, filesystem relation and actual function/global lifetime remain explicit dependencies.
+## Resumption after capture/compiler delivery
+
+Forge46614 reports #1069 delivered and actual applications passing on both hosts at c957fd79; this satisfies the recorded shipping pause, without claiming supported-workload capacity. Actual PR-state read confirms #1071 remains OPEN/draft at 6a5263d2. Local rebase onto c957fd79 completed without conflicts (2c5fe1fb). Relevant upstream changes are collector field declarations and extraction destination selection; no new source_entry/source_execution/native_compilation authority landed in that interval.
+
+The actual two-case SDK context driver on the rebased tree exited0: both original literal -> BinOp -> ROOT contexts remain canonical, both function-owned with activation unproved, and both cases still stop before writes. This is integration/context qualification, not positive ROOT admission. Full receipt: `/home/ts/.cache/agent-scratch/sol-nra-namespace-proof/resume-1069/root-context.log` and `.exit`. Fresh query of `DeclaredNativeOperationBehavior` at source_entry.py:80-100 confirms it explicitly excludes returned-object identity and requested output mapping; it cannot fill the path-result gap.
+
+Constructor-callers46711 confirms its local module-completion API is not importer result identity or later activation/lifetime evidence; the exact API and existing result-owner boundary are recorded in native-path-proof-gap.md. Do not consume it as a replacement premise.
+
+Now: ROOT checkpoint reconciled with delivered main; missing native result and activation inputs named precisely.
+Uncommitted: Retained untracked verification artifacts; checkpoint notes belong to the same draft repair.
+Next: Obtain supported importer-result/lifetime and activation-indexed filesystem relation inputs before wiring ROOT acceptance; preserve both preflight controls.
