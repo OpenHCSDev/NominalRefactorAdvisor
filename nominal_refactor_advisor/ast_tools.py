@@ -22,7 +22,7 @@ import pickle
 import sys
 import tokenize
 from abc import ABC, abstractmethod
-from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum, StrEnum
 from functools import cached_property
@@ -610,6 +610,16 @@ class PythonModuleInputs(ABC):
             yield
         finally:
             _PYTHON_MODULE_INPUTS.reset(token)
+
+    def query_reader[ReaderT](
+        self,
+        root: Path,
+        policy: PythonSourcePathPolicy,
+        live: Callable[[], ReaderT],
+        captured: Callable[[ParsedModuleSet, tuple[Path, ...]], ReaderT],
+    ) -> ReaderT:
+        """The live provider leaves query discovery with its existing owner."""
+        return live()
 
     @abstractmethod
     def paths(self, root: Path, policy: PythonSourcePathPolicy) -> tuple[Path, ...]: ...

@@ -2376,7 +2376,7 @@ def run_diff_base_analysis(
                 source_policy=source_policy,
             )
             head_input = DiffSourceInput.captured(head_modules, _module_sources_digest(head_modules))
-            head_query_index = RepositoryQueryIndex.load(
+            head_query_index = RepositoryQueryIndex.from_inputs(
                 repo_root, include_tests=True, parsed_modules=head_modules.modules
             )
             report_key = DiffReportKey(

@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -33,6 +33,7 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
 
@@ -500,9 +501,12 @@ class SubmittedSourceRoot:
     resolved_root: Path
     analysis_root: Path
     identities: tuple[PythonModulePathIdentity, ...]
+    source_bases: tuple[Path, ...]
 
     @classmethod
-    def capture(cls, root: Path) -> SubmittedSourceRoot:
+    def capture(
+        cls, root: Path, *, source_bases: tuple[Path, ...],
+    ) -> SubmittedSourceRoot:
         identities = python_module_path_identities_for_roots(
             (root,), source_policy=PythonSourcePathPolicy(include_tests=True)
         )
@@ -514,7 +518,7 @@ class SubmittedSourceRoot:
             identity.declared_resolved_path
         return cls(
             root, root.resolve(strict=True),
-            PythonModulePathIdentity.analysis_root_for_scan_root(root), identities,
+            PythonModulePathIdentity.analysis_root_for_scan_root(root), identities, source_bases,
         )
 
     @cached_property
@@ -563,7 +567,19 @@ class SubmittedSourceCorpus(PythonModuleInputs):
     @classmethod
     def capture(cls, roots: Iterable[Path]) -> SubmittedSourceCorpus:
         logical_roots = tuple(dict.fromkeys(lexical_absolute_path(root) for root in roots))
-        root_sources = tuple(SubmittedSourceRoot.capture(root) for root in logical_roots)
+        bases = {
+            root: tuple(
+                base.resolve(strict=True)
+                for base in RepositoryQueryIndex.vendored_import_bases(root)
+            )
+            for root in logical_roots
+        }
+        for base in tuple(base for values in bases.values() for base in values):
+            bases.setdefault(base, ())
+        root_sources = tuple(
+            SubmittedSourceRoot.capture(root, source_bases=source_bases)
+            for root, source_bases in bases.items()
+        )
         files: dict[Path, SubmittedModule] = {}
         for root_source in root_sources:
             for identity in root_source.identities:
@@ -624,6 +640,16 @@ class SubmittedSourceCorpus(PythonModuleInputs):
             for source in self.root_sources
             for identity in source.identities
         }
+
+    def query_reader[ReaderT](
+        self,
+        root: Path,
+        policy: PythonSourcePathPolicy,
+        live: Callable[[], ReaderT],
+        captured: Callable[[ParsedModuleSet, tuple[Path, ...]], ReaderT],
+    ) -> ReaderT:
+        source = self._source_root(lexical_absolute_path(root))
+        return captured(self.selected_modules(self.roots, policy), source.source_bases)
 
     def paths(self, root: Path, policy: PythonSourcePathPolicy) -> tuple[Path, ...]:
         root = lexical_absolute_path(root)
