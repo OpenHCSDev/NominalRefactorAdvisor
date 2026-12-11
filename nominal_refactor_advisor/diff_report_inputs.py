@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.metadata import distributions
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
@@ -95,6 +95,30 @@ class DiffSourceInput(DataclassJsonReport):
 
 
 @dataclass(frozen=True)
+class DiffCaptureProvenance(DataclassJsonReport):
+    """What the diff API records, and when; no submission snapshot enters this API."""
+
+    requested_git_ref: str = (
+        "Report base_ref is the requested ref, not a pinned submission commit."
+    )
+    execution_fork_point: str = (
+        "Report base_commit is the merge-base resolved during execution, "
+        "not the requested ref tip."
+    )
+    execution_sources: str = (
+        "Head and base identify sources parsed during execution; "
+        "signatures do not contain source bytes."
+    )
+    submission_capture: str = (
+        "Not supplied or recorded: submission-time sources and requested ref tip are unknown."
+    )
+    replay_archive: str = (
+        "Not recorded: source and dependency bytes are not embedded; "
+        "environment is report-process metadata."
+    )
+
+
+@dataclass(frozen=True)
 class DiffInputReceipt(DataclassJsonReport):
     """Sources actually parsed, not files reread later. None means no diff scan ran.
 
@@ -109,3 +133,6 @@ class DiffInputReceipt(DataclassJsonReport):
     head: DiffSourceInput | None
     base: DiffSourceInput | None
     project_declarations_identity: str | None
+    capture_provenance: DiffCaptureProvenance = field(
+        default_factory=DiffCaptureProvenance, init=False,
+    )
