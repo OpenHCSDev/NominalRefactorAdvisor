@@ -635,6 +635,15 @@ class QueryModuleRecord:
     """The `argparse.Namespace` attributes the module's `add_argument(...)` calls declare: a
     read `args.<dest>` is a declared attribute, not a member of some class."""
 
+    @property
+    def call_keyword_names(self) -> frozenset[str]:
+        """Explicit keyword names in this module's original call-shape inventory."""
+        return frozenset(
+            keyword
+            for _owner, _member, keywords, _line, _scope, _leading in self.call_shapes
+            for keyword in keywords
+        )
+
     def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
         if self.mtime_ns != mtime_ns:
             return False

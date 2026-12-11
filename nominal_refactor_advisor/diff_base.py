@@ -2248,6 +2248,7 @@ def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> d
 
 
 def _newly_written_index_findings(
+    head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
     *,
     index: RepositoryQueryIndex,
@@ -2292,9 +2293,21 @@ def _newly_written_index_findings(
     def absolute(rel_path: str) -> str:
         return str((resolved_root / rel_path).resolve())
 
+    previous_keywords = frozenset(
+        keyword for names in base_keywords.values() for keyword in names
+    )
+    # An unchanged source can contribute only a keyword previously accepted by
+    # a changed declaration. Keep those callers, even outside changed files;
+    # the existing resolver still owns every binding/MRO/acceptance decision.
+    keyword_paths = tuple(
+        module.source_path
+        for module in index.modules
+        if (names := module.call_keyword_names)
+        and (module.source_path in changed or not names.isdisjoint(previous_keywords))
+    )
     keywords = tuple(
         stale_keyword
-        for stale_keyword in stale.keywords()
+        for stale_keyword in (stale.keywords(keyword_paths) if keyword_paths else ())
         if stale_keyword.keyword in base_keywords.get(stale_keyword.callee, ())
         or absolute(stale_keyword.path) in changed
         and f"{stale_keyword.keyword}=" not in base_sources.get(absolute(stale_keyword.path), "")
@@ -2304,10 +2317,16 @@ def _newly_written_index_findings(
         for path, source in base_sources.items()
     }
 
+    head_lines = {
+        module.resolved_file_path: tuple(line.strip() for line in module.source.splitlines())
+        for module in head_modules
+        if module.resolved_file_path in changed
+    }
+
     def written_here(path: str, line: int) -> bool:
-        """Whether the diff wrote this line: its text appears nowhere in the base file."""
-        head_line = Path(absolute(path)).read_text().splitlines()[line - 1].strip()
-        return head_line not in base_lines.get(absolute(path), frozenset())
+        """Compare the captured head line, keeping its original one-based position."""
+        source_path = absolute(path)
+        return head_lines[source_path][line - 1] not in base_lines.get(source_path, frozenset())
 
     reads = tuple(read for read in stale.reads(within) if written_here(read.path, read.line_number))
     skipped = tuple(
@@ -2858,6 +2877,7 @@ def run_diff_base_analysis(
                     changed_files=changed_files,
                 )
                 stale_read_findings = _newly_written_index_findings(
+                    head_modules,
                     base_modules,
                     index=head_query_index,
                     changed_files=changed_files,
