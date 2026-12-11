@@ -1470,9 +1470,23 @@ class RepositoryQueryIndex:
         matches = [s for fqn, s in self.symbols_by_fqn.items() if fqn.endswith(suffix)]
         return tuple(sorted(matches, key=lambda s: s.fqn))
 
+    @cached_property
+    def modules_by_source_path(self) -> dict[Path, QueryModuleRecord]:
+        """The indexed files, independent of their package's import-root spelling."""
+
+        return {Path(module.source_path): module for module in self.modules}
+
     def find_module(self, query: str) -> QueryModuleRecord | None:
         if query in self.modules_by_name:
             return self.modules_by_name[query]
+        # File queries are rooted at the selected index, not the caller's cwd.
+        # A single-file index anchors relative queries at that file's directory.
+        query_root = (
+            self.root.parent if self.root in self.modules_by_source_path else self.root
+        )
+        file_match = self.modules_by_source_path.get((query_root / query).resolve())
+        if file_match is not None:
+            return file_match
         normalized = query.removesuffix(".py").replace("/", ".").strip(".")
         if normalized in self.modules_by_name:
             return self.modules_by_name[normalized]
