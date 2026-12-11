@@ -10,8 +10,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "OpenHCSDev" }]
 dependencies = [
-    "metaclass-registry @ git+https://github.com/OpenHCSDev/metaclass-registry@main",
-    "pycodify @ git+https://github.com/OpenHCSDev/pycodify@main",
+    "metaclass-registry",
+    "pycodify",
     "mypy>=1.18",
     "psutil>=5.9",
     "types-psutil>=5.9",
@@ -19,8 +19,13 @@ dependencies = [
     "tree-sitter>=0.26.1",
     "tree-sitter-python>=0.25",
     "typing_extensions",
-    "zmqruntime @ git+https://github.com/OpenHCSDev/ZMQRuntime@main",
+    "zmqruntime",
 ]
+
+[tool.uv.sources]
+metaclass-registry = { git = "https://github.com/OpenHCSDev/metaclass-registry", branch = "main" }
+pycodify = { git = "https://github.com/OpenHCSDev/pycodify", branch = "main" }
+zmqruntime = { git = "https://github.com/OpenHCSDev/ZMQRuntime", branch = "main" }
 
 [project.scripts]
 nra = "nominal_refactor_advisor.nra_cli:process_main"
