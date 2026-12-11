@@ -39,7 +39,7 @@ def process_main() -> int:
     definition = compilation.function_definition(implementation)
     print(f"Native compiler rejoined {definition.name} at {source_path}", file=sys.stderr)
     stdout, stderr, status = run_mypy([
-        "--no-incremental", "--cache-dir", os.devnull, str(source_path),
+        "--no-incremental", "--cache-dir", os.devnull, "-m", runtime_layout.__name__,
     ])
     print(stdout, end="", file=sys.stderr)
     print(stderr, end="", file=sys.stderr)
