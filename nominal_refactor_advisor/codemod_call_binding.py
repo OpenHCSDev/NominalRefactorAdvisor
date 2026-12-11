@@ -137,7 +137,8 @@ class ChangedCallBindingProof:
         return {symbol: tuple(rows) for symbol, rows in grouped.items()}
 
     @cached_property
-    def changes(self) -> tuple[ChangedSourceSignature, ...]:
+    def parameter_changes(self) -> tuple[ChangedSourceSignature, ...]:
+        """Parameter declarations requiring namespace proof, including positional names."""
         before = self.declarations(self.before)
         after = self.declarations(self.after)
         return tuple(
@@ -146,7 +147,16 @@ class ChangedCallBindingProof:
             if not (
                 change := ChangedSourceSignature(symbol, before[symbol], after[symbol])
             ).unchanged
+            or any(
+                old.signature != new.signature
+                for old, new in zip(change.before, change.after)
+            )
         )
+
+    @cached_property
+    def changes(self) -> tuple[ChangedSourceSignature, ...]:
+        """Externally changed binding interfaces requiring actual invocation coverage."""
+        return tuple(change for change in self.parameter_changes if not change.unchanged)
 
     @cached_property
     def changed_symbols(self) -> tuple[str, ...]:
@@ -155,11 +165,11 @@ class ChangedCallBindingProof:
     @cached_property
     def preserved_annotations(self) -> PreservedAnnotationSignatures:
         return PreservedAnnotationSignatures(
-            self.changes, self.before_modules, self.modules
+            self.parameter_changes, self.before_modules, self.modules
         )
 
     def require_closed(self) -> None:
-        for change in self.changes:
+        for change in self.parameter_changes:
             change.require_unique_declarations()
         modules = {module.file_path: module for module in self.modules}
         bound_source_symbols: set[str] = set()
@@ -185,10 +195,12 @@ class ChangedCallBindingProof:
                 "Native invocation coverage remains open for " + ", ".join(sorted(missing))
             )
         self.require_call_family(
-            self.before, {change.symbol: change.before for change in self.changes}
+            self.before,
+            {change.symbol: change.before for change in self.parameter_changes},
         )
         self.require_call_family(
-            self.after, {change.symbol: change.after for change in self.changes}
+            self.after,
+            {change.symbol: change.after for change in self.parameter_changes},
         )
 
     def require_call_family(
