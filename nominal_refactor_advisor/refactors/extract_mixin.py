@@ -1,4 +1,4 @@
-"""Extract named members several classes declare identically into a new mixin.
+"""Extract named members from one anchor and any identical peers into a new mixin.
 
 The verdict-driven `CreateMixinOperation` creates a mixin from a block the
 class-overlap scan found and composes it into the classes the scan picked.
@@ -18,6 +18,7 @@ move must import, the move proves acyclic or refuses naming the cycle.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Self
 
 from nominal_refactor_advisor.codemod_payload import (
     PayloadRecordArrayValueCodec,
@@ -31,14 +32,15 @@ from nominal_refactor_advisor.refactors.class_overlap import (
     MixinCreation,
     MovedClosure,
     OverlapClass,
-    RestatedDeclarations,
 )
 
 
 @dataclass(frozen=True, kw_only=True)
 class ExtractMixinOperation(CreateMixinOperation):
-    """Declare `member_names` once on a new mixin and make every class in
-    `extracted_from` compose it in place of its own copies.
+    """Declare selected members on a new mixin and compose it into their sources.
+
+    One source needs member-movement and composition proofs, not a second copy.
+    Additional sources must declare the selected members identically.
 
     `target` is the first class: the mixin's copy of each member is its copy.
     `extracted_from` holds every class, `target` included, and fixes the
@@ -49,6 +51,30 @@ class ExtractMixinOperation(CreateMixinOperation):
         PayloadRecordArrayValueCodec(SourceRewriteTarget)
     )
 
+    @classmethod
+    def from_sources(
+        cls,
+        *,
+        sources: tuple[SourceRewriteTarget, ...],
+        member_names: tuple[str, ...],
+        mixin_name: str,
+        docstring: str,
+        home_module: str | None = None,
+    ) -> Self:
+        """Select the real anchor and every composer once, for CLI and SDK calls."""
+
+        if not sources:
+            raise ValueError("extract-mixin needs at least one source class")
+        return cls(
+            target=sources[0],
+            member_names=member_names,
+            mixin_name=mixin_name,
+            docstring=docstring,
+            composers=sources,
+            extracted_from=sources,
+            home_module=home_module,
+        )
+
     def creation(self, snapshot: CodemodSourceSnapshot) -> MixinCreation:
         return snapshot.retained_operation_derivation(
             (self, ExtractMixinOperation.creation),
@@ -56,22 +82,13 @@ class ExtractMixinOperation(CreateMixinOperation):
         )
 
     def proved_creation(self, snapshot: CodemodSourceSnapshot) -> MixinCreation:
-        """The mixin, once every class declares each member as the first does."""
+        """Prove the anchor's movement and every additional source's equivalence."""
 
-        classes = tuple(OverlapClass.require(snapshot, target) for target in self.extracted_from)
-        anchor = OverlapClass.require(snapshot, self.target)
-        if len({each.symbol for each in classes}) < 2:
+        if self.target not in self.extracted_from:
             raise NeedsInput(
-                "extract-mixin needs at least two classes in --from", NeededInput.OPERATION
+                "extract-mixin sources must include its anchor", NeededInput.OPERATION
             )
-        NeedsInput.every(
-            *(
-                lambda restating=restating: RestatedDeclarations.require(
-                    snapshot, anchor, restating, self.member_names
-                )
-                for restating in classes
-            )
-        )
+        classes = tuple(OverlapClass.require(snapshot, target) for target in self.extracted_from)
         return MixinCreation.require_for_composers(
             snapshot,
             self.target,

@@ -4882,7 +4882,7 @@ def movable_members(
 
 @dataclass(frozen=True)
 class MixinCreation:
-    """A new class declares a block several classes restate; nothing uses it yet.
+    """A new class declares selected members from an anchor; nothing uses it yet.
 
     The class is a root (`[mixin, object]`), or, when the block declares abstract
     methods, an `ABC` (`[mixin, ABC, object]`), inserted right before the anchor in
@@ -4961,13 +4961,33 @@ class MixinCreation:
         docstring: str,
         composer_symbols: Sequence[str],
     ) -> Self:
-        """Prove a new mixin over an explicit set of verified composer symbols."""
+        """Prove creation from one anchor and any sources restating its members.
+
+        The explicit selection needs no overlap-discovery candidate. The anchor
+        still proves movable declarations and owner-independent values; every
+        additional source proves declaration equivalence before contributing its
+        dataclass/layout requirements. Relocation and composition remain separate
+        proved steps on the source this creation leaves.
+        """
 
         anchor = cls._validated_anchor(snapshot, anchor_reference, name, docstring)
-        peer_symbols = tuple(
-            dict.fromkeys(symbol for symbol in composer_symbols if symbol != anchor.symbol)
+        peers = tuple(
+            OverlapClass.for_symbol(snapshot, symbol)
+            for symbol in dict.fromkeys(composer_symbols)
+            if symbol != anchor.symbol
         )
-        return cls._build_for_anchor(snapshot, anchor, member_names, name, docstring, peer_symbols)
+        NeedsInput.every(
+            *(
+                lambda peer=peer: RestatedDeclarations.require(
+                    snapshot, anchor, peer, member_names
+                )
+                for peer in peers
+            )
+        )
+        return cls._build_for_anchor(
+            snapshot, anchor, member_names, name, docstring,
+            tuple(peer.symbol for peer in peers),
+        )
 
     @classmethod
     def _validated_anchor(

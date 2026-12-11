@@ -51,7 +51,7 @@ Read each operation's configured proof and every resulting diff before applying 
 | Delete a facade, retargeting its importers | `nra codemod dissolve SRC --successor DST` |
 | Delete a whole top-level declaration, including decorators | Native `DeleteTargetOperation` + `SourceRewriteTarget`; see the [catalog](docs/source/api/codemod_catalog.rst). `delete-member` selects a class member instead. |
 | Give a family a shared base or mixin | `nra codemod hoist-base FILE Cls BASE_FILE Base` / `adopt-mixin` |
-| Members several classes declare identically, into a new mixin | `nra codemod extract-mixin --members a,b --from A,B --to FILE:Mixin` |
+| Move one class's selected members, or factor identical members from several classes, into a new mixin | `nra codemod extract-mixin --members a,b --from A --to FILE:Mixin` (use `--from A,B` for identical peers) |
 | A base subset several classes list, as one composite base | `nra codemod compose-bases --bases X,Y --from A,B --to FILE:Composite` |
 | Swap one base class for another | `nra codemod rebase-class FILE:Cls --from a:Old --to b:New` |
 | Bind a leading argument into a **copied** receiver, after admitting its identity/state semantics | `nra codemod bind-leading-arg FILE Class param` |
@@ -62,6 +62,26 @@ Read each operation's configured proof and every resulting diff before applying 
 | Turn a free function's parameter pile into an object | `nra codemod introduce-param-object FILE func NewClass` |
 | Make `if TYPE_CHECKING:` imports real | `nra codemod promote-guarded-import FILE` |
 | Rewrite an expression shape everywhere | `nra codemod replace-pattern 'json.dumps($X)' 'dump($X)'` |
+
+`extract-mixin` accepts one real source. It proves that the selected declarations can move, creates the provider, proves any relocation/import changes, then proves composition into every selected source. Additional sources must declare the selected members identically. The SDK uses the same selection constructor:
+
+```python
+from nominal_refactor_advisor.codemod_cli import run_codemod
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.refactors.extract_mixin import ExtractMixinOperation
+
+operation = ExtractMixinOperation.from_sources(
+    sources=(SourceRewriteTarget(file_path="pkg/model.py", qualname="Model"),),
+    member_names=("LIMIT", "read"),
+    mixin_name="History",
+    docstring="Own the history reads.",
+    home_module="pkg.history",
+)
+result = run_codemod(operation, paths="pkg", apply=False)
+print(result.unified_diff())
+```
+
+Review the patch and every remaining obligation before selecting `apply=True`. This explicit-source operation does not need an overlap-discovery candidate; lower-level `MixinCreation.require` still does. Neither path invents native activation, effects or consumer behavior. A new destination module must have an admitted package home; do not add a fake second source to satisfy an unrelated discovery contract.
 
 `bind-leading-arg` shallow-copies the receiver. If `visit` increments `self.count`, `reader.at(ctx).visit()` changes the copy's count rather than the original reader's count; referenced mutable objects can still be shared. Admit those identity/state semantics before selecting it. A clean preview does not make that rewrite behavior-preserving for an observed mutable accumulator.
 
