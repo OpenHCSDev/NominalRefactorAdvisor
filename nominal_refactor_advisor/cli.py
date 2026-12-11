@@ -94,7 +94,7 @@ from nominal_refactor_advisor.cache_paths import (
     default_parse_cache_dir,
     maintain_default_cache,
 )
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, DiffAnalysisRequest, ExecutionOptions
+from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, DiffAnalysisRequest, ExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.calibration import (
     CalibrationReport,
@@ -2645,12 +2645,10 @@ class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
 
 
 @dataclass(frozen=True)
-class CliArguments(AnalysisInvocation):
+class CliArguments(ParsedAnalysisInvocation):
     """One parsed invocation and its declaration-derived execution context."""
 
     parser: argparse.ArgumentParser
-    args: argparse.Namespace
-    argv: tuple[str, ...]
     options: CliExecutionOptions = field(default_factory=ParsedCliExecutionOptions, kw_only=True)
 
     @classmethod
@@ -2681,7 +2679,7 @@ class CliArguments(AnalysisInvocation):
             spec.add_to_parser(parser)
         args = parser.parse_args(argv)
         SearchBudgetArguments.require_search(parser, args)
-        invocation = cls(parser, args, argv, options=execution_options)
+        invocation = cls(parser=parser, args=args, argv=argv, options=execution_options)
         invocation.require_valid()
         return invocation
 
@@ -2928,7 +2926,7 @@ class CliEarlyExitCommand(CliCommand):
     @classmethod
     def request_invocation(cls, invocation: CliArguments) -> Self:
         return cls(
-            invocation.parser, invocation.args, invocation.argv,
+            parser=invocation.parser, args=invocation.args, argv=invocation.argv,
             options=invocation.execution_options,
         )
 

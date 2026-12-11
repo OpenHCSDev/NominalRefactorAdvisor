@@ -30,7 +30,7 @@ from nominal_refactor_advisor.ast_tools import (
     PythonSourcePathPolicy,
     parse_python_module_roots,
 )
-from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions
+from nominal_refactor_advisor.heavy_run_messages import ExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_server import heavy_run
 from nominal_refactor_advisor.codemod_module_declarations import (
     ModuleSymbolTable,
@@ -2632,7 +2632,7 @@ def run_codemod_argv(
         return 2
 
     return _execute_codemod_argv(CodemodInvocation(
-        ("codemod", *argv), args, verb_cls, submitted_options=execution_options,
+        argv=("codemod", *argv), args=args, verb_cls=verb_cls, submitted_options=execution_options,
     ))
 
 
@@ -2654,9 +2654,7 @@ class SubmittedCodemodExecutionOptions(ExecutionOptions):
 
 
 @dataclass(frozen=True)
-class CodemodInvocation(AnalysisInvocation):
-    argv: tuple[str, ...]
-    args: argparse.Namespace
+class CodemodInvocation(ParsedAnalysisInvocation):
     verb_cls: type[CodemodCliVerb]
     submitted_options: SubmittedCodemodExecutionOptions | None = field(default=None, kw_only=True)
 
