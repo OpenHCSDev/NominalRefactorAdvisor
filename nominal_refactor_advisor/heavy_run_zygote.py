@@ -38,6 +38,9 @@ from typing import ClassVar
 from zmqruntime.messages import ProcessIdentity
 
 from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations
+from nominal_refactor_advisor.heavy_run_progress import (
+    HeavyRunProgress, QueuedProgress, RunningProgress, WaitingOnSeedProgress,
+)
 
 from nominal_refactor_advisor.fork_point_types import (
     ForkPointBuild,
@@ -227,6 +230,39 @@ class JobAdmission[Request]:
         return None
 
 
+class ZygoteReplyTarget[Answer](ABC):
+    """The server receives completions and admission progress through one owned channel."""
+
+    @abstractmethod
+    def job_completed(self, job_id: str, answer: Answer) -> None: ...
+
+    @abstractmethod
+    def job_progressed(self, job_id: str, progress: HeavyRunProgress) -> None: ...
+
+
+class ZygoteReply[Answer](ABC):
+    @abstractmethod
+    def deliver(self, target: ZygoteReplyTarget[Answer]) -> None: ...
+
+
+@dataclass(frozen=True)
+class FinishedJob[Answer](ZygoteReply[Answer]):
+    job_id: str
+    answer: Answer
+
+    def deliver(self, target: ZygoteReplyTarget[Answer]) -> None:
+        target.job_completed(self.job_id, self.answer)
+
+
+@dataclass(frozen=True)
+class ProgressedJob[Answer](ZygoteReply[Answer]):
+    job_id: str
+    progress: HeavyRunProgress
+
+    def deliver(self, target: ZygoteReplyTarget[Answer]) -> None:
+        target.job_progressed(self.job_id, self.progress)
+
+
 class ZygoteCommand[Request, Answer](ABC):
     """A command the heavy-run server sends its zygote over their pipe."""
 
@@ -245,6 +281,7 @@ class RunJob[Request, Answer](ZygoteCommand[Request, Answer]):
 
     def apply(self, zygote: Zygote[Request, Answer]) -> bool:
         zygote.admission.waiting.append(QueuedJob(self.job_id, self.directory, self.request))
+        zygote.server.send(ProgressedJob[Answer](self.job_id, QueuedProgress()))
         return True
 
 
@@ -290,7 +327,7 @@ class CompletedWork[Answer](WorkerEvent[Answer]):
     def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
         zygote._reap(running)
         ResultReuse.reports.absorb(self.produced)
-        zygote.server.send((running.job.job_id, self.answer))
+        zygote.server.send(FinishedJob(running.job.job_id, self.answer))
 
 
 @dataclass(frozen=True)
@@ -301,6 +338,9 @@ class RequestedWarmBuild[Answer](WorkerEvent[Answer]):
         slot = zygote.warm_builds.request(self.seed, running.pid, running.answers)
         if self.seed.key not in running.leases:
             running.leases[self.seed.key] = WarmBuildLease(slot, slot.build.memory_kib())
+        zygote.server.send(ProgressedJob[Answer](
+            running.job.job_id, WaitingOnSeedProgress(self.seed.key.fork_point),
+        ))
         zygote._deliver(slot)
 
 
@@ -381,12 +421,12 @@ class Zygote[Request, Answer]:
         for queued in list(self.admission.waiting):
             if queued.job_id == job_id:
                 self.admission.waiting.remove(queued)
-                self.server.send((job_id, self.failed("cancelled")))
+                self.server.send(FinishedJob(job_id, self.failed("cancelled")))
                 return
         for running in list(self.admission.running.values()):
             if running.job.job_id == job_id:
                 self._kill_and_reap(running)
-                self.server.send((job_id, self.failed("cancelled")))
+                self.server.send(FinishedJob(job_id, self.failed("cancelled")))
                 return
 
     def stop_all(self) -> None:
@@ -463,28 +503,34 @@ class Zygote[Request, Answer]:
             raise
         self.admission.running[pid] = RunningJob(job, owner, answers, forecast_kib)
         answers.send(WorkerAdmission(forecast_kib))
+        self.server.send(ProgressedJob[Answer](job.job_id, RunningProgress()))
 
     def _finish(self, running: RunningJob[Request]) -> None:
         try:
             event: WorkerEvent[Answer] = running.answers.recv()
         except EOFError:
             status = self._reap(running)
-            self.server.send(
-                (
-                    running.job.job_id,
-                    self.failed(f"its worker exited with status {status} before answering"),
-                )
-            )
+            self.server.send(FinishedJob(
+                running.job.job_id,
+                self.failed(f"its worker exited with status {status} before answering"),
+            ))
             return
         if not isinstance(event, WorkerEvent):
             raise TypeError(f'Expected a worker event, got {type(event).__name__}')
         event.apply(self, running)
 
     def _deliver(self, slot: WarmBuildSlot) -> None:
+        waiting = slot.waiting.copy()
         for pid in slot.deliver():
             running = self.admission.running[pid]
             self._kill_and_reap(running)
-            self.server.send((running.job.job_id, self.failed('worker disconnected from its warm build')))
+            self.server.send(FinishedJob(
+                running.job.job_id, self.failed('worker disconnected from its warm build'),
+            ))
+        for pid in waiting - slot.waiting:
+            running = self.admission.running.get(pid)
+            if running is not None:
+                self.server.send(ProgressedJob[Answer](running.job.job_id, RunningProgress()))
 
     def _start_seeds(self) -> None:
         for slot in tuple(self.warm_builds.slots.values()):
