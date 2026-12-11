@@ -353,8 +353,9 @@ class UndirectedGraph(Generic[ObjectT]):
             adjacency[edge.right].add(edge.left)
         unseen = set(adjacency)
         components: list[tuple[int, ...]] = []
-        while unseen:
-            root = min(unseen)
+        for root in range(len(self.vertices)):
+            if root not in unseen:
+                continue
             stack = [root]
             component: set[int] = set()
             unseen.remove(root)
