@@ -127,7 +127,7 @@ class ChangedCallBindingProof:
             symbol: frozenset(
                 parameter.name
                 for declaration in members
-                for parameter in declaration.signature.parameters
+                for parameter in declaration.call_signature.parameters
             )
             for symbol, members in declarations.items()
         }
