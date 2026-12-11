@@ -685,10 +685,10 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
                     _DeadDeletes(parsed, geometry, matches, compiled.introduced_names).removals()
                 )
             ordered = sorted(replacements, key=lambda item: (item.start_offset, item.end_offset))
-            edits.extend(
-                geometry.physical_edits(
+            edits.append(
+                geometry.nominal_edit(
                     file_path=parsed.file_path,
-                    replacements=ordered,
+                    replacements=tuple(ordered),
                     rationale=rationale,
                 )
             )
