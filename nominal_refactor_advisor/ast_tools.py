@@ -121,7 +121,6 @@ from nominal_refactor_advisor.source_identity import (
     PACKAGE_INIT_FILE_NAME,
     PythonSourcePathDiscovery as PythonSourcePathDiscovery,
     PythonSourcePathPolicy as PythonSourcePathPolicy,
-    SourceFileIdentity,
     SourceListing as SourceListing,
     WalkedSourceListing as WalkedSourceListing,
     _IGNORED_PYTHON_TREE_DIRS as _IGNORED_PYTHON_TREE_DIRS,
@@ -942,14 +941,12 @@ ParsedModuleFactT = TypeVar("ParsedModuleFactT", bound=ParsedModuleFact)
 
 
 @dataclass(frozen=True)
-class ParsedModule(ModulePathRecord, SourceFileIdentity):
+class ParsedModule(ModulePathRecord):
     """Parsed Python module together with its source text and path.
 
     Its path and module name identify it; the repr leaves out the syntax tree
     and source text, whose size grows with the module."""
 
-    path: Path
-    module_name: str
     module: ast.Module = field(repr=False)
     source: str = field(repr=False)
     semantic_hash: str | None = None
@@ -1290,11 +1287,9 @@ class AstParentIndex(Mapping[ast.AST, ast.AST]):
 
 
 @dataclass(frozen=True)
-class SourceModule(ModulePathRecord, SourceFileIdentity):
+class SourceModule(ModulePathRecord):
     """Source-only module identity available before Python AST construction."""
 
-    path: Path
-    module_name: str
     source: str
     family_cache_dir: Path | None = None
 
@@ -3426,11 +3421,9 @@ def collected_family_demand_cache_signature(demand: object) -> str:
 
 
 @dataclass(frozen=True)
-class CollectedFamilyCacheContext:
+class CollectedFamilyCacheContext(ModulePathRecord):
     """One source-owned authority for collected-family cache operations."""
 
-    path: Path
-    module_name: str
     source_signature: str
     family_cache_dir: Path | None
 

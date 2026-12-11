@@ -24,7 +24,7 @@ from nominal_refactor_advisor.submission_inputs import (
     _GIT_TOPLEVEL_ARGS,
     DiffInvocation,
     DiffInputSelection,
-    SubmittedGitRef,
+    SubmittedDiffSelectionFields,
     _GitPythonDiffChanges,
     _run_git,
 )
@@ -53,6 +53,7 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.diff_report_inputs import (
     DiffInputReceipt,
+    DiffReportContext,
     DiffSourceInput,
     ReportEnvironment,
 )
@@ -2238,7 +2239,10 @@ def _declaration_files_digest(modules: ParsedModuleSet) -> str:
 
 
 @dataclass(frozen=True)
-class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
+class DiffReportKey(
+    ForkPointIdentity, DiffReportContext, SubmittedDiffSelectionFields,
+    ReuseKey[DiffBaseReport],
+):
     """What a `--diff-base` report reads, so an identical gate in the heavy-run server is
     answered again instead of run again: the checkout, the ref as written (the report prints
     it) and the fork point it resolves to now, what git says changed since then, the requested
@@ -2247,20 +2251,14 @@ class DiffReportKey(ForkPointIdentity, ReuseKey[DiffBaseReport]):
     shape the report, and the NRA code making it. The captured Git identities also
     participate because the report exposes them even when source bytes are unchanged."""
 
-    submitted_git_ref: SubmittedGitRef
     base_ref: str
-    invocation: DiffInvocation
-    environment: ReportEnvironment
-    analysis_roots: tuple[str, ...]
     git_changes: tuple[tuple[str, ...], ...]
-    untracked_paths: tuple[str, ...]
     head_files: tuple[str, ...]
     base_files: tuple[str, ...]
     module_sources: str
     query_readers: QueryIndexIdentity
     declarations: str
     config: DetectorConfig
-    source_policy: PythonSourcePathPolicy
 
     def reused(self, value: DiffBaseReport) -> DiffBaseReport:
         print(
@@ -2353,7 +2351,11 @@ def run_diff_base_analysis(
             base_seconds=0.0,
             total_seconds=round(time.perf_counter() - t_start, 3),
             class_complete=empty_class_complete,
-            inputs=DiffInputReceipt(invocation, environment, (), None, None, None, submitted.submitted_ref),
+            inputs=DiffInputReceipt(
+                invocation=invocation, environment=environment, analysis_roots=(),
+                head=None, base=None, project_declarations_identity=None,
+                submitted_git_ref=submitted.submitted_ref,
+            ),
         )
 
     head_scope = submitted.head_scope
@@ -2623,8 +2625,10 @@ def run_diff_base_analysis(
                     touched_family_contexts=touched_family_contexts,
                     class_complete=class_complete_report,
                     inputs=DiffInputReceipt(
-                        invocation, environment, report_key.analysis_roots,
-                        head_input, base_input, report_key.declarations, submitted.submitted_ref,
+                        invocation=invocation, environment=environment,
+                        analysis_roots=report_key.analysis_roots, head=head_input,
+                        base=base_input, project_declarations_identity=report_key.declarations,
+                        submitted_git_ref=submitted.submitted_ref,
                     ),
                 )
 

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import Self, cast
 
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.source_identity import SourceFileIdentity
 
 
-class ModulePathRecord:
+@dataclass(frozen=True)
+class ModulePathRecord(SourceFileIdentity):
     """Own the source-independent import identity retained by a module record."""
 
     path: Path
@@ -18,7 +21,7 @@ class ModulePathRecord:
         """The source-independent identity retained by source projections, held by
         the parse so a projection of unchanged modules re-derives none of it."""
 
-        return PythonModulePathIdentity(path=self.path, import_name=self.module_name)
+        return PythonModulePathIdentity.from_retained_name(self.path, self.module_name)
 
     def retain_module_identity(self, identity: PythonModulePathIdentity) -> Self:
         """Populate the existing identity cache before publishing a source or parse."""

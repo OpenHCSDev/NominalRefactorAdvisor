@@ -54,6 +54,21 @@ class DiffInvocation(DataclassJsonReport):
     analysis_workers: int
 
 
+@dataclass(frozen=True, kw_only=True)
+class DiffInvocationFields:
+    """The submitted selector authority shared by execution, receipts and reuse."""
+
+    invocation: DiffInvocation
+
+
+@dataclass(frozen=True, kw_only=True)
+class SubmittedDiffSelectionFields(DiffInvocationFields):
+    """The source policy and untracked roster captured for one diff invocation."""
+
+    source_policy: PythonSourcePathPolicy
+    untracked_paths: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class SubmittedGitRef(DataclassJsonReport):
     """Requested spelling, exact tip, submitted HEAD and its execution fork point."""
@@ -398,14 +413,11 @@ class LiveDiffInputs(DiffInputSelection):
 
 
 @dataclass(frozen=True)
-class SubmittedDiffInputs(DiffInputSelection):
+class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
     """Decoded Git facts and exact UTF-8 base text captured before enqueueing."""
 
-    invocation: DiffInvocation
     submitted_ref: SubmittedGitRef
-    source_policy: PythonSourcePathPolicy
     changes: _GitPythonDiffChanges
-    untracked_paths: tuple[str, ...]
     diff_scope: _DiscoveredDiffScope
     context_roots: tuple[Path, ...]
     head_scope: SubmittedAnalysisPathScope | None
@@ -445,9 +457,11 @@ class SubmittedDiffInputs(DiffInputSelection):
             for path in sorted({*changes.restore_from_base, *scope.base_files})
         }
         return cls(
-            invocation, ref, policy, changes, untracked, scope, context,
-            capture_scope(scope.head_files), capture_scope(scope.base_files),
-            sources, lines, whole,
+            invocation=invocation, submitted_ref=ref, source_policy=policy,
+            changes=changes, untracked_paths=untracked, diff_scope=scope,
+            context_roots=context, head_scope=capture_scope(scope.head_files),
+            base_scope=capture_scope(scope.base_files), base_sources=sources,
+            changed_lines=lines, whole_files=whole,
         )
 
     def resolve(
