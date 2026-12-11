@@ -465,6 +465,20 @@ class QueryClassRecord(QueryDeclaration):
     """(method name, digest of its decorators, parameters and body without its docstring):
     two methods with one digest are one implementation written twice."""
 
+    def declarations_named(self, name: str) -> tuple[ClassMemberTuple, ...]:
+        """Keep every same-name declaration, including overload signatures."""
+        return tuple(member for member in self.members if member[0] == name)
+
+    def member_named(self, name: str) -> ClassMemberTuple | None:
+        """Methods use their final function declaration; annotations cannot replace a body."""
+        declarations = self.declarations_named(name)
+        if not declarations:
+            return None
+        return next((member for member in reversed(declarations) if member[5]), declarations[0])
+
+    def member_signatures(self, name: str) -> tuple[str, ...]:
+        return tuple(member[3] for member in self.declarations_named(name) if member[5])
+
     @property
     def is_dataclass_class(self) -> bool:
         return self.dataclass_flags[0]

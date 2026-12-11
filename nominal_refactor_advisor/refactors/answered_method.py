@@ -2097,6 +2097,9 @@ class ReceiverBinding:
 
         return False
 
+    def require_instance_member(self, where: str) -> None:
+        """An instance receiver can reach a constructor-owned member."""
+
 
 @dataclass(frozen=True)
 class ClassBinding(ReceiverBinding):
@@ -2104,6 +2107,13 @@ class ClassBinding(ReceiverBinding):
 
     def namespace_owners(self, receiver: TypedReceiver) -> tuple[TypedReceiver, ...]:
         return (receiver,)
+
+    def require_instance_member(self, where: str) -> None:
+        raise NeedsInput(
+            f"{where} accesses a constructor-owned instance member on a class; "
+            "its class namespace behavior needs proof",
+            NeededInput.PROOF,
+        )
 
     def reaches_family(self) -> bool:
         return True

@@ -1,4 +1,9 @@
-"""Insert a method and its alias together, then edit the new method's body."""
+"""Insert a method and its alias in one recipe, then edit in a second stage.
+
+Pass build_plan(file_path) directly to run_codemod for this grouping. Passing
+an operation list/tuple instead creates one reindexed stage per operation;
+it does not put those operations in one same-snapshot recipe.
+"""
 
 import json
 import sys
@@ -16,6 +21,8 @@ from nominal_refactor_advisor.json_reports import json_report_object
 
 def build_plan(file_path: str) -> CodemodPlanSequence:
     owner = SourceRewriteTarget(file_path=file_path, qualname="Visitor")
+    # Keep both insertions in ONE recipe. Passing their operations directly to
+    # run_codemod would reindex between them and could place the alias first.
     members = CodemodPlanDocument(
         recipes=(
             RefactorRecipe(
