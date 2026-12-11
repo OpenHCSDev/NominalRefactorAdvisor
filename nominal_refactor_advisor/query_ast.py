@@ -533,10 +533,28 @@ def _resolve_expr_to_symbol(
 class _FreeNameCollector(ast.NodeVisitor):
     """Pure-visitor lexical free-name collector for one top-level declaration."""
 
-    def __init__(self, root: ast.AST) -> None:
+    def __init__(
+        self,
+        root: ast.AST,
+        declarations: dict[ast.AST, tuple[str, ...]],
+    ) -> None:
         self._root = root
+        self._declarations = declarations
         self.bound: set[str] = set()
         self.loaded: set[str] = set()
+
+    def free_names(self) -> tuple[str, ...]:
+        return tuple(sorted(self.loaded - self.bound - _BUILTIN_NAMES))
+
+    def _include_class(self, child: _FreeNameCollector) -> None:
+        # Transfer the larger sets instead of copying a growing subtree summary
+        # at every enclosing class. Retained answers are immutable tuples.
+        if len(self.bound) < len(child.bound):
+            self.bound, child.bound = child.bound, self.bound
+        self.bound.update(child.bound)
+        if len(self.loaded) < len(child.loaded):
+            self.loaded, child.loaded = child.loaded, self.loaded
+        self.loaded.update(child.loaded)
 
     def _collect_args(self, args: ast.arguments) -> None:
         for arg in (
@@ -564,9 +582,14 @@ class _FreeNameCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node is not self._root:
-            self.bound.add(node.name)
-        self.generic_visit(node)
+        if node is self._root:
+            self.generic_visit(node)
+            return
+        self.bound.add(node.name)
+        child = _FreeNameCollector(node, self._declarations)
+        child.visit(node)
+        self._declarations[node] = child.free_names()
+        self._include_class(child)
 
     def visit_arg(self, node: ast.arg) -> None:
         self.bound.add(node.arg)
@@ -598,17 +621,29 @@ class _FreeNameCollector(ast.NodeVisitor):
             self.loaded.add(node.id)
 
 
-def _collect_free_names(node: ast.AST) -> tuple[str, ...]:
-    """Fast pure-AST lexical free-name collector for one top-level declaration."""
+class _DeclarationFreeNames:
+    """One answer per original declaration, shared by class and symbol records."""
 
-    collector = _FreeNameCollector(node)
-    collector.visit(node)
-    return tuple(sorted(collector.loaded - collector.bound - _BUILTIN_NAMES))
+    def __init__(self) -> None:
+        self._declarations: dict[ast.AST, tuple[str, ...]] = {}
+
+    def for_node(self, node: ast.AST) -> tuple[str, ...]:
+        if node not in self._declarations:
+            collector = _FreeNameCollector(node, self._declarations)
+            collector.visit(node)
+            self._declarations[node] = collector.free_names()
+        return self._declarations[node]
 
 
 class _NestedImportCollector(ast.NodeVisitor):
     def __init__(self, recorder: _ImportStatementCollector) -> None:
         self._recorder = recorder
+
+    def generic_visit(self, node: ast.AST) -> None:
+        # Import statements cannot occur inside an expression. Descend through
+        # statement containers, not every call/annotation/operator in their bodies.
+        if not isinstance(node, ast.expr):
+            super().generic_visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
         self._recorder.record_import(node, top_level=False)
@@ -796,7 +831,8 @@ def _is_pure_declaration_if(stmt: ast.If) -> bool:
 class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
     """Flatten pure-declaration top-level `if` blocks while preserving guard refs."""
 
-    def __init__(self) -> None:
+    def __init__(self, free_names: _DeclarationFreeNames) -> None:
+        self._free_names = free_names
         self.declarations: list[tuple[ast.stmt, tuple[str, ...]]] = []
         self._guard_free_names: tuple[str, ...] = ()
 
@@ -814,7 +850,7 @@ class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
     def visit_If(self, node: ast.If) -> None:
         if _is_pure_declaration_if(node):
             next_guard = tuple(
-                sorted({*self._guard_free_names, *_collect_free_names(node.test)})
+                sorted({*self._guard_free_names, *self._free_names.for_node(node.test)})
             )
             self.flatten(node.body, next_guard)
             self.flatten(node.orelse, next_guard)
@@ -827,8 +863,9 @@ class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
 
 def _iter_top_level_declaration_statements(
     stmts: Sequence[ast.stmt],
+    free_names: _DeclarationFreeNames,
 ) -> tuple[tuple[ast.stmt, tuple[str, ...]], ...]:
-    flattener = _TopLevelDeclarationFlattener()
+    flattener = _TopLevelDeclarationFlattener(free_names)
     flattener.flatten(stmts)
     return tuple(flattener.declarations)
 
@@ -879,7 +916,9 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
         symbols: list[QuerySymbolRecord],
         seen_names: set[str],
         handler_ordinals: dict[str, int],
+        free_names: _DeclarationFreeNames,
     ) -> None:
+        self._declaration_free_names = free_names
         self._module_name = module_name
         self._symbols = symbols
         self._seen = seen_names
@@ -892,7 +931,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
         stmt: ast.stmt,
         guard_free_names: tuple[str, ...],
     ) -> None:
-        free_names = _collect_free_names(stmt)
+        free_names = self._declaration_free_names.for_node(stmt)
         if guard_free_names:
             free_names = tuple(sorted({*free_names, *guard_free_names}))
         self._guard_free_names = guard_free_names
@@ -914,7 +953,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
                 if bases_str
                 else f"class {cls_stmt.name}"
             )
-            cls_free = _collect_free_names(cls_stmt)
+            cls_free = self._declaration_free_names.for_node(cls_stmt)
             if guard_free_names:
                 cls_free = tuple(sorted({*cls_free, *guard_free_names}))
             self._symbols.append(
@@ -1107,7 +1146,8 @@ def _summarize_module(
         import_edges, repo_roots
     )
 
-    top_level_decls = _iter_top_level_declaration_statements(tree.body)
+    free_name_facts = _DeclarationFreeNames()
+    top_level_decls = _iter_top_level_declaration_statements(tree.body, free_name_facts)
     local_top_level_names: set[str] = set()
     name_probe = _TopLevelNameProbe(local_top_level_names)
     for stmt, _guard_names in top_level_decls:
@@ -1159,7 +1199,7 @@ def _summarize_module(
             is_abs = any(m[4] for m in members) or any(
                 b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
             )
-            free_names = _collect_free_names(cls_node)
+            free_names = free_name_facts.for_node(cls_node)
             classes.append(
                 QueryClassRecord(
                     fqn=fqn,
@@ -1201,6 +1241,7 @@ def _summarize_module(
         symbols=symbols,
         seen_names=seen_symbol_names,
         handler_ordinals=handler_ordinals,
+        free_names=free_name_facts,
     )
     for stmt, guard_free_names in top_level_decls:
         symbol_probe.visit_stmt(stmt, guard_free_names)
