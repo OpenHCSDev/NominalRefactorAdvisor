@@ -33,6 +33,10 @@ class _CliFixModule(Protocol):
     def run_fix_argv(self, argv: tuple[str, ...]) -> int: ...
 
 
+class _CliRecoveryModule(Protocol):
+    def main(self, argv: Sequence[str]) -> int: ...
+
+
 class _FastSubcommand(ABC, metaclass=AutoRegisterMeta):
     """An `nra NAME ...` subcommand dispatched before the full option parser; one
     that needs the detector engine imports it only when it runs."""
@@ -88,6 +92,18 @@ class _RuntimeSubcommand(_FastSubcommand):
             raise SystemExit("usage: nra runtime [--json]")
         print(RuntimeRef.running().manifest.to_json())
         return 0
+
+
+class _OperationSubcommand(_FastSubcommand):
+    name = "operation"
+
+    @staticmethod
+    def run(argv: Sequence[str]) -> int:
+        module = cast(
+            _CliRecoveryModule,
+            import_module(f"{__package__}.operation_recovery"),
+        )
+        return module.main(argv)
 
 
 class _FromCheckoutSubcommand(_FastSubcommand):
