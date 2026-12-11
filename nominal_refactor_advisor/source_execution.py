@@ -181,6 +181,7 @@ from nominal_refactor_advisor.product_flow import (
 )
 from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthority
 from nominal_refactor_advisor.source_entry import (
+    DeclaredOperationCompletion,
     ImportedSourceModuleEntryPremise,
     SourceExecutionEntryABC,
     SourceModuleEntryPremise,
@@ -1972,6 +1973,19 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
     @abstractmethod
     def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
         raise NotImplementedError
+
+    @property
+    def declared_result_namespace(self) -> NamespaceEvidenceABC:
+        """Consume an explicit result relation at the original native import cut.
+
+        This does not admit importer effects, installation, cleanup or availability
+        at any later source cut. Default completion/effect conditions cannot supply it.
+        """
+        store = self.production
+        request = self.require_original_request(store)
+        return self.execution.entry.require_import_namespace(
+            self, request, NativeCaptureSite(store.frame, request.instruction_offset)
+        )
 
     def require_native_installation(
         self, prefix: AdmittedExecutionPrefixABC
@@ -4279,6 +4293,16 @@ class SourceFunctionEntry(
     ) -> None:
         self.activation.callee.execution.entry.require_operation_completion(authority)
 
+    def require_import_namespace(
+        self,
+        authority: SourceActivationAuthorityABC,
+        request: NativeImportValue,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        return self.activation.callee.execution.entry.require_import_namespace(
+            authority, request, cut
+        )
+
     def require_native_creator(self, execution: ExactNativeFunctionExecution) -> None:
         self.require_admitted(self.initial)
         if execution is not self.activation.callee.native_execution:
@@ -4496,6 +4520,51 @@ class SourceModuleCompletion(SourceNativeFrameResolver):
             raise ValueError("Completed module has no stored member")
         value.require_closed()
         return value
+
+
+@dataclass(frozen=True)
+class DeclaredSourceModuleImportResult(DeclaredOperationCompletion):
+    """Explicit target-result premise, never inferred from loader metadata.
+
+    The supplier asserts that this original native import returned an exact module
+    whose namespace is the completed activation's entry at validity_cut. Matching
+    these endpoints checks the premise's association, not whether a target run
+    satisfies it. Importer effects, cleanup and subsequent retention are separate.
+    """
+
+    request: NativeImportValue
+    completion: SourceModuleCompletion
+    validity_cut: NativeCaptureSite
+
+    def require_import_namespace(
+        self,
+        authority: SourceActivationAuthorityABC,
+        request: NativeImportValue,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        authority.require_original_operation()
+        if authority.operation is not self.operation:
+            raise ValueError("Import result condition belongs to another operation")
+        event = self.operation.event
+        if not isinstance(event, CompactMutation) or not isinstance(
+            event.target, CompactImportTarget
+        ):
+            raise ValueError("Import result condition requires an original import")
+        if request is not self.request:
+            raise ValueError("Import result condition belongs to another native request")
+        if (
+            cut.frame is not self.validity_cut.frame
+            or cut.instruction_offset != self.validity_cut.instruction_offset
+            or cut.instruction_offset != request.instruction_offset
+        ):
+            raise ValueError("Import result condition has a different native validity cut")
+        if (
+            self.completion.execution.initial
+            is not authority.environment.kernel.initial
+        ):
+            raise ValueError("Import result condition belongs to another native island")
+        self.completion.require_closed()
+        return self.completion.execution.entry
 
 
 @dataclass(eq=False)

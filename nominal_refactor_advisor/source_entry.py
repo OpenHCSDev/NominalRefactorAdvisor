@@ -41,6 +41,10 @@ from nominal_refactor_advisor.captured_reference import (
 )
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.native_compilation import (
+    NativeCaptureSite,
+    NativeImportValue,
+)
 from nominal_refactor_advisor.native_declarations import (
     NativeDeclarationFamily,
     NativeLanguageFeature,
@@ -73,6 +77,15 @@ class DeclaredOperationCompletion:
 
     def require_native_behavior(self, protocol: type[NativeDeclarationFamily]) -> None:
         raise ValueError("Completion alone does not establish native effect behavior")
+
+    def require_import_namespace(
+        self,
+        authority: SourceActivationAuthorityABC,
+        request: NativeImportValue,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        """Completion and effects alone establish no returned module namespace."""
+        raise ValueError("Operation condition has no declared import result relation")
 
 
 @dataclass(frozen=True)
@@ -149,6 +162,14 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
     ) -> None:
         raise NotImplementedError
 
+    def require_import_namespace(
+        self,
+        authority: SourceActivationAuthorityABC,
+        request: NativeImportValue,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        raise ValueError("Source activation has no declared import result relation")
+
 
 @dataclass(frozen=True, eq=False)
 class SourceModuleEntryPremise(
@@ -169,11 +190,12 @@ class SourceModuleEntryPremise(
     equal source projections or separately constructed premises do not identify
     the same activation. This premise alone admits no preceding source effects.
 
-    Optional declared operation conditions distinguish successful completion
-    from native behavior with only its declared effects. They belong to original
-    invocation cuts and never bypass independent binding/prefix checks or prove
-    returned identity. The immutable condition index is normalized once from
-    explicit inputs; default loaders never infer or transport these premises.
+    Optional declared operation conditions distinguish successful completion,
+    native effect contracts and explicitly supplied result relations. Completion
+    and effects alone establish no returned identity. Conditions belong to original
+    invocation cuts and never bypass independent binding/prefix checks. The immutable
+    condition index is normalized once from explicit inputs; default loaders never
+    infer or transport these premises.
     """
 
     source: SourceProductFlowProjection
@@ -210,6 +232,17 @@ class SourceModuleEntryPremise(
     ) -> None:
         """Require successful completion without upgrading it to an effect contract."""
         self._operation_condition(authority)
+
+    def require_import_namespace(
+        self,
+        authority: SourceActivationAuthorityABC,
+        request: NativeImportValue,
+        cut: NativeCaptureSite,
+    ) -> NamespaceEvidenceABC:
+        """Consume a supplied result relation from the one condition association."""
+        return self._operation_condition(authority).require_import_namespace(
+            authority, request, cut
+        )
 
     def _operation_condition(
         self, authority: SourceActivationAuthorityABC
