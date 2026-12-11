@@ -96,6 +96,7 @@ from nominal_refactor_advisor.refactors.module_move import (
     WholeModuleRelocationOperationABC,
 )
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import DestinationRegistrationWiring
+from nominal_refactor_advisor.refactors.module_relocation_batch import ModuleRelocationBatchOperation
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.lexical_bindings import ImportFromModuleName
@@ -628,13 +629,13 @@ def relocate_package_operations(
     *,
     allow_existing_destination: bool = False,
     rationale: str = "",
-) -> tuple[WholeModuleRelocationOperationABC, ...]:
-    """Emit dependency-ordered whole-module relocations for an entire package directory.
+) -> tuple[ModuleRelocationBatchOperation, ...]:
+    """Build one source-proved relocation batch for an entire package directory.
 
-    Modules inside `source_dir` are topologically sorted upstream-first via
-    `SourceModuleImportGraph` so intra-subtree imports never trigger cross-repo
-    import cycles, and missing destination `__init__.py` files are created
-    automatically (then populated when `source_dir`'s own `__init__.py` moves).
+    The dependency-ordered members retain their individual relocation proofs;
+    destinations and consumer rewrites are planned together in one source state.
+    Missing destination `__init__.py` files are created automatically, with each
+    moved initializer supplying its own body rather than an empty scaffold.
     Pass `allow_existing_destination=True` to cut over every module in `source_dir`
     to already-merged counterparts under `destination_dir` without touching
     `destination_dir`.
@@ -662,7 +663,7 @@ def relocate_package_operations(
     ordered_paths = snapshot.module_import_graph.topological_subtree_order(
         subtree_paths
     )
-    return tuple(
+    relocations = tuple(
         relocate_module_operation(
             file_path,
             destination_root / Path(file_path).resolve().relative_to(source_root),
@@ -670,6 +671,13 @@ def relocate_package_operations(
             rationale=rationale,
         )
         for file_path in ordered_paths
+    )
+    return (
+        ModuleRelocationBatchOperation(
+            target=relocations[0].target,
+            relocations=relocations,
+            rationale=rationale,
+        ),
     )
 
 

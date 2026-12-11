@@ -48,6 +48,7 @@ from nominal_refactor_advisor.public_exports import (
     module_public_export_contract,
 )
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.refactors.module_consumer_files import ModuleConsumerFiles
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.source_index import SourceFileDigest
@@ -69,23 +70,7 @@ class FilesReachingModule:
     module_name: str
 
     def __iter__(self) -> Iterator[tuple[SourceFileDigest, ParsedModule]]:
-        leaf = self.module_name.rpartition(".")[2]
-        owner = self.context.module_import_graph.unique_source_file_for_module_name(
-            self.module_name
-        )
-        package_files = tuple(
-            owner.file_path.removesuffix("__init__.py")
-            for owner in (owner,)
-            if owner is not None and owner.file_path.endswith("/__init__.py")
-        )
-        for source_file in self.context.source_index.files:
-            if source_file.file_path in self.context.module_nodes_by_file_path and (
-                leaf in self.context.sources_by_file_path[source_file.file_path]
-                or source_file.file_path.startswith(package_files)
-            ):
-                yield source_file, self.context.parsed_module_for_source_path(
-                    source_file.file_path
-                )
+        yield from ModuleConsumerFiles.in_context(self.context).matching_files(self.module_name)
 
 
 @dataclass(frozen=True)
@@ -161,6 +146,17 @@ class ModuleNameRedirect:
                             ),
                         )
                     )
+                    if self.whole_module_home is not None and any(
+                        alias.name == "*" for alias in statement.names
+                    ):
+                        edits.append(
+                            ModuleImportMutation.remove_names(
+                                file_path=consumer_path,
+                                module_name=ImportFromModuleName.from_node(statement).source,
+                                names=("*",),
+                                scope=scope,
+                            )
+                        )
                     if id(statement) in sorted_block:
                         sorted_moved_statements.append((scope, statement))
             if sorted_moved_statements:
