@@ -384,6 +384,29 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
             return None
         return variant.from_parameter(file_path, method, parameter)
 
+    def edit_constructor(
+        self,
+        edits: _FileEdits,
+        geometry: SourceTextGeometry,
+        class_node: ast.ClassDef,
+    ) -> None:
+        """Render the new initializer from this original parameter declaration.
+
+        This source edit does not admit allocation, lifetime, other declarations'
+        annotation contracts, or callers. Those belong to namespace admission.
+        """
+        if self.method not in class_node.body:
+            raise NeedsInput("Constructor parameter belongs to another class", NeededInput.SOURCE_CHANGE)
+        self.require_free_receiver()
+        start, end = geometry.required_node_offsets(self.parameter)
+        parameter = edits.source[start:end]
+        slot = _BinderSlot.of(edits.source, class_node)
+        block = (
+            f"{slot.indent}def __init__({self.receiver_name}, {parameter}):\n"
+            f"{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n"
+        )
+        edits.add(slot.offset, slot.offset, slot.placed(block))
+
     def edit_native(
         self,
         edits: _FileEdits,
