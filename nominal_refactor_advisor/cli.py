@@ -2705,7 +2705,7 @@ class CliArguments(AnalysisInvocation):
 
 
 @dataclass(frozen=True)
-class CliCommand(CliArguments, ABC, metaclass=AutoRegisterMeta):
+class CliCommand(CliArguments, metaclass=AutoRegisterMeta):
     """Registered CLI command owner with shared parser and argument context."""
 
     __registry_key__ = "command_id"
