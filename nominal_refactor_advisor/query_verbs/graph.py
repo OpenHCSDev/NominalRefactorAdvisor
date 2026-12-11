@@ -20,6 +20,8 @@ from nominal_refactor_advisor.query_index import (
 )
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import (
+    ClassDecl,
+    QueryModuleRecord,
     QuerySymbolRecord,
     ReadAccess,
     UseAccess,
@@ -629,6 +631,48 @@ class CallsQueryVerb(SubtreeScoped):
         )
 
 
+@dataclass(frozen=True)
+class ModuleDeclarationGraph:
+    """A module's slice roots, attached handlers and dependency components."""
+
+    symbols: dict[str, QuerySymbolRecord]
+    handlers: dict[str, list[QuerySymbolRecord]]
+    edges: dict[str, set[str]]
+    sccs: list[tuple[str, ...]]
+    scc_index: dict[str, int]
+
+    @classmethod
+    def of(cls, mod: QueryModuleRecord) -> ModuleDeclarationGraph:
+        sym_by_name: dict[str, QuerySymbolRecord] = {}
+        attached_handlers: dict[str, list[QuerySymbolRecord]] = defaultdict(list)
+        for sym in mod.symbols:
+            if sym.registered_owner:
+                attached_handlers[sym.registered_owner].append(sym)
+            elif "." not in sym.local_qualname:
+                sym_by_name[sym.local_qualname] = sym
+
+        local_names = frozenset(sym_by_name)
+        edges: dict[str, set[str]] = {name: set() for name in local_names}
+        for name, sym in sym_by_name.items():
+            combined_refs = set(sym.free_names)
+            for handler in attached_handlers.get(name, ()):
+                combined_refs.update(handler.free_names)
+            for dep in combined_refs:
+                if dep in local_names and dep != name:
+                    edges[name].add(dep)
+
+        sccs = _tarjan_sccs(list(local_names), edges)
+        scc_index: dict[str, int] = {}
+        for idx, scc in enumerate(sccs):
+            for name in scc:
+                scc_index[name] = idx
+        return cls(sym_by_name, dict(attached_handlers), edges, sccs, scc_index)
+
+    @property
+    def class_names(self) -> tuple[str, ...]:
+        return tuple(symbol.fqn for symbol in self.symbols.values() if symbol.declares(ClassDecl))
+
+
 class SliceQueryVerb(UnscopedQueryVerb):
     verb_name = "slice"
     help_text = "Intra-module declaration SCCs & extractable closures for monolith carving"
@@ -670,29 +714,13 @@ class SliceQueryVerb(UnscopedQueryVerb):
                 suggestions=index.suggest_modules(args.target),
             )
 
-        sym_by_name: dict[str, QuerySymbolRecord] = {}
-        attached_handlers: dict[str, list[QuerySymbolRecord]] = defaultdict(list)
-        for sym in mod.symbols:
-            if sym.registered_owner:
-                attached_handlers[sym.registered_owner].append(sym)
-            elif "." not in sym.local_qualname:
-                sym_by_name[sym.local_qualname] = sym
-
+        graph = ModuleDeclarationGraph.of(mod)
+        sym_by_name = graph.symbols
+        attached_handlers = graph.handlers
         local_names = frozenset(sym_by_name)
-        edges: dict[str, set[str]] = {name: set() for name in local_names}
-        for name, sym in sym_by_name.items():
-            combined_refs = set(sym.free_names)
-            for handler in attached_handlers.get(name, ()):
-                combined_refs.update(handler.free_names)
-            for dep in combined_refs:
-                if dep in local_names and dep != name:
-                    edges[name].add(dep)
-
-        sccs = _tarjan_sccs(list(local_names), edges)
-        scc_index: dict[str, int] = {}
-        for idx, scc in enumerate(sccs):
-            for name in scc:
-                scc_index[name] = idx
+        edges = graph.edges
+        sccs = graph.sccs
+        scc_index = graph.scc_index
 
         ext_caller_counts: dict[str, int] = defaultdict(int)
         mod_prefix = f"{mod.import_name}."

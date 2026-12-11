@@ -28,12 +28,14 @@ from nominal_refactor_advisor.query_records import (
     CallSiteTuple,
     ClassMemberTuple,
     QueryClassRecord,
+    QueryModuleRecord,
     _is_receiver_param_name,
     matches_subtrees,
     normalize_subtree_prefixes,
 )
-from nominal_refactor_advisor.query_report_rows import QueryReportRow
+from nominal_refactor_advisor.query_report_rows import QueryPayload, QueryReportRow
 from nominal_refactor_advisor.query_verbs.audit import AdoptionMatrixQueryVerb
+from nominal_refactor_advisor.query_verbs.graph import ModuleDeclarationGraph
 from nominal_refactor_advisor.query_verbs.sinks import (
     SinkReach,
     _AllSinkCategory,
@@ -1282,40 +1284,98 @@ class ParallelPathsQueryVerb(_OptionalTargetQueryVerb):
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class BypassLeaf(QueryPayload):
+    leaf: str
+    location: str
+    bypasses: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BypassRoot(QueryPayload):
+    base: str
+    leaves: tuple[BypassLeaf, ...]
+
+    def to_payload(self) -> dict[str, object]:
+        return super().to_payload() | {"leaf_pairs": len(self.leaves)}
+
+
 def _find_impl13_mro_bypasses(
     index: RepositoryQueryIndex,
     subtrees: Sequence[str],
-) -> list[tuple[str, str, str, tuple[str, ...]]]:
-    """Scan repo base classes for concrete leaves bypassing rich sibling specializations."""
-
-    ranked: list[tuple[int, int, str, str, str, tuple[str, ...]]] = []
+) -> list[BypassRoot]:
+    """Rank distinct roots while retaining every measured root/leaf bypass pair."""
+    roots: list[BypassRoot] = []
     for cls_rec in index.classes_by_fqn.values():
         subclasses = index.all_subclasses(cls_rec.fqn)
         if len(subclasses) < 3:
             continue
         rows = MroQueryVerb._build_subclass_tree_rows(index, cls_rec.fqn, subclasses)
-        direct_bypass_count = sum(1 for row in rows if row[4])
-        if direct_bypass_count == 0:
-            continue
-        max_spec_desc = max((row[3] for row in rows if row[1] == 0), default=0)
+        leaves = []
         for sub, _depth, _parent, _desc, bypasses in rows:
             if not bypasses:
                 continue
             rel = index.relpath(index.module_source_path(sub.owner_module))
             if subtrees and not matches_subtrees(rel, subtrees):
                 continue
-            ranked.append(
-                (
-                    direct_bypass_count,
-                    -max_spec_desc,
-                    cls_rec.fqn,
-                    sub.fqn,
-                    f"{rel}:{sub.start_line}",
-                    bypasses,
-                )
-            )
-    ranked.sort()
-    return [(item[2], item[3], item[4], item[5]) for item in ranked]
+            leaves.append(BypassLeaf(sub.fqn, f"{rel}:{sub.start_line}", bypasses))
+        if leaves:
+            roots.append(BypassRoot(cls_rec.fqn, tuple(leaves)))
+    roots.sort(key=lambda root: (-len(root.leaves), root.base))
+    return roots
+
+
+@dataclass(frozen=True)
+class LargeModuleRow(QueryPayload):
+    """One measured large module; its subtype owns the useful next action."""
+
+    lines: int
+    declarations: int
+    module: str
+    file: str
+    scc_count: int
+    class_names: tuple[str, ...]
+    heading: ClassVar[str]
+
+    def next_command(self, root: Path) -> str:
+        return f"nra query slice {self.module} {root} --min-lines 40"
+
+    def to_payload(self) -> dict[str, object]:
+        return super().to_payload() | {
+            "class_count": len(self.class_names), "shape": type(self).__name__,
+        }
+
+    @staticmethod
+    def measured(mod: QueryModuleRecord, rel_file: str, lines: int) -> LargeModuleRow:
+        graph = ModuleDeclarationGraph.of(mod)
+        values = (lines, sum(1 for sym in mod.symbols if "." not in sym.local_qualname),
+                  mod.import_name, rel_file, len(graph.sccs), graph.class_names)
+        if len(graph.sccs) > 1:
+            return MultiSccModule(*values)
+        if not graph.sccs:
+            return NoSliceRootsModule(*values)
+        if graph.class_names:
+            return SingleSccClassModule(*values)
+        return SingleSccModule(*values)
+
+
+class MultiSccModule(LargeModuleRow):
+    heading = "MULTI-SCC MODULES: slice candidates"
+
+
+class SingleSccClassModule(LargeModuleRow):
+    heading = "SINGLE-SCC CLASS MODULES: inspect the class family"
+
+    def next_command(self, root: Path) -> str:
+        return f"nra query mro {self.class_names[0]} {root}"
+
+
+class SingleSccModule(LargeModuleRow):
+    heading = "SINGLE-SCC MODULES: no separate local declaration component"
+
+
+class NoSliceRootsModule(LargeModuleRow):
+    heading = "MODULES WITHOUT LOCAL SLICE ROOTS"
 
 
 def _find_top_monoliths(
@@ -1323,21 +1383,20 @@ def _find_top_monoliths(
     subtrees: Sequence[str],
     *,
     min_lines: int,
-) -> list[tuple[int, int, str, str]]:
-    """Rank largest Python modules by declaration span for `nra query slice` carving."""
-
-    ranked: list[tuple[int, int, str, str]] = []
+) -> list[LargeModuleRow]:
+    """Rank large modules and reuse slice's local graph to classify the next action."""
+    ranked = []
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
         if subtrees and not matches_subtrees(rel_file, subtrees):
             continue
         max_line = max((sym.stop_line for sym in mod.symbols), default=0)
-        if max_line < min_lines:
-            continue
-        top_decls = sum(1 for sym in mod.symbols if "." not in sym.local_qualname)
-        ranked.append((max_line, top_decls, mod.import_name, rel_file))
-    ranked.sort(key=lambda item: (-item[0], -item[1], item[3]))
+        if max_line >= min_lines:
+            ranked.append(LargeModuleRow.measured(mod, rel_file, max_line))
+    ranked.sort(key=lambda row: (-row.lines, -row.declarations, row.file))
     return ranked
+
+
 
 
 class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
@@ -1416,7 +1475,7 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 f"zero_caller_suitcases={len(zero_caller_list)} | "
                 f"unrooted_contracts={len(method_clusters)} | "
                 f"convergent_motifs={len(motif_clusters)} | "
-                f"impl13_bypasses={len(bypasses)} | "
+                f"impl13_roots={len(bypasses)} | impl13_leaf_pairs={sum(len(root.leaves) for root in bypasses)} | "
                 f"monoliths(>={min_lines}L)={len(monoliths)}"
             ),
         ]
@@ -1464,32 +1523,28 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
         lines.append(f"  Next: nra query parallel-paths {index.root}{in_flags}")
 
         lines.append("")
-        lines.append(f"3. IMPL-13 MRO SPECIALIZATION BYPASSES ({len(bypasses)}):")
-        for base_fqn, leaf_fqn, loc, skipped in shown.take(bypasses):
-            lines.append(
-                f"  {leaf_fqn} ({loc}) inherits {base_fqn.rsplit('.', 1)[-1]} directly — "
-                f"bypasses {', '.join(skipped)}"
-            )
+        leaf_pairs = sum(len(root.leaves) for root in bypasses)
+        lines.append(f"3. IMPL-13 MRO SPECIALIZATION BYPASSES ({len(bypasses)} roots, {leaf_pairs} leaf pairs):")
+        for root in shown.take(bypasses):
+            examples = ", ".join(leaf.leaf for leaf in root.leaves[:3])
+            lines.append(f"  {root.base}: {len(root.leaves)} leaf pairs; examples=[{examples}]")
         if bypasses:
-            sample_base = bypasses[0][0].rsplit(".", 1)[-1]
-            lines.append(
-                f"  Next: nra query mro {sample_base} {index.root}  |  "
-                f"nra codemod hoist-base {index.root} ..."
-            )
+            lines.append(f"  Next: nra query mro {bypasses[0].base} {index.root}")
 
+        module_groups: dict[type[LargeModuleRow], list[LargeModuleRow]] = {}
+        for monolith in monoliths:
+            module_groups.setdefault(type(monolith), []).append(monolith)
         lines.append("")
-        lines.append(f"4. TOP MONOLITHS >= {min_lines}L ({len(monoliths)}):")
-        for max_line, decl_cnt, mod_name, rel_file in shown.take(monoliths):
-            lines.append(f"  {max_line:5d}L  ({decl_cnt:3d} decls)  {rel_file}")
-        if monoliths:
-            lines.append(
-                f"  Next: nra query slice {monoliths[0][2]} {index.root} --min-lines 40"
-            )
-
+        lines.append(f"4. LARGE MODULES >= {min_lines}L ({len(monoliths)}):")
+        for shape, members in module_groups.items():
+            lines.append(f"  {shape.heading} ({len(members)}):")
+            for monolith in shown.take(members):
+                lines.append(f"    {monolith.lines:5d}L ({monolith.declarations:3d} decls, {monolith.scc_count} SCCs, {len(monolith.class_names)} classes) {monolith.file}")
+            lines.append(f"    Next: {members[0].next_command(index.root)}")
         lines.append("")
         lines.append(
             f"5. FULL AUTOMATED ACTION FRONTIER: "
-            f"nra {subtrees[0] if subtrees else index.root} --codemod-synthesize-plan --count-member-awareness"
+            f"nra {subtrees[0] if subtrees else index.root} --codemod-synthesize-plan"
         )
 
         return QueryResult.from_lines(
@@ -1502,23 +1557,12 @@ class LeverageQueryVerb(SubtreeScoped, _RootOnlyQueryVerb):
                 "zero_caller_suitcases": [r.to_payload() for r in shown.take(zero_caller_list)],
                 "unrooted_contracts": [r.to_payload() for r in shown.take(method_clusters)],
                 "convergent_motifs": [r.to_payload() for r in shown.take(motif_clusters)],
-                "impl13_bypasses": [
-                    {
-                        "base": base_fqn,
-                        "leaf": leaf_fqn,
-                        "location": loc,
-                        "bypasses": list(skipped),
-                    }
-                    for base_fqn, leaf_fqn, loc, skipped in shown.take(bypasses)
-                ],
-                "monoliths": [
-                    {
-                        "lines": max_line,
-                        "declarations": decl_cnt,
-                        "module": mod_name,
-                        "file": rel_file,
-                    }
-                    for max_line, decl_cnt, mod_name, rel_file in shown.take(monoliths)
-                ],
+                "impl13_bypasses": {
+                    "root_count": len(bypasses),
+                    "leaf_pairs": leaf_pairs,
+                    "roots": [root.to_payload() for root in shown.take(bypasses)],
+                },
+                "monoliths": [row.to_payload() for row in shown.take(monoliths)],
+                "monolith_shapes": {shape.__name__: len(members) for shape, members in module_groups.items()},
             },
         )
