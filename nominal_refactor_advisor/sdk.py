@@ -14,6 +14,7 @@ import tokenize
 from types import ModuleType
 
 from nominal_refactor_advisor import sdk_worker
+from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_server import HeavyRun, HeavyRunClient
@@ -49,7 +50,7 @@ class SdkScriptRequest(HeavyRequest):
             argv=("sdk", str(script), *arguments), cwd=os.getcwd(), code=code_identity(),
             script=str(script), program=program, arguments=tuple(arguments),
             environment=environment, timeout=timeout,
-            reader_roots=tuple(dict.fromkeys(root.resolve(strict=True) for root in reader_roots)),
+            reader_roots=tuple(dict.fromkeys(lexical_absolute_path(root) for root in reader_roots)),
         )
 
     def invoke(self) -> int:
