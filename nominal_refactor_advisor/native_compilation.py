@@ -604,6 +604,16 @@ class NativeProducedValue(DataclassGraphNode, NativeCallSlotABC):
                 )
         return values
 
+    def require_function_value(self) -> NativeFunctionValue:
+        """An arbitrary production does not establish raw function creation."""
+        raise ValueError("Native function creation remains unproved")
+
+    def function_attribute_attachments(
+        self, flag: int,
+    ) -> tuple[NativeFunctionAttributeValue, ...]:
+        """Only the original function family owns its attachment inventory."""
+        raise ValueError("Native function metadata remains unproved")
+
     def require_scalar_store_value(self) -> NativeConstantValue:
         """A produced type or read alone does not establish scalar contents."""
         raise ValueError("Native scalar production remains unproved")
@@ -639,6 +649,14 @@ class NativeFunctionValue(DataclassGraphValue, NativeTypedValue):
 
     declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(FunctionType)
 
+    def require_function_value(self) -> NativeFunctionValue:
+        return self
+
+    def function_attribute_attachments(
+        self, flag: int,
+    ) -> tuple[NativeFunctionAttributeValue, ...]:
+        return ()
+
     @property
     def creation(self) -> NativeFunctionValue:
         return self
@@ -655,9 +673,26 @@ class NativeFunctionAttributeValue(NativeFunctionValue):
 
     attribute_flag: int
 
+    def function_attribute_attachments(
+        self, flag: int,
+    ) -> tuple[NativeFunctionAttributeValue, ...]:
+        attachments = self.function.function_attribute_attachments(flag)
+        if self.attribute_flag == flag:
+            return (*attachments, self)
+        return attachments
+
+    def require_distinct_function_argument(self) -> NativeFunctionValue:
+        function = self.function
+        argument = self.inputs[0].require_function_value()
+        if argument.creation is function.creation:
+            raise ValueError("Native function argument must have its own creation")
+        return argument
+
     @property
     def function(self) -> NativeFunctionValue:
-        return cast(NativeFunctionValue, self.inputs[-1])
+        if len(self.inputs) != 2:
+            raise ValueError("Native function attachment has unknown operands")
+        return self.inputs[-1].require_function_value()
 
     creation = AliasProperty[NativeFunctionValue]("function.creation")
 
@@ -5160,23 +5195,10 @@ class CPython314CreationBackend(
         self, compilation: NativeCompilationIdentity, value: NativeProducedValue
     ) -> NativeFunctionValue:
         self.require_fresh_function_namespace(compilation)
-        annotators: list[NativeFunctionValue] = []
-        while isinstance(value, NativeFunctionAttributeValue):
-            if value.attribute_flag == self.annotate_flag:
-                if len(value.inputs) != 2:
-                    raise ValueError("Native annotation attachment has unknown operands")
-                annotator, function = value.inputs
-                if not isinstance(annotator, NativeFunctionValue) or not isinstance(
-                    function, NativeFunctionValue
-                ):
-                    raise ValueError("Native annotation attachment requires original functions")
-                if annotator.creation is function.creation:
-                    raise ValueError("Native annotator must have its own creation")
-                annotators.append(annotator)
-            value = value.function
-        if len(annotators) != 1:
+        attachments = value.function_attribute_attachments(self.annotate_flag)
+        if len(attachments) != 1:
             raise ValueError("Native function requires one deferred annotation attachment")
-        return annotators[0]
+        return attachments[0].require_distinct_function_argument()
 
     @cached_property
     def attribute_flags(self) -> frozenset[int]:
