@@ -2652,6 +2652,10 @@ class SubscriptionResultValue(
 class CompactLocalSignatureObserver(StrEnum):
     """Runtime operations which can observe a function's local signature."""
 
+    _accepted_reference_parts: tuple[tuple[str, ...], ...]
+    _requires_no_arguments: bool
+    _unbounded_namespace_access: bool
+
     LOCAL_MAPPING = (
         "local_mapping",
         (

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import keyword as keyword_module
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -58,7 +59,7 @@ class ParameterMethodCalls(AnsweredMethod):
     """
 
     def super_references(
-        self, receiver: TypedReceiver, parents: dict[ast.AST, ast.AST],
+        self, receiver: TypedReceiver, parents: Mapping[ast.AST, ast.AST],
     ) -> tuple[TypedReceiver, ...]:
         return (receiver,)
 

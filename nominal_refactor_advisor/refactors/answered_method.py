@@ -580,7 +580,7 @@ class AnsweredMethod:
         raise ValueError(f"{where} reaches {self.name!r} by a string")
 
     def super_references(
-        self, receiver: TypedReceiver, parents: dict[ast.AST, ast.AST],
+        self, receiver: TypedReceiver, parents: Mapping[ast.AST, ast.AST],
     ) -> tuple[TypedReceiver, ...]:
         """The existing family policy; native per-invocation consumers may defer it."""
         if _enclosing_class(
@@ -2706,7 +2706,7 @@ def _name_scopes(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> tuple[ast.AS
 
 
 def _enclosing_class(
-    snapshot: CodemodSourceSnapshot, file_path: str, node: ast.AST, parents: dict[ast.AST, ast.AST],
+    snapshot: CodemodSourceSnapshot, file_path: str, node: ast.AST, parents: Mapping[ast.AST, ast.AST],
 ) -> str | None:
     """The symbol of the class whose body a node sits in, when the index knows it."""
 
