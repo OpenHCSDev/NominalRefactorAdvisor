@@ -45,7 +45,7 @@ from nominal_refactor_advisor.native_declarations import (
     NativeDeclarationFamily,
     NativeLanguageFeature,
     NativeDictionaryKey,
-    OwnerIndependentMethodWrapper,
+    OwnerIndependentMethodDecorator,
 )
 from nominal_refactor_advisor.product_flow import (
     CompactFlowContext,
@@ -339,7 +339,7 @@ class ImportedSourceModuleEntryPremise(RegisteredSourceModuleEntryPremise):
                 typing,
                 dataclasses,
                 NativeLanguageFeature.module,
-                *OwnerIndependentMethodWrapper.modules(),
+                *OwnerIndependentMethodDecorator.modules(),
             )
         )
         return cls.from_standard_source_loader(

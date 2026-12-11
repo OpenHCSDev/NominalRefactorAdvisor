@@ -54,6 +54,7 @@ from nominal_refactor_advisor.native_compilation import (
     NativeCreationBackend,
     NativePythonCompilation,
 )
+from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
 from nominal_refactor_advisor.native_declarations import (
     DataclassRuntimeDeclaration,
     NativeConstantContentsABC,
@@ -1029,6 +1030,18 @@ class NativeDecoratorContract(NativeDeclarationFamily):
         cls, application: SourceDefinitionDecoratorApplicationABC, declaration: NativeDeclaration
     ) -> None:
         raise NotImplementedError
+
+
+class CachedPropertyDecoratorContract(CachedPropertyDescriptor, NativeDecoratorContract):
+    """A fresh cached descriptor installs the same name without reading its owner."""
+
+    @classmethod
+    def require_application(
+        cls, application: SourceDefinitionDecoratorApplicationABC, declaration: NativeDeclaration
+    ) -> None:
+        if application.index != 0:
+            raise ValueError("Cached descriptor wrapping requires the fresh source function")
+        NativeCreationBackend.current().require_cached_property_wrapping(declaration)
 
 
 class NativeDescriptorDecoratorContract(NativeDecoratorContract):

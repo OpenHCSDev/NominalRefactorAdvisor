@@ -423,7 +423,25 @@ class NativeDeclarationFamily(ABC):
         return refinements[0]
 
 
-class OwnerIndependentMethodWrapper(Case, NativeDeclarationFamily):
+class OwnerIndependentMethodDecorator(NativeDeclarationFamily):
+    """A source-certified decorator whose application is independent of its owner."""
+
+    @classmethod
+    def modules(cls) -> tuple[ModuleType, ...]:
+        """Cached module associations required by the declared decorators."""
+        return tuple(dict.fromkeys(
+            sys.modules[native.declaration.__module__]
+            for native in cls.admitted_native_declarations()
+        ))
+
+    @classmethod
+    @abstractmethod
+    def require_current_source(cls) -> None:
+        """Prove this decorator's current implementation before admitting effects."""
+        raise NotImplementedError
+
+
+class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
     """A native decorator that runs no user code when applied and is inert toward the class
     declaring the method it decorates. Applied to a function, it builds a new function object
     and calls `functools.update_wrapper` on it, which reads the function's attributes named in
@@ -435,6 +453,8 @@ class OwnerIndependentMethodWrapper(Case, NativeDeclarationFamily):
     only when its binding resolves to the member's declaration, never by how it is spelled,
     and only while `require_current_source` finds the running interpreter's code to be the
     code this claim describes."""
+
+    native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
 
     manager: ClassVar[str]
     """The class the returned wrapper constructs when called; applying the decorator
@@ -452,12 +472,6 @@ class OwnerIndependentMethodWrapper(Case, NativeDeclarationFamily):
     annotations or calls user code. CPython before 3.14 read `__annotations__` instead."""
 
     updated_attributes: ClassVar[tuple[str, ...]] = ("__dict__",)
-
-    @classmethod
-    def modules(cls) -> tuple[ModuleType, ...]:
-        """The modules declaring the members, which an import of one of them reads."""
-
-        return tuple(dict.fromkeys(sys.modules[native.declaration.__module__] for native in cls.admitted_native_declarations()))
 
     @classmethod
     def require_current_source(cls) -> None:

@@ -626,6 +626,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         )
 
     @classmethod
+    @ScanCache.scope()
     def from_modules(
         cls,
         modules: ParsedModuleSet,
@@ -1726,6 +1727,7 @@ class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
             )
         )
 
+    @ScanCache.scope()
     def simulate(
         self,
         snapshot: CodemodSourceSnapshot,
@@ -1759,6 +1761,7 @@ class CodemodPlanDocumentPreflight:
         return self.edit_batch
 
     @classmethod
+    @ScanCache.scope()
     def from_snapshot(
         cls,
         document: CodemodPlanDocument,
@@ -1784,6 +1787,7 @@ class CodemodPlanDocumentPreflight:
             edit_batch=edit_batch,
         )
 
+    @ScanCache.scope()
     def simulate(
         self,
         *,
@@ -1996,6 +2000,7 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
             active_snapshot = stage.required_after_snapshot
         return CodemodPlanPreflightReport(tuple(reports))
 
+    @ScanCache.scope()
     def simulate(
         self,
         snapshot: CodemodSourceSnapshot,
@@ -5557,6 +5562,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
         )
 
 
+@ScanCache.scope()
 def codemod_plan_from_findings(
     findings: Iterable[RefactorFinding],
     *,
@@ -5852,6 +5858,7 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
         self._validate_rewritten_sources(rewritten_paths, changed_sources)
         return changed_sources
 
+    @ScanCache.scope()
     def simulate(
         self,
         rewrites: Iterable[PlannedSourceRewrite],
