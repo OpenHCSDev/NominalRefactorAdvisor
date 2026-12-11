@@ -22,7 +22,7 @@ import pickle
 import sys
 import tokenize
 from abc import ABC, abstractmethod
-from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum, StrEnum
 from functools import cached_property
@@ -75,6 +75,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY as LEXICAL_SCOPE_BINDING_AUTHORITY,
     LexicalScopeBindingAuthority as LexicalScopeBindingAuthority,
 )
+from nominal_refactor_advisor.module_path_record import ModulePathRecord
 from nominal_refactor_advisor.native_compilation import (
     NativeCreationBackend,
     NativePythonCompilation,
@@ -595,11 +596,121 @@ class CollectedFamilyPresenceDemand(CollectedFamilyDemand):
         return source.load_content_signature(family)  # type: ignore[attr-defined]
 
 
+class PythonModuleInputs(ABC):
+    """One authority for parser bytes, discovery and logical module identities."""
+
+    @classmethod
+    def current(cls) -> PythonModuleInputs:
+        return _PYTHON_MODULE_INPUTS.get()
+
+    @contextmanager
+    def activated(self) -> Iterator[None]:
+        token = _PYTHON_MODULE_INPUTS.set(self)
+        try:
+            yield
+        finally:
+            _PYTHON_MODULE_INPUTS.reset(token)
+
+    def context_roots(self, live: Callable[[], tuple[Path, ...]]) -> tuple[Path, ...]:
+        """Context readers use live discovery or the complete submitted roster."""
+        return live()
+
+    def query_reader[ReaderT](
+        self,
+        root: Path,
+        policy: PythonSourcePathPolicy,
+        live: Callable[[], ReaderT],
+        captured: Callable[[ParsedModuleSet, tuple[Path, ...]], ReaderT],
+    ) -> ReaderT:
+        """The live provider leaves query discovery with its existing owner."""
+        return live()
+
+    @abstractmethod
+    def paths(self, root: Path, policy: PythonSourcePathPolicy) -> tuple[Path, ...]: ...
+
+    @abstractmethod
+    def identity(self, path: Path, root: Path) -> PythonModulePathIdentity: ...
+
+    @abstractmethod
+    def read_bytes(self, path: Path) -> bytes: ...
+
+    def read_text(self, path: Path) -> str:
+        return self.read_bytes(path).decode()
+
+    @abstractmethod
+    def file_stat(self, path: Path) -> FileStat: ...
+
+    @abstractmethod
+    def normalized_path(self, path: Path) -> Path: ...
+
+    @abstractmethod
+    def is_file(self, path: Path) -> bool: ...
+
+    @abstractmethod
+    def exists(self, path: Path) -> bool: ...
+
+    @abstractmethod
+    def is_dir(self, path: Path) -> bool: ...
+
+    @abstractmethod
+    def analysis_root(self, root: Path) -> Path: ...
+
+    def source_module(self, path: Path, context: PythonModuleParseContext) -> SourceModule:
+        return SourceModule.from_path_identity(
+            self.identity(path, context.source_root), self.read_text(path),
+            family_cache_dir=context.collected_family_cache_dir,
+        )
+
+
+class FilesystemPythonModuleInputs(PythonModuleInputs):
+    """Direct invocations use the existing filesystem/discovery authorities."""
+
+    def paths(self, root: Path, policy: PythonSourcePathPolicy) -> tuple[Path, ...]:
+        return PythonSourcePathDiscovery(root, policy).paths()
+
+    def identity(self, path: Path, root: Path) -> PythonModulePathIdentity:
+        return PythonModulePathIdentity.from_path(path, self.analysis_root(root))
+
+    def read_bytes(self, path: Path) -> bytes:
+        return path.read_bytes()
+
+    def file_stat(self, path: Path) -> FileStat:
+        status = path.stat()
+        return FileStat(path=str(path.absolute()), mtime_ns=status.st_mtime_ns, size=status.st_size)
+
+    def normalized_path(self, path: Path) -> Path:
+        return path.resolve()
+
+    def is_file(self, path: Path) -> bool:
+        return path.is_file()
+
+    def exists(self, path: Path) -> bool:
+        return path.exists()
+
+    def is_dir(self, path: Path) -> bool:
+        return path.is_dir()
+
+    def analysis_root(self, root: Path) -> Path:
+        return PythonModulePathIdentity.analysis_root_for_scan_root(root)
+
+
+_PYTHON_MODULE_INPUTS: ContextVar[PythonModuleInputs] = ContextVar(
+    "python_module_inputs", default=FilesystemPythonModuleInputs()
+)
+
+
 @dataclass(frozen=True, kw_only=True)
 class PythonModuleParseContext(ParseCacheDirectory):
     """Parse-time context shared by sequential and concurrent module loading."""
 
     analysis_root: Path
+    inputs: PythonModuleInputs = field(
+        default_factory=PythonModuleInputs.current, compare=False, repr=False
+    )
+
+    @property
+    def source_root(self) -> Path:
+        return self.analysis_root
 
 
 def _collected_family_implementation_module_names(
@@ -774,12 +885,13 @@ def _write_cached_semantic_hash(
 
 
 def _parse_source_module(
-    path: Path,
+    source_module: SourceModule,
     *,
-    context: PythonModuleParseContext,
+    context: ParseCacheDirectory,
     source_semantic_hash: PythonSourceSemanticHash | None = None,
 ) -> ParsedModule:
-    source = read_source_text(path)
+    path = source_module.path
+    source = source_module.source
     source_signature = python_source_cache_signature(source)
     semantic_hash = (
         None
@@ -802,18 +914,7 @@ def _parse_source_module(
                 semantic_hash,
                 cache_dir=context.parse_cache_dir,
             )
-    module_identity = PythonModulePathIdentity.from_path(
-        path,
-        analysis_root=context.analysis_root,
-    )
-    return ParsedModule(
-        path=path,
-        module_name=module_identity.import_name,
-        module=module,
-        source=source,
-        semantic_hash=semantic_hash,
-        family_cache_dir=context.collected_family_cache_dir,
-    )
+    return source_module.parsed_module(module, semantic_hash=semantic_hash)
 
 
 @dataclass(frozen=True)
@@ -841,7 +942,7 @@ ParsedModuleFactT = TypeVar("ParsedModuleFactT", bound=ParsedModuleFact)
 
 
 @dataclass(frozen=True)
-class ParsedModule(SourceFileIdentity):
+class ParsedModule(ModulePathRecord, SourceFileIdentity):
     """Parsed Python module together with its source text and path.
 
     Its path and module name identify it; the repr leaves out the syntax tree
@@ -1051,13 +1152,6 @@ class ParsedModule(SourceFileIdentity):
 
         return SourceLineSegmentAuthority(self.source)
 
-    @cached_property
-    def module_path_identity(self) -> PythonModulePathIdentity:
-        """The source-independent identity retained by source projections, held by
-        the parse so a projection of unchanged modules re-derives none of it."""
-
-        return PythonModulePathIdentity(path=self.path, import_name=self.module_name)
-
     def with_source(self, source: str, *, persist_cache: bool = True) -> ParsedModule:
         """Parse replacement source while preserving this module's identity."""
 
@@ -1196,7 +1290,7 @@ class AstParentIndex(Mapping[ast.AST, ast.AST]):
 
 
 @dataclass(frozen=True)
-class SourceModule(SourceFileIdentity):
+class SourceModule(ModulePathRecord, SourceFileIdentity):
     """Source-only module identity available before Python AST construction."""
 
     path: Path
@@ -1219,7 +1313,7 @@ class SourceModule(SourceFileIdentity):
             module_name=identity.import_name,
             source=source,
             family_cache_dir=family_cache_dir,
-        )
+        ).retain_module_identity(identity)
 
     @classmethod
     def from_source_path(
@@ -1237,7 +1331,9 @@ class SourceModule(SourceFileIdentity):
             family_cache_dir=family_cache_dir,
         )
 
-    def parsed_module(self, module: ast.Module) -> ParsedModule:
+    def parsed_module(
+        self, module: ast.Module, *, semantic_hash: str | None = None,
+    ) -> ParsedModule:
         """Attach an exact AST projection without rebuilding source identity."""
 
         return ParsedModule(
@@ -1245,13 +1341,21 @@ class SourceModule(SourceFileIdentity):
             module_name=self.module_name,
             module=module,
             source=self.source,
+            semantic_hash=semantic_hash,
             family_cache_dir=self.family_cache_dir,
-        )
+        ).retain_module_identity(self.module_path_identity)
 
     def parse(self) -> ParsedModule:
         """Parse this exact in-memory source into its nominal module record."""
 
         return self.parsed_module(ast.parse(self.source, filename=str(self.path)))
+
+    def parse_in(
+        self, context: ParseCacheDirectory,
+        *, source_semantic_hash: PythonSourceSemanticHash | None = None,
+    ) -> ParsedModule:
+        """Use the same contextual parser for filesystem and retained worker inputs."""
+        return _parse_source_module(self, context=context, source_semantic_hash=source_semantic_hash)
 
 
 @dataclass(frozen=True)
@@ -3887,7 +3991,7 @@ def _parse_module_roots(
     with suspend_cyclic_gc():
         for path in paths:
             scan_deadline_checkpoint("parse_python_module")
-            modules.append(_parse_source_module(path, context=root_parser))
+            modules.append(root_parser.parsed_source_path(path))
     return modules
 
 
@@ -3920,8 +4024,8 @@ def python_source_paths_for_roots(
     seen_paths: set[Path] = set()
     active_source_policy = source_policy or PythonSourcePathPolicy()
     for root in roots:
-        for path in PythonSourcePathDiscovery(root, active_source_policy).paths():
-            normalized_path = path.resolve()
+        for path in PythonModuleInputs.current().paths(root, active_source_policy):
+            normalized_path = PythonModuleInputs.current().normalized_path(path)
             if normalized_path in seen_paths:
                 continue
             seen_paths.add(normalized_path)
@@ -3932,6 +4036,10 @@ def python_source_paths_for_roots(
 @dataclass(frozen=True)
 class PythonModuleRootParser(PythonModuleParseContext):
     root: Path
+
+    @property
+    def source_root(self) -> Path:
+        return self.root
     source_policy: PythonSourcePathPolicy = field(
         default_factory=PythonSourcePathPolicy
     )
@@ -3953,7 +4061,7 @@ class PythonModuleRootParser(PythonModuleParseContext):
         active_source_policy = source_policy or PythonSourcePathPolicy()
         return cls(
             root=root,
-            analysis_root=PythonModulePathIdentity.analysis_root_for_scan_root(root),
+            analysis_root=PythonModuleInputs.current().analysis_root(root),
             parse_cache_dir=resolved_cache_dir,
             use_parse_cache=use_parse_cache,
             source_policy=active_source_policy,
@@ -3977,7 +4085,7 @@ class PythonModuleRootParser(PythonModuleParseContext):
         return parser.parsed_modules()
 
     def parsed_modules(self) -> list[ParsedModule]:
-        paths = PythonSourcePathDiscovery(self.root, self.source_policy).paths()
+        paths = self.inputs.paths(self.root, self.source_policy)
         return self.parsed_source_paths(paths)
 
     def parsed_source_path(
@@ -3988,22 +4096,20 @@ class PythonModuleRootParser(PythonModuleParseContext):
     ) -> ParsedModule:
         """Parse one admitted source path with an optional derived semantic hash."""
 
-        if not path.is_file() or not self.source_policy.allows_file_path(path):
+        if not self.inputs.is_file(path) or not self.source_policy.allows_file_path(path):
             raise ValueError(f"Python source path is not admitted: {path}")
-        return _parse_source_module(
-            path,
-            context=self,
-            source_semantic_hash=source_semantic_hash,
+        return self.inputs.source_module(path, self).parse_in(
+            self, source_semantic_hash=source_semantic_hash
         )
 
     def source_path_identities(self) -> tuple[PythonModulePathIdentity, ...]:
-        paths = PythonSourcePathDiscovery(self.root, self.source_policy).paths()
+        paths = self.inputs.paths(self.root, self.source_policy)
         return self.source_path_identities_for_paths(paths)
 
     def _admitted_source_paths(self, paths: tuple[Path, ...]) -> tuple[Path, ...]:
         admitted: list[Path] = []
         for path in paths:
-            if not path.is_file():
+            if not self.inputs.is_file(path):
                 raise FileNotFoundError(f"Python source path is not a file: {path}")
             if self.source_policy.allows_file_path(path):
                 admitted.append(path)
@@ -4014,7 +4120,7 @@ class PythonModuleRootParser(PythonModuleParseContext):
         paths: tuple[Path, ...],
     ) -> tuple[PythonModulePathIdentity, ...]:
         return tuple(
-            PythonModulePathIdentity.from_path(path, self.analysis_root)
+            self.inputs.identity(path, self.root)
             for path in self._admitted_source_paths(paths)
         )
 
@@ -4060,8 +4166,8 @@ def parse_python_module_roots(
             source_policy=source_policy,
         )
         admitted_paths: list[Path] = []
-        for path in PythonSourcePathDiscovery(root, parser.source_policy).paths():
-            normalized_path = path.resolve()
+        for path in parser.inputs.paths(root, parser.source_policy):
+            normalized_path = parser.inputs.normalized_path(path)
             if normalized_path in seen_paths:
                 continue
             seen_paths.add(normalized_path)
@@ -4086,7 +4192,7 @@ def python_module_path_identities_for_roots(
             source_policy=source_policy,
         )
         for identity in parser.source_path_identities():
-            normalized_path = identity.path.resolve()
+            normalized_path = parser.inputs.normalized_path(identity.path)
             if normalized_path in seen_paths:
                 continue
             seen_paths.add(normalized_path)

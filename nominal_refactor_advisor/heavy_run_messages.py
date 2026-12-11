@@ -19,9 +19,12 @@ from typing import Protocol, cast
 from pycodify import Assignment, generate_python_source
 from zmqruntime.messages import ExecutionRecord
 
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.operation_identity import OperationIdentity
+from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
 
 
 class _Cli(Protocol):
@@ -45,7 +48,7 @@ def code_identity() -> str:
 
 
 @dataclass(frozen=True)
-class HeavyRequest:
+class HeavyRequest(ABC):
     """One heavy `nra` invocation: its arguments after `nra`, where it ran, the code it expects."""
 
     argv: tuple[str, ...]
@@ -57,6 +60,11 @@ class HeavyRequest:
     def resource_directory(self) -> str:
         """The execution directory owns an invocation without a declared analysis scope."""
         return self.cwd
+
+    @abstractmethod
+    def capture_inputs(self) -> SubmittedSourceCorpus:
+        """Capture this request's declared consumer input domain before enqueueing."""
+        raise NotImplementedError
 
     def invoke(self) -> int:
         """Execute this request once inside its admitted worker."""
@@ -77,15 +85,42 @@ class HeavyRequest:
         return request
 
 
+class ExecutionOptions(ABC):
+    """Resolved options execute through their original command-line owner."""
+
+    @abstractmethod
+    def invoke(self) -> int: ...
+
+
 @dataclass(frozen=True, kw_only=True)
 class AnalysisRequest(HeavyRequest):
     """An analysis belongs to its resolved input root, independently of launch cwd."""
 
-    analysis_root: Path
+    scope: SubmittedAnalysisPathScope
+    reader_roots: tuple[Path, ...]
+    execution_options: ExecutionOptions
+
+    def invoke(self) -> int:
+        with self.scope.activated():
+            return self.execution_options.invoke()
+
+    def capture_inputs(self) -> SubmittedSourceCorpus:
+        return SubmittedSourceCorpus.capture(self.reader_roots)
 
     @property
     def resource_directory(self) -> str:
-        return str(self.analysis_root)
+        return str(self.scope.primary_analysis_root)
+
+
+@dataclass(frozen=True, kw_only=True)
+class DiffAnalysisRequest(AnalysisRequest):
+    """A diff request retains its submitted Git identities, not just a ref spelling."""
+
+    diff_inputs: SubmittedDiffInputs
+
+    def invoke(self) -> int:
+        with self.diff_inputs.activated():
+            return super().invoke()
 
 
 class AnalysisInvocation(ABC):
@@ -98,8 +133,47 @@ class AnalysisInvocation(ABC):
     def cache_root(self) -> Path: ...
 
     @property
+    @abstractmethod
+    def path_scope(self) -> AnalysisPathScope:
+        """The selected analysis and reporting roles, resolved before enqueue."""
+        raise NotImplementedError
+
+    @property
+    @abstractmethod
+    def analysis_roots(self) -> tuple[Path, ...]:
+        """The complete resolved analysis scope, before report filtering."""
+        raise NotImplementedError
+
+    @property
+    def reader_roots(self) -> tuple[Path, ...]:
+        """Repository readers beside primary and external context modules."""
+        return tuple(dict.fromkeys((
+            *self.analysis_roots,
+            *self.path_scope.report_roots,
+            *(DeclaredRoot.enclosing_repo_root(root) or root for root in self.analysis_roots),
+        )))
+
+    @property
+    @abstractmethod
+    def execution_options(self) -> ExecutionOptions:
+        """The options already resolved by this invocation's declared owner."""
+        raise NotImplementedError
+
+    @property
+    def request_owner(self) -> AnalysisInvocation:
+        return self
+
+    def create_request(self) -> AnalysisRequest:
+        return AnalysisRequest(
+            argv=self.argv,
+            scope=SubmittedAnalysisPathScope.capture(self.path_scope),
+            reader_roots=self.reader_roots,
+            execution_options=self.execution_options,
+        )
+
+    @property
     def heavy_request(self) -> AnalysisRequest:
-        return AnalysisRequest(argv=self.argv, analysis_root=self.cache_root)
+        return self.request_owner.create_request()
 
 
 @dataclass(frozen=True)

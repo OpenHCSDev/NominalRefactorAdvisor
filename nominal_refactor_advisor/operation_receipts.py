@@ -10,6 +10,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import ClassVar
 
 from zmqruntime.messages import ExecutionRecord, ExecutionStatus
 
@@ -18,17 +19,19 @@ from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyReques
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
+from nominal_refactor_advisor.submission_inputs import SubmittedInputReceipt, SubmittedSourceCorpus
 
 
 @dataclass(frozen=True)
 class RunReceipt:
     request: HeavyRequest
+    inputs: SubmittedInputReceipt
 
     def submitted(self) -> RunReceipt:
         raise RuntimeError(f'Operation {self.request.operation.hex} was already submitted; not replaying it')
 
     def admitted(self, execution_id: str) -> RunReceipt:
-        return AdmittedRun(self.request, execution_id, QueuedProgress())
+        return AdmittedRun(self.request, self.inputs, execution_id, QueuedProgress())
 
     def progressed(self, progress: HeavyRunProgress) -> RunReceipt:
         return self
@@ -39,12 +42,12 @@ class RunReceipt:
         if not ExecutionStatus(record.status).is_terminal:
             raise ValueError('An NRA terminal receipt needs a terminal execution record')
         if ExecutionStatus(record.status) is ExecutionStatus.CANCELLED:
-            return CancelledRun(self.request, record)
-        return TerminalRun(self.request, record)
+            return CancelledRun(self.request, self.inputs, record)
+        return TerminalRun(self.request, self.inputs, record)
 
     def reaped(self, record: ExecutionRecord) -> RunReceipt:
         completed = self.completed(record)
-        return ReapedRun(completed.request, record)
+        return ReapedRun(completed.request, completed.inputs, record)
 
     @property
     def execution_reaped(self) -> bool:
@@ -68,11 +71,17 @@ class RunReceipt:
         )
 
     def local_completed(self, answer: HeavyAnswer) -> RunReceipt:
-        return LocalCompletedRun(self.request, answer)
+        return LocalCompletedRun(self.request, self.inputs, answer)
 
     def summary(self) -> dict[str, object]:
-        return {'state': type(self).__name__, 'outcome': 'UNKNOWN', 'request_source': self.request.source(),
-                'execution_reaped': self.execution_reaped}
+        return {
+            'state': type(self).__name__, 'outcome': 'UNKNOWN',
+            'request_source': self.request.source(),
+            'execution_reaped': self.execution_reaped,
+            'consumer_roots': tuple(str(root) for root in self.inputs.roots),
+            'consumer_module_count': self.inputs.module_count,
+            'consumer_source_bytes': self.inputs.source_bytes,
+        }
 
     def answer(self) -> HeavyAnswer:
         raise RuntimeError(
@@ -95,7 +104,7 @@ class ReapedExecution(RunReceipt):
 @dataclass(frozen=True)
 class PreparedRun(RunReceipt):
     def submitted(self) -> RunReceipt:
-        return SubmittedRun(self.request)
+        return SubmittedRun(self.request, self.inputs)
 
 
 @dataclass(frozen=True)
@@ -206,6 +215,8 @@ class ReceiptJournal:
     """One atomic receipt per operation, with a pinned interpreter owning its format."""
 
     home: Path
+    RECEIPT_ARTIFACT: ClassVar[str] = 'receipt'
+    INPUT_ARTIFACT: ClassVar[str] = 'consumer-inputs'
 
     @classmethod
     def default(cls) -> ReceiptJournal:
@@ -242,14 +253,24 @@ class ReceiptJournal:
     def prepare(self, request: HeavyRequest) -> None:
         runtime = RuntimeRef.running()
         source = self._capture_source(request, runtime)
+        inputs = request.capture_inputs()
         directory = self.directory(request.operation)
         directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         (directory / 'runtime').symlink_to(runtime.root, target_is_directory=True)
         (directory / 'source').symlink_to(source, target_is_directory=True)
-        self._write(directory, PreparedRun(request))
+        self._write_artifact(directory, self.INPUT_ARTIFACT, inputs)
+        self._write(directory, PreparedRun(request, inputs.receipt))
+
+    def read_inputs(self, operation: OperationIdentity) -> SubmittedSourceCorpus:
+        """Load the one immutable consumer corpus belonging to this operation."""
+        with (self.directory(operation) / self.INPUT_ARTIFACT).open('rb') as source:
+            value: object = pickle.load(source)
+        if not isinstance(value, SubmittedSourceCorpus):
+            raise ValueError('The operation input artifact is not a submitted source corpus')
+        return value
 
     def read(self, operation: OperationIdentity) -> RunReceipt:
-        with (self.directory(operation) / 'receipt').open('rb') as source:
+        with (self.directory(operation) / self.RECEIPT_ARTIFACT).open('rb') as source:
             value: object = pickle.load(source)
         if not isinstance(value, RunReceipt):
             raise ValueError('The operation artifact is not an NRA receipt')
@@ -269,14 +290,17 @@ class ReceiptJournal:
             self._write(directory, receipt)
             return receipt
 
+    def _write(self, directory: Path, receipt: RunReceipt) -> None:
+        self._write_artifact(directory, self.RECEIPT_ARTIFACT, receipt)
+
     @staticmethod
-    def _write(directory: Path, receipt: RunReceipt) -> None:
-        with tempfile.NamedTemporaryFile(dir=directory, prefix='.receipt-', delete=False) as output:
-            pickle.dump(receipt, output)
+    def _write_artifact(directory: Path, name: str, value: object) -> None:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=f'.{name}-', delete=False) as output:
+            pickle.dump(value, output)
             output.flush()
             os.fsync(output.fileno())
             pending = Path(output.name)
-        os.replace(pending, directory / 'receipt')
+        os.replace(pending, directory / name)
         descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(descriptor)
