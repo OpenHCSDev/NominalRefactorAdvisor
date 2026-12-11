@@ -123,6 +123,8 @@ from nominal_refactor_advisor.semantic_identity import (
     SemanticIdentifierTokenProjection,
     SemanticRoleIdentityToken,
 )
+from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
+from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.type_keyed_behavior import (
     TypeKeyedBehaviorProjectionComponent,
@@ -1683,6 +1685,14 @@ class RepeatedBuilderCallDetector(
                 else self.finding_spec.capability_gap
             ),
             projection_evidence=first.source_location,
+            compression_certificate=CompressionCertificate.from_object_family(
+                manual_object_count=len(bundle.builders) * len(bundle.field_names),
+                replacement_shape=ObjectFamilyShape(
+                    shared_objects=("authoritative_builder",),
+                    per_axis_objects=("field_assignment",),
+                ),
+                semantic_axes=bundle.field_names,
+            ),
             metrics=ConstructorOwnedMappingMetrics.from_field_names(
                 mapping_site_count=len(bundle.builders),
                 mapping_name=first.callee_name,
@@ -1805,6 +1815,13 @@ class ManualClassRegistrationDetector(
             tuple(
                 SourceLocation(item.file_path, item.lineno, item.symbol)
                 for item in registrations[:6]
+            ),
+            compression_certificate=CompressionCertificate.from_object_family(
+                manual_object_count=len(registrations),
+                replacement_shape=ObjectFamilyShape(
+                    shared_objects=("class_creation_registry",),
+                ),
+                semantic_axes=(registry_name,),
             ),
             metrics=RegistrationMetrics(
                 registration_site_count=len(registrations),

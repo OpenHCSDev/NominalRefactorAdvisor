@@ -34,6 +34,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
+from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -176,6 +178,16 @@ class ForgottenCapabilityCandidate:
     refusals: tuple[CapabilityRefusal, ...]
     covered: tuple[CompactIndexedClass, ...]
     """The classes under `base` that list `mixin` themselves; they drop it after the hoist."""
+
+    @property
+    def compression_certificate(self) -> CompressionCertificate:
+        return CompressionCertificate.from_object_family(
+            manual_object_count=len(self.covered) + len(self.forgetters),
+            replacement_shape=ObjectFamilyShape(
+                shared_objects=("hoisted_capability_base",),
+            ),
+            semantic_axes=(self.mixin.simple_name,),
+        )
 
     @classmethod
     def for_pair(
