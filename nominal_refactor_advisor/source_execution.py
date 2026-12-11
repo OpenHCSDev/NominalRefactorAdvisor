@@ -118,6 +118,7 @@ from nominal_refactor_advisor.native_compilation import (
     SourceNativeFrameOrigin,
 )
 from nominal_refactor_advisor.native_declarations import (
+    NativeConstantContentsABC,
     NativeDeclaration,
     NativeDeclarationFamily,
     NativeDictionaryKey,
@@ -1936,8 +1937,21 @@ class SourceBindingReturnABC(SourceEventReturnABC, SourceInstalledReturnABC):
     event = AliasProperty[CompactMutation]("binding")
 
 
-class SourceImportStoreABC(SourceBindingReturnABC):
+class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC):
     """Original import request, its admitted source binding and native transfer."""
+
+    environment = AliasProperty[NativeReferenceEnvironment]("execution")
+    activation_context = AliasProperty[CompactFlowContext]("native_frame_context")
+    activation_prefix = AliasProperty[AdmittedExecutionPrefixABC](
+        "native_frame_prefix"
+    )
+
+    @property
+    def activation_position(self) -> CompactFlowPosition:
+        return self.binding.position
+
+    def require_operation_kind(self) -> None:
+        _ = self.origin
 
     @property
     def origin(self) -> ImportedNameOrigin:
@@ -4431,11 +4445,68 @@ class SourceFunctionExecution(SourceExecutionABC, CompactBranchPredicateResolver
             raise TypeError("Function execution requires an actual function entry")
 
 
+@dataclass(frozen=True, eq=False)
+class SourceModuleCompletion(SourceNativeFrameResolver):
+    """One module's completed source cut and original native return.
+
+    Completion does not establish which import selected this activation, the
+    module object returned by the loader, or retention after another activation.
+    """
+
+    execution: SourceModuleExecution
+    native_frame_context = AliasProperty[CompactFlowContext]("execution.entry.context")
+
+    @cached_property
+    def native_frame_prefix(self) -> AdmittedExecutionPrefixABC:
+        return self.execution.required_prefix(self.native_frame_context, None)
+
+    @cached_property
+    def source_completion(self) -> SourceCompletedReturnABC:
+        completion = SourceCompletionResolver(self.execution).completed_body(
+            self.native_frame_context
+        )
+        if completion is None:
+            raise ValueError("Event-free module completion needs its native entry return")
+        return completion
+
+    @cached_property
+    def receipt(self) -> NativeReturn:
+        completion = self.source_completion
+        prefix = self.native_frame_prefix
+        if self.execution.require_terminal_evaluation(
+            completion.completion_evaluation
+        ) is not prefix:
+            raise ValueError("Module completion has a different original source cut")
+        receipt = completion.return_continuation(prefix)
+        receipt.frame.resolve(self)
+        if not isinstance(receipt.value, NativeConstantContentsABC):
+            raise ValueError("Module completion has no proven native terminal value")
+        receipt.value.require_constant_contents(None)
+        return receipt
+
+    def require_closed(self) -> None:
+        _ = self.receipt
+
+    def member(self, name: str) -> CapturedReferenceResolution:
+        self.require_closed()
+        value = self.execution.kernel._namespace_resolution(
+            self.execution.entry, name, self.native_frame_prefix, frozenset()
+        )
+        if value is None:
+            raise ValueError("Completed module has no stored member")
+        value.require_closed()
+        return value
+
+
 @dataclass(eq=False)
 class SourceModuleExecution(SourceExecutionABC):
     """Fresh module execution with its declared loader and native entry work."""
 
     entry: SourceModuleEntryPremise
+
+    @cached_property
+    def completion(self) -> SourceModuleCompletion:
+        return SourceModuleCompletion(self)
 
     @cached_property
     def initial_contents(self) -> SourceModuleEntryContents:
