@@ -1240,9 +1240,7 @@ class NraMcpServer:
 
         if not request.has_id or result is None:
             return None
-        metadata = result.get('_meta', {})
-        if not isinstance(metadata, dict):
-            raise TypeError('MCP result metadata must be an object')
+        metadata = _JsonValueAdapter.decode(result.get('_meta', {})).as_mapping('MCP result metadata')
         result['_meta'] = {**metadata, 'nra_runtime': self.runtime_metadata}
         return {
             "jsonrpc": "2.0",

@@ -43,11 +43,11 @@ from typing import ClassVar, Protocol, cast
 
 from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionServer, ExecutionWaitResult
+from zmqruntime.execution.responses import ExecutionSubmissionResponse
 from zmqruntime.messages import (
     EndpointLaunch,
     EndpointLaunchMismatchError,
     ExecuteRequest,
-    ExecuteResponse,
     ExecutionRecord,
 )
 from zmqruntime.runner import serve_forever
@@ -277,10 +277,9 @@ class HeavyRunServer(ExecutionServer):
         journal = ReceiptJournal.default()
         journal.change(operation, lambda receipt: receipt.submitted())
         response = super()._handle_execute(message)
-        accepted = ExecuteResponse.from_dict(response)
-        if accepted.execution_id is not None:
-            execution_id = accepted.execution_id
-            journal.change(operation, lambda receipt: receipt.admitted(execution_id))
+        accepted = ExecutionSubmissionResponse.from_wire(response)
+        execution_id = accepted.require_execution_id('Durable NRA admission')
+        journal.change(operation, lambda receipt: receipt.admitted(execution_id))
         return response
 
     def _publish_terminal_record(self, record: ExecutionRecord) -> None:
