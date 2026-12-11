@@ -1,4 +1,4 @@
-"""Run Python SDK scripts through NRA's ordinary heavy admission and receipts."""
+"""Run SDK scripts with the caller's selected NRA runtime, source and admission."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from nominal_refactor_advisor import sdk_worker
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_server import HeavyRun, HeavyRunClient
-from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
+from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment
 
 
@@ -95,14 +95,6 @@ def run_sdk_argv(argv: Sequence[str]) -> int:
     options = parser.parse_args(argv)
     if options.timeout <= 0:
         parser.error("--timeout must be positive")
-    current = RuntimeLayout.default().current_ref()
-    if RuntimeRef.running().root != current.root:
-        # Select current only before submission. A recorded operation never follows
-        # this pointer again, and its project interpreter survives the exec.
-        os.execv(str(current.python), [
-            str(current.python), "-I", "-m", SdkScriptRequest.__module__, "--python", str(options.python),
-            "--timeout", str(options.timeout), str(options.script), *options.arguments,
-        ])
     environment = SdkEnvironment.capture(options.python, timeout=options.timeout)
     request = SdkScriptRequest.capture(
         options.script, options.arguments, environment, timeout=options.timeout,
