@@ -59,6 +59,9 @@ from nominal_refactor_advisor.declaration_dependencies import (
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.refactors.fold_keywords import (
+    FoldKeywordBundleOperation,
+)
 from nominal_refactor_advisor.refactors.class_overlap import (
     ClassReferenceSites,
     OverlapClass,
@@ -1114,71 +1117,105 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
             )
         if context.class_family_index is None:
             context = context.execution_snapshot()
-        parts, rejection_error = self.recipe_parts_for_finding(finding, context)
-        if rejection_error is not None:
-            return self.stopped_evaluation(rejection_error)
-        if parts is None:
-            return self.rejected_evaluation(
-                "repeated-builder authority extraction found no recipe parts",
-                (NeededInput.OPERATION,),
+        try:
+            evidence_targets, constructor_symbol, constructor_target = (
+                self._resolve_finding_targets(finding, context)
             )
-        return ExecutableRecipeEvaluation(
-            executable_recipe=parts.recipe_for(finding),
-            evaluation_declaration_type=parts.derivation.executable_declaration_type,
+        except ValueError as error:
+            return self.stopped_evaluation(error)
+        parts, primary_error = self._derive_authority_parts(
+            context,
+            evidence_targets,
+            constructor_symbol,
+            constructor_target,
+        )
+        if parts is not None:
+            return ExecutableRecipeEvaluation(
+                executable_recipe=parts.recipe_for(finding),
+                evaluation_declaration_type=parts.derivation.executable_declaration_type,
+            )
+        fold_evaluation, fold_error = self._fold_keywords_evaluation(
+            finding,
+            context,
+            constructor_target,
+            evidence_targets,
+        )
+        if fold_evaluation is not None:
+            return fold_evaluation
+        if fold_error is not None:
+            return self.stopped_evaluation(fold_error)
+        if primary_error is not None:
+            return self.stopped_evaluation(primary_error)
+        return self.rejected_evaluation(
+            "repeated-builder authority extraction found no recipe parts",
+            (NeededInput.OPERATION,),
         )
 
-    def recipe_parts_for_finding(
+    def _resolve_finding_targets(
         self,
         finding: RefactorFinding,
         context: CodemodSelectorContext,
+    ) -> tuple[
+        tuple[tuple[AstTargetDigest, ast.Call], ...],
+        str,
+        AstTargetDigest,
+    ]:
+        expected_constructor = (
+            finding.metrics.plan_mapping_name
+            if isinstance(finding.metrics, MappingMetrics)
+            else None
+        )
+        evidence_targets = tuple(
+            self.evidence_target(
+                context,
+                evidence,
+                constructor_name=expected_constructor,
+            )
+            for evidence in finding.evidence
+        )
+        constructor_symbols = frozenset(
+            context.class_reference_resolver_for_source_path(
+                target.file_path
+            ).symbol_for_reference(call.func)
+            for target, call in evidence_targets
+        )
+        if None in constructor_symbols or len(constructor_symbols) != 1:
+            raise NeedsInput(
+                "Repeated-builder evidence must resolve one nominal constructor",
+                NeededInput.OPERATION,
+            )
+        constructor_symbol = cast(str, next(iter(constructor_symbols)))
+        indexed_class = context.required_class_family_index.class_for(
+            constructor_symbol
+        )
+        if indexed_class is None:
+            raise NeedsInput(
+                "Repeated-builder constructor is absent from the class index",
+                NeededInput.OPERATION,
+            )
+        authority_target_ids = SourceIndexTargetSelector(
+            node_kinds=(AstTargetNodeKind.CLASS,),
+            file_paths=(indexed_class.file_path,),
+            qualnames=(indexed_class.qualname,),
+        ).target_ids(context)
+        if len(authority_target_ids) != 1:
+            raise NeedsInput(
+                "Repeated-builder constructor must resolve to one exact class",
+                NeededInput.OPERATION,
+            )
+        constructor_target = context.source_index.target_by_id[
+            authority_target_ids[0]
+        ]
+        return evidence_targets, constructor_symbol, constructor_target
+
+    def _derive_authority_parts(
+        self,
+        context: CodemodSelectorContext,
+        evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...],
+        constructor_symbol: str,
+        constructor_target: AstTargetDigest,
     ) -> tuple[RepeatedBuilderAuthorityRecipeParts | None, ValueError | None]:
         try:
-            expected_constructor = (
-                finding.metrics.plan_mapping_name
-                if isinstance(finding.metrics, MappingMetrics)
-                else None
-            )
-            evidence_targets = tuple(
-                self.evidence_target(
-                    context,
-                    evidence,
-                    constructor_name=expected_constructor,
-                )
-                for evidence in finding.evidence
-            )
-            constructor_symbols = frozenset(
-                context.class_reference_resolver_for_source_path(
-                    target.file_path
-                ).symbol_for_reference(call.func)
-                for target, call in evidence_targets
-            )
-            if None in constructor_symbols or len(constructor_symbols) != 1:
-                raise NeedsInput(
-                    "Repeated-builder evidence must resolve one nominal constructor",
-                    NeededInput.OPERATION,
-                )
-            constructor_symbol = cast(str, next(iter(constructor_symbols)))
-            indexed_class = context.required_class_family_index.class_for(
-                constructor_symbol
-            )
-            if indexed_class is None:
-                raise NeedsInput(
-                    "Repeated-builder constructor is absent from the class index",
-                    NeededInput.OPERATION,
-                )
-            authority_target_ids = SourceIndexTargetSelector(
-                node_kinds=(AstTargetNodeKind.CLASS,),
-                file_paths=(indexed_class.file_path,),
-                qualnames=(indexed_class.qualname,),
-            ).target_ids(context)
-            if len(authority_target_ids) != 1:
-                raise NeedsInput(
-                    "Repeated-builder constructor must resolve to one exact class",
-                    NeededInput.OPERATION,
-                )
-            constructor_target = context.source_index.target_by_id[
-                authority_target_ids[0]
-            ]
             projection_target = self.unique_constructor_participant(
                 context,
                 evidence_targets,
@@ -1220,6 +1257,74 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
             None,
         )
 
+    def _fold_keywords_evaluation(
+        self,
+        finding: RefactorFinding,
+        context: CodemodSelectorContext,
+        constructor_target: AstTargetDigest,
+        evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...],
+    ) -> tuple[ExecutableRecipeEvaluation | None, ValueError | None]:
+        source_names = self._candidate_fold_source_names(evidence_targets)
+        if not source_names:
+            return None, None
+        snapshot = context.execution_snapshot()
+        first_error: ValueError | None = None
+        for source_name in source_names:
+            operation = FoldKeywordBundleOperation(
+                target=SourceRewriteTarget(target_id=constructor_target.target_id),
+                source_name=source_name,
+            )
+            try:
+                operation.source_edits_from_snapshot(snapshot)
+            except ValueError as error:
+                if first_error is None:
+                    first_error = error
+                continue
+            recipe = (
+                RefactorRecipe(
+                    recipe_id=f"{finding.stable_id}-fold-keyword-bundle",
+                    reason=(
+                        "Fold repeated constructor keyword bundle copied from "
+                        f"`{source_name}` into an owned classmethod factory."
+                    ),
+                )
+                .with_authority_claim(
+                    AstTargetAuthorityClaim.from_target(
+                        constructor_target,
+                        authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA,
+                    )
+                )
+                .with_operation(operation)
+            )
+            return self.executable_evaluation(recipe), None
+        return None, first_error
+
+    @staticmethod
+    def _candidate_fold_source_names(
+        evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...],
+    ) -> tuple[str, ...]:
+        bundles_by_source: dict[str, list[frozenset[str]]] = {}
+        for _target, call in evidence_targets:
+            copied_by_source: dict[str, set[str]] = {}
+            for keyword in CallKeywords.of(call.keywords).named:
+                match ExpressionReference.decoded(keyword.value).attribute_chain:
+                    case (source_name, field_name) if field_name == keyword.name:
+                        copied_by_source.setdefault(source_name, set()).add(field_name)
+            for source_name, fields in copied_by_source.items():
+                if len(fields) >= 2:
+                    bundles_by_source.setdefault(source_name, []).append(
+                        frozenset(fields)
+                    )
+        ranked: list[tuple[int, str]] = []
+        for source_name, call_bundles in bundles_by_source.items():
+            if len(call_bundles) < 2:
+                continue
+            shared = frozenset.intersection(*call_bundles)
+            if len(shared) >= 2:
+                ranked.append((-len(shared), source_name))
+        ranked.sort()
+        return tuple(source_name for _neg_size, source_name in ranked)
+
     @staticmethod
     def evidence_target(
         context: CodemodSelectorContext,
@@ -1235,9 +1340,40 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
             file_path=source_path,
             qualname=evidence.subject_symbol,
         ).target_ids(context)
+        if not target_ids and context.source_index.targets_by_file.contains_file(
+            source_path
+        ):
+            enclosing = tuple(
+                target
+                for target in context.source_index.targets_by_file[source_path]
+                if target.node_kind
+                in (AstTargetNodeKind.FUNCTION, AstTargetNodeKind.METHOD)
+                and target.line <= evidence.line <= target.end_line
+            )
+            if enclosing:
+                innermost = min(
+                    enclosing,
+                    key=lambda target: (target.end_line - target.line, -target.line),
+                )
+                target_ids = (innermost.target_id,)
         if len(target_ids) != 1:
+            matched = tuple(
+                context.source_index.target_by_id[target_id]
+                for target_id in target_ids
+            )
+            if matched:
+                locations = ", ".join(
+                    f"{target.file_path}:{target.line}" for target in matched
+                )
+                detail = f"resolved {len(matched)} function targets ({locations})"
+            else:
+                detail = (
+                    f"resolved 0 function targets at "
+                    f"{evidence.file_path}:{evidence.line}"
+                )
             raise NeedsInput(
-                "Repeated-builder evidence must resolve one exact participant",
+                f"Repeated-builder evidence {evidence.subject_symbol!r} must "
+                f"resolve one exact participant; {detail}",
                 NeededInput.OPERATION,
             )
         target = context.source_index.target_by_id[target_ids[0]]
