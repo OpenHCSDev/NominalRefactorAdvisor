@@ -3119,16 +3119,41 @@ class ResolvedDescentCertificateSelection:
             )
         )
 
+    def authority_claim_resolver(self) -> AuthorityClaimResolver:
+        return AuthorityClaimResolver(self.graph)
+
+    def authority_claim_for_certificate(
+        self,
+        certificate: ResolvedDescentCertificate,
+    ) -> AuthorityClaim:
+        return AuthorityClaim.from_authority(certificate.authority)
+
     @cached_property
     def authority_claims(self) -> tuple[AuthorityClaimResolution, ...]:
         resolutions_by_claim: dict[AuthorityClaim, AuthorityClaimResolution] = {}
-        resolver = AuthorityClaimResolver(self.graph)
+        resolver = self.authority_claim_resolver()
         for certificate in self.certificates:
             resolution = resolver.resolve(
-                AuthorityClaim.from_authority(certificate.authority)
+                self.authority_claim_for_certificate(certificate)
             )
             resolutions_by_claim[resolution.claim] = resolution
         return tuple(resolutions_by_claim.values())
+
+
+@dataclass(frozen=True)
+class RepositoryBackedDescentCertificateSelection(ResolvedDescentCertificateSelection):
+    """Certificate selection resolving authority claims against proved repository declarations."""
+
+    repository_graph: SemanticDescentGraph
+
+    def authority_claim_resolver(self) -> AuthorityClaimResolver:
+        return AuthorityClaimResolver(self.repository_graph)
+
+    def authority_claim_for_certificate(
+        self,
+        certificate: ResolvedDescentCertificate,
+    ) -> AuthorityClaim:
+        return AuthorityClaim(claimed_symbol=certificate.authority.name)
 
 
 @dataclass(frozen=True)
@@ -3183,9 +3208,8 @@ class FindingDescentCertificateAuthority:
                 certificate.edge.identity,
                 certificate,
             )
-        return ResolvedDescentCertificateSelection(
-            graph=self.graph,
-            certificates=tuple(
+        return self._selection(
+            tuple(
                 ResolvedDescentCertificate.from_graph(self.graph, certificate)
                 for certificate in sorted(
                     certificates_by_identity.values(),
@@ -3193,7 +3217,16 @@ class FindingDescentCertificateAuthority:
                         certificate.edge.identity
                     ],
                 )
-            ),
+            )
+        )
+
+    def _selection(
+        self,
+        certificates: tuple[ResolvedDescentCertificate, ...],
+    ) -> ResolvedDescentCertificateSelection:
+        return ResolvedDescentCertificateSelection(
+            graph=self.graph,
+            certificates=certificates,
         )
 
 
