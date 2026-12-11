@@ -3987,7 +3987,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                 ):
                     stage0_sim = reproof_branches[0][1]
                     if TypeCheckerSession.has_active_incremental():
-                        TypeCheckerSession.start_speculative_sync(
+                        TypeCheckerSession.start_active_speculative_sync(
                             SourceTexts(
                                 tuple(stage0_sim.required_after_snapshot.parsed_modules)
                             )
@@ -4029,7 +4029,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                     stage1_followup_sent = True
                     stage1_sim = reproof_branches[0][1]
                     if TypeCheckerSession.has_active_incremental():
-                        TypeCheckerSession.send_speculative_followup(
+                        TypeCheckerSession.send_active_speculative_followup(
                             SourceTexts(
                                 tuple(stage1_sim.required_after_snapshot.parsed_modules)
                             )
@@ -4088,7 +4088,7 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                 if valid_transition_count == 0:
                     settle_dead_end(state, class_plan_report)
         finally:
-            TypeCheckerSession.cancel_speculative_sync()
+            TypeCheckerSession.cancel_active_speculative_sync()
             for tok in reversed(stage_tokens):
                 _ACTIVE_STAGE0_PREWARM.reset(tok)  # type: ignore[arg-type]
             for pw in stage_prewarms:
