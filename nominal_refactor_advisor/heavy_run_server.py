@@ -51,6 +51,7 @@ from zmqruntime.messages import (
     ExecuteRequest,
     ExecuteResponse,
     ExecutionRecord,
+    ExecutionStatus,
     ResponseType,
     TaskProgress,
 )
@@ -209,7 +210,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._last_finished = time.monotonic()
         self._answers: dict[str, HeavyAnswer] = {}
         self._waiting: dict[str, Future[HeavyAnswer]] = {}
-        self._sending = threading.Lock()
+        self._sending = threading.RLock()
         self._queue_workers: list[threading.Thread] = []
         threading.Thread(target=self._receive_answers, daemon=True).start()
 
@@ -242,10 +243,26 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         must not kill the zygote when one job finishes."""
         return 0
 
+    def _handle_cancel(self, message: dict[str, object]) -> dict[str, object]:
+        # Serialize registration and cancellation, including concurrent repeat cancels.
+        with self._sending:
+            return super()._handle_cancel(message)
+
     def _interrupt_execution(self, execution_id: str) -> int:
-        """Cancel one waiting or running job in the zygote."""
-        self._answers.pop(execution_id, None)
-        return 1 if self._send_to_zygote(InterruptJob(execution_id)) else 0
+        """Return only after queued removal or active-worker reaping is acknowledged."""
+        with self._sending:
+            self._answers.pop(execution_id, None)
+            waiting = self._waiting.get(execution_id)
+            if waiting is not None:
+                if not self._send_to_zygote(InterruptJob(execution_id)):
+                    raise OtherNraCode(f'Cannot confirm cancellation: zygote {self._zygote_pid} exited')
+                waiting.result()
+            # A not-yet-registered execution cannot register after cancellation:
+            # execute_task checks the lifecycle under this same lock.
+            record = self.active_executions[execution_id]
+            operation = OperationIdentity.parse(record.subject_id)
+            ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
+            return int(waiting is not None)
 
     def stop(self) -> None:
         super().stop()
@@ -326,16 +343,22 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 "it imported NRA code whose files have changed since it started; "
                 "it answers when it next starts"
             )
-        answer: Future[HeavyAnswer] = Future()
-        self._waiting[execution_id] = answer
-        if not self._send_to_zygote(RunJob(execution_id, heavy.resource_directory, heavy)):
-            self._waiting.pop(execution_id, None)
-            raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
+        with self._sending:
+            if ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
+                return {}
+            answer: Future[HeavyAnswer] = Future()
+            self._waiting[execution_id] = answer
+            if not self._send_to_zygote(RunJob(execution_id, heavy.resource_directory, heavy)):
+                self._waiting.pop(execution_id, None)
+                raise OtherNraCode(f"its zygote (PID {self._zygote_pid}) exited")
         try:
-            self._answers[execution_id] = answer.result()
+            resolved = answer.result()
         except BaseException:
             self._waiting.pop(execution_id, None)
             raise
+        with self._sending:
+            if not ExecutionStatus(self.active_executions[execution_id].status).is_terminal:
+                self._answers[execution_id] = resolved
         self._last_finished = time.monotonic()
         return {}
 
@@ -343,6 +366,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         """Put the answer in the completed record, which is what the waiting client receives."""
 
         record.results_summary = asdict(self._answers.pop(record.execution_id))
+        operation = OperationIdentity.parse(record.subject_id)
+        ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
 
     def has_unfinished_work(self) -> bool:
         lingering = time.monotonic() - self._last_finished < self.idle_seconds
@@ -363,19 +388,21 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
 class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     """A heavy run's side: start the host's server when none runs, submit, wait for the answer."""
 
-    config: HeavyRunConfig = field(default_factory=HeavyRunConfig)
+    request: HeavyRequest
     endpoint_root: Path = field(default_factory=lambda: Path(HeavyRunClient.code_root()))
     connect_seconds: ClassVar[float] = 60.0
 
     def __post_init__(self) -> None:
+        config = HeavyRunConfig(code=self.request.code)
         super().__init__(
-            self.config.default_port, persistent=True, config=self.config,
+            config.default_port, persistent=True, config=config,
             progress_callback=self._show_progress,
         )
 
     def _show_progress(self, data: dict[str, object]) -> None:
         progress = TaskProgress.from_dict(data)
-        print(f'nra: {progress.phase}: {progress.status}', file=sys.stderr, flush=True)
+        if progress.subject_id == self.request.operation.hex:
+            print(f'nra: {progress.phase}: {progress.status}', file=sys.stderr, flush=True)
 
     @classmethod
     def for_operation(cls, request: HeavyRequest, *, code_root: Path) -> Self:
@@ -383,7 +410,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
 
         code_root is the original server launch root, never an archive location.
         """
-        return cls(config=HeavyRunConfig(code=request.code), endpoint_root=code_root)
+        return cls(request=request, endpoint_root=code_root)
 
     def launch(self) -> EndpointLaunch:
         return EndpointLaunch.by_this_process(
@@ -426,7 +453,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         journal = ReceiptJournal.default()
         journal.prepare(request)
         print(f'nra: operation {request.operation.hex}; recover with nra operation {request.operation.hex}', file=sys.stderr, flush=True)
-        client = cls()
+        client = cls(request=request)
         try:
             try:
                 connected = client.connect(timeout=cls.connect_seconds)

@@ -182,6 +182,9 @@ class RunningJob[Request]:
     def remaining_growth_kib(self) -> int:
         return max(0, self.forecast_kib - self.current_kib)
 
+    def release_baseline(self, key: ForkPointKey) -> None:
+        self.leases.pop(key).slot.release(self.pid)
+
 
 @dataclass
 class JobAdmission[Request]:
@@ -344,6 +347,17 @@ class RequestedWarmBuild[Answer](WorkerEvent[Answer]):
         zygote._deliver(slot)
 
 
+@dataclass(frozen=True)
+class ReleasedWarmBuild[Answer](WorkerEvent[Answer]):
+    """The comparison has returned; later worker activity no longer borrows its baseline."""
+
+    key: ForkPointKey
+
+    def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
+        running.observe()
+        running.release_baseline(self.key)
+
+
 @dataclass
 class BrokeredWarmBuild[Answer](ForkPointBuild):
     """Ask the zygote for the keyed baseline before doing any cold compilation."""
@@ -358,9 +372,12 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
         with self._exchange:
             self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(key, TextState(base.state))))
             reply: ForkPointBuild = self.channel.recv()
-            if not isinstance(reply, ForkPointBuild):
-                raise TypeError(f'Expected a fork-point build, got {type(reply).__name__}')
-            return reply.compared(key, head, base)
+            try:
+                if not isinstance(reply, ForkPointBuild):
+                    raise TypeError(f'Expected a fork-point build, got {type(reply).__name__}')
+                return reply.compared(key, head, base)
+            finally:
+                self.channel.send(ReleasedWarmBuild[Answer](key))
 
 
 @dataclass
@@ -438,7 +455,10 @@ class Zygote[Request, Answer]:
 
     def _kill_and_reap(self, running: RunningJob[Request]) -> None:
         try:
-            os.kill(running.pid, signal.SIGKILL)
+            # The leader is still our unreaped child, so its PID/group cannot
+            # have been reused. SDK descendants and shared-seed head children
+            # join this group; the shared seed itself does not.
+            os.killpg(running.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         self._reap(running)
@@ -493,6 +513,9 @@ class Zygote[Request, Answer]:
             os._exit(0)
         sender.close()
         try:
+            # The child waits for WorkerAdmission before executing. Establish
+            # its cancellation group before publishing that admission.
+            os.setpgid(pid, pid)
             owner = ProcessIdentity.for_pid(pid)
             self.reservations.delegate(job.job_id, owner)
         except BaseException:
@@ -547,8 +570,8 @@ class Zygote[Request, Answer]:
             slot.start(channels)
 
     def _reap(self, running: RunningJob[Request]) -> int:
-        for lease in running.leases.values():
-            lease.slot.release(running.pid)
+        for key in tuple(running.leases):
+            running.release_baseline(key)
         running.answers.close()
         _, status, usage = os.wait4(running.pid, 0)
         del self.admission.running[running.pid]
