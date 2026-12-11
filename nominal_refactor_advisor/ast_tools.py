@@ -610,6 +610,13 @@ class PythonModuleInputs(ABC):
         finally:
             _PYTHON_MODULE_INPUTS.reset(token)
 
+    def compiler_sources(self) -> Iterator[tuple[Path, bytes, FileStat]]:
+        """Retained compiler providers, if this input authority supplies any.
+
+        This is a byte projection, not an import-resolution closure certificate.
+        """
+        return iter(())
+
     def context_roots(self, live: Callable[[], tuple[Path, ...]]) -> tuple[Path, ...]:
         """Context readers use live discovery or the complete submitted roster."""
         return live()

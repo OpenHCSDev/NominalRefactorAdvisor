@@ -48,7 +48,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     statement_start_line,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, SourceModule, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import FileStat, ParsedModule, ParsedModuleFact, PythonModuleInputs, SourceModule, suspend_cyclic_gc
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
@@ -59,6 +59,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.submission_inputs import SubmittedModule, SubmittedSourceCorpus
 from nominal_refactor_advisor.worker_plan import ChildProcessGroup, InheritedProcessGroup
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
@@ -806,7 +807,9 @@ class TypeCheckerSession(ABC):
         started = perf_counter()
         try:
             with _quiet_mypy():
-                result = build.build(build_sources, options)
+                result = build.build(
+                    build_sources, options, fscache=TypeCheckerSession.compiler_filesystem(),
+                )
         except errors.CompileError as error:
             return UnavailableTypeChecker(
                 "the mypy build failed: " + "\n".join(error.messages)[-500:]
@@ -827,6 +830,96 @@ class TypeCheckerSession(ABC):
             TypeCheckerTiming(build_seconds=perf_counter() - started)
         )
         return session
+
+    @staticmethod
+    def capture_compiler_providers(
+        corpus: SubmittedSourceCorpus, graph: Mapping[str, State], filesystem: FileSystemCache,
+    ) -> SubmittedSourceCorpus:
+        """Capture a successor corpus from actual, still-current compiler reads.
+
+        This does not mutate a submitted receipt or certify fresh resolution.
+        Unseen providers, negative lookups and generative readers stay OPEN.
+        """
+        files = {source.identity.resolved_path: source for source in corpus.files}
+        hash_digest = importlib.import_module('mypy.util').hash_digest
+        for module_name, state in graph.items():
+            if state.path is None:
+                continue
+            path = Path(state.path)
+            if path.suffix not in ('.py', '.pyi'):
+                raise ValueError(f'Compiler provider is not retained Python source: {path}')
+            if state.path not in filesystem.read_cache:
+                raise ValueError(f'Compiler provider has no original byte observation: {path}')
+            observed = filesystem.read_cache[state.path]
+            if (
+                filesystem.hash_cache.get(state.path) != state.source_hash
+                or hash_digest(observed) != state.source_hash
+            ):
+                raise ValueError(f'Compiler provider hash differs from its graph state: {path}')
+            identity = PythonModulePathIdentity(path, module_name)
+            resolved = identity.resolved_path
+            _ = identity.declared_import_root
+            _ = identity.declared_resolved_path
+            if resolved in files:
+                if files[resolved].content != observed:
+                    raise ValueError(f'Compiler provider differs from retained source: {path}')
+                continue
+            # This is a NEW capture, not retroactive evidence about an old import.
+            # Revalidate newly added live providers against the compiler observation.
+            status = path.stat()
+            content = path.read_bytes()
+            after = path.stat()
+            before_signature = (
+                status.st_dev, status.st_ino, status.st_mode,
+                status.st_size, status.st_mtime_ns, status.st_ctime_ns,
+            )
+            after_signature = (
+                after.st_dev, after.st_ino, after.st_mode,
+                after.st_size, after.st_mtime_ns, after.st_ctime_ns,
+            )
+            if (
+                before_signature != after_signature
+                or content != observed
+                or len(content) != status.st_size
+            ):
+                raise ValueError(f'Compiler provider changed since its observed read: {path}')
+            if path.resolve() != resolved:
+                raise ValueError(f'Compiler provider association changed during capture: {path}')
+            files[resolved] = SubmittedModule(
+                identity, content,
+                FileStat(path=str(path), mtime_ns=status.st_mtime_ns, size=status.st_size),
+            )
+        return SubmittedSourceCorpus(corpus.root_sources, tuple(files.values()))
+
+    @staticmethod
+    def compiler_filesystem() -> FileSystemCache:
+        """Seed mypy's byte/hash owner from retained inputs, not live providers.
+
+        Uncaptured resolution stays live and unsupported for precise admission.
+        Positive provider bytes are not a fresh import-closure certificate.
+        """
+        filesystem = importlib.import_module('mypy.fscache').FileSystemCache()
+        hash_digest = importlib.import_module('mypy.util').hash_digest
+        directory_leaves: dict[str, list[str]] = defaultdict(list)
+        for path, content, observed in PythonModuleInputs.current().compiler_sources():
+            name = str(path)
+            filesystem.read_cache[name] = content
+            filesystem.hash_cache[name] = hash_digest(content)
+            filesystem.stat_or_none_cache[name] = os.stat_result((
+                stat.S_IFREG | 0o644, 0, 0, 1, 0, 0, len(content),
+                observed.mtime_ns / 1_000_000_000,
+                observed.mtime_ns / 1_000_000_000,
+                observed.mtime_ns / 1_000_000_000,
+            ))
+            filesystem.isfile_case_cache[name] = True
+            filesystem.exists_case_cache[name] = True
+            directory_leaves[os.path.dirname(name)].append(os.path.basename(name))
+        for parent, leaves in directory_leaves.items():
+            FineGrainedTypeChecker._ensure_virtual_dir(filesystem, parent, 1)
+            filesystem.listdir_cache[parent] = list(dict.fromkeys((
+                *filesystem.listdir_cache[parent], *leaves,
+            )))
+        return filesystem
 
     @staticmethod
     def options() -> Options:
@@ -1684,7 +1777,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             )
         build = importlib.import_module("mypy.build")
         errors = importlib.import_module("mypy.errors")
-        fscache_mod = importlib.import_module("mypy.fscache")
         modulefinder = importlib.import_module("mypy.modulefinder")
         update_mod = importlib.import_module("mypy.server.update")
         subexpr_mod = importlib.import_module("mypy.server.subexpr")
@@ -1703,7 +1795,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         options.ignore_errors = False
 
         unique, shared = TypeCheckerSession.unique_sources(sources, options)
-        fscache: FileSystemCache = fscache_mod.FileSystemCache()
+        fscache: FileSystemCache = TypeCheckerSession.compiler_filesystem()
         hash_digest: Callable[[bytes], str] = util_mod.hash_digest
         build_source = modulefinder.BuildSource
         text_by_module: dict[str, str] = {}
@@ -3049,14 +3141,13 @@ class FineGrainedTypeErrors:
         TypeErrors.require_available()
         build = importlib.import_module("mypy.build")
         errors = importlib.import_module("mypy.errors")
-        fscache_mod = importlib.import_module("mypy.fscache")
         modulefinder = importlib.import_module("mypy.modulefinder")
         update_mod = importlib.import_module("mypy.server.update")
         util_mod = importlib.import_module("mypy.util")
 
         options = cls.options()
         unique, _shared = TypeCheckerSession.unique_sources(sources, options)
-        fscache: FileSystemCache = fscache_mod.FileSystemCache()
+        fscache: FileSystemCache = TypeCheckerSession.compiler_filesystem()
         hash_digest: Callable[[bytes], str] = util_mod.hash_digest
         build_source = modulefinder.BuildSource
         text_by_module: dict[str, str] = {}
@@ -3332,18 +3423,18 @@ _LINE_IN_MESSAGE = re.compile(r"\bline \d+")
 
 
 def child_type_errors(
-    states: tuple[tuple[tuple[str, str, str], ...], ...],
+    states: tuple[tuple[tuple[str, str, str], ...], ...], inputs: PythonModuleInputs,
 ) -> tuple[dict[str, tuple[str, ...]], ...]:
-    """`TypeErrors.in_child`'s child: each state's errors through `TypeErrors.of`, in one scan."""
+    """Build each state in one scan under its caller's retained input authority."""
 
-    with ScanCache.isolated_scope():
+    with inputs.activated(), ScanCache.isolated_scope():
         return tuple(dict(TypeErrors.of(TextState(texts)).by_file) for texts in states)
 
 
 _TYPE_ERRORS_CHILD = (
     f"import os, pickle, sys; from {__name__} import {child_type_errors.__name__}; "
     f"sys.stdout.buffer.write(pickle.dumps({child_type_errors.__name__}("
-    "pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
+    "*pickle.load(sys.stdin.buffer)))); sys.stdout.buffer.flush(); os._exit(0)"
 )
 """The command `TypeErrors.in_child` runs: a plain interpreter that imports only this module, so it
 never re-runs the caller's main script the way a `multiprocessing` spawn does. It leaves by
@@ -3439,17 +3530,25 @@ class TypeErrors:
         options = TypeCheckerSession.options()
         unique, _shared = TypeCheckerSession.unique_sources(sources, options)
         with _quiet_mypy():
-            result = build.build([source for _path, source in unique], options)
+            result = build.build(
+                [source for _path, source in unique], options,
+                fscache=TypeCheckerSession.compiler_filesystem(),
+            )
         return cls(cls._parse_error_lines(result.errors))
 
     @classmethod
     def in_child(cls, states: Sequence[SourceState]) -> tuple[TypeErrors, ...]:
         """The errors of each state's build, in order, computed by `of` in one child process:
         the first state seeds the fine-grained engine and the rest update it, as in this process,
-        but the mypy graph (~770 MB for NRA's own tree) lives and dies in the child."""
+        but the mypy graph (~770 MB for NRA's own tree) lives and dies in the child.
+        The active input authority travels once alongside all candidate states;
+        their source overlays do not replace its retained provider bytes.
+        """
 
         cls.require_available()
-        request = pickle.dumps(tuple(state.state for state in states))
+        request = pickle.dumps((
+            tuple(state.state for state in states), PythonModuleInputs.current(),
+        ))
         child = subprocess.run(
             ChildSearchPath.this_package().isolated_argv(_TYPE_ERRORS_CHILD),
             input=request,

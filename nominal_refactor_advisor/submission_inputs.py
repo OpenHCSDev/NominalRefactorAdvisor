@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -582,6 +582,10 @@ class SubmittedSourceCorpus(PythonModuleInputs):
     root_sources: tuple[SubmittedSourceRoot, ...]
     files: tuple[SubmittedModule, ...]
 
+    def __getstate__(self) -> dict[str, object]:
+        """Transport retained inputs, not derived parser/query caches, to children."""
+        return {item.name: self.__dict__[item.name] for item in fields(self)}
+
     @classmethod
     def capture(cls, roots: Iterable[Path]) -> SubmittedSourceCorpus:
         logical_roots = tuple(dict.fromkeys(lexical_absolute_path(root) for root in roots))
@@ -604,6 +608,10 @@ class SubmittedSourceCorpus(PythonModuleInputs):
                 if identity.resolved_path not in files:
                     files[identity.resolved_path] = SubmittedModule.capture(identity)
         return cls(root_sources, tuple(files.values()))
+
+    def compiler_sources(self) -> Iterator[tuple[Path, bytes, FileStat]]:
+        for source in self.files:
+            yield source.identity.path, source.content, source.stat
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -653,11 +661,13 @@ class SubmittedSourceCorpus(PythonModuleInputs):
 
     @cached_property
     def _identities_by_logical_path(self) -> dict[Path, PythonModulePathIdentity]:
-        return {
+        identities = {source.identity.path: source.identity for source in self.files}
+        identities.update({
             identity.path: identity
             for source in self.root_sources
             for identity in source.identities
-        }
+        })
+        return identities
 
     def context_roots(self, live: Callable[[], tuple[Path, ...]]) -> tuple[Path, ...]:
         return self.roots
