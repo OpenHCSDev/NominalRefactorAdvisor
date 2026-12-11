@@ -12,7 +12,7 @@ from importlib.metadata import Distribution, distributions
 import json
 from pathlib import Path
 import sys
-from typing import ClassVar
+from typing import ClassVar, overload
 
 
 @dataclass(frozen=True)
@@ -102,6 +102,30 @@ class RuntimeRef:
         )
 
 
+class _HomePath:
+    """An instance path whose suffix is its declaration name."""
+
+    name: str
+
+    def __set_name__(self, owner: type[RuntimeLayout], name: str) -> None:
+        self.name = name
+
+    @overload
+    def __get__(self, instance: None, owner: type[RuntimeLayout]) -> _HomePath: ...
+
+    @overload
+    def __get__(
+        self, instance: RuntimeLayout, owner: type[RuntimeLayout] | None = None,
+    ) -> Path: ...
+
+    def __get__(
+        self, instance: RuntimeLayout | None, owner: type[RuntimeLayout] | None = None,
+    ) -> Path | _HomePath:
+        if instance is None:
+            return self
+        return instance.home / self.name
+
+
 @dataclass(frozen=True)
 class RuntimeLayout:
     """One current pointer and its immutable builds; no runtime retirement."""
@@ -115,18 +139,9 @@ class RuntimeLayout:
         local = Path.home() / ".local"
         return cls(local / "share" / cls.application_name, local / "bin")
 
-    @property
-    def runtimes(self) -> Path:
-        return self.home / "runtimes"
-
-    @property
-    def current(self) -> Path:
-        return self.home / "current"
-
-    @property
-    def operations(self) -> Path:
-        """Durable admitted-operation receipts; never a swept analysis cache."""
-        return self.home / "operations"
+    runtimes: ClassVar[_HomePath] = _HomePath()
+    current: ClassVar[_HomePath] = _HomePath()
+    operations: ClassVar[_HomePath] = _HomePath()
 
     def current_ref(self) -> RuntimeRef:
         root = self.current.resolve(strict=True)
