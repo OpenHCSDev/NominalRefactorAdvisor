@@ -106,7 +106,7 @@ Decorator labels in source/query output are nominal syntax, not proof of the nat
 
 ### Batch against the right source state
 
-Several steps over one parse, atomically:
+Passing a list or tuple of operations to `run_codemod` creates **one reindexed stage per operation**, not one recipe against one snapshot. Later selectors see earlier projected output; application still writes the combined result transactionally:
 
 ```python
 from nominal_refactor_advisor.codemod import run_codemod, extract_symbol_closure_operation, relocate_module_operation
@@ -119,7 +119,7 @@ print(result.unified_diff())
 
 Inspect the returned patch, not the result's count-only repr. This example previews without writing; select `apply=True` only for the admitted source and reviewed operations. Record the actual imported SDK/engine `__file__`, its code revision and the input revision beside a native proof: an installed engine's result does not prove a different edited checkout.
 
-A `CodemodPlanDocument` applies its ordered operations against one source index. Use a reindexed `CodemodPlanSequence` when a later selector must see a declaration or alias inserted by an earlier stage; insertion order is not a substitute for reindexing. See the maintained [batching guide](references/batching.md).
+To keep operations in one recipe against the same source index, put them in `RefactorRecipe(recipe_id=..., operations=...)`, wrap it in `CodemodPlanDocument(recipes=(recipe,))`, and pass that document to `run_codemod`. Passing `recipe.operations` instead makes separate stages. Use the list/sequence form when a later selector must see an earlier projected declaration or alias. Stage boundaries affect name lookup and insertion positions, not just performance; a sequential run does not prove same-recipe edit coalescence. See the maintained [batching guide](references/batching.md).
 
 Check cold family registration after an extraction or move. Rewriting a consumer's only import of a module can also remove the initialization that registered a different family member. Lexically clean callers do not prove that effect survives. Preserve the required initialization edge; neither an alias nor a blanket old-import insertion proves it.
 

@@ -3,13 +3,19 @@
 ## Choose the appropriate stage boundary
 
 `CodemodPlanSequence.from_operations(...)` makes each operation a separate
-projected stage. Later operations resolve targets against earlier output.
+projected stage. **`run_codemod([first, second], ...)` and the tuple form use this
+same conversion.** Later operations resolve targets against earlier output.
 Use it when a later operation needs a newly moved declaration, altered signature,
-new base or changed binding.
+new base or changed binding. Transactional application does not mean one parse
+or one recipe.
 
-Use `CodemodPlanDocument` for a cohesive group that must resolve against the same
-snapshot. Compose documents and sequences with `CodemodPlanSequence.compose(...)`.
-Do not assume two kinds of batching have identical declaration-time effects.
+For one recipe against one snapshot, construct
+`RefactorRecipe(recipe_id=..., operations=(first, second))`, put it in
+`CodemodPlanDocument(recipes=(recipe,))`, and pass the document to `run_codemod`.
+Passing `recipe.operations` instead loses that grouping and creates separate
+stages. Compose documents and sequences with `CodemodPlanSequence.compose(...)`.
+A successful sequential run does not establish same-recipe token-span coalescence;
+exercise the actual document when that is the requirement.
 
 A concrete trap: inserting a method and then an alias with two separately
 reindexed `InsertClassMemberOperation` stages can put the alias above the method.
