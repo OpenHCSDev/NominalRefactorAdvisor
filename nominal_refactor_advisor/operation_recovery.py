@@ -9,6 +9,7 @@ import subprocess
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from zmqruntime.execution.responses import WireResponse
@@ -19,6 +20,7 @@ from zmqruntime.messages import (
     ExecutionStatus,
     ExecutionStatusSnapshot,
     PongResponse,
+    ProcessIdentity,
     ResponseType,
 )
 from zmqruntime.timeouts import OperationDeadline
@@ -26,9 +28,44 @@ from zmqruntime.timeouts import OperationDeadline
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, HeavyRunConfig
+from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations, MemoryReservation
+from nominal_refactor_advisor.heavy_run_zygote import HeavyJobMemoryCost, HostMemory, repository_of
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RunReceipt
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
+
+
+@dataclass(frozen=True)
+class OriginalCapacity:
+    """Point-in-time observations, not an admission grant or a terminal verdict.
+
+    The recorded minimum excludes the zygote's additional initial-fork floor.
+    Available host budget is measured before the listed remaining reservations.
+    """
+
+    repository: str
+    minimum_forecast_kib: int
+    host_budget_kib: int
+    reservations: tuple[MemoryReservation, ...]
+    endpoint_owner: ProcessIdentity | None
+    execution: ExecutionRecord
+
+    @classmethod
+    def observed(
+        cls, request: HeavyRequest, record: ExecutionRecord,
+        endpoint_owner: ProcessIdentity | None,
+    ) -> OriginalCapacity:
+        if record.subject_id != request.operation.hex:
+            raise ValueError('The capacity observer received another operation identity')
+        repository = repository_of(request.resource_directory)
+        return cls(
+            repository=repository,
+            minimum_forecast_kib=HeavyJobMemoryCost.at(repository).forecast_kib(0),
+            host_budget_kib=HostMemory.available_budget(),
+            reservations=HostMemoryReservations.here().snapshot(),
+            endpoint_owner=endpoint_owner,
+            execution=record,
+        )
 
 
 class OriginalOperationClient(HeavyRunClient):
@@ -99,6 +136,20 @@ class OriginalOperationClient(HeavyRunClient):
             client.disconnect()
 
     @classmethod
+    def read_capacity(cls, request: HeavyRequest, seconds: float, execution_id: str) -> OriginalCapacity:
+        deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'inspect original capacity {execution_id}')
+        with cls.at_original_endpoint(request, deadline) as client:
+            if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
+                raise ConnectionError('The original capacity endpoint is unavailable; no server will be started')
+            endpoint = client.get_server_info_snapshot()
+            if endpoint.process_identity is None:
+                raise RuntimeError('The original endpoint supplied no process identity')
+            record = client.original_record(client.poll_status(
+                execution_id, timeout_ms=deadline.remaining_milliseconds(),
+            ), execution_id)
+            return OriginalCapacity.observed(request, record, endpoint.process_identity)
+
+    @classmethod
     @contextmanager
     def read_terminal(cls, request: HeavyRequest, seconds: float, execution_id: str) -> Iterator[ExecutionRecord]:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'observe original execution {execution_id}')
@@ -138,7 +189,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--show-output', action='store_true', help='Print the recorded CLI output and return its exit code; execute nothing')
     action.add_argument('--cancel', action='store_true', help='Cancel the original execution and return only with removal/reaping proof; never resubmit')
-    parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Wait up to SECONDS for the original terminal subscription; never submit a request')
+    action.add_argument('--capacity', action='store_true', help='Read the original endpoint, memory forecast and host reservations; execute nothing')
+    parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Bound original observation or cancellation to SECONDS; never submit a request')
     args = parser.parse_args(argv)
     journal = ReceiptJournal(args.receipt_home)
     owner = journal.owner(args.operation)
@@ -149,6 +201,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.append('--show-output')
         if args.cancel:
             arguments.append('--cancel')
+        if args.capacity:
+            arguments.append('--capacity')
         if args.wait is not None:
             arguments.extend(('--wait', str(args.wait)))
         # Keep the current observer, but use the interpreter that owns the original receipt.
@@ -162,8 +216,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     receipt = journal.read(args.operation)
     with ExitStack() as observation:
         observer_exit = 0
+        capacity: OriginalCapacity | None = None
         try:
-            if args.cancel:
+            if args.capacity:
+                capacity = receipt.inspect_execution(
+                    lambda execution_id: OriginalOperationClient.read_capacity(
+                        receipt.request,
+                        args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
+                        execution_id,
+                    ),
+                    lambda record: OriginalCapacity.observed(receipt.request, record, None),
+                )
+            elif args.cancel:
                 receipt = receipt.cancel(lambda execution_id: OriginalOperationClient.cancel_original(
                     receipt.request, journal,
                     args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
@@ -185,6 +249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return receipt.answer().replay()
         print(json.dumps({
             **receipt.summary(),
+            **({'capacity': asdict(capacity)} if capacity is not None else {}),
             'runtime': str(owner.root),
             'source_directory': str(source),
             'observer_source_directory': str(ChildSearchPath.package_directory()),
