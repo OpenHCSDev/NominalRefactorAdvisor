@@ -1245,7 +1245,7 @@ class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectCons
     """
 
     initializer_name: ClassVar[str] = (
-        DefaultObjectConstruction.construction_hooks[-1].qualified_name.rsplit(".", 1)[-1]
+        DefaultObjectConstruction.construction_hooks[-1].declaration.__name__
     )
 
     @property
