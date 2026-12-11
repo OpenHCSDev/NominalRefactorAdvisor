@@ -11,7 +11,9 @@ from collections.abc import Callable, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from functools import cache
+from importlib import import_module
 from pathlib import Path
+from typing import Protocol, Self, cast
 
 from pycodify import Assignment, generate_python_source
 from zmqruntime.messages import ExecutionRecord
@@ -19,6 +21,10 @@ from zmqruntime.messages import ExecutionRecord
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
 from nominal_refactor_advisor.operation_identity import OperationIdentity
+
+
+class _Cli(Protocol):
+    def main(self, *, hard_exit_on_deadline: bool = False) -> int: ...
 
 
 @cache
@@ -47,8 +53,13 @@ class HeavyRequest:
     operation: OperationIdentity = field(default_factory=OperationIdentity.new)
 
     @classmethod
-    def here(cls, argv: Sequence[str]) -> HeavyRequest:
+    def here(cls, argv: Sequence[str]) -> Self:
         return cls(tuple(argv), os.getcwd(), code_identity())
+
+    def invoke(self) -> int:
+        """Execute this request once inside its admitted worker."""
+        cli = cast(_Cli, import_module('.cli', __package__))
+        return cli.main(hard_exit_on_deadline=False)
 
     def source(self) -> str:
         """This request as Python source, which the server executes to rebuild it."""

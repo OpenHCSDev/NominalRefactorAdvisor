@@ -142,6 +142,7 @@ class RuntimeLayout:
     runtimes: ClassVar[_HomePath] = _HomePath()
     current: ClassVar[_HomePath] = _HomePath()
     operations: ClassVar[_HomePath] = _HomePath()
+    admissions: ClassVar[_HomePath] = _HomePath()
 
     def current_ref(self) -> RuntimeRef:
         root = self.current.resolve(strict=True)

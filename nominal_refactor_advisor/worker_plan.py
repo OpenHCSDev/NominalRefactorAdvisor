@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
@@ -16,7 +17,10 @@ import selectors
 import signal
 import sys
 import traceback
-from typing import Self, TypeVar, cast
+from typing import ClassVar, Self, TypeVar, cast
+
+from psutil import NoSuchProcess
+from zmqruntime.messages import ProcessIdentity
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -141,6 +145,29 @@ def _fork_map_batches(
 
 
 @dataclass(frozen=True)
+class ProcessTreeMemory:
+    """Physical pages charged to a process tree, counting shared COW pages proportionally."""
+
+    proportional_kib: int
+
+    @classmethod
+    def read(cls, pid: int) -> ProcessTreeMemory:
+        try:
+            owner = ProcessIdentity.for_pid(pid)
+            pids = (pid, *(process.pid for process in owner.descendants()))
+        except NoSuchProcess:
+            return cls(0)
+        total = 0
+        for current in pids:
+            try:
+                rollup = Path(f'/proc/{current}/smaps_rollup').read_text(encoding='ascii')
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            total += next(int(line.split()[1]) for line in rollup.splitlines() if line.startswith('Pss:'))
+        return cls(total)
+
+
+@dataclass(frozen=True)
 class NraHostProcesses:
     """The NRA processes running on this host that hold their own memory: each
     scan's top process, not the workers it forks (their pages are its own,
@@ -208,6 +235,41 @@ class NraHostProcesses:
 
     def own_resident_kib(self) -> int:
         return self.resident_kib_by_pid[os.getpid()]
+
+
+class AnalysisMemoryBudget(ABC):
+    """The memory authority for analysis children of this process."""
+
+    @abstractmethod
+    def available_kib(self, host_available_kib: int) -> int: ...
+
+
+class SharedHostMemoryBudget(AnalysisMemoryBudget):
+    def available_kib(self, host_available_kib: int) -> int:
+        processes = NraHostProcesses.read()
+        return host_available_kib * processes.own_resident_kib() // max(1, processes.resident_kib())
+
+
+@dataclass(frozen=True)
+class AdmittedJobMemoryBudget(AnalysisMemoryBudget):
+    peak_kib: int
+    owner_pid: int
+
+    def available_kib(self, host_available_kib: int) -> int:
+        if os.getpid() != self.owner_pid:
+            return 0
+        used = ProcessTreeMemory.read(self.owner_pid).proportional_kib
+        return min(host_available_kib, max(0, self.peak_kib - used))
+
+
+class WorkerMemoryBudget:
+    """An admitted worker inherits its job's cap; its children cannot open nested pools."""
+
+    current: ClassVar[AnalysisMemoryBudget] = SharedHostMemoryBudget()
+
+    @classmethod
+    def admit(cls, peak_kib: int) -> None:
+        cls.current = AdmittedJobMemoryBudget(peak_kib, os.getpid())
 
 
 @dataclass(frozen=True)
@@ -286,7 +348,7 @@ class DetectorAnalysisWorkerPlan:
     ) -> list[WorkResultT]:
         """Run independent preparation tasks under this plan's worker budget."""
         item_list = list(items)
-        if not self.uses_process_pool or len(item_list) <= 1:
+        if len(item_list) <= 1:
             return [function(item) for item in item_list]
         if (
             _analysis_process_pool_mp_context() is not None
@@ -295,9 +357,11 @@ class DetectorAnalysisWorkerPlan:
         ):
             return _fork_map_batches(
                 item_list,
-                self.effective_worker_count,
+                min(self.desired_worker_count, self.memory_worker_ceiling + 1),
                 lambda batch: [function(item) for item in batch],
             )
+        if not self.uses_process_pool:
+            return [function(item) for item in item_list]
         with self.pool(initializer, initargs) as executor:
             return list(executor.map(function, item_list, chunksize=1))
 
@@ -328,6 +392,10 @@ class DetectorAnalysisWorkerPlan:
 
     @property
     def effective_worker_count(self) -> int:
+        return max(1, min(self.desired_worker_count, self.memory_worker_ceiling))
+
+    @property
+    def desired_worker_count(self) -> int:
         if self.requested_worker_count == 0:
             if self.work_item_count < self.minimum_auto_work_items:
                 return 1
@@ -340,7 +408,6 @@ class DetectorAnalysisWorkerPlan:
                     self.max_auto_worker_count,
                     cpu_count,
                     self.work_item_count,
-                    self.memory_worker_ceiling,
                 ),
             )
         return max(1, min(self.requested_worker_count, self.work_item_count))
@@ -366,10 +433,11 @@ class DetectorAnalysisWorkerPlan:
             for line in meminfo.splitlines()
             if line.startswith("MemAvailable:")
         )
-        processes = NraHostProcesses.read()
-        own_kib = processes.own_resident_kib()
-        share_kib = available_kib * own_kib // max(1, processes.resident_kib())
-        return share_kib // max(1, WorkerMemoryCost.here().kib(own_kib))
+        own_kib = NraHostProcesses._resident_kib(os.getpid())
+        if own_kib is None:
+            raise ProcessLookupError('The analysis process has no resident-memory record')
+        budget_kib = WorkerMemoryBudget.current.available_kib(available_kib)
+        return budget_kib // max(1, WorkerMemoryCost.here().kib(own_kib))
 
     @property
     def uses_process_pool(self) -> bool:
