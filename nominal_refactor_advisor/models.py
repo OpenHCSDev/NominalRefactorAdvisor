@@ -44,6 +44,9 @@ from nominal_refactor_advisor.json_reports import (
     json_report_property,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.relation_factorization import (
+    RelationFactorizationCertificate,
+)
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.cache_checkout import checkout_identity_text
 from nominal_refactor_advisor.source_identity import source_path_text
@@ -2435,6 +2438,12 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
     supporting_findings: tuple[str, ...]
     evidence: tuple[SourceLocation, ...]
     outcome: OutcomeEstimate
+    relation_factorization: RelationFactorizationCertificate | None = None
+
+    def factorization_prescription_lines(self) -> tuple[str, ...]:
+        if not self.relation_factorization:
+            return ()
+        return self.relation_factorization.prescription_lines()
 
 
 @dataclass(frozen=True)

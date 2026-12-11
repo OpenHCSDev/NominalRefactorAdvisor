@@ -34,6 +34,11 @@ from nominal_refactor_advisor.models import (
     SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.relation_factorization import (
+    ExactSearchLimitExceeded,
+    RelationFactorizationCertificate,
+    RequiredRelation,
+)
 from nominal_refactor_advisor.taxonomy import (
     CapabilityTag,
     CertificationLevel,
@@ -893,6 +898,7 @@ def _plan_for_cluster(cluster: _FindingCluster) -> RefactorPlan:
         supporting_findings=supporting_findings,
         evidence=cluster.evidence,
         outcome=outcome,
+        relation_factorization=_factor_cluster_relation(cluster.findings),
     )
 
 
@@ -1037,3 +1043,38 @@ def _relative_root(root: Path) -> Path:
     if root.is_file():
         return root.parent
     return root
+
+
+def _factor_cluster_relation(
+    findings: tuple[RefactorFinding, ...],
+) -> RelationFactorizationCertificate | None:
+    pairs: set[tuple[str, str]] = set()
+    for finding in findings:
+        pattern_id = finding.pattern_id
+        paired = False
+        for item in finding.evidence:
+            if item.symbol and ":" in item.symbol:
+                consumer, target = item.symbol.split(":", 1)
+                if consumer and target:
+                    pairs.add((f"{target} ({finding.detector_id}[P{int(pattern_id)}])", consumer))
+                    paired = True
+        if not paired:
+            implementation_key = f"{finding.detector_id}[P{int(pattern_id)}]"
+            finding_consumers = _symbol_roots(finding) or tuple(
+                sorted({Path(item.file_path).stem for item in finding.evidence})
+            )
+            for consumer in finding_consumers:
+                pairs.add((implementation_key, consumer))
+    implementation_keys = sorted({key for key, _ in pairs})
+    all_consumers = sorted({consumer for _, consumer in pairs})
+    if len(pairs) < 2 or (len(implementation_keys) < 2 and len(all_consumers) < 2):
+        return None
+    try:
+        relation = RequiredRelation.from_pairs(
+            implementation_keys=implementation_keys,
+            consumers=all_consumers,
+            pairs=sorted(pairs),
+        )
+        return RelationFactorizationCertificate.factor(relation)
+    except ExactSearchLimitExceeded:
+        return None
