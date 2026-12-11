@@ -2432,19 +2432,18 @@ def run_diff_base_analysis(
                 head_seconds = round(time.perf_counter() - t_head, 3)
 
                 t_base = time.perf_counter()
+                base_modules = _project_base_modules(
+                    repo_root,
+                    head_modules,
+                    base_scope.analysis_roots if base_scope is not None else anchor_scope.analysis_roots,
+                    source_policy,
+                    git_changes=git_changes,
+                    untracked_paths=untracked_paths,
+                    base_sources=submitted.base_sources,
+                )
                 if base_scope is None:
-                    base_modules = ParsedModuleSet.of(())
                     base_findings: tuple[RefactorFinding, ...] = ()
                 else:
-                    base_modules = _project_base_modules(
-                        repo_root,
-                        head_modules,
-                        base_scope.analysis_roots,
-                        source_policy,
-                        git_changes=git_changes,
-                        untracked_paths=untracked_paths,
-                        base_sources=submitted.base_sources,
-                    )
                     base_result = analyze_modules_with_cache(
                         base_scope.analysis_roots,
                         base_modules,
