@@ -1,0 +1,199 @@
+"""Build and publish NRA without borrowing an editable checkout or Core's venv."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import sysconfig
+import tarfile
+import tomllib
+from uuid import uuid4
+
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
+
+
+def _base_python() -> Path:
+    executable = sysconfig.get_config_var("EXENAME")
+    if not isinstance(executable, str):
+        raise ValueError("Python's build configuration has no base executable")
+    return Path(executable).resolve(strict=True)
+
+
+@dataclass(frozen=True)
+class RuntimeBuildSettings:
+    """Build policy, exposed by the install and bootstrap commands."""
+
+    command_timeout: float = 300.0
+    revision: str = "main"
+    python: Path = field(default_factory=_base_python)
+    cache_home: Path = field(default_factory=advisor_cache_layout.persistent_cache_home)
+
+    @property
+    def environment(self) -> dict[str, str]:
+        # The wheel must not import a developer checkout through the caller's path.
+        environment = {
+            key: value for key, value in os.environ.items()
+            if key not in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "VIRTUAL_ENV")
+        }
+        environment[advisor_cache_layout.environment_cache_home_name] = str(self.cache_home)
+        return environment
+
+    def run(
+        self, argv: Sequence[str | Path], *, cwd: Path, output: Path | None = None,
+    ) -> str:
+        """One bounded process path; command failures retain their original output."""
+        command = [str(part) for part in argv]
+        print(f"runtime: {command}", file=sys.stderr, flush=True)
+        result = subprocess.run(
+            command, cwd=cwd, env=self.environment, check=True,
+            timeout=self.command_timeout, stdout=subprocess.PIPE,
+            stderr=sys.stderr, text=True,
+        )
+        if output is not None:
+            with output.open("x", encoding="utf-8") as stream:
+                stream.write(result.stdout)
+        else:
+            print(result.stdout, end="", file=sys.stderr)
+        return result.stdout
+
+
+@dataclass(frozen=True)
+class RuntimeBuild(RuntimeBuildSettings):
+    """All build inputs belong to this operation; existing roots are untouched."""
+
+    layout: RuntimeLayout = field(kw_only=True)
+    source: str = field(kw_only=True)
+
+    def build(self) -> RuntimeRef:
+        self.layout.runtimes.mkdir(parents=True, exist_ok=True)
+        root = self.layout.runtimes / uuid4().hex
+        root.mkdir()
+        ref = RuntimeRef(root)
+        artifacts = root / "artifacts"
+        artifacts.mkdir()
+        repository = artifacts / "repository.git"
+        self.run(["git", "clone", "--bare", "--", self.source, repository], cwd=root)
+        revision = self.run([
+            "git", "--git-dir", repository, "rev-parse", "--verify",
+            f"{self.revision}^{{commit}}",
+        ], cwd=root).strip()
+        origin = self.source
+        source_path = Path(self.source).expanduser()
+        if source_path.is_dir():
+            origin = self.run([
+                "git", "-C", source_path, "remote", "get-url", "origin",
+            ], cwd=root).strip()
+        archive = artifacts / "source.tar"
+        self.run([
+            "git", "--git-dir", repository, "archive", "--format=tar",
+            "--output", archive, revision,
+        ], cwd=root)
+        source = artifacts / "source"
+        source.mkdir()
+        with tarfile.open(archive) as stream:
+            stream.extractall(source, filter="data")
+        project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
+        package_name: str = project["project"]["name"]
+        self.run([self.python, "-I", "-m", "venv", root], cwd=root)
+        wheels = artifacts / "wheels"
+        self.run([
+            ref.python, "-I", "-m", "pip", "--isolated", "wheel", "--no-deps",
+            "--wheel-dir", wheels, source,
+        ], cwd=root)
+        (wheel,) = wheels.glob("*.whl")
+        with wheel.open("rb") as stream:
+            wheel_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        self.run([
+            ref.python, "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check", wheel,
+        ], cwd=root)
+        self.run([
+            ref.python, "-I", "-m", "pip", "--isolated", "inspect", "--local",
+        ], cwd=root, output=ref.environment_path)
+        self.run([
+            ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_probe",
+            revision, origin, package_name, wheel_sha256,
+        ], cwd=root)
+        print(f"Built {revision} at {root}", file=sys.stderr)
+        return ref
+
+
+@dataclass(frozen=True)
+class RuntimePublication:
+    """Validate a complete candidate before changing its single public pointer."""
+
+    layout: RuntimeLayout
+    ref: RuntimeRef
+    settings: RuntimeBuildSettings
+
+    def check(self) -> None:
+        if not self.ref.root.is_relative_to(self.layout.runtimes.resolve(strict=True)):
+            raise ValueError(f"{self.ref.root} is outside {self.layout.runtimes}")
+        with self.ref.environment_path.open("rb") as stream:
+            actual_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual_digest != self.ref.manifest.environment_sha256:
+            raise ValueError(f"{self.ref.root}: installed environment receipt changed")
+        for name in self.ref.command_names:
+            if not self.ref.script(name).is_file():
+                raise ValueError(f"{self.ref.root}: missing declared script {name}")
+        for arguments in (("--help",), ("query", "--help"), ("runtime",)):
+            self.settings.run([self.ref.script("nra"), *arguments], cwd=self.ref.root)
+
+    def publish(self) -> None:
+        self.check()
+        self.layout.launcher_dir.mkdir(parents=True, exist_ok=True)
+        # Publishing current first also makes first-time launcher creation safe.
+        # Existing commands retain their original target until each atomic swap.
+        current = self.layout.home / f".current-{uuid4().hex}"
+        current.symlink_to(self.ref.root, target_is_directory=True)
+        os.replace(current, self.layout.current)
+        for name in self.ref.command_names:
+            launcher = self.layout.launcher_dir / name
+            temporary = launcher.with_name(f".{name}-{uuid4().hex}")
+            temporary.symlink_to(self.layout.current / "bin" / name)
+            os.replace(temporary, launcher)
+        print(self.ref.manifest.to_json())
+
+
+def _layout_parser(description: str) -> argparse.ArgumentParser:
+    defaults = RuntimeLayout.default()
+    policy = RuntimeBuildSettings()
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--home", type=Path, default=defaults.home)
+    parser.add_argument("--bin-dir", type=Path, default=defaults.launcher_dir)
+    parser.add_argument("--command-timeout", type=float, default=policy.command_timeout)
+    parser.add_argument("--cache-home", type=Path, default=policy.cache_home)
+    return parser
+
+
+def run_install_argv(argv: Sequence[str]) -> int:
+    parser = _layout_parser("Build, validate and publish an independent NRA runtime")
+    policy = RuntimeBuildSettings()
+    parser.add_argument("source", help="Git URL or checkout to build without editing it")
+    parser.add_argument("--revision", default=policy.revision)
+    parser.add_argument("--python", type=Path, default=policy.python)
+    args = parser.parse_args(argv)
+    layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
+    build = RuntimeBuild(
+        layout=layout, source=args.source, revision=args.revision,
+        python=args.python, command_timeout=args.command_timeout, cache_home=args.cache_home,
+    )
+    ref = build.build()
+    RuntimePublication(layout, ref, build).publish()
+    return 0
+
+
+def run_bootstrap_argv(argv: Sequence[str]) -> int:
+    parser = _layout_parser("Validate and activate an already-built NRA runtime")
+    parser.add_argument("runtime", type=Path, help="A complete runtime under HOME/runtimes")
+    args = parser.parse_args(argv)
+    layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
+    settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
+    RuntimePublication(layout, RuntimeRef(args.runtime), settings).publish()
+    return 0
