@@ -48,7 +48,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     statement_start_line,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, SourceModule, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, PythonModuleInputs, SourceModule, suspend_cyclic_gc
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
@@ -806,7 +806,9 @@ class TypeCheckerSession(ABC):
         started = perf_counter()
         try:
             with _quiet_mypy():
-                result = build.build(build_sources, options)
+                result = build.build(
+                    build_sources, options, fscache=TypeCheckerSession.compiler_filesystem(),
+                )
         except errors.CompileError as error:
             return UnavailableTypeChecker(
                 "the mypy build failed: " + "\n".join(error.messages)[-500:]
@@ -827,6 +829,34 @@ class TypeCheckerSession(ABC):
             TypeCheckerTiming(build_seconds=perf_counter() - started)
         )
         return session
+
+    @staticmethod
+    def compiler_filesystem() -> FileSystemCache:
+        """Seed mypy's byte/hash owner from retained inputs, not live providers.
+
+        Uncaptured resolution stays live and unsupported for precise admission.
+        Positive provider bytes are not a fresh import-closure certificate.
+        """
+        filesystem = importlib.import_module('mypy.fscache').FileSystemCache()
+        hash_digest = importlib.import_module('mypy.util').hash_digest
+        for path, content, observed in PythonModuleInputs.current().compiler_sources():
+            name = str(path)
+            filesystem.read_cache[name] = content
+            filesystem.hash_cache[name] = hash_digest(content)
+            filesystem.stat_or_none_cache[name] = os.stat_result((
+                stat.S_IFREG | 0o644, 0, 0, 1, 0, 0, len(content),
+                observed.mtime_ns / 1_000_000_000,
+                observed.mtime_ns / 1_000_000_000,
+                observed.mtime_ns / 1_000_000_000,
+            ))
+            filesystem.isfile_case_cache[name] = True
+            filesystem.exists_case_cache[name] = True
+            parent = os.path.dirname(name)
+            FineGrainedTypeChecker._ensure_virtual_dir(filesystem, parent, 1)
+            leaf = os.path.basename(name)
+            if leaf not in filesystem.listdir_cache[parent]:
+                filesystem.listdir_cache[parent].append(leaf)
+        return filesystem
 
     @staticmethod
     def options() -> Options:
@@ -1684,7 +1714,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             )
         build = importlib.import_module("mypy.build")
         errors = importlib.import_module("mypy.errors")
-        fscache_mod = importlib.import_module("mypy.fscache")
         modulefinder = importlib.import_module("mypy.modulefinder")
         update_mod = importlib.import_module("mypy.server.update")
         subexpr_mod = importlib.import_module("mypy.server.subexpr")
@@ -1703,7 +1732,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         options.ignore_errors = False
 
         unique, shared = TypeCheckerSession.unique_sources(sources, options)
-        fscache: FileSystemCache = fscache_mod.FileSystemCache()
+        fscache: FileSystemCache = TypeCheckerSession.compiler_filesystem()
         hash_digest: Callable[[bytes], str] = util_mod.hash_digest
         build_source = modulefinder.BuildSource
         text_by_module: dict[str, str] = {}
@@ -3049,14 +3078,13 @@ class FineGrainedTypeErrors:
         TypeErrors.require_available()
         build = importlib.import_module("mypy.build")
         errors = importlib.import_module("mypy.errors")
-        fscache_mod = importlib.import_module("mypy.fscache")
         modulefinder = importlib.import_module("mypy.modulefinder")
         update_mod = importlib.import_module("mypy.server.update")
         util_mod = importlib.import_module("mypy.util")
 
         options = cls.options()
         unique, _shared = TypeCheckerSession.unique_sources(sources, options)
-        fscache: FileSystemCache = fscache_mod.FileSystemCache()
+        fscache: FileSystemCache = TypeCheckerSession.compiler_filesystem()
         hash_digest: Callable[[bytes], str] = util_mod.hash_digest
         build_source = modulefinder.BuildSource
         text_by_module: dict[str, str] = {}
@@ -3439,7 +3467,10 @@ class TypeErrors:
         options = TypeCheckerSession.options()
         unique, _shared = TypeCheckerSession.unique_sources(sources, options)
         with _quiet_mypy():
-            result = build.build([source for _path, source in unique], options)
+            result = build.build(
+                [source for _path, source in unique], options,
+                fscache=TypeCheckerSession.compiler_filesystem(),
+            )
         return cls(cls._parse_error_lines(result.errors))
 
     @classmethod
