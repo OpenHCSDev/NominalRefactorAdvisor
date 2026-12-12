@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import subprocess
 import sys
 import tomllib
 from abc import ABC, abstractmethod
@@ -49,8 +50,20 @@ def _nearest_pyproject_for_parent(parent: Path) -> Path | None:
 def _enclosing_repo_root_for_parent(parent: Path) -> Path | None:
     resolved = parent.resolve()
     for directory in (resolved, *resolved.parents):
-        if (directory / "pyproject.toml").is_file() or (directory / ".git").exists():
+        if (directory / "pyproject.toml").is_file():
             return directory
+        if (directory / ".git").exists():
+            repository = subprocess.run(
+                ["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if (
+                repository.returncode == 0
+                and Path(repository.stdout.rstrip("\n")).resolve() == directory
+            ):
+                return directory
     return None
 
 
@@ -222,16 +235,10 @@ class DeclaredRoot:
 
     @staticmethod
     def enclosing_repo_root(path: Path) -> Path | None:
-        """The closest directory above ``path`` declaring ``pyproject.toml`` or ``.git``."""
+        """The closest Python project or Git-verified worktree above ``path``."""
 
         start = path.parent if path.suffix else path
-        if ScanCache.active() is not None and path.is_absolute():
-            return _enclosing_repo_root_for_parent(start)
-        resolved = start.resolve()
-        for directory in (resolved, *resolved.parents):
-            if (directory / "pyproject.toml").is_file() or (directory / ".git").exists():
-                return directory
-        return None
+        return _enclosing_repo_root_for_parent(start)
 
     @staticmethod
     @cache
