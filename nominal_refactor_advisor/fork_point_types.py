@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection
+from pathlib import Path
 from time import monotonic, perf_counter
 from typing import ClassVar
 
@@ -54,8 +55,9 @@ class ForkPointIdentity:
 
 @dataclass(frozen=True)
 class ForkPointKey(ForkPointIdentity):
-    """The lineage, baseline texts, remaining compiler providers and native options."""
+    """The lineage and exact native compiler inputs, including its import directory."""
 
+    working_directory: Path
     base_sources: str
     mypy_options: str
 
@@ -76,6 +78,7 @@ class ForkPointKey(ForkPointIdentity):
             repo_root=repo_root,
             fork_point=fork_point,
             code=code,
+            working_directory=Path.cwd(),
             base_sources=sources.hexdigest(),
             mypy_options=digest.hexdigest(),
         )
@@ -150,6 +153,7 @@ def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
 
     signal.signal(signal.SIGTERM, lambda _sig, _frame: os._exit(0))
     try:
+        os.chdir(seed.key.working_directory)
         started = perf_counter()
         with seed.inputs.activated(), ScanCache.isolated_scope():
             base_errors = TypeErrors.of(seed.base)
