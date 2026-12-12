@@ -1885,8 +1885,7 @@ class ConstantAnswerFamily:
         for symbol in self.family_symbols:
             indexed = classes[symbol]
             target = ResolvedClassTarget.from_rewrite_target(
-                snapshot,
-                SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname),
+                snapshot, source_rewrite_target(indexed)
             )
             for statement in target.node.body:
                 match statement:
