@@ -95,7 +95,14 @@ class RunReceipt:
         )
 
 
-class ReapedExecution(RunReceipt):
+class NoRemoteWork(RunReceipt):
+    """No server work remains to cancel: a local result or a confirmed reaping."""
+
+    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+        return self
+
+
+class ReapedExecution(NoRemoteWork):
     """The execution owner confirmed queued removal or active-worker reaping."""
 
     @property
@@ -164,13 +171,13 @@ class AnsweredRun(RunReceipt):
         """An available answer needs no remote wait; local answers have no record."""
         return None
 
-    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
-        return self
-
 
 @dataclass(frozen=True)
 class TerminalRun(AnsweredRun):
     record: ExecutionRecord
+
+    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
+        return cancel(self.record.execution_id)
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord:
         return self.record
@@ -200,16 +207,13 @@ class TerminalRun(AnsweredRun):
 class CancelledRun(TerminalRun):
     """Cancellation is terminal, but only the execution owner can confirm source release."""
 
-    def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
-        return cancel(self.record.execution_id)
 
-
-class ReapedRun(TerminalRun, ReapedExecution):
+class ReapedRun(ReapedExecution, TerminalRun):
     """The zygote removed the queued job or reaped its active worker."""
 
 
 @dataclass(frozen=True)
-class LocalCompletedRun(AnsweredRun):
+class LocalCompletedRun(AnsweredRun, NoRemoteWork):
     result: HeavyAnswer
 
     def admitted(self, execution_id: str) -> RunReceipt:
