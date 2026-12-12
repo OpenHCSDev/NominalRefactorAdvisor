@@ -110,6 +110,7 @@ from nominal_refactor_advisor.product_flow import (
     CompactValueUse,
     CompactVariableAnnotationTarget,
     CurrentClassMemberMethodReference,
+    RuntimeClassMemberMethodReference,
     SourceProductFlowProjection,
 )
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
@@ -2141,6 +2142,19 @@ class ProductFlowRepository(
         """Resolve through the target declaration rather than its concrete class."""
         return target.resolve(self, context, position)
 
+    def _runtime_class_member_method_resolution(
+        self,
+        context: CompactFlowContext,
+        target: RuntimeClassMemberMethodReference,
+        position: CompactFlowPosition,
+    ) -> CompactCallTargetResolution:
+        if self._lexical_binding_exists(context, LexicalValueReference("type"), position):
+            return UnboundedCompactFunctionTarget(
+                target.local_candidate_symbols(context.module_name, ()),
+                CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING,
+            )
+        return self._class_member_method_resolution(context, target, position)
+
     def _class_member_method_resolution(
         self,
         context: CompactFlowContext,
@@ -2148,15 +2162,6 @@ class ProductFlowRepository(
         position: CompactFlowPosition,
     ) -> CompactCallTargetResolution:
         candidate_symbols = target.local_candidate_symbols(context.module_name, ())
-        if target.uses_runtime_class_lookup and self._lexical_binding_exists(
-            context,
-            LexicalValueReference("type"),
-            position,
-        ):
-            return UnboundedCompactFunctionTarget(
-                candidate_symbols,
-                CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING,
-            )
         # Until the member's class is proved, `self.member.method` is attribute
         # `method` of an unproved object, not the current class's own method.
         owner_symbol = self.class_index.symbol_for(

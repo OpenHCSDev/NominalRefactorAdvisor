@@ -1026,6 +1026,16 @@ class CompactCallTargetResolverABC(
         """Resolve a method through a declared current-class member."""
         raise NotImplementedError
 
+    @abstractmethod
+    def _runtime_class_member_method_resolution(
+        self,
+        context: ResolutionContextT,
+        target: RuntimeClassMemberMethodReference,
+        position: CompactFlowPosition,
+    ) -> TargetResolutionT:
+        """Require an unshadowed type builtin before the shared member lookup."""
+        raise NotImplementedError
+
 
 class CompactCallTargetReference(FastSlottedState, ABC):
     """Nominal call-target syntax with leaf-owned resolution behavior."""
@@ -1134,7 +1144,7 @@ class LexicalCallTargetReference(LexicalCallableInput):
         )
 
 
-class CurrentClassCallTargetReference(LexicalCallableInput):
+class CurrentClassCallTargetReference(CompactCallTargetReference):
     """Call target whose terminal method is selected from the current class."""
 
     __slots__ = ()
@@ -1205,7 +1215,7 @@ class BareCallTargetReference(LexicalCallTargetReference):
 
 
 @dataclass(frozen=True, slots=True)
-class CurrentClassMethodReference(CurrentClassCallTargetReference):
+class CurrentClassMethodReference(LexicalCallableInput, CurrentClassCallTargetReference):
     receiver_name: str
     owner_class_qualname: str
     method_name: str
@@ -1236,24 +1246,11 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
     owner_class_qualname: str
     member_name: str
     method_name: str
-    uses_runtime_class_lookup: bool
-
-    def capture_callable_reference(
-        self, collector: _CompactFlowCollector, expression: ast.expr,
-    ) -> CompactCallableReferenceUse:
-        if self.uses_runtime_class_lookup:
-            return CompactCallTargetReference.capture_callable_reference(
-                self, collector, expression,
-            )
-        return super().capture_callable_reference(collector, expression)
 
     @property
+    @abstractmethod
     def lexical_attribute_path(self) -> tuple[str, ...] | None:
-        return (
-            None
-            if self.uses_runtime_class_lookup
-            else (self.member_name, self.method_name)
-        )
+        raise NotImplementedError
 
     def resolve_current_class_target(
         self,
@@ -1263,9 +1260,8 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
     ) -> TargetResolutionT:
         return resolver._class_member_method_resolution(context, self, position)
 
-    @classmethod
+    @staticmethod
     def from_expression(
-        cls,
         expression: ast.expr,
         *,
         owner_class_qualname: str | None,
@@ -1282,20 +1278,19 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
         if isinstance(member_access.value, ast.Name):
             if member_access.value.id != receiver_name:
                 return None
-            uses_runtime_class_lookup = False
+            reference_type: type[CurrentClassMemberMethodReference] = InstanceMemberMethodReference
         elif (
             isinstance(subject := BuiltinCall.type_query_subject(member_access.value), ast.Name)
             and subject.id == receiver_name
         ):
-            uses_runtime_class_lookup = True
+            reference_type = RuntimeClassMemberMethodReference
         else:
             return None
-        return cls(
+        return reference_type(
             receiver_name=receiver_name,
             owner_class_qualname=owner_class_qualname,
             member_name=member_access.attr,
             method_name=expression.attr,
-            uses_runtime_class_lookup=uses_runtime_class_lookup,
         )
 
     def local_candidate_symbols(
@@ -1308,6 +1303,32 @@ class CurrentClassMemberMethodReference(CurrentClassCallTargetReference):
             f"{module_name}.{self.owner_class_qualname}."
             f"{self.member_name}.{self.method_name}",
         )
+
+
+@dataclass(frozen=True, slots=True)
+class InstanceMemberMethodReference(LexicalCallableInput, CurrentClassMemberMethodReference):
+    """Instance-member lookup with lexical capture and its exact access path."""
+
+    @property
+    def lexical_attribute_path(self) -> tuple[str, ...]:
+        return (self.member_name, self.method_name)
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeClassMemberMethodReference(CurrentClassMemberMethodReference):
+    """Runtime-class member lookup retaining evaluation and builtin shadow proof."""
+
+    @property
+    def lexical_attribute_path(self) -> None:
+        return None
+
+    def resolve_current_class_target(
+        self,
+        resolver: CompactCallTargetResolverABC[ResolutionContextT, TargetResolutionT],
+        context: ResolutionContextT,
+        position: CompactFlowPosition,
+    ) -> TargetResolutionT:
+        return resolver._runtime_class_member_method_resolution(context, self, position)
 
 
 @dataclass(frozen=True, slots=True)

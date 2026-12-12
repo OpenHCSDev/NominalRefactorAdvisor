@@ -40,3 +40,18 @@ Bounded local-source qualification against 313, using the pinned ef90 interprete
 - Requested source/field/MRO queries pass before and after. Final `evaluated_use` query shows only its required declaration and two reads in the evaluated-reference member, none downstream.
 
 Receipts under the owned checkout's `.verification/`: `review-49322-eight/`, `review-49322-thirteen/`, `review-49322-nested/`, `review-49322-callable-matrix/`, `review-49322-typing/`, `review-49322-source-manifest.json`, `review-49322-source-auth.log` and `review-49322-final-*-query.log`. Original joined/historical evidence remains intact. No full audit, consumer write, UNKNOWN replay, current ScopeSettings acceptance, historical import-ambiguity repair or public NEW0 follows from this review repair.
+
+## Adjacent target-family repair (Forge49788)
+
+The two fixes above remain intact. The adjacent `uses_runtime_class_lookup` flag is now removed, rather than re-encoded as another field or downstream type test. `CurrentClassMemberMethodReference` owns the shared four-field member data, candidate projection and common member-resolution dispatch. Its AST factory constructs either `InstanceMemberMethodReference` or `RuntimeClassMemberMethodReference` once.
+
+The instance member composes `LexicalCallableInput` and owns its lexical member path. The runtime-class member inherits evaluated capture from `CompactCallTargetReference`, has no lexical path, and selects a runtime-only obligation through the existing target/resolver protocol. That obligation checks the existing lexical-binding authority for shadowed `type` and then uses the same shared member lookup. No capture-provider forwarding alias, flag shim, resolver class or downstream `isinstance` was added. Ordinary `CurrentClassMethodReference` explicitly retains the lexical capture role.
+
+Bounded comparison against a090:
+
+- A real member-call program executes0 in both physical source states. Four complete semantic records, including the shadowed-`type` native signature refusal, match exactly. The ordinary instance-member call in the same shadowed scope remains separate from runtime-class lookup. Selected nominal metadata is not native invocation/activation admission.
+- Original eight complete reference/native-preview records and all13 namespace records remain unchanged; **all eight previews still refuse**. Empty/malformed controls remain intact. The seven-shape real callable program also executes0, preserving required operand/node identity, receiver-before-argument order and malformed-capture refusals.
+- Focused two-primary-source mypy **55 → 55, introduced0**, Ruff **44 → 44, introduced0**, in separate authenticated physical a090/candidate contexts. Primaries are `product_flow.py` and `product_flow_authority.py`; neither checker is globally clean. Both committed source blobs match the qualified candidate hashes.
+- Actual MRO queries confirm lexical versus evaluated capture inheritance with only the four shared fields. The source query shows construction at the AST boundary. Six constructor/signature/activation class ASTs still equal reconciled main; original callee identity/position checks and constructor730 remain intact.
+
+Receipts: owned `.verification/review-49788-{member,eight,thirteen,callable-matrix,typing}/`, `review-49788-source-manifest.json`, `review-49788-source-auth.log`, and `review-49788-*-query.log`. This adjacent repair adds no full audit, consumer mutation, successful ScopeSettings rename, import-ambiguity repair, public NEW0 or installation claim.
