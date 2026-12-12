@@ -70,6 +70,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.submission_inputs import SubmittedModule, SubmittedSourceCorpus
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
@@ -818,22 +819,6 @@ class CompilerNamespaceSources:
             tuple(source.module for _path, source in canonical), tuple(namespaces),
         )
         if project:
-            for name in granted:
-                path = paths.by_module[name]
-                # Alias native cache observations, including exact retained bytes
-                # and stat/hash values; no decode/re-encode of a provider copy.
-                content = filesystem.read(path.original)
-                observed = filesystem.stat_or_none(path.original)
-                if observed is None:
-                    raise ValueError(f"Compiler provider has no stat: {path.original}")
-                filesystem.read_cache[path.address] = content
-                filesystem.hash_cache[path.address] = filesystem.hash_cache[path.original]
-                filesystem.stat_or_none_cache[path.address] = observed
-                filesystem.isfile_case_cache[path.address] = True
-                filesystem.exists_case_cache[path.address] = True
-                parent = os.path.dirname(path.address)
-                FineGrainedTypeChecker._ensure_virtual_dir(filesystem, parent, mtime)
-                filesystem.listdir_cache[parent].append(os.path.basename(path.address))
             options.mypy_path = [
                 *(str(root) for root in view_roots.values()),
                 *options.mypy_path, *search.python_path,
@@ -845,14 +830,53 @@ class CompilerNamespaceSources:
             )
             for source in entries
         ]
-        return cls(paths, projected, filesystem, mtime)
+        prepared = cls(paths, projected, filesystem, mtime)
+        if project:
+            prepared.materialize(granted, mtime)
+        return prepared
 
-    def canonical_states(self, graph: Mapping[str, State]) -> dict[str, State]:
-        for name in self.paths.canonical_names:
+    def materialize(self, names: Iterable[str], mtime: int) -> None:
+        """Project granted views from their one original byte/stat observation."""
+        filesystem = self.filesystem
+        for name in names:
+            path = self.paths.by_module[name]
+            content = filesystem.read(path.original)
+            observed = filesystem.stat_or_none(path.original)
+            if observed is None:
+                raise ValueError(f"Compiler provider has no stat: {path.original}")
+            entered = path.address not in filesystem.read_cache
+            filesystem.read_cache[path.address] = content
+            filesystem.hash_cache[path.address] = filesystem.hash_cache[path.original]
+            filesystem.read_error_cache.pop(path.address, None)
+            filesystem.stat_or_none_cache[path.address] = observed
+            filesystem.isfile_case_cache[path.address] = True
+            filesystem.exists_case_cache[path.address] = True
+            if entered:
+                parent = os.path.dirname(path.address)
+                FineGrainedTypeChecker._ensure_virtual_dir(filesystem, parent, mtime)
+                filesystem.listdir_cache[parent].append(os.path.basename(path.address))
+
+    def refresh_original(self, original: str, mtime: int) -> None:
+        """Refresh available views without granting an unselected namespace."""
+        self.materialize(
+            (
+                view.module for view in self.paths.by_original[original]
+                if view.address in self.filesystem.read_cache
+            ),
+            mtime,
+        )
+
+    def canonical_states(
+        self, graph: Mapping[str, State], names: Iterable[str] | None = None,
+    ) -> dict[str, State]:
+        selected_names = self.paths.canonical_names if names is None else tuple(names)
+        for name in selected_names:
+            if name not in self.paths.canonical_paths:
+                continue
             state = graph.get(name)
             if state is not None and state.xpath != self.paths.by_module[name].address:
                 raise ValueError(f"Canonical namespace loaded another provider: {name}")
-        return self.paths.canonical_states(graph)
+        return self.paths.canonical_states(graph, selected_names)
 
 
 class TypeCheckerSession(ABC):
@@ -1716,7 +1740,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
     def __init__(
         self,
         manager: FineGrainedBuildManager,
-        fscache: FileSystemCache,
+        compiler_sources: CompilerNamespaceSources,
         options: Options,
         format_type_bare: object,
         mypy_types: ModuleType,
@@ -1726,11 +1750,11 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         text_by_module: dict[str, str],
         path_by_module: dict[str, str],
         shared: dict[str, str],
-        mtime: int,
         build_scope: ScannedBuild,
     ) -> None:
         self._manager = manager
-        self._fscache = fscache
+        self._compiler_sources = compiler_sources
+        self._fscache = compiler_sources.filesystem
         self._options = options
         self._format_type_bare = format_type_bare
         self._mypy_types = mypy_types
@@ -1739,14 +1763,12 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         self._hash_digest = hash_digest
         self._text_by_module = text_by_module
         self._path_by_module = path_by_module
-        self._state_by_path: dict[str, State] = {
-            state.xpath: state for state in manager.graph.values()
-        }
+        self._state_by_path = compiler_sources.canonical_states(manager.graph)
         self._shared = shared
         self._raw_by_file: dict[str, dict[ExpressionCoords, Type]] = {}
         self._formatted_by_file: dict[str, dict[ReceiverSpan, InferredReceiverType]] = {}
         self._file_versions: dict[str, int] = {}
-        self._mtime = mtime
+        self._mtime = compiler_sources.mtime
         self._deferred_split_delta: list[tuple[str, str, str]] = []
         self._split_touched_modules: set[str] = set()
         self._split_typed_coords_by_file: dict[
@@ -1771,6 +1793,20 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         )
         self._build_scope = build_scope
 
+    @staticmethod
+    def options() -> Options:
+        """The native receiver-update mode, before namespace roots are projected."""
+        options = TypeCheckerSession.options()
+        options.incremental = True
+        options.fine_grained_incremental = True
+        options.use_fine_grained_cache = False
+        options.local_partial_types = True
+        options.cache_dir = os.devnull
+        options.export_types = True
+        options.preserve_asts = True
+        options.ignore_errors = False
+        return options
+
     def _rebuild_whole_scan(self) -> bool:
         """Replace a small closure build in place with a whole-scan build, freeing the closure
         graph first so memory never holds two mypy builds at once."""
@@ -1779,8 +1815,8 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         modulefinder = importlib.import_module("mypy.modulefinder")
         update_mod = importlib.import_module("mypy.server.update")
 
-        build_sources = [
-            modulefinder.BuildSource(path, module_name, None)
+        canonical = [
+            (path, modulefinder.BuildSource(path, module_name, None))
             for module_name, path in self._path_by_module.items()
         ]
         self._state_by_path.clear()
@@ -1791,16 +1827,22 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         del self._manager
         gc.collect()
         started = perf_counter()
+        self._options = self.options()
+        self._compiler_sources = CompilerNamespaceSources.prepared(
+            canonical, [source for _path, source in canonical],
+            self._fscache, self._options, self._mtime,
+        )
+        self._mtime = self._compiler_sources.mtime
         try:
             with _quiet_mypy():
-                result = build.build(build_sources, self._options, fscache=self._fscache)
+                result = build.build(
+                    self._compiler_sources.entries, self._options, fscache=self._fscache,
+                )
                 self._manager = update_mod.FineGrainedBuildManager(result)
         except errors.CompileError:
             return False
         self._failed = False
-        self._state_by_path = {
-            state.xpath: state for state in self._manager.graph.values()
-        }
+        self._state_by_path = self._compiler_sources.canonical_states(self._manager.graph)
         self._build_scope = WholeScanBuild()
         TypeCheckerTimingLedger.active().record(
             TypeCheckerTiming(build_seconds=perf_counter() - started)
@@ -1938,15 +1980,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         messages_mod = importlib.import_module("mypy.messages")
         mypy_types = importlib.import_module("mypy.types")
 
-        options = TypeCheckerSession.options()
-        options.incremental = True
-        options.fine_grained_incremental = True
-        options.use_fine_grained_cache = False
-        options.local_partial_types = True
-        options.cache_dir = os.devnull
-        options.export_types = True
-        options.preserve_asts = True
-        options.ignore_errors = False
+        options = cls.options()
 
         unique, shared = TypeCheckerSession.unique_sources(sources, options)
         fscache: FileSystemCache = TypeCheckerSession.compiler_filesystem()
@@ -1955,19 +1989,8 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         text_by_module: dict[str, str] = {}
         path_by_module: dict[str, str] = {}
         build_sources: list[BuildSource] = []
-        mtime = 1
         for path, source in unique:
-            text = source.text or ""
-            mtime += 1
-            cls._put_memory_file(
-                fscache,
-                hash_digest,
-                path,
-                text,
-                mtime,
-                register_in_dir=not os.path.exists(path),
-            )
-            text_by_module[source.module] = text
+            text_by_module[source.module] = source.text or ""
             path_by_module[source.module] = path
         build_scope = request.settled(sources, path_by_module, text_by_module)
         for path, source in unique:
@@ -1978,9 +2001,12 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         )
 
         started = perf_counter()
+        compiler_sources = CompilerNamespaceSources.prepared(
+            unique, build_sources, fscache, options,
+        )
         try:
             with _quiet_mypy():
-                result = build.build(build_sources, options, fscache=fscache)
+                result = build.build(compiler_sources.entries, options, fscache=fscache)
                 manager: FineGrainedBuildManager = update_mod.FineGrainedBuildManager(
                     result
                 )
@@ -1997,7 +2023,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         )
         checker = cls(
             manager=manager,
-            fscache=fscache,
+            compiler_sources=compiler_sources,
             options=options,
             format_type_bare=messages_mod.format_type_bare,
             mypy_types=mypy_types,
@@ -2007,10 +2033,34 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             text_by_module=text_by_module,
             path_by_module=path_by_module,
             shared=shared,
-            mtime=mtime,
             build_scope=build_scope,
         )
         return checker
+
+    def _retire_unreachable_instances(self) -> tuple[str, ...]:
+        """Retire native graph instances, leaving available source views intact."""
+        graph = self._manager.graph
+        neighbors: dict[str | None, tuple[str | None, ...]] = {
+            None: tuple(
+                name for name in self._path_by_module if self._build_scope.holds(name)
+            ),
+            **{
+                name: tuple(
+                    dependency
+                    for dependency in (*state.ancestors, *state.dependencies)
+                    if dependency in graph
+                )
+                for name, state in graph.items()
+            },
+        }
+        reachable = frozenset(DirectedGraph(neighbors).reachable_from(None))
+        retired = [
+            (name, state.xpath) for name, state in graph.items()
+            if name not in reachable
+        ]
+        if retired:
+            self._manager.update([], retired)
+        return tuple(name for name, _path in retired)
 
     def _apply_delta_and_touched(
         self,
@@ -2032,7 +2082,12 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             for module_name, _path, _text in changed
             if module_name not in self._path_by_module
         ]
+        removed_views: dict[str, str] = {}
         for module_name, path in removed:
+            for view in self._compiler_sources.paths.by_original[path]:
+                if view.module in self._manager.graph:
+                    removed_views[view.module] = view.address
+                self._delete_memory_file(view.module, view.address)
             self._delete_memory_file(module_name, path)
             self._text_by_module.pop(module_name, None)
             self._path_by_module.pop(module_name, None)
@@ -2060,7 +2115,9 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 self._mtime,
                 register_in_dir=is_new or not os.path.exists(path),
             )
-            self._manager.manager.ast_cache.pop(module_name, None)
+            self._compiler_sources.refresh_original(path, self._mtime)
+            for view in self._compiler_sources.paths.by_original[path]:
+                self._manager.manager.ast_cache.pop(view.module, None)
             self._text_by_module[module_name] = text
             self._path_by_module[module_name] = path
         self._ast_fallback.invalidate_paths(
@@ -2086,49 +2143,75 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             self._path_by_module,
             self._text_by_module,
         )
+        built_names = frozenset(name for name, _path in built_changed)
+        native_changed = {
+            name: self._compiler_sources.paths.by_module[name].address
+            for name in built_names
+        }
+        for name, address, _text in self._compiler_sources.paths.changed_views(
+            changed, self._manager.graph,
+        ):
+            if name in built_names or name in self._manager.graph:
+                native_changed[name] = address
+        built_changed = list(native_changed.items())
+        built_removed = [
+            (name, self._compiler_sources.paths.by_module[name].address)
+            for name, _path in built_removed
+        ]
+        built_removed = list(dict((*built_removed, *removed_views.items())).items())
         self._manager.previous_targets_with_errors = set()
         updated_modules: list[str] = []
-        processed_targets: Iterable[str] = ()
+        processed_targets: list[str] = []
+        retired: tuple[str, ...] = ()
         if built_changed or built_removed:
             try:
                 with _quiet_mypy():
                     self._manager.update(built_changed, built_removed)
+                    if self._manager.blocking_error is None and not self._manager.stale:
+                        updated_modules = list(self._manager.updated_modules)
+                        processed_targets = list(self._manager.processed_targets)
+                        retired = self._retire_unreachable_instances()
+                        if retired:
+                            updated_modules.extend(self._manager.updated_modules)
+                            processed_targets.extend(self._manager.processed_targets)
             except (Exception, SystemExit):  # noqa: BLE001 - mypy fine-grained ICE
                 self._failed = True
                 return None
             if self._manager.blocking_error is not None or self._manager.stale:
                 self._failed = True
                 return None
-            updated_modules = self._manager.updated_modules
-            processed_targets = self._manager.processed_targets
         touched_modules: set[str] = (
             {module_name for module_name, _path, _text in changed}
             | {module_name for module_name, _path in removed}
             | set(grown)
             | set(updated_modules)
+            | set(retired)
+            | {parent for name in retired for parent in _ancestor_modules(name)}
         )
         for target in processed_targets:
             prefix = self._module_prefix(self._manager.graph, target)
             if prefix is not None:
                 touched_modules.add(prefix)
-        for module_name in touched_modules:
-            state = self._manager.graph.get(module_name)
-            touched_path = (
-                state.xpath
-                if state is not None
-                else self._path_by_module.get(module_name)
+        touched_paths = {
+            view.original
+            for module_name in touched_modules
+            if (view := self._compiler_sources.paths.by_module.get(module_name)) is not None
+        }
+        canonical_names: set[str] = set()
+        for touched_path in touched_paths:
+            self._raw_by_file.pop(touched_path, None)
+            self._formatted_by_file.pop(touched_path, None)
+            self._split_typed_coords_by_file.pop(touched_path, None)
+            self._state_by_path.pop(touched_path, None)
+            self._file_versions[touched_path] = self._file_versions.get(touched_path, 0) + 1
+            canonical_names.update(
+                view.module
+                for view in self._compiler_sources.paths.by_original[touched_path]
+                if view.module in self._compiler_sources.paths.canonical_paths
             )
-            if touched_path is not None:
-                self._raw_by_file.pop(touched_path, None)
-                self._formatted_by_file.pop(touched_path, None)
-                self._split_typed_coords_by_file.pop(touched_path, None)
-                self._file_versions[touched_path] = (
-                    self._file_versions.get(touched_path, 0) + 1
-                )
-                if state is not None:
-                    self._state_by_path[touched_path] = state
-                else:
-                    self._state_by_path.pop(touched_path, None)
+        self._state_by_path.update(self._compiler_sources.canonical_states(
+            self._manager.graph, canonical_names,
+        ))
         self._shared = shared
         TypeCheckerTimingLedger.active().record(
             TypeCheckerTiming(build_seconds=perf_counter() - started)
@@ -2166,11 +2249,11 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         format_type_bare = self._format_type_bare
         mypy_types = self._mypy_types
         options = self._options
-        for module_name in touched_modules:
-            state = self._manager.graph.get(module_name)
-            if state is None or state.tree is None:
+        for path, state in self._compiler_sources.canonical_states(
+            self._manager.graph, touched_modules,
+        ).items():
+            if state.tree is None:
                 continue
-            path = state.xpath
             exprs = self._subexpressions(state.tree)
             member_receivers = {
                 expr.expr for expr in exprs if isinstance(expr, member_expr_cls)

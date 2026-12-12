@@ -11,10 +11,12 @@ from mypy.build import BuildSource, build
 from mypy.util import decode_python_encoding
 from nominal_refactor_advisor.submission_inputs import SubmittedSourceCorpus
 from nominal_refactor_advisor.type_checker_session import (
-    BuiltTypeChecker, CompilerNamespaceSources, FineGrainedTypeErrors, TextState, TypeCheckerSession, TypeErrors,
+    AskedFilesRequest, BuiltTypeChecker, CompilerNamespaceSources, FineGrainedTypeChecker, SourceTexts, TextState, TypeCheckerSession, TypeErrors,
 )
 
 from nominal_refactor_advisor.probe_owner import InferredReceiverType, ReceiverSpan
+from nominal_refactor_advisor.ast_tools import SourceModule
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 import nominal_refactor_advisor.type_checker_session as session_module
 import nominal_refactor_advisor.compiler_source_paths as path_module
 import mypy.version
@@ -43,11 +45,19 @@ views.write_bytes(content)
 registry = root / 'registry.py'
 registry.write_text('from plugin_pkg import views as short\nfrom host_pkg.plugins.plugin_pkg import views as long\nbad: short.Token = long.Token()\n')
 sys.path[:0] = [str(root), str(host), str(plugin_root)]
+secondary = work / 'secondary'
+secondary.mkdir()
+extra_entries = []
+for index in range(40):
+    name = f'isolated{index}'
+    path = secondary / f'{name}.py'
+    path.write_text('class Edge:\n    pass\nselected = Edge()\n')
+    extra_entries.append((name, path))
 actual = [importlib.import_module(name) for name in (
     'plugin_pkg.views', 'host_pkg.plugins.plugin_pkg.views', 'plugins.plugin_pkg.views',
 )]
 assert len({module.Token for module in actual}) == 3
-corpus = SubmittedSourceCorpus.capture((root, plugin_root))
+corpus = SubmittedSourceCorpus.capture((root, plugin_root, secondary))
 providers = tuple(corpus.compiler_sources())
 by_path = {path: data for path, data, _observed in providers}
 observed_views = next(observed for path, _data, observed in providers if path == views)
@@ -55,13 +65,14 @@ entries = tuple(BuildSource(str(path), name, None) for name, path in (
     ('host_pkg', host / '__init__.py'), ('plugin_pkg', plugin / '__init__.py'),
     ('plugin_pkg.views', views), ('plugin_pkg.urls', plugin / 'urls.py'),
     ('registry', registry),
+    *extra_entries,
 ))
 canonical = tuple((source.path, source) for source in entries)
 state = TextState(tuple((source.path, source.module, decode_python_encoding(by_path[Path(source.path)])) for source in entries))
 views.write_bytes(b'raise RuntimeError("live source changed")\n')
 os.chdir(root)
 with corpus.activated():
-    options = FineGrainedTypeErrors.options()
+    options = TypeErrors.options()
     options.ignore_missing_imports = False
     options.mypy_path = [str(host)]
     filesystem = TypeCheckerSession.compiler_filesystem()
@@ -102,6 +113,127 @@ with corpus.activated():
     assert isinstance(asked, InferredReceiverType), asked
     assert asked == inferred, (asked, inferred)
     print('ACTUAL_REQUESTED_RECEIVER', asked, flush=True)
+    parsed_sources = SourceTexts(tuple(
+        SourceModule.from_path_identity(PythonModulePathIdentity(Path(path), name), text).parse()
+        for path, name, text in state.state
+    ))
+    engine = FineGrainedTypeChecker.seeded(parsed_sources)
+    assert isinstance(engine, FineGrainedTypeChecker), engine.status
+    seeded_answer = engine.receiver_types((span,))[span]
+    assert seeded_answer == inferred, (seeded_answer, inferred)
+    loaded_views = [
+        view for view in engine._compiler_sources.paths.by_original[str(views)]
+        if view.module in engine._manager.graph
+    ]
+    native_tokens = [
+        engine._manager.graph[view.module].tree.names['Token'].node
+        for view in loaded_views
+    ]
+    assert len(native_tokens) >= 2
+    assert len({id(token) for token in native_tokens}) == len(native_tokens)
+    assert all(key in {path for path, _name, _text in state.state} for key in engine._state_by_path)
+    print('ACTUAL_INCREMENTAL_SEED', [token.fullname for token in native_tokens], seeded_answer, flush=True)
+    original_module = next(module for module in parsed_sources.modules if module.file_path == str(views))
+    proposed_text = original_module.source.replace('marker = "café"', 'marker: int = 5')
+    assert proposed_text != original_module.source
+    proposed_module = SourceModule.from_path_identity(
+        PythonModulePathIdentity(views, original_module.module_name), proposed_text,
+    ).parse()
+    native_types = importlib.import_module('mypy.types')
+    for proposed, expected in ((proposed_module, 'builtins.int'), (original_module, 'builtins.str')):
+        assert engine.sync_overlay(SourceTexts((proposed,))) is engine
+        tokens_after = []
+        for view in loaded_views:
+            tree = engine._manager.graph[view.module].tree
+            token = tree.names['Token'].node
+            tokens_after.append(token)
+            marker_type = native_types.get_proper_type(token.names['marker'].node.type)
+            assert isinstance(marker_type, native_types.Instance), marker_type
+            assert marker_type.type.fullname == expected, (view.module, marker_type, expected)
+            assert engine._fscache.read(view.address) == proposed.source.encode('latin-1')
+            assert engine._fscache.stat_or_none_cache[view.address] is engine._fscache.stat_or_none_cache[str(views)]
+            assert not Path(view.address).exists()
+        assert len({id(token) for token in tokens_after}) == len(loaded_views)
+        assert engine.receiver_types((span,))[span] == inferred
+        print('ACTUAL_ALL_ACTIVE_ALIAS_EDIT', expected, [token.fullname for token in tokens_after], flush=True)
+    original_registry = next(module for module in parsed_sources.modules if module.file_path == str(registry))
+    registry_proposal = SourceModule.from_path_identity(
+        PythonModulePathIdentity(registry, 'registry'), original_registry.source + 'fresh = short.Token()\n',
+    ).parse()
+    assert engine.sync_overlay(SourceTexts((registry_proposal,))) is engine
+    fresh_call = [node for node in ast.walk(registry_proposal.module) if isinstance(node, ast.Call)][-1]
+    fresh_span = ReceiverSpan(str(registry), fresh_call.lineno, fresh_call.col_offset, fresh_call.end_lineno, fresh_call.end_col_offset)
+    fresh_answer = engine.receiver_types((fresh_span,))[fresh_span]
+    assert isinstance(fresh_answer, InferredReceiverType), fresh_answer
+    assert fresh_answer.classes == ('plugin_pkg.views.Token',), fresh_answer
+    raw_fresh = engine._file_raw_types(str(registry))[(fresh_span.line, fresh_span.column, fresh_span.end_line, fresh_span.end_column)]
+    assert native_types.get_proper_type(raw_fresh).type.fullname == 'plugin_pkg.views.Token'
+    assert engine._state_by_path[str(registry)] is engine._manager.graph['registry']
+    assert engine._manager.graph['registry'].xpath == engine._compiler_sources.paths.by_module['registry'].address
+    print('ACTUAL_UPDATED_ORIGINAL_RECEIVER', fresh_span, fresh_answer, flush=True)
+    assert engine.sync_overlay(SourceTexts((original_registry,))) is engine
+    original_urls = next(module for module in parsed_sources.modules if module.file_path == str(plugin / 'urls.py'))
+    retired_registry = SourceModule.from_path_identity(
+        PythonModulePathIdentity(registry, 'registry'),
+        'from plugin_pkg import views as short\nok: short.Token = short.Token()\n',
+    ).parse()
+    retired_urls = SourceModule.from_path_identity(
+        PythonModulePathIdentity(plugin / 'urls.py', 'plugin_pkg.urls'), 'selected = None\n',
+    ).parse()
+    original_graph_names = frozenset(engine._manager.graph)
+    available_before = {
+        view.address: engine._fscache.read(view.address)
+        for view in engine._compiler_sources.paths.namespaces
+        if view.address in engine._fscache.read_cache
+        and view.original not in {str(registry), str(plugin / 'urls.py')}
+    }
+    assert engine.sync_overlay(SourceTexts((retired_registry, retired_urls))) is engine
+    assert 'host_pkg.plugins.plugin_pkg.views' not in engine._manager.graph
+    assert 'host_pkg.plugins.plugin_pkg' not in engine._manager.graph
+    assert 'host_pkg.plugins' not in engine._manager.graph
+    assert all(engine._fscache.read(address) == data for address, data in available_before.items())
+    replacements = {module.file_path: module for module in (retired_registry, retired_urls)}
+    proposed_sources = SourceTexts(tuple(
+        replacements.get(module.file_path, module) for module in parsed_sources.modules
+    ))
+    fresh_engine = FineGrainedTypeChecker.seeded(proposed_sources)
+    assert isinstance(fresh_engine, FineGrainedTypeChecker), fresh_engine.status
+    assert frozenset(engine._manager.graph) == frozenset(fresh_engine._manager.graph)
+    assert set(engine._manager.graph['host_pkg'].tree.names) == set(fresh_engine._manager.graph['host_pkg'].tree.names)
+    retired_call = next(node for node in ast.walk(retired_registry.module) if isinstance(node, ast.Call))
+    retired_span = ReceiverSpan(str(registry), retired_call.lineno, retired_call.col_offset, retired_call.end_lineno, retired_call.end_col_offset)
+    assert engine.receiver_types((retired_span,))[retired_span] == fresh_engine.receiver_types((retired_span,))[retired_span]
+    print('ACTUAL_NATIVE_INSTANCE_RETIREMENT', sorted(original_graph_names - frozenset(engine._manager.graph)), 'graph/parent/receiver equal fresh', flush=True)
+    fresh_engine.stop()
+    assert engine.sync_overlay(SourceTexts((original_registry, original_urls))) is engine
+    assert frozenset(engine._manager.graph) == original_graph_names
+    assert engine.receiver_types((span,))[span] == inferred
+    assert all(engine._fscache.read(address) == data for address, data in available_before.items())
+    print('ACTUAL_NATIVE_REIMPORT retained providers; original graph and receiver restored', flush=True)
+    assert engine._rebuild_whole_scan()
+    rebuilt_answer = engine.receiver_types((span,))[span]
+    assert rebuilt_answer == inferred, (rebuilt_answer, inferred)
+    print('ACTUAL_INCREMENTAL_WHOLE_REBUILD', rebuilt_answer, flush=True)
+    engine.stop()
+    scoped = FineGrainedTypeChecker.seeded(
+        parsed_sources, AskedFilesRequest(frozenset((str(registry),))),
+    )
+    assert isinstance(scoped, FineGrainedTypeChecker), scoped.status
+    assert len(scoped._build_scope.unbuilt(scoped._path_by_module)) > 32
+    assert not any(name in scoped._manager.graph for name, _path in extra_entries)
+    assert scoped.receiver_types((span,))[span] == inferred
+    assert scoped._grow_to_whole_scan()
+    assert all(name in scoped._manager.graph for name, _path in extra_entries)
+    edge_name, edge_path = extra_entries[0]
+    edge_module = next(module for module in parsed_sources.modules if module.file_path == str(edge_path))
+    edge_call = next(node for node in ast.walk(edge_module.module) if isinstance(node, ast.Call))
+    edge_span = ReceiverSpan(str(edge_path), edge_call.lineno, edge_call.col_offset, edge_call.end_lineno, edge_call.end_col_offset)
+    edge_answer = scoped.receiver_types((edge_span,))[edge_span]
+    assert isinstance(edge_answer, InferredReceiverType), edge_answer
+    assert edge_answer.classes == (f'{edge_name}.Edge',), edge_answer
+    assert scoped.receiver_types((span,))[span] == inferred
+    print('ACTUAL_CLOSURE_TO_WHOLE', len(extra_entries), edge_span, edge_answer, flush=True)
+    scoped.stop()
 assert views.read_bytes() == b'raise RuntimeError("live source changed")\n'
 print('VIRTUAL_ONLY exact retained Latin-1/CRLF, captured nanoseconds, original cache stat; actual cold errors and both receiver scopes restore original paths.', flush=True)
 print('EXIT=0', flush=True)
