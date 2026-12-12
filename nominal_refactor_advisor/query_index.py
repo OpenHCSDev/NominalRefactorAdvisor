@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 from abc import ABC, abstractmethod
+from bisect import bisect_left
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -1953,43 +1954,51 @@ class RepositoryQueryIndex:
         return tuple(sorted(all_fqns))
 
     @cached_property
-    def _references_by_key(
-        self,
-    ) -> dict[str, tuple[tuple[str, int, str, str, str], ...]]:
-        grouped: dict[str, list[tuple[str, int, str, str, str]]] = defaultdict(list)
+    def _reference_occurrences_by_target(self) -> Mapping[str, tuple[_ReferenceOccurrence, ...]]:
+        """Index each captured occurrence once, without expanding every dotted ancestor."""
+        grouped: dict[str, list[_ReferenceOccurrence]] = defaultdict(list)
         refs_by_path = self.references_by_path
+        source_order = 0
         for mod in self.modules:
-            src_path = mod.source_path
-            for target, lineno, scope, role, expr in refs_by_path.get(src_path, ()):
-                entry = (src_path, lineno, scope, role, expr)
-                grouped[target].append(entry)
-                prefix = target
-                while "." in prefix:
-                    prefix = prefix.rsplit(".", 1)[0]
-                    grouped[prefix].append(entry)
-        return {k: tuple(v) for k, v in grouped.items()}
+            for reference in refs_by_path.get(mod.source_path, ()):
+                grouped[reference[0]].append((source_order, mod.source_path, reference))
+                source_order += 1
+        return {target: tuple(sites) for target, sites in grouped.items()}
+
+    @cached_property
+    def _reference_targets(self) -> tuple[str, ...]:
+        return tuple(sorted(self._reference_occurrences_by_target))
+
+    def _reference_occurrences_for(self, key: str) -> Iterator[_ReferenceOccurrence]:
+        by_target = self._reference_occurrences_by_target
+        yield from by_target.get(key, ())
+        targets = self._reference_targets
+        # '/' immediately follows '.' lexically: this interval contains precisely key.*.
+        start = bisect_left(targets, key + ".")
+        stop = bisect_left(targets, key + "/")
+        for position in range(start, stop):
+            yield from by_target[targets[position]]
 
     def references_to(
         self,
         symbol_fqn: str,
         *,
         short_name: str,
-    ) -> tuple[tuple[str, int, str, str, str], ...]:
+    ) -> tuple[_ResolvedReferenceSite, ...]:
         """Return `(source_path, line, scope, role, expr)` matching `symbol_fqn`
         directly or via any top-level module re-export."""
 
         target_fqns = self._reexport_fqns_for(symbol_fqn)
-        by_key = self._references_by_key
-        seen: set[tuple[str, int, str, str, str]] = set()
-        out: list[tuple[str, int, str, str, str]] = []
+        positions: dict[_ResolvedReferenceSite, tuple[int, int]] = {}
         lookup_keys = (*target_fqns, short_name) if short_name else target_fqns
-        for key in lookup_keys:
-            for entry in by_key.get(key, ()):
-                if entry not in seen:
-                    seen.add(entry)
-                    out.append(entry)
-        out.sort(key=lambda item: (item[0], item[1], item[3]))
-        return tuple(out)
+        for lookup_order, key in enumerate(lookup_keys):
+            for source_order, path, (_target, line, scope, role, expr) in self._reference_occurrences_for(key):
+                entry = (path, line, scope, role, expr)
+                position = (lookup_order, source_order)
+                if entry not in positions or position < positions[entry]:
+                    positions[entry] = position
+        # Preserve the old lookup-key/source traversal order when public sort keys tie.
+        return tuple(sorted(positions, key=lambda item: (item[0], item[1], item[3], *positions[item])))
 
     @cached_property
     def _dir_mtimes(self) -> dict[str, int]:
@@ -2375,6 +2384,8 @@ class RepositoryQueryIndex:
 
 
 type _RecordedFieldAccess = tuple[str, FieldAccessTuple]
+type _ReferenceOccurrence = tuple[int, str, ReferenceSiteTuple]
+type _ResolvedReferenceSite = tuple[str, int, str, str, str]
 
 
 class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
