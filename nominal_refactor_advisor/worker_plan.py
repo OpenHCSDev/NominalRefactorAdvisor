@@ -81,7 +81,9 @@ def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext |
 class ParentBatchAllocation:
     """Compute batches retained by the process that receives worker results."""
 
-    parent_batch_count: ClassVar[int] = 1
+    @property
+    def parent_batch_count(self) -> int:
+        return 1
 
 
 def _fork_map_batches(
@@ -89,7 +91,7 @@ def _fork_map_batches(
     worker_count: int,
     run_batch: Callable[[tuple[WorkItemT, ...]], list[WorkResultT]],
     *,
-    parent_batch_count: int = ParentBatchAllocation.parent_batch_count,
+    parent_batch_count: int = ParentBatchAllocation().parent_batch_count,
 ) -> list[WorkResultT]:
     """Distribute batches between the parent and its admitted forked children."""
 
@@ -493,6 +495,8 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
 
 
 class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
-    """Keep the parent free to receive parallel preparation results."""
+    """Receive parallel child work; compute when child capacity would run inline."""
 
-    parent_batch_count = 0
+    @property
+    def parent_batch_count(self) -> int:
+        return int(not self.uses_process_pool)

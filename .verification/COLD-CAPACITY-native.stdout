@@ -1,0 +1,8 @@
+# Diff against `origin/main` (fork point `47460d75`)
+
+Changed Python files: 1 | NEW: 0 | GONE: 0 | UNCHANGED: 1 | Wall: 262.61s (head 112.79s, base 7.70s)
+Structure: classes +0 | is-None +0 | type-checks +0 | cross-pkg edges +0
+
+## FAMILY CONTEXT (2 touched classes)
+- `ParentBatchAllocation` (`nominal_refactor_advisor/worker_plan.py:81`): mro_len=1 | bases=[object]
+- `ReceivingAnalysisWorkerPlan` (`nominal_refactor_advisor/worker_plan.py:497`): mro_len=3 | bases=[DetectorAnalysisWorkerPlan] | siblings=2 under `ParentBatchAllocation`

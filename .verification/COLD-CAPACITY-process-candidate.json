@@ -1,0 +1,9 @@
+{
+  "effective_workers": 2,
+  "ordered_stat_results_equal": true,
+  "inline_and_empty_equal": true,
+  "missing_input_failure_type": "FileNotFoundError",
+  "missing_input_diagnostic": "[Errno 2] No such file or directory: '/home/ts/wt/sol-nra-detectors-cache-51513--ac0bf933/.verification/cold-capacity-process-candidate/worker-plan-0.py'",
+  "interrupted": true,
+  "remaining_children": 0
+}
