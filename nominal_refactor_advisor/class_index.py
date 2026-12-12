@@ -9948,8 +9948,9 @@ class ClassCreationOrderProof:
             metaclass = self.metaclasses.declaration_for(reference, module_name)
             if metaclass is None:
                 raise NeedsInput(
-                    f"metaclass `{qualified or '.'.join(reference.source_parts)}` has no source "
-                    "the scan or an installed module holds",
+                    f"metaclass `{qualified or '.'.join(reference.source_parts)}` has no "
+                    "source-backed creation proof or authenticated compiled construction/effect "
+                    "contract; resolve its original factory binding before claiming created order",
                     NeededInput.PROOF,
                 )
             if metaclass.symbol in seen:
