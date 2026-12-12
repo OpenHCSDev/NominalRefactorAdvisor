@@ -2092,7 +2092,10 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             next_canonical.update(
                 (module_name, path) for module_name, path, _text in changed
             )
-            self._compiler_sources.paths = self._compiler_sources.paths.reselected(next_canonical)
+            next_paths = self._compiler_sources.paths.reselected(next_canonical)
+            if next_paths is None:
+                return None
+            self._compiler_sources.paths = next_paths
         retained_originals = self._compiler_sources.paths.canonical_originals
         removed_views: dict[str, str] = {}
         for module_name, path in removed:

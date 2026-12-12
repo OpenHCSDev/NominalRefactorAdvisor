@@ -71,14 +71,12 @@ class CompilerSourcePaths:
     def canonical_originals(self) -> frozenset[str]:
         return frozenset(self.canonical_paths.values())
 
-    def reselected(self, canonical: Mapping[str, str]) -> CompilerSourcePaths:
-        """Change receiver selection without removing available native namespaces."""
+    def reselected(self, canonical: Mapping[str, str]) -> CompilerSourcePaths | None:
+        """Select existing bindings; a new binding needs native source preparation."""
         for name, original in canonical.items():
             source = self.by_module.get(name)
             if source is None or source.original != original:
-                raise ValueError(
-                    f"Canonical source needs a new native path binding: {name} at {original}"
-                )
+                return None
         return CompilerSourcePaths(tuple(canonical), self.namespaces)
 
     def original_path(self, address: str) -> str:
