@@ -8,7 +8,6 @@ import hashlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from functools import partial
-from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
@@ -29,11 +28,9 @@ from nominal_refactor_advisor.class_creation_store import (
 from nominal_refactor_advisor.import_cycle_cuts import (
     collect_module_lightweight_declarations,
 )
-from nominal_refactor_advisor.python_module_identity import (
-    PythonImportNamespace,
-    PythonModulePathIdentity,
-)
+from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
 from nominal_refactor_advisor.query_compilation import ModuleSummary, ModuleSummaryInput
+from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.query_ast_probes import (
     _bare_name_id,
     _CallFuncUnwrapProbe,
@@ -49,7 +46,6 @@ from nominal_refactor_advisor.query_ast_probes import (
     _name_or_attr_tail,
 )
 from nominal_refactor_advisor.query_collector import (
-    _ClassBodyPrecollectProbe,
     _ReferenceAndFieldCollector,
     first_docstring_line,
 )
@@ -1119,10 +1115,9 @@ class _MemberSourceSpanVisitor(AstNodeVisitor):
             self._found = True
 
 
-def member_source_span(source_text: str, member_line: int) -> tuple[int, int]:
-    """Return `(start_line, end_line)` (including decorators) for a declaration at `member_line`."""
+def member_source_span(tree: ast.Module, member_line: int) -> tuple[int, int]:
+    """Locate a declaration in its admitted syntax, including its decorators."""
 
-    tree = ast.parse(source_text)
     visitor = _MemberSourceSpanVisitor(member_line)
     visitor.visit(tree)
     return visitor.span
@@ -1150,7 +1145,7 @@ class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
 
 
 def _summarize_module(
-    inputs: ModuleSummaryInput, tree: ast.Module,
+    inputs: ModuleSummaryInput, tree: ast.Module, source_text: QuerySourceText,
 ) -> ModuleSummary:
     module_name = inputs.import_name
     import_edges, top_bindings = _collect_imports(tree, inputs)
@@ -1290,83 +1285,9 @@ def _summarize_module(
     )
     return ModuleSummary(
         inputs=inputs,
+        source_text=source_text,
         record_factory=record_factory,
         references=tuple(collector.references),
         field_accesses=tuple(collector.field_accesses),
         call_sites=tuple(collector.call_sites),
     )
-
-
-def parse_external_module_classes(
-    src_path: Path,
-    module_name: str,
-) -> tuple[str, dict[str, QueryClassRecord], dict[str, str]] | None:
-    """Parse an installed external module's top-level classes and import bindings via AST."""
-
-    try:
-        text = src_path.read_text(encoding="utf-8", errors="replace")
-        tree = ast.parse(text, filename=str(src_path))
-    except (OSError, SyntaxError):
-        return None
-    identity = PythonModulePathIdentity(
-        path=src_path,
-        import_name=module_name,
-    )
-    imports = _TopLevelImportStatementCollector(identity)
-    imports.walk_top_level(tree.body)
-    top_bindings = imports.top_bindings
-    cls_probe = _ClassDefListProbe()
-    for stmt in tree.body:
-        cls_probe.visit(stmt)
-    class_defs = cls_probe.class_defs
-    local_names = frozenset(cls_node.name for cls_node in class_defs)
-    collector = _ReferenceAndFieldCollector(
-        module_name=module_name,
-        top_bindings=top_bindings,
-        local_top_level=local_names,
-        local_class_names=local_names,
-        first_uses=_FirstUseIndex.of(tree),
-    )
-    cls_map: dict[str, QueryClassRecord] = {}
-    for stmt in class_defs:
-        raw_bases = tuple(_expr_label(b) for b in stmt.bases)
-        resolved_bases = tuple(
-            _resolve_expr_to_symbol(b, top_bindings, module_name, local_names)
-            for b in stmt.bases
-        )
-        members = _extract_class_members(stmt)
-        is_dc = any(_dataclass_decorator_flags(d)[0] for d in stmt.decorator_list)
-        dc_fields, _external_factories = _extract_dataclass_fields(stmt) if is_dc else ((), ())
-        is_abs = any(m[4] for m in members) or any(
-            b.rsplit(".", 1)[-1] == "ABC" for b in raw_bases
-        )
-        member_types: dict[str, tuple[str, str]] = {}
-        precollect = _ClassBodyPrecollectProbe(collector, member_types)
-        for body_stmt in stmt.body:
-            precollect.visit(body_stmt)
-        member_type_rows = tuple(
-            (name, val_t, elem_t)
-            for name, (val_t, elem_t) in sorted(member_types.items())
-            if val_t or elem_t
-        )
-        cls_map[stmt.name] = QueryClassRecord(
-            fqn=f"{module_name}.{stmt.name}",
-            owner_module=module_name,
-            local_qualname=stmt.name,
-            line_span=(stmt.lineno, _node_end_line(stmt)),
-            doc_summary=first_docstring_line(stmt),
-            decorator_names=tuple(_decorator_label(d) for d in stmt.decorator_list),
-            free_names=(),
-            short_name=stmt.name,
-            raw_bases=raw_bases,
-            resolved_bases=resolved_bases,
-            dataclass_flags=(is_dc, False, False),
-            is_nominal_family=_is_nominal_family_class(stmt, raw_bases),
-            is_abstract=is_abs,
-            members=members,
-            dataclass_fields=dc_fields,
-            family_key_spec=_extract_family_key_spec(stmt),
-            enum_member_values=_extract_enum_member_values(stmt, raw_bases),
-            member_types=member_type_rows,
-        )
-    return src_path.as_posix(), cls_map, top_bindings

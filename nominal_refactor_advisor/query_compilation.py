@@ -17,6 +17,11 @@ from nominal_refactor_advisor.query_records import (
     QueryModuleRecord,
     ReferenceSiteTuple,
 )
+from nominal_refactor_advisor.query_syntax import (
+    QuerySourceSnapshot,
+    QuerySourceText,
+    QuerySyntaxInput,
+)
 
 
 @cache
@@ -26,13 +31,14 @@ def query_runtime_identity() -> tuple[str, str, str]:
 
 
 @dataclass(frozen=True)
-class ModuleSummaryInput(PythonImportNamespace):
+class ModuleSummaryInput(PythonImportNamespace, QuerySyntaxInput):
     """Every semantic input to a summary; checkout paths and stats are absent."""
 
     import_name: str
     relative_import_package: str
     repository_roots: tuple[str, ...]
     syntax_digest: str
+    source_digest: str
     producer_revision: str
     interpreter: tuple[str, str, str]
 
@@ -61,6 +67,7 @@ class ModuleSummaryInput(PythonImportNamespace):
         syntax_digest: str,
         repo_roots: frozenset[str],
         *,
+        source_digest: str,
         producer_revision: str,
     ) -> ModuleSummaryInput:
         """Bind checked syntax to the compilation authority's actual producer."""
@@ -69,13 +76,14 @@ class ModuleSummaryInput(PythonImportNamespace):
             relative_import_package=identity.package_name,
             repository_roots=tuple(sorted(repo_roots)),
             syntax_digest=syntax_digest,
+            source_digest=source_digest,
             producer_revision=producer_revision,
             interpreter=query_runtime_identity(),
         )
 
 
 @dataclass(frozen=True)
-class ModuleSummary:
+class ModuleSummary(QuerySourceSnapshot):
     """One compilation, ready to bind the current source's path and stat values.
 
     The owned record constructor retains its declared field schema. Deferring
@@ -85,10 +93,15 @@ class ModuleSummary:
     """
 
     inputs: ModuleSummaryInput
+    source_text: QuerySourceText
     record_factory: partial[QueryModuleRecord]
     references: tuple[ReferenceSiteTuple, ...]
     field_accesses: tuple[FieldAccessTuple, ...]
     call_sites: tuple[CallSiteTuple, ...]
+
+    @property
+    def syntax_input(self) -> QuerySyntaxInput:
+        return self.inputs
 
     def at_source(self, source_path: str, *, mtime_ns: int, byte_size: int) -> QueryModuleRecord:
         return self.record_factory(source_path=source_path, mtime_ns=mtime_ns, byte_size=byte_size)

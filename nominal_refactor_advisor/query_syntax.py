@@ -3,8 +3,51 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class QuerySourceText:
+    """The exact decoded text admitted alongside one query compilation."""
+
+    text: str
+
+    @cached_property
+    def digest(self) -> str:
+        return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
+
+    @cached_property
+    def lines(self) -> tuple[str, ...]:
+        return tuple(self.text.splitlines())
+
+    def numbered_lines(self, start_line: int, end_line: int) -> tuple[str, ...]:
+        start = max(start_line - 1, 0)
+        stop = min(end_line, len(self.lines))
+        return tuple(f"{line:5d} | {self.lines[line - 1]}" for line in range(start + 1, stop + 1))
+
+
+class QuerySyntaxInput(ABC):
+    """An authenticated location for one original positioned syntax payload."""
+
+    syntax_digest: str
+
+    @property
+    @abstractmethod
+    def cache_key(self) -> str: ...
+
+
+class QuerySourceSnapshot(ABC):
+    """Captured text and the syntax certificate admitted with its module facts."""
+
+    source_text: QuerySourceText
+
+    @property
+    @abstractmethod
+    def syntax_input(self) -> QuerySyntaxInput: ...
 
 
 @dataclass(frozen=True)
@@ -12,15 +55,16 @@ class _SourceSyntaxStamp:
     mtime_ns: int
     byte_size: int
     syntax_digest: str
+    source_digest: str
 
     def matches(self, mtime_ns: int, byte_size: int) -> bool:
         return self.mtime_ns == mtime_ns and self.byte_size == byte_size
 
     @staticmethod
-    def read_tree(path: Path, source_path: str) -> ast.Module:
-        """The decoding and positioned syntax policy authenticated by disk stamps."""
-        text = path.read_text(encoding="utf-8", errors="replace")
-        return ast.parse(text, filename=source_path)
+    def read_source(path: Path, source_path: str) -> tuple[ast.Module, QuerySourceText]:
+        """Capture text and positioned syntax together under one decoding policy."""
+        source = QuerySourceText(path.read_text(encoding="utf-8", errors="replace"))
+        return ast.parse(source.text, filename=source_path), source
 
 
 @dataclass

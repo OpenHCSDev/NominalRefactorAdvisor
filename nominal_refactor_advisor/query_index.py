@@ -25,10 +25,8 @@ from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.query_ast import (
-    _summarize_module,
-    parse_external_module_classes,
-)
+from nominal_refactor_advisor.query_ast import _summarize_module
+from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import (
     ModuleSummary,
     ModuleSummaryInput,
@@ -54,7 +52,13 @@ from nominal_refactor_advisor.query_records import (
     _declared_words,
     _suggest_close_names,
 )
-from nominal_refactor_advisor.query_syntax import _RootSyntaxStamps, _SourceSyntaxStamp
+from nominal_refactor_advisor.query_syntax import (
+    QuerySourceSnapshot,
+    QuerySourceText,
+    QuerySyntaxInput,
+    _RootSyntaxStamps,
+    _SourceSyntaxStamp,
+)
 from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
@@ -560,42 +564,69 @@ class _ModuleSummaries:
         self.hit_count = 0
         self.compiled_count = 0
         self.parsed_count = 0
-        self._syntax: dict[ModuleSummaryInput, bytes] = {}
+        self._syntax: dict[str, bytes] = {}
+        self._trees: dict[str, ast.Module] = {}
 
     def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
         return None
 
+    def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
+        compiled = source.compile()
+        if compiled is None:
+            return None
+        classes, syntax = compiled
+        self.store_syntax(classes, syntax)
+        return classes
+
     def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
         """The nonpersistent authority keeps no disk state."""
 
-    def syntax_for(self, inputs: ModuleSummaryInput) -> bytes:
+    def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         """Recover the original positioned syntax only when context changes."""
-        return self._syntax[inputs]
+        return self._syntax[inputs.cache_key]
 
-    def store_syntax(self, inputs: ModuleSummaryInput, syntax: bytes) -> None:
-        self._syntax[inputs] = syntax
+    def store_syntax(self, inputs: QuerySyntaxInput, syntax: bytes) -> None:
+        self._syntax[inputs.cache_key] = syntax
+
+    def decode_tree(self, inputs: QuerySyntaxInput) -> ast.Module:
+        """Recover compilation syntax without retaining every rebuilt module's AST."""
+        tree: object = pickle.loads(self.syntax_for(inputs))
+        if not isinstance(tree, ast.Module):
+            raise TypeError(f"Invalid captured syntax for {inputs.cache_key}")
+        return tree
+
+    def tree_for(self, inputs: QuerySyntaxInput) -> ast.Module:
+        """Retain only syntax explicitly requested for source rendering."""
+        if inputs.cache_key not in self._trees:
+            self._trees[inputs.cache_key] = self.decode_tree(inputs)
+        return self._trees[inputs.cache_key]
 
     def inputs_for(
-        self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str]
+        self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str],
+        *, source_digest: str,
     ) -> ModuleSummaryInput:
         return ModuleSummaryInput.from_digest(
-            identity, syntax_digest, roots,
+            identity, syntax_digest, roots, source_digest=source_digest,
             producer_revision=query_cache_revision(_summarize_module.__module__),
         )
 
     def for_tree(
-        self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str]
+        self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str],
+        *, source_text: QuerySourceText,
     ) -> tuple[ModuleSummaryInput, ModuleSummary]:
         syntax = ModuleSummaryInput.syntax_bytes(tree)
-        inputs = self.inputs_for(identity, hashlib.sha256(syntax).hexdigest(), roots)
-        return inputs, self.for_input(inputs, tree, syntax)
+        inputs = self.inputs_for(
+            identity, hashlib.sha256(syntax).hexdigest(), roots, source_digest=source_text.digest
+        )
+        return inputs, self.for_input(inputs, tree, syntax, source_text=source_text)
 
     def for_input(
         self, inputs: ModuleSummaryInput, tree: ast.Module, syntax: bytes,
+        *, source_text: QuerySourceText,
     ) -> ModuleSummary:
         summary = self.get(inputs)
         if summary is None:
-            summary = _summarize_module(inputs, tree)
+            summary = _summarize_module(inputs, tree, source_text)
             self.compiled_count += 1
             self.store_syntax(inputs, syntax)
             self.store(inputs, summary)
@@ -616,10 +647,10 @@ class _CachedModuleSummaries(_ModuleSummaries):
     def _module_path(self, inputs: ModuleSummaryInput) -> Path:
         return self.directory / "modules" / f"{inputs.cache_key}.pkl"
 
-    def _syntax_path(self, inputs: ModuleSummaryInput) -> Path:
+    def _syntax_path(self, inputs: QuerySyntaxInput) -> Path:
         return self.directory / "syntax" / f"{inputs.cache_key}.pkl"
 
-    def syntax_for(self, inputs: ModuleSummaryInput) -> bytes:
+    def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         path = self._syntax_path(inputs)
         raw: object = pickle.loads(path.read_bytes())
         if not isinstance(raw, bytes):
@@ -628,22 +659,45 @@ class _CachedModuleSummaries(_ModuleSummaries):
             raise ValueError(f"Syntax certificate input mismatch at {path}")
         return raw
 
-    def store_syntax(self, inputs: ModuleSummaryInput, syntax: bytes) -> None:
+    def store_syntax(self, inputs: QuerySyntaxInput, syntax: bytes) -> None:
         # Publish the input before any fact payload that may later require it.
         _write_pickle_atomic(self._syntax_path(inputs), syntax)
 
-    def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
-        path = self._module_path(inputs)
+    @staticmethod
+    def _read_record[Record](path: Path, record_type: type[Record]) -> Record | None:
         try:
             raw: object = pickle.loads(path.read_bytes())
         except FileNotFoundError:
             return None
-        if not isinstance(raw, ModuleSummary):
-            raise TypeError(f"Invalid module summary at {path}")
+        if not isinstance(raw, record_type):
+            raise TypeError(f"Invalid {record_type.__name__} at {path}")
+        return raw
+
+    def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
+        path = self._module_path(inputs)
+        raw = self._read_record(path, ModuleSummary)
+        if raw is None:
+            return None
         if raw.inputs != inputs:
             raise ValueError(f"Module summary input mismatch at {path}")
+        if raw.source_text.digest != inputs.source_digest:
+            raise ValueError(f"Module summary source mismatch at {path}")
         self.hit_count += 1
         return raw
+
+    def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
+        path = self.directory / "external" / f"{source.inputs.cache_token}.pkl"
+        raw = self._read_record(path, ExternalModuleClasses)
+        if raw is not None:
+            if raw.inputs != source.inputs:
+                raise ValueError(f"External module input mismatch at {path}")
+            if raw.source_text.digest != source.inputs.source_digest:
+                raise ValueError(f"External module source mismatch at {path}")
+            return raw
+        compiled = super().external_classes(source)
+        if compiled is not None:
+            _write_pickle_atomic(path, compiled)
+        return compiled
 
     def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
         _write_pickle_atomic(self._module_path(inputs), summary)
@@ -726,15 +780,17 @@ class _DiskQuerySource(_QuerySource):
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
         if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            inputs = summaries.inputs_for(self.identity, stamp.syntax_digest, roots)
+            inputs = summaries.inputs_for(
+                self.identity, stamp.syntax_digest, roots, source_digest=stamp.source_digest
+            )
             summary = summaries.get(inputs)
             if summary is not None:
                 return summary
-        tree = _SourceSyntaxStamp.read_tree(self.identity.path, self.source_path)
+        tree, source_text = _SourceSyntaxStamp.read_source(self.identity.path, self.source_path)
         summaries.parsed_count += 1
-        inputs, summary = summaries.for_tree(self.identity, tree, roots)
+        inputs, summary = summaries.for_tree(self.identity, tree, roots, source_text=source_text)
         self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
-            stat.st_mtime_ns, stat.st_size, inputs.syntax_digest
+            stat.st_mtime_ns, stat.st_size, inputs.syntax_digest, inputs.source_digest
         )
         return summary
 
@@ -755,7 +811,9 @@ class _CapturedQuerySource(_QuerySource):
         return len(self.module.source.encode("utf-8"))
 
     def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
-        _inputs, summary = summaries.for_tree(self.identity, self.module.module, roots)
+        _inputs, summary = summaries.for_tree(
+            self.identity, self.module.module, roots, source_text=QuerySourceText(self.module.source)
+        )
         return summary
 
 
@@ -787,17 +845,18 @@ class _RecordedQuerySource(_QuerySource):
             summaries.hit_count += 1
             return self.summary
         inputs = summaries.inputs_for(
-            self.identity, self.summary.inputs.syntax_digest, roots
+            self.identity, self.summary.inputs.syntax_digest, roots,
+            source_digest=self.summary.inputs.source_digest,
         )
         summary = summaries.get(inputs)
         if summary is None:
             syntax = summaries.syntax_for(self.summary.inputs)
-            tree: object = pickle.loads(syntax)
-            if not isinstance(tree, ast.Module):
-                raise TypeError(f"Invalid captured syntax for {self.source_path}")
+            tree = summaries.decode_tree(self.summary.inputs)
             # Retain the certified original bytes. Re-pickling an equal AST can
             # change incidental object sharing and manufacture a new identity.
-            summary = summaries.for_input(inputs, tree, syntax)
+            summary = summaries.for_input(
+                inputs, tree, syntax, source_text=self.summary.source_text
+            )
         return summary
 
 
@@ -1428,7 +1487,7 @@ class RepositoryQueryIndex:
 
     def relpath(self, source_path: str) -> str:
         path = Path(source_path)
-        if self.root.is_file():
+        if self.root.as_posix() in self._summaries:
             if path == self.root:
                 return path.name
             try:
@@ -1439,6 +1498,18 @@ class RepositoryQueryIndex:
             return str(path.relative_to(self.root))
         except ValueError:
             return source_path
+
+    def module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot:
+        """The exact snapshot supplying this repository module's facts."""
+        return self._summaries[self.module_source_path(module_name)]
+
+    def external_module_source_snapshot(self, module_name: str) -> QuerySourceSnapshot:
+        """The separate external namespace's admitted source, not a local namesake."""
+        return self._external_module_sources[module_name]
+
+    def module_source_tree(self, source: QuerySourceSnapshot) -> ast.Module:
+        """The original positioned syntax admitted with this particular snapshot."""
+        return self._summary_authority.tree_for(source.syntax_input)
 
     def module_source_path(self, module_name: str) -> str:
         mod = self.modules_by_name.get(module_name)
@@ -1874,19 +1945,26 @@ class RepositoryQueryIndex:
     def _load_external_module_classes(
         self,
         module_name: str,
-        parsed_cache: dict[str, tuple[str, dict[str, QueryClassRecord], dict[str, str]]],
-    ) -> tuple[str, dict[str, QueryClassRecord], dict[str, str]] | None:
+        parsed_cache: dict[str, ExternalModuleClasses],
+    ) -> ExternalModuleClasses | None:
         cached = parsed_cache.get(module_name)
         if cached is not None:
             return cached
         src_path = InstalledModule.source_path(module_name, repo_root=self._external_repo_root)
         if src_path is None:
             return None
-        entry = parse_external_module_classes(src_path, module_name)
+        source = ExternalModuleSource.capture(src_path, module_name)
+        if source is None:
+            return None
+        entry = self._summary_authority.external_classes(source)
         if entry is None:
             return None
         parsed_cache[module_name] = entry
         return entry
+
+    @cached_property
+    def _external_module_sources(self) -> dict[str, ExternalModuleClasses]:
+        return {}
 
     @cached_property
     def external_base_classes(self) -> dict[str, tuple[QueryClassRecord, str]]:
@@ -1904,7 +1982,7 @@ class RepositoryQueryIndex:
                     continue
                 seed_refs.add(base_ref)
 
-        parsed_cache: dict[str, tuple[str, dict[str, QueryClassRecord], dict[str, str]]] = {}
+        parsed_cache = self._external_module_sources
         loaded: dict[str, tuple[QueryClassRecord, str]] = {}
         queue: deque[str] = deque(sorted(seed_refs))
         visited: set[str] = set()
@@ -1920,10 +1998,10 @@ class RepositoryQueryIndex:
             parsed = self._load_external_module_classes(mod_name, parsed_cache)
             if parsed is None:
                 continue
-            src_path, cls_map, top_bindings = parsed
-            ext_cls = cls_map.get(cls_name)
+            src_path = parsed.inputs.identity.path.as_posix()
+            ext_cls = parsed.classes.get(cls_name)
             if ext_cls is None:
-                reexported = top_bindings.get(cls_name, "")
+                reexported = parsed.top_bindings.get(cls_name, "")
                 if reexported and reexported not in visited:
                     if "." in reexported:
                         queue.append(reexported)
