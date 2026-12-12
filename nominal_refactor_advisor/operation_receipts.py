@@ -8,20 +8,65 @@ import os
 import pickle
 import shutil
 import subprocess
+import sys
 import tempfile
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import ClassVar
 
-from zmqruntime.messages import ExecutionRecord, ExecutionStatus
+from zmqruntime.execution import ExecutionWaitResult
+from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ProcessIdentity
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
+from nominal_refactor_advisor.heavy_run_reservations import (
+    HostMemoryReservations,
+    MemoryReservation,
+)
+from nominal_refactor_advisor.heavy_run_zygote import (
+    HeavyJobMemoryCost,
+    HostMemory,
+    repository_of,
+)
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 from nominal_refactor_advisor.submission_inputs import SubmittedInputReceipt, SubmittedSourceCorpus
+
+
+@dataclass(frozen=True)
+class OriginalCapacity:
+    """Point-in-time observations, not an admission grant or a terminal verdict.
+
+    The recorded minimum excludes the zygote's additional initial-fork floor.
+    Available host budget is measured before the listed remaining reservations.
+    """
+
+    repository: str
+    minimum_forecast_kib: int
+    host_budget_kib: int
+    reservations: tuple[MemoryReservation, ...]
+    endpoint_owner: ProcessIdentity | None
+    execution: ExecutionRecord
+
+    @classmethod
+    def observed(
+        cls, request: HeavyRequest, record: ExecutionRecord,
+        endpoint_owner: ProcessIdentity | None,
+    ) -> OriginalCapacity:
+        if record.subject_id != request.operation.hex:
+            raise ValueError('The capacity observer received another operation identity')
+        repository = repository_of(request.resource_directory)
+        return cls(
+            repository=repository,
+            minimum_forecast_kib=HeavyJobMemoryCost.at(repository).forecast_kib(0),
+            host_budget_kib=HostMemory.available_budget(),
+            reservations=HostMemoryReservations.here().snapshot(),
+            endpoint_owner=endpoint_owner,
+            execution=record,
+        )
 
 
 @dataclass(frozen=True)
@@ -62,9 +107,10 @@ class RunReceipt:
     def require_reaped(self) -> None:
         raise RuntimeError('The original server has not confirmed queued removal or worker reaping')
 
-    def inspect_execution[Result](
-        self, active: Callable[[str], Result], terminal: Callable[[ExecutionRecord], Result],
-    ) -> Result:
+    def interrupted_wait(self, execution_id: str) -> HeavyOutcome:
+        raise RuntimeError('This operation has no admitted execution to recover; nothing will be submitted')
+
+    def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
         raise RuntimeError('This operation has no admitted execution to inspect; nothing will be submitted')
 
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
@@ -128,8 +174,22 @@ class SubmittedRun(RunReceipt):
     pass
 
 
+class AdmittedExecution(RunReceipt, ABC):
+    """An original execution identity survives interruption and terminal completion."""
+
+    @abstractmethod
+    def admitted(self, execution_id: str) -> RunReceipt: ...
+
+    def interrupted_wait(self, execution_id: str) -> HeavyOutcome:
+        self.admitted(execution_id)
+        return self.interrupted_outcome()
+
+    @abstractmethod
+    def interrupted_outcome(self) -> HeavyOutcome: ...
+
+
 @dataclass(frozen=True)
-class AdmittedRun(SubmittedRun):
+class AdmittedRun(SubmittedRun, AdmittedExecution):
     execution_id: str
     progress: HeavyRunProgress = HeavyRunProgress()
 
@@ -152,10 +212,11 @@ class AdmittedRun(SubmittedRun):
         self.require_terminal(record)
         return record
 
-    def inspect_execution[Result](
-        self, active: Callable[[str], Result], terminal: Callable[[ExecutionRecord], Result],
-    ) -> Result:
-        return active(self.execution_id)
+    def interrupted_outcome(self) -> HeavyOutcome:
+        return WaitInterrupted(self.request)
+
+    def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
+        return read(self.execution_id)
 
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
         return cancel(self.execution_id)
@@ -177,7 +238,7 @@ class AnsweredRun(RunReceipt):
 
 
 @dataclass(frozen=True)
-class TerminalRun(AnsweredRun):
+class TerminalRun(AnsweredRun, AdmittedExecution):
     record: ExecutionRecord
 
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
@@ -199,10 +260,11 @@ class TerminalRun(AnsweredRun):
     def summary(self) -> dict[str, object]:
         return {**super().summary(), 'outcome': self.record.status, 'execution': self.record.to_dict()}
 
-    def inspect_execution[Result](
-        self, active: Callable[[str], Result], terminal: Callable[[ExecutionRecord], Result],
-    ) -> Result:
-        return terminal(self.record)
+    def interrupted_outcome(self) -> HeavyOutcome:
+        return HeavyOutcome.from_record(self, self.record)
+
+    def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
+        return OriginalCapacity.observed(self.request, self.record, None)
 
     def answer(self) -> HeavyAnswer:
         return HeavyAnswer.of(self.record)
@@ -342,3 +404,87 @@ class ReceiptJournal:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
+
+
+class HeavyOutcome(ABC):
+    """How a heavy run gets its result: from the host's server, or in this process."""
+
+    @staticmethod
+    def from_wait(
+        waited: ExecutionWaitResult, request: HeavyRequest, journal: ReceiptJournal,
+    ) -> HeavyOutcome:
+        """Decode one wait reply without turning cancellation into a second run."""
+        if waited.status == ExecutionStatus.CANCELLED.value:
+            receipt = journal.read(request.operation)
+            record = waited.execution
+            if record is None:
+                execution_id = waited.execution_id
+                if execution_id is None:
+                    raise RuntimeError("The interrupted wait has no original execution identity")
+                return receipt.interrupted_wait(execution_id)
+            if record.execution_id != waited.execution_id:
+                raise RuntimeError("The cancellation reply belongs to another execution")
+            if record.status != ExecutionStatus.CANCELLED.value:
+                raise RuntimeError("The cancellation reply has no cancelled execution record")
+            return HeavyOutcome.from_record(receipt, record)
+        record = waited.require_completed_execution(
+            "the host's heavy NRA server could not answer",
+            expected_execution_id=str(waited.execution_id),
+        )
+        return ServerAnswered(HeavyAnswer.of(record))
+
+    @staticmethod
+    def from_record(receipt: RunReceipt, record: ExecutionRecord) -> HeavyOutcome:
+        """Only an original terminal record establishes the execution's outcome."""
+        receipt.require_terminal(record)
+        if record.status == ExecutionStatus.CANCELLED.value:
+            return ServerCancelled(receipt.completed(record))
+        return ServerAnswered(HeavyAnswer.of(record))
+
+    @abstractmethod
+    def result(self, own: Callable[[], int]) -> int:
+        """The run's exit code; `own` runs it in this process."""
+
+
+class InterruptedOutcome(HeavyOutcome):
+    """A client interruption exit is not a captured worker exit."""
+
+    exit_code: ClassVar[int] = 130
+
+    @abstractmethod
+    def message(self) -> str: ...
+
+    def result(self, own: Callable[[], int]) -> int:
+        print(f"nra: {self.message()}", file=sys.stderr, flush=True)
+        return self.exit_code
+
+
+@dataclass(frozen=True)
+class ServerCancelled(InterruptedOutcome):
+    receipt: RunReceipt
+
+    def message(self) -> str:
+        return (
+            f"operation {self.receipt.request.operation.hex} cancelled; "
+            f"{self.receipt.reaping_description()}"
+        )
+
+
+@dataclass(frozen=True)
+class WaitInterrupted(InterruptedOutcome):
+    request: HeavyRequest
+
+    def message(self) -> str:
+        return (
+            f"wait interrupted; original operation {self.request.operation.hex} "
+            "has no retained terminal result; keep inputs unchanged and recover with "
+            f"nra operation {self.request.operation.hex}"
+        )
+
+
+@dataclass(frozen=True)
+class ServerAnswered(HeavyOutcome):
+    answer: HeavyAnswer
+
+    def result(self, own: Callable[[], int]) -> int:
+        return self.answer.replay()
