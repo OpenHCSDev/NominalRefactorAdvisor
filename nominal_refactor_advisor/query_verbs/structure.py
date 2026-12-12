@@ -8,13 +8,8 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import cached_property
-from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.product_flow import (
-    CompactDescriptorAccess,
-    CompactProductFlowModuleProjectionFamily,
-)
+from nominal_refactor_advisor.product_flow import CompactDescriptorAccess
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot
@@ -103,41 +98,32 @@ class ClassQueryEvidence:
         remain unproved, including generated dataclass initializers.
         """
         observations: list[DirectInheritedReceiverCall] = []
-        modules = {owner.owner_module for owner in inherited_methods.values()}
-        for module_name in sorted(modules):
-            snapshot = self.index.module_source_snapshot(module_name)
-            path = self.index.module_source_path(module_name)
-            parsed = ParsedModule(
-                path=Path(path),
-                module_name=module_name,
-                module=self.index.module_source_tree(snapshot),
-                source=snapshot.source_text.text,
+        for symbol, owner in inherited_methods.items():
+            contexts = self.index.module_product_flow_contexts(owner.owner_module)
+            context = contexts.get(symbol)
+            if context is None:
+                continue
+            declaration = context.declaration
+            if declaration is None or (
+                declaration.binding_kind.receiver_access
+                is not CompactDescriptorAccess.CLASS
+            ):
+                continue
+            receiver = declaration.nominal_receiver_name
+            if receiver is None:
+                continue
+            reference = LexicalValueReference(receiver)
+            observations.extend(
+                DirectInheritedReceiverCall(
+                    queried_class=self.target.fqn,
+                    method=context.owner_symbol,
+                    file=self.index.relpath(context.file_path),
+                    line=call.line,
+                    receiver=receiver,
+                )
+                for call in context.flow.calls
+                if call.target_use.lexical_reference == reference
             )
-            for projection in CompactProductFlowModuleProjectionFamily.collect(parsed):
-                for context in projection.flow_contexts:
-                    if context.owner_symbol not in inherited_methods:
-                        continue
-                    declaration = context.declaration
-                    if declaration is None or (
-                        declaration.binding_kind.receiver_access
-                        is not CompactDescriptorAccess.CLASS
-                    ):
-                        continue
-                    receiver = declaration.nominal_receiver_name
-                    if receiver is None:
-                        continue
-                    reference = LexicalValueReference(receiver)
-                    observations.extend(
-                        DirectInheritedReceiverCall(
-                            queried_class=self.target.fqn,
-                            method=context.owner_symbol,
-                            file=self.index.relpath(path),
-                            line=call.line,
-                            receiver=receiver,
-                        )
-                        for call in context.flow.calls
-                        if call.target_use.lexical_reference == reference
-                    )
         return tuple(observations)
 
     @property
