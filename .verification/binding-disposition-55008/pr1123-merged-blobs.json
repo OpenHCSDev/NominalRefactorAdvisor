@@ -1,0 +1,27 @@
+{
+  "nominal_refactor_advisor/captured_reference.py": {
+    "reviewed": "ab0e5af71e5a5831e1afa0cf34c5f0c744a880dac82891f79e59f822e1cac9f2",
+    "merged": "ab0e5af71e5a5831e1afa0cf34c5f0c744a880dac82891f79e59f822e1cac9f2",
+    "equal": true
+  },
+  "nominal_refactor_advisor/native_call.py": {
+    "reviewed": "2c0d541f80e795361aec7e5457676fa6b985a8ecbb49d059f660ea18340a3d09",
+    "merged": "2c0d541f80e795361aec7e5457676fa6b985a8ecbb49d059f660ea18340a3d09",
+    "equal": true
+  },
+  "nominal_refactor_advisor/native_compilation.py": {
+    "reviewed": "0413b1f184bc8d0b8efe9d3ef1fba007c0d4d8e4f7d2505edf7f20fcb2f142e4",
+    "merged": "0413b1f184bc8d0b8efe9d3ef1fba007c0d4d8e4f7d2505edf7f20fcb2f142e4",
+    "equal": true
+  },
+  "nominal_refactor_advisor/refactors/parameter_rename.py": {
+    "reviewed": "ff89f92e355629d33e9cacb59cad0e8cb8685570a9458854e29635a627cdb246",
+    "merged": "ff89f92e355629d33e9cacb59cad0e8cb8685570a9458854e29635a627cdb246",
+    "equal": true
+  },
+  "nominal_refactor_advisor/source_execution.py": {
+    "reviewed": "16e2b8c25cda16a838b1afd40fed46f29d77dfac8b101b16bc5380e4c5b4e71e",
+    "merged": "16e2b8c25cda16a838b1afd40fed46f29d77dfac8b101b16bc5380e4c5b4e71e",
+    "equal": true
+  }
+}

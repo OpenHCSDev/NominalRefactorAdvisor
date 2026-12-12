@@ -37,11 +37,11 @@ Review54397 identified a K-receiver by C-call rescan despite cached projections.
 
 Review54547 additionally identified the K-file by M-module metadata traversal. One file-to-ordered-modules metadata index now precedes lazy span buckets. An actual120-file/120-module source/line-profile control records120 metadata visits, not14400;120 requested raw projections, zero resolutions. No module is projected while building the metadata index; owner order and multiplicity are retained. The1200-site parity control and focused mypy0/0, Ruff1/1 introduced0 remain passing. Committed controls/logs: `.verification/module-site-index-54547/`.
 
-**4108 predates these review follow-ups.** The table remains its exact older inputs; its NEW0 is not silently promoted to the changed parameter file. The current CURRENT13473 operation retains its separate immutable captured producer matching the table; neither that producer nor its inputs were edited or replayed.
+**4108 predates these review follow-ups.** The table remains its exact older inputs; its NEW0 is not silently promoted to the changed parameter file. The separate CURRENT13473 archive matches the table, but terminal recovery55033 disproved the assumed worker import binding: SDK imported the mutable checkout instead. See `binding-proof-1123-disposition.md` for the material correction; archive preservation was not executing-producer preservation.
 
 ## Remaining consumer work
 
-An explicitly authorized ONE fresh complete frozen CURRENT experiment, changed-producer operation `13473b92be954d969d03cc6d672017ca`, was already submitted before this bounded shipping request. Initial status QUEUED on shared memory capacity; no verdict/reaping/acceptance claimed here. Five producer bytes remain unchanged. Old53021/180-second records are preserved and not replayed.
+An explicitly authorized ONE fresh complete frozen CURRENT experiment, changed-producer operation `13473b92be954d969d03cc6d672017ca`, was already submitted before this bounded shipping request. Initial status was QUEUED on shared memory capacity. Original-only recovery55033 established complete/ReapedRun/reapedtrue/native1, empty stdout: producer preflight failed on the live parameter file before snapshot/rename. No semantic verdict or migration acceptance. The archived five bytes stayed unchanged, not the package actually imported. Old53021/180-second records are preserved and not replayed.
 
 Original private `_tag_set` failure used default auto_context=True. Its complete original working-tree/untracked roster and exact installed revision are unavailable from located evidence. Historical5cab success and later explicit-root controls do not establish original-input equivalence.
 
