@@ -50,6 +50,20 @@ def python_source_cache_signature(source: str) -> str:
 
 
 @dataclass(frozen=True)
+class SourceRoot:
+    """An existing reader root, keeping its declared and physical identities separate."""
+
+    root: Path
+    resolved_root: Path
+    mode: int
+
+    @classmethod
+    def admit(cls, root: Path) -> SourceRoot:
+        resolved = root.resolve(strict=True)
+        return cls(root, resolved, root.stat().st_mode)
+
+
+@dataclass(frozen=True)
 class ModuleNameSite:
     """A name in a module, at the source line that names it."""
 

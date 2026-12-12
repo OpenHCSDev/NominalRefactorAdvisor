@@ -26,6 +26,7 @@ memoize (keyed on whatever changes its input, such as parameter versions) is nam
 from __future__ import annotations
 
 import ast
+import inspect
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -38,7 +39,7 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
+from nominal_refactor_advisor.dispatch_receiver import DispatchReceiver
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -68,8 +69,10 @@ repository function that happens to share it."""
 INFERENCE_SCOPES = frozenset({"no_grad", "inference_mode", "eval_mode"})
 """Contexts and decorators that run their body without training: a measurement's mark."""
 
-IMPLICIT_PARAMETERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
-"""The receivers `DispatchKind` declares (`self`, `cls`): what a method measures is its other
+IMPLICIT_PARAMETERS = frozenset(
+    kind.receiver for kind in DispatchReceiver.__subclasses__() if not inspect.isabstract(kind)
+)
+"""The receivers `DispatchReceiver` declares (`self`, `cls`): what a method measures is its other
 parameters, and every method shares its receiver."""
 
 SHARED_NAME_LIMIT = 5
