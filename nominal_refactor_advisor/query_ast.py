@@ -922,7 +922,9 @@ class _ClassDefListProbe(ShallowAstNodeProbe):
         self.class_defs.append(node)
 
 
-class _TopLevelSymbolProbe(ShallowAstNodeProbe):
+class _LexicalSymbolProbe(ShallowAstNodeProbe):
+    """One declaration emitter for module statements and captured lexical nodes."""
+
     def __init__(
         self,
         *,
@@ -937,6 +939,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
         self._symbols = symbols
         self._seen = seen_names
         self._handler_ordinals = handler_ordinals
+        self._scope_prefix: tuple[str, ...] = ()
         self._guard_free_names: tuple[str, ...] = ()
         self._free_names: tuple[str, ...] = ()
 
@@ -944,10 +947,13 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
         self,
         stmt: ast.stmt,
         guard_free_names: tuple[str, ...],
+        *,
+        scope: tuple[str, ...] = (),
     ) -> None:
         free_names = self._declaration_free_names.for_node(stmt)
         if guard_free_names:
             free_names = tuple(sorted({*free_names, *guard_free_names}))
+        self._scope_prefix = scope
         self._guard_free_names = guard_free_names
         self._free_names = free_names
         self.visit(stmt)
@@ -1002,10 +1008,11 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
             if owner:
                 reg_owner = owner
                 break
-        qual = stmt.name
+        qual = ".".join((*self._scope_prefix, stmt.name))
         if reg_owner and stmt.name == "_":
-            self._handler_ordinals[reg_owner] += 1
-            qual = f"{reg_owner}.__register_{self._handler_ordinals[reg_owner]}"
+            scoped_owner = ".".join((*self._scope_prefix, reg_owner))
+            self._handler_ordinals[scoped_owner] += 1
+            qual = f"{scoped_owner}.__register_{self._handler_ordinals[scoped_owner]}"
         if qual in self._seen:
             return
         self._seen.add(qual)
@@ -1255,7 +1262,7 @@ def _summarize_module(
     symbols: list[QuerySymbolRecord] = []
     seen_symbol_names: set[str] = set()
     handler_ordinals: dict[str, int] = defaultdict(int)
-    symbol_probe = _TopLevelSymbolProbe(
+    symbol_probe = _LexicalSymbolProbe(
         module_name=module_name,
         symbols=symbols,
         seen_names=seen_symbol_names,
@@ -1264,6 +1271,8 @@ def _summarize_module(
     )
     for stmt, guard_free_names in top_level_decls:
         symbol_probe.visit_stmt(stmt, guard_free_names)
+    for declaration in collector.nested_functions:
+        symbol_probe.visit_stmt(declaration.node, (), scope=declaration.scope)
 
     lightweight = collect_module_lightweight_declarations(tree)
     record_factory = partial(
