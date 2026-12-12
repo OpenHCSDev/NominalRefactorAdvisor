@@ -1133,6 +1133,32 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
         self.application.require_original_application()
         _ = self.callee
 
+    def require_argument_transport(
+        self,
+        value: CapturedReferenceResolution,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        """Authenticate original argument binding, not its continued lifetime.
+
+        A separate current frame-slot query must still find the value: entry
+        binding alone cannot survive rebinding, deletion or argument release.
+        """
+        self.require_canonical_activation()
+        self.require_argument_value(value)
+        if kernel is not self.activation.kernel:
+            raise ValueError("Argument transport requires its actual callee kernel")
+        if (
+            not isinstance(prefix, DefinitionApplicationPrefix)
+            or prefix.application is not self.application
+            or prefix.declaration is not self.callee.declaration
+            or prefix.endpoint.frame is not self.activation.entry.frame
+            or prefix.endpoint.context is not self.callee.context
+        ):
+            raise ValueError("Argument transport requires its original application frame")
+        _ = self.caller_prefix
+        prefix.require_admitted(kernel.initial)
+
 
 @dataclass(frozen=True, eq=False)
 class SourceCreatedClassCapture(
@@ -1214,6 +1240,18 @@ class SourceCreatedClassCapture(
     def require_definition_application_argument(self) -> None:
         _ = self.entry.completed
         _ = self.native_construction
+
+    def proves_definition_argument_identity(
+        self, other: CapturedReferenceResolution,
+    ) -> bool:
+        """Original raw class identity, not its decorator result or final store."""
+        if not isinstance(other, SourceCreatedClassCapture):
+            return False
+        self.require_definition_application_argument()
+        other.require_definition_application_argument()
+        # The entry owns the original native production AND its activation;
+        # matching AST, class name, compiler code or namespace shape is not enough.
+        return self.entry is other.entry
 
     def return_continuation(self, prefix: AdmittedExecutionPrefixABC) -> NativeReturn:
         self.require_native_installation(prefix)
@@ -4009,6 +4047,11 @@ class SourceClassEntry(SourceClassBodyEntryABC):
     def _created_result(self) -> SourceCreatedClassCapture:
         return SourceCreatedClassCapture(self)
 
+    @cached_property
+    def created_result(self) -> SourceCreatedClassCapture:
+        """Retain the concrete constructor result under the original cache key."""
+        return self._created_result()
+
     def require_absent_native_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
         """Inspect admitted type-construction inputs, not a live class dictionary.
 
@@ -4113,11 +4156,23 @@ class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
         The native copy belongs to its heap type; this proves lifetime only.
         """
         self.require_admitted(kernel.initial)
-        if kernel is not self.entry.execution.kernel:
-            raise ValueError("Type dictionary belongs to another execution kernel")
         prefix.require_admitted(kernel.initial)
         created = self.entry.created_result
-        created.require_available_in(prefix)
+        if kernel is self.entry.execution.kernel:
+            created.require_available_in(prefix)
+        else:
+            # Before the definition store, only the original implicit argument
+            # can transport this raw result into its actual decorator callee.
+            # Sharing an island, source context or analyzer handle is not enough.
+            local = prefix.endpoint.frame.locals
+            if (
+                not isinstance(local, SourceFunctionEntry)
+                or not isinstance(local.activation, SourceDefinitionFunctionActivation)
+                or local.activation.application.creation is not self.entry
+                or local.activation.application.argument is not created
+            ):
+                raise ValueError("Type dictionary has no original class argument transport")
+            local.activation.require_argument_transport(created, kernel, prefix)
         namespaces = {
             id(namespace): namespace
             for namespace in prefix.endpoint.frame.namespace_values
@@ -4127,7 +4182,7 @@ class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
             contents = NamespaceMemberInventory(kernel, namespace, prefix)
             for key in contents.names:
                 candidate = contents.member(key)
-                if candidate is not None and created.proves_same_object(candidate):
+                if candidate is not None and created.proves_definition_argument_identity(candidate):
                     return
         raise ValueError("Type dictionary has no proved retained class at this cut")
 

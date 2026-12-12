@@ -1,0 +1,53 @@
+DEFAULT OPEN CapturedReferenceRejection Object capture remains open: unproved_execution_effects
+ValueError: External source interference remains unproved
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-main-integration/decorator_cut_probe.py", line 25, in <module>
+    prefix=function.required_prefix(activation.callee.context,cut)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4778, in required_prefix
+    result.require_closed()
+    ~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/captured_reference.py", line 586, in require_closed
+    raise self.rejection("Object capture")
+nominal_refactor_advisor.captured_reference.CapturedReferenceRejection: Object capture remains open: unproved_execution_effects
+EXPLICIT_NONINTERFERENCE_CONDITIONAL_ONLY CANONICAL_CALLEE_BODY_FRAME True RAW_CLASS_ARGUMENT True
+EXPLICIT_NONINTERFERENCE_CONDITIONAL_ONLY OPEN ValueError Class decorator result remains unproved
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4287, in require_closed
+    result = self.application_authority.result()
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/.local/share/uv/python/cpython-3.14.8-linux-x86_64-gnu/lib/python3.14/functools.py", line 1126, in __get__
+    val = self.func(instance)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4283, in application_authority
+    return self.callee.definition_application_authority(self)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/captured_reference.py", line 163, in definition_application_authority
+    raise ValueError("Definition application semantics remain unproved")
+ValueError: Definition application semantics remain unproved
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-main-integration/decorator_cut_probe.py", line 28, in <module>
+    owner.type_dictionary.require_retained(function.kernel,prefix)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4168, in require_retained
+    if candidate is not None and created.proves_same_object(candidate):
+                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 515, in proves_same_object
+    self.require_closed()
+    ~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 1268, in require_closed
+    self.entry.execution.require_class_creation(self.entry.node)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4867, in require_class_creation
+    self.class_entry(node).require_installed_result()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 3621, in require_installed_result
+    self.creation_results[-1].require_closed()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4289, in require_closed
+    raise ValueError("Class decorator result remains unproved") from error
+ValueError: Class decorator result remains unproved

@@ -1,0 +1,16 @@
+DEFAULT OPEN CapturedReferenceRejection Object capture remains open: unproved_execution_effects
+ValueError: External source interference remains unproved
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-main-integration/decorator_cut_probe.py", line 25, in <module>
+    prefix=function.required_prefix(activation.callee.context,cut)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/source_execution.py", line 4795, in required_prefix
+    result.require_closed()
+    ~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/captured_reference.py", line 586, in require_closed
+    raise self.rejection("Object capture")
+nominal_refactor_advisor.captured_reference.CapturedReferenceRejection: Object capture remains open: unproved_execution_effects
+EXPLICIT_NONINTERFERENCE_CONDITIONAL_ONLY CANONICAL_CALLEE_BODY_FRAME True RAW_CLASS_ARGUMENT True
+EXPLICIT_NONINTERFERENCE_CONDITIONAL_ONLY RETAINED_ONLY_NOT_CURRENT_DICTIONARY_OR_ACTIVATION_ACCEPTANCE
