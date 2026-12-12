@@ -38,7 +38,7 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 
 class MroQueryVerb(_BatchTargetQueryVerb):
     verb_name = "mro"
-    help_text = "C3 MRO, method override table, MRO dataclass fields, and subclasses"
+    help_text = "C3 MRO, resolved sync/async method signatures and overrides, MRO dataclass fields, and subclasses"
     target_help = "Class name or dotted qualname"
 
     @classmethod
@@ -236,6 +236,13 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 lines.append(
                     f"    {name} -> {winner_short} ({winner_file}:{winner_member[2]}){abs_flag}{chain}"
                 )
+                lines.append(f"      {winner_member[3]}")
+                for owner_fqn, member, owner_file in entries[1:]:
+                    owner_short = owner_fqn.rsplit(".", 1)[-1]
+                    lines.append(
+                        f"      overridden: {member[3]} <- {owner_short} "
+                        f"({owner_file}:{member[2]})"
+                    )
 
         subclass_rows = cls._build_subclass_tree_rows(index, target.fqn, subclasses)
         limit = args.limit
