@@ -56,13 +56,15 @@ class SdkScriptRequest(CapturedSourceRequest):
         """
         if not HeavyRun.holding():
             raise RuntimeError("SDK execution requires heavy-run admission")
+        package = ReceiptJournal.default().source(self.operation)
+        worker = package / Path(sdk_worker.__file__).resolve().relative_to(ChildSearchPath.package_directory())
         paths = (
-            str(ChildSearchPath.package_directory().parent),
+            str(package.parent),
             str(Path(self.script).parent),
             *self.environment.search_path,
         )
         result = subprocess.run(
-            [str(RuntimeRef.running().python), "-I", str(Path(sdk_worker.__file__).resolve()), *paths],
+            [str(RuntimeRef.running().python), "-I", str(worker), *paths],
             input=self.source(), cwd=self.cwd, env=self.environment.child_environment(),
             capture_output=True, text=True, timeout=self.timeout,
         )
