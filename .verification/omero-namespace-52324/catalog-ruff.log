@@ -1,0 +1,15 @@
+nominal_refactor_advisor/type_checker_session.py:10:1: I001 [*] Import block is un-sorted or un-formatted
+nominal_refactor_advisor/type_checker_session.py:83:5: I001 [*] Import block is un-sorted or un-formatted
+nominal_refactor_advisor/type_checker_session.py:136:43: B039 Do not use mutable data structures for `ContextVar` defaults
+nominal_refactor_advisor/type_checker_session.py:227:46: B008 Do not perform function call `WholeScanRequest` in argument defaults; instead, perform the call within the function, or read the default from a module-level singleton variable
+nominal_refactor_advisor/type_checker_session.py:315:46: B008 Do not perform function call `WholeScanRequest` in argument defaults; instead, perform the call within the function, or read the default from a module-level singleton variable
+nominal_refactor_advisor/type_checker_session.py:394:13: PLR1730 [*] Replace `if` statement with `merged_ends[-1] = max(merged_ends[-1], end)`
+nominal_refactor_advisor/type_checker_session.py:962:69: B008 Do not perform function call `WholeScanRequest` in argument defaults; instead, perform the call within the function, or read the default from a module-level singleton variable
+nominal_refactor_advisor/type_checker_session.py:1195:9: RET501 [*] Do not explicitly `return None` in function if it is the only possible return value
+nominal_refactor_advisor/type_checker_session.py:1253:54: B008 Do not perform function call `WholeScanRequest` in argument defaults; instead, perform the call within the function, or read the default from a module-level singleton variable
+nominal_refactor_advisor/type_checker_session.py:1436:44: B008 Do not perform function call `AllBuiltExpressions` in argument defaults; instead, perform the call within the function, or read the default from a module-level singleton variable
+nominal_refactor_advisor/type_checker_session.py:1963:67: B008 Do not perform function call `WholeScanRequest` in argument defaults; instead, perform the call within the function, or read the default from a module-level singleton variable
+nominal_refactor_advisor/type_checker_session.py:2885:17: RUF059 Unpacked variable `shared` is never used
+Found 12 errors.
+[*] 4 fixable with the `--fix` option (1 hidden fix can be enabled with the `--unsafe-fixes` option).
+RUFF_EXIT=1
