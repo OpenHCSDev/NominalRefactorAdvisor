@@ -1,5 +1,18 @@
 # Product alias edits and native instance lifetime — WIP on draft1124
 
+## Actual small requested-scope growth: product-source-v11
+
+The new v10 control exposes a missing native state at the real receiver_types -> _build_asked -> _apply_delta_and_touched path: a newly selected secondary-root entry had a planned compiler address but no available file there. Its AST fallback answer alone would have hidden this. v10 exits1 with the retained original-path KeyError, log SHA256 d9a40acdfb14f41cdd24edc5863a5a5bd81b135921f4173761f960348b15f696.
+
+One owner call now materializes built_names through CompilerNamespaceSources.materialize before native update. v11 exits0 / PROCESS_EXIT0: asking for the actual isolated0.py call loads its canonical native state, supplies a native raw type at its original AST span, returns isolated0.Edge, and leaves the other39 entries absent. The previous full bounded controls also pass. No generated receiver or AST-fallback substitute counts.
+
+- type_checker_session.py SHA256 1ed6dae950872d321eb9c7b7c9a2775a5a8a651bf73e283188effe9c1b66a3a4
+- unchanged compiler_source_paths.py SHA256 0ab0f3dadfaf0854a9b0b3311b83c3f57d487661afe56f0316d2e24ea489d862
+- driver SHA256 4731ac481db21b5b15aec6d2d2e11f935a51922653cd96d0320eda78a45cf86f
+- product-source-control-v11.log SHA256 66f402fca61ad5c4cba933684da7c953b2f3d0474cd7697742f2491109049f8e
+
+Ruff comparison below is the v9 run, not a new v11 typing/structural claim. New names, provider deletion and split/speculative paths remain open.
+
 ## Fresh-diagnostic join: product-source-v9
 
 Rebased onto main015a4c8f, qualified product commit7d8533b89fd70eca9b6244a601e223b9b29dfd59. The v9 native control exits0 / PROCESS_EXIT0 with the same bounded outcomes below, including actual cold TypeErrors._built. It uses TypeErrors.options(); FineGrainedTypeErrors and its diagnostic view stay deleted. Conflict resolution retains native retirement and both update batches' touched modules/targets, not the retired diagnostic invalidator or error accumulator.
@@ -47,6 +60,6 @@ Scoped Ruff remains13 existing old-module findings, new module0, exit1. git diff
 
 ## Remaining before the coherent PR is ready
 
-Native metadata/layout must follow new/rebound canonical names, actual provider deletion and small requested-scope growth using original search geometry and stable available views. _path_by_module changes must not accidentally turn canonical namespace reselection at the same original into provider deletion. Split/speculative paths and provider capture still need reconciliation; encoding-changing proposed edits, no-projection builds and final package/stub/selective policy controls remain. Actual OMERO acceptance remains open.
+Native metadata/layout must follow new/rebound canonical names and actual provider deletion using original search geometry and stable available views. Existing-catalog small requested-scope growth passes v11 above. _path_by_module changes must not accidentally turn canonical namespace reselection at the same original into provider deletion. Split/speculative paths and provider capture still need reconciliation; encoding-changing proposed edits, no-projection builds and final package/stub/selective policy controls remain. Actual OMERO acceptance remains open.
 
 Forge's fresh diagnostic cut015a4c8f (#1127) is joined and separately qualified by v9 above. The old proof programs keep their historical imports/bytes; v8 remains evidence only for its original producer.

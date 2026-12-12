@@ -222,6 +222,18 @@ with corpus.activated():
     assert len(scoped._build_scope.unbuilt(scoped._path_by_module)) > 32
     assert not any(name in scoped._manager.graph for name, _path in extra_entries)
     assert scoped.receiver_types((span,))[span] == inferred
+    small_name, small_path = extra_entries[0]
+    small_module = next(module for module in parsed_sources.modules if module.file_path == str(small_path))
+    small_call = next(node for node in ast.walk(small_module.module) if isinstance(node, ast.Call))
+    small_coords = (small_call.lineno, small_call.col_offset, small_call.end_lineno, small_call.end_col_offset)
+    small_span = ReceiverSpan(str(small_path), *small_coords)
+    small_answer = scoped.receiver_types((small_span,))[small_span]
+    assert not scoped._failed, scoped.status
+    assert scoped._state_by_path[str(small_path)] is scoped._manager.graph[small_name]
+    assert small_coords in scoped._file_raw_types(str(small_path))
+    assert isinstance(small_answer, InferredReceiverType) and small_answer.classes == (f'{small_name}.Edge',), small_answer
+    assert not any(name in scoped._manager.graph for name, _path in extra_entries[1:])
+    print('ACTUAL_SMALL_REQUEST_GROWTH', small_span, small_answer, 'native raw type; other39 entries absent', flush=True)
     assert scoped._grow_to_whole_scan()
     assert all(name in scoped._manager.graph for name, _path in extra_entries)
     edge_name, edge_path = extra_entries[0]
