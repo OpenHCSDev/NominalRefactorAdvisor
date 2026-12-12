@@ -1,23 +1,29 @@
-## Draft: native namespace identities without duplicate-file refusal
+## 3 nominal identities preserved; actual OMERO cold build accepted
 
-Three distinct native Token identities in explicit-root controls; two short/full identities under default receiver options. Same file does not mean same Python class.
+The real OMERO plugin compiles under both `omero_openhcs.views` and `openhcs.omero.plugin.omero_openhcs.views` as distinct native module objects. Captured views/urls equal the original508f blobs. Actual cold diagnostics:0 files; actual receiver build:571 expressions,0 conflicting-name omissions. No failed operation was replayed.
 
-### Source and path owner
+### One source/address owner
 
-`CompilerNamespaceSources` prepares retained original providers, native lookup-granted names, explicit entries and virtual compiler addresses separately. Native bytes/encoding/newlines/stat/hash survive; package/typeshed policy boundaries remain. Cold errors and both receiver extraction scopes return original paths. Imported aliases cannot overwrite canonical receiver states. Reselecting an existing file under another already-granted native name preserves both aliases and provider bytes; ordinary edits reuse the path catalog.
+Cold diagnostics, receiver extraction and incremental seed/rebuild use CompilerNamespaceSources. Original module identity, retained bytes/stat and compiler-only addresses stay distinct. Native lookup grants aliases; provider rows do not become analysis entries. Original file and native namespace-directory provenance is restored at the boundary. Filename deduplication and TypeInfo relabelling are not used.
 
-### Inference lifecycle
+### Provider lifetime and native roster changes
 
-Seed, actual requested-scope growth and existing whole-rebuild helpers use the same preparation. A newly requested secondary-root entry now gets materialized before native update; its real native raw type is checked while the other39 entries stay absent. Real sync_overlay edits/restoration update both active aliases. Native dependency reachability retires instances and parent bindings while retaining available providers; reimport restores them. Bounded updated graph/parent symbols/receiver match a fresh build.
+Delete the canonical-roster-driven provider deletion. Native graph reachability retires instances/parents, leaving available providers intact. Catalog changes compare incoming original native grants before held-engine mutation; genuinely new/rebound bindings or changed grants use the existing fresh-build contract. Ordinary edits reuse the catalog and update every active alias. This corrects the earlier v15 in-place eligibility claim; its historical evidence and failed controls remain retained.
 
-### Fresh diagnostics retained
+### Actual lifecycle consumers
 
-Joined main015a4c8f / #1127. `TypeErrors.options()` remains the diagnostic policy. Its fresh build uses namespace preparation; no incremental diagnostic view, accumulator or compatibility facade returns.
+Native v28 exits0 through active-alias edits, original receiver paths, graph/parent retirement and reimport, small requested growth, whole rebuild, new/rebound catalogs, entry-only and physical-provider removal, real speculative split/follow-up answer consumption and deferred native flush. Speculative text deltas cannot sneak a new catalog into the parent.
 
-### Evidence and unfinished work
+Provider capture uses the same address owner and retains original identities/bytes; full native graph capture passes. It has no indexed product callers and is not claimed as a new live import-closure/admission route.
 
-`PRODUCT-ALIAS-LIFECYCLE-QUALIFICATION.md` pins v9/v11 source/driver/log hashes: mypy2.3.0, exit0. The v10 missing-native-state failure remains recorded. Actual cold builder, cold/requested receivers, inference edits, retirement/reimport, actual small-scope growth and direct whole-growth helpers pass. Scoped Ruff matches main's12 existing findings; new module0. These controls are not complete typing, native NRA NEW0, another backend, or actual OMERO acceptance.
+### Policy and typing
 
-`PRODUCT-CANONICAL-SELECTION-QUALIFICATION.md` pins native v15 and the retained v12 failure. The path-owner module passes fresh mypy (one file); engine/package typing remains unclaimed.
+Five product/native comparisons preserve ALL graph origins and diagnostics: regular packages, split namespace packages, module-over-namespace, stub-over-source and no projection. The stronger comparison caught a namespace-directory origin leak, now fixed from original native finder evidence.
 
-Still unfinished: genuinely new name/original bindings, actual provider removal, split/speculative lifecycle and original-address provider capture; final package/stub/selective and encoding-change checks; actual OMERO acceptance without original-operation replay. Keep this PR draft.
+Focused mypy found14 owned engine errors; after repair neither changed product module reports an error.865 imported-module errors remain, exit1; this is not package-clean typing or a baseline NEW count. git diff --check passes. No full NRA NEW0 claim.
+
+### PyQt remains separately scoped
+
+At published PyQt head d6bdce830, the native package build reached distinct `pyqt_reactive`/`src.pyqt_reactive` objects and exact byte checks. A second cold build in that first control hit its150-second limit; the separate cold-only control now completes exit0 over155 actual package entries, producing76 diagnostic files rather than a duplicate-module failure. This is cold namespace preparation, not zero errors or a completed PyQt diff audit. No original audit replay, Qt runtime authority, publication or installation is claimed here.
+
+Detailed receipts and hashes: `.verification/omero-namespace-52324/PRODUCT-FINAL-NAMESPACE-QUALIFICATION.md` and `PRODUCT-ROSTER-LIFECYCLE-QUALIFICATION.md`. Same coherent namespace repair throughout this PR; joined current-main fresh-diagnostic/source-provider changes without restoring deleted diagnostic machinery.
