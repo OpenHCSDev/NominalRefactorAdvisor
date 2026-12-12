@@ -20,7 +20,7 @@ from nominal_refactor_advisor.query_index import (
 )
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_root import QueryRoot
-from nominal_refactor_advisor.codemod_cli import ExtractCodemodVerb, MoveCodemodVerb, MovePackageCodemodVerb
+from nominal_refactor_advisor.codemod_arguments import ExtractArguments, MoveArguments, MovePackageArguments
 from nominal_refactor_advisor.query_records import (
     ClassDecl,
     QueryModuleRecord,
@@ -174,12 +174,12 @@ class DepsQueryVerb(UnscopedQueryVerb):
             slice_hint = SliceQueryVerb.example_command(
                 target=mod.import_name, root_override=str(index.root), min_lines=40,
             )
-            extract_hint = ExtractCodemodVerb.example_command(source=source_path, root=str(index.root))
+            extract_hint = ExtractArguments.example_command(source=source_path, root=str(index.root))
             lines.append(f"Next: {slice_hint}  |  {extract_hint}")
         else:
-            hints = [MoveCodemodVerb.example_command(source=source_path, root=str(index.root))]
+            hints = [MoveArguments.example_command(source=source_path, root=str(index.root))]
             if Path(rel_file).parent.as_posix() != ".":
-                hints.append(MovePackageCodemodVerb.example_command(
+                hints.append(MovePackageArguments.example_command(
                     source_dir=str(Path(source_path).parent), root=str(index.root),
                 ))
             lines.append("Next: " + "  |  ".join(hints))
@@ -788,7 +788,7 @@ class SliceQueryVerb(UnscopedQueryVerb):
                 roots_arg = ",".join(sample_syms[:4])
                 src_path = Path(index.module_source_path(mod.import_name))
                 dst_hint = src_path.with_name(f"{src_path.stem}_slice.py").as_posix()
-                extract_example = ExtractCodemodVerb.example_command(
+                extract_example = ExtractArguments.example_command(
                     source=str(src_path),
                     destination=dst_hint, roots=roots_arg, root=str(index.root),
                 )

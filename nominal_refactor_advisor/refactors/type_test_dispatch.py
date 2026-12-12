@@ -147,6 +147,11 @@ from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
     closed_parameter_call_argument_spans,
 )
+from nominal_refactor_advisor.dispatch_receiver import (
+    ClassDispatchReceiver,
+    DispatchReceiver,
+    InstanceDispatchReceiver,
+)
 from nominal_refactor_advisor.refactors.class_overlap import (
     is_typing_self_qualified_name,
     obsolete_import_edits,
@@ -159,11 +164,8 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
 
-class DispatchKind(ABC):
+class DispatchKind(DispatchReceiver, ABC):
     """Whether the tested value is an instance (`self`) or a class (`cls`)."""
-
-    receiver: ClassVar[str]
-    decorators: ClassVar[tuple[str, ...]] = ()
 
     @abstractmethod
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
@@ -199,10 +201,8 @@ class DispatchKind(ABC):
 
 
 @dataclass(frozen=True)
-class InstanceDispatchKind(DispatchKind):
+class InstanceDispatchKind(InstanceDispatchReceiver, DispatchKind):
     """Instance dispatch: plain method with `self`."""
-
-    receiver: ClassVar[str] = "self"
 
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
         match annotation:
@@ -248,11 +248,8 @@ class InstanceDispatchKind(DispatchKind):
 
 
 @dataclass(frozen=True)
-class ClassDispatchKind(DispatchKind):
+class ClassDispatchKind(ClassDispatchReceiver, DispatchKind):
     """Class dispatch: `@classmethod` with `cls`."""
-
-    receiver: ClassVar[str] = "cls"
-    decorators: ClassVar[tuple[str, ...]] = ("@classmethod",)
 
     def unwrap_annotation(self, annotation: ast.expr) -> ast.expr | None:
         match annotation:

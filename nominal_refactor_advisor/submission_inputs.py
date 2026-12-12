@@ -35,7 +35,7 @@ from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy, SourceRoot
 
 
 @dataclass(frozen=True)
@@ -509,12 +509,9 @@ class SubmittedModule:
 
 
 @dataclass(frozen=True)
-class SubmittedSourceRoot:
+class SubmittedSourceRoot(SourceRoot):
     """The complete admitted reader roster for one already resolved source root."""
 
-    root: Path
-    resolved_root: Path
-    mode: int
     identities: tuple[PythonModulePathIdentity, ...]
     source_bases: tuple[Path, ...]
 
@@ -531,8 +528,9 @@ class SubmittedSourceRoot:
             identity.resolved_path
             identity.declared_import_root
             identity.declared_resolved_path
+        admitted = SourceRoot.admit(root)
         return cls(
-            root, root.resolve(strict=True), root.stat().st_mode, identities, source_bases,
+            admitted.root, admitted.resolved_root, admitted.mode, identities, source_bases,
         )
 
     @property

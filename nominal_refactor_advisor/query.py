@@ -23,6 +23,7 @@ from nominal_refactor_advisor.query_records import matches_subtrees, normalize_s
 from nominal_refactor_advisor.query_root import QueryRoot
 from nominal_refactor_advisor.query_options import QueryOptions
 from nominal_refactor_advisor.query_verbs.base import QueryVerb
+from nominal_refactor_advisor.source_identity import SourceRoot
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:
     return dict(sorted(QueryVerb.__registry__.items()))
@@ -161,7 +162,9 @@ def run_query_argv(argv: Sequence[str]) -> int:
     try:
         QueryRoot.normalize(args)
         root_path = verb_cls.resolve_root(args)
-    except ValueError as error:
+        for root in (root_path, *(Path(root) for root in args.with_roots)):
+            SourceRoot.admit(root)
+    except (ValueError, OSError) as error:
         parser.error(str(error))
     cache_dir_override = Path(args.cache_dir) if args.cache_dir else None
     index = RepositoryQueryIndex.load(

@@ -21,7 +21,23 @@ from typing import ClassVar, cast
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
-from nominal_refactor_advisor.command_example import CommandExamples
+from nominal_refactor_advisor.codemod_arguments import (
+    AdoptMixinArguments,
+    BindLeadingArgArguments,
+    CodemodArguments,
+    ComposeBasesArguments,
+    DEFAULT_CLOSURE_MAX_SYMBOLS,
+    ExtractArguments,
+    ExtractMixinArguments,
+    HoistBaseArguments,
+    MoveArguments,
+    MovePackageArguments,
+    RebaseClassArguments,
+    RenameMemberArguments,
+    RenameParamArguments,
+    ReplacePatternArguments,
+    add_shared_codemod_flags,
+)
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.ast_tools import (
@@ -109,7 +125,7 @@ from nominal_refactor_advisor.refactors.parameter_rename import (
     RenameFunctionParameterOperation,
 )
 
-DEFAULT_CLOSURE_MAX_SYMBOLS = 200
+
 
 
 @dataclass(frozen=True)
@@ -1470,18 +1486,11 @@ def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
-class CodemodCliVerb(CommandExamples, ABC):
+class CodemodCliVerb(CodemodArguments, ABC):
     """One direct `nra codemod <verb>` subcommand."""
 
     verb_name: ClassVar[str]
     help_text: ClassVar[str]
-
-    command_prefix = ("nra", "codemod")
-
-    @classmethod
-    def configure_example_parser(cls, parser: argparse.ArgumentParser) -> None:
-        _add_shared_codemod_flags(parser)
-        cls.configure_parser(parser)
 
     @classmethod
     def concrete_members(cls) -> list[type[CodemodCliVerb]]:
@@ -1491,11 +1500,6 @@ class CodemodCliVerb(CommandExamples, ABC):
                 verbs.append(sub)
             verbs.extend(sub.concrete_members())
         return verbs
-
-    @classmethod
-    @abstractmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        raise NotImplementedError
 
     @classmethod
     @abstractmethod
@@ -1525,103 +1529,7 @@ class SingleOperationCodemodVerb(CodemodCliVerb):
         return (cls.build_operation(args),)
 
 
-class ExtractCodemodVerb(SingleOperationCodemodVerb):
-    verb_name = "extract"
-    help_text = (
-        "Extract a symbol dependency closure into a new or existing module "
-        "(relocates callers cleanly with zero TIME-3 re-export shims by default)"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("source", help="Source Python module file path")
-        parser.add_argument("destination", help="Destination Python module file path")
-        parser.add_argument(
-            "--roots",
-            action="append",
-            required=True,
-            help="Comma-separated (or repeatable) top-level symbol name(s) to extract",
-        )
-        parser.add_argument(
-            "--stop",
-            action="append",
-            default=[],
-            help=(
-                "Comma-separated (or repeatable) source symbol name(s) where upward "
-                "closure stops (destination imports them from source)"
-            ),
-        )
-        parser.add_argument(
-            "--max-symbols",
-            type=int,
-            default=DEFAULT_CLOSURE_MAX_SYMBOLS,
-            help=f"Maximum symbols allowed in the closure (default: {DEFAULT_CLOSURE_MAX_SYMBOLS})",
-        )
-        parser.add_argument(
-            "--preserve-exports",
-            action="store_true",
-            help="Keep source re-exports (TIME-3 compat mode; default omits shims and rewrites callers)",
-        )
-        parser.add_argument(
-            "--no-prune-source-exports",
-            action="store_true",
-            help=(
-                "Disable automatic pruning of moved names from the source module's static __all__ "
-                "when --preserve-exports is not set"
-            ),
-        )
-        parser.add_argument(
-            "--docstring",
-            default=None,
-            help="Optional module docstring for a newly created destination module",
-        )
-        parser.add_argument(
-            "--wire-package-init",
-            action="store_true",
-            help=(
-                "Register the destination submodule in its package __init__.py "
-                "(creating the __init__.py atomically if absent) so import-time "
-                "registrations fire on package import"
-            ),
-        )
-        parser.add_argument(
-            "--import-destination-from-source",
-            action="store_true",
-            help=(
-                "Emit a runtime import of the destination module in the source module "
-                "so importing the source continues executing destination import-time registrations"
-            ),
-        )
-        parser.add_argument(
-            "--existing-destination-owner",
-            action="store_true",
-            help=(
-                "Allow moving registered declarations into an existing runtime-imported "
-                "destination owner (or a destination that already runtime-imports the source) "
-                "without adding a reverse import in the source"
-            ),
-        )
-        parser.add_argument(
-            "--extract-base-below-subclasses",
-            action="store_true",
-            help=(
-                "Extract a registering base class below concrete subclasses that remain in "
-                "source (source runtime-imports destination; source subclasses stay loaded "
-                "via source's own callers/package without upward destination->source imports)"
-            ),
-        )
-        parser.add_argument(
-            "--registration-anchor",
-            dest="registration_anchors",
-            action="append",
-            default=[],
-            help=(
-                "Module every importer of the source's package loads (e.g. pkg/__init__.py); "
-                "it runtime-imports the source so subclasses left there still register. With no "
-                "other wiring flag it also runtime-imports the destination when moved declarations "
-                "register at import, once every registry reader is proved to load it first. Repeatable"
-            ),
-        )
+class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -1642,26 +1550,7 @@ class ExtractCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
-class MoveCodemodVerb(SingleOperationCodemodVerb):
-    verb_name = "move"
-    help_text = (
-        "Relocate a whole Python module to a new or existing (--into-existing) path "
-        "and rewrite all repo importers"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("source", help="Source Python module file path")
-        parser.add_argument("destination", help="Destination Python module file path")
-        parser.add_argument(
-            "--into-existing",
-            action="store_true",
-            help=(
-                "Cut over to an already-existing destination module (e.g. merged external "
-                "submodule): prove every imported symbol exists there, delete source, and "
-                "retarget all consumers without overwriting destination"
-            ),
-        )
+class MoveCodemodVerb(MoveArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -1672,28 +1561,7 @@ class MoveCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
-class MovePackageCodemodVerb(CodemodCliVerb):
-    verb_name = "move-package"
-    help_text = (
-        "Relocate an entire Python package directory topologically (upstream-first) "
-        "to a new or existing (--into-existing) package and rewrite all repo importers"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("source_dir", help="Source Python package directory path")
-        parser.add_argument(
-            "destination_dir", help="Destination Python package directory path"
-        )
-        parser.add_argument(
-            "--into-existing",
-            action="store_true",
-            help=(
-                "Cut over every module in source_dir to already-merged counterparts under "
-                "destination_dir (e.g. external submodule): prove symbol coverage, delete "
-                "source_dir modules, and retarget all consumers without touching destination_dir"
-            ),
-        )
+class MovePackageCodemodVerb(MovePackageArguments, CodemodCliVerb):
 
     @classmethod
     def build_operations(
@@ -1751,24 +1619,7 @@ class DissolveCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
-class HoistBaseCodemodVerb(SingleOperationCodemodVerb):
-    verb_name = "hoist-base"
-    help_text = (
-        "Hoist a capability base onto a common ancestor and prune redundant direct "
-        "descendant bases and unused imports"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the common base class")
-        parser.add_argument("target_class", help="Qualname of the common base class")
-        parser.add_argument("base_file", help="Python file declaring the hoisted capability base")
-        parser.add_argument("base_class", help="Qualname of the hoisted capability base")
-        parser.add_argument(
-            "--prepend",
-            action="store_true",
-            help="Prepend the hoisted base before existing bases on the common ancestor",
-        )
+class HoistBaseCodemodVerb(HoistBaseArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -1781,24 +1632,7 @@ class HoistBaseCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
-class RebaseClassCodemodVerb(CodemodCliVerb):
-    verb_name = "rebase-class"
-    help_text = (
-        "Replace one base of a class with another class (scanned or installed), "
-        "proving C3 and member owners, wiring the import and pruning the old one"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target", help="Class to rebase: `file.py:Class` or `pkg.mod:Class`")
-        parser.add_argument(
-            "--from", dest="old_base", required=True,
-            help="The base to replace: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`",
-        )
-        parser.add_argument(
-            "--to", dest="new_base", required=True,
-            help="The base to put in its place: `pkg.mod:Base`, `pkg.mod.Base` or `file.py:Base`",
-        )
+class RebaseClassCodemodVerb(RebaseClassArguments, CodemodCliVerb):
 
     @classmethod
     def build_operations(
@@ -1811,35 +1645,7 @@ class RebaseClassCodemodVerb(CodemodCliVerb):
         )
 
 
-class AdoptMixinCodemodVerb(CodemodCliVerb):
-    verb_name = "adopt-mixin"
-    help_text = (
-        "Add a shared mixin base to target classes, wire imports, drop redundant "
-        "overrides, and prune newly-unused imports atomically"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--base",
-            required=True,
-            help="Mixin base class as `path/to/file.py:Mixin` or `pkg.mod:Mixin`",
-        )
-        parser.add_argument(
-            "--targets",
-            nargs="+",
-            action="extend",
-            required=True,
-            help="Target class(es) adopting the mixin (`file.py:ClassA` or `pkg.mod:ClassA`)",
-        )
-        parser.add_argument(
-            "--drop-method",
-            "--drop-member",
-            dest="drop_methods",
-            action="append",
-            default=[],
-            help="Repeatable/comma-separated redundant method or attribute name(s) to delete from adopters",
-        )
+class AdoptMixinCodemodVerb(AdoptMixinArguments, CodemodCliVerb):
 
     @classmethod
     def build_operations(
@@ -1912,33 +1718,7 @@ class NewClassDestination:
         return f"{graph.required_module_name_for_file_path(package_init)}.{Path(self.file_path).stem}"
 
 
-class ExtractMixinCodemodVerb(CodemodCliVerb):
-    verb_name = "extract-mixin"
-    help_text = (
-        "Extract members from one class or identical declarations from several classes into a new mixin "
-        "(in a new or existing module) and make each class compose it, proving C3, "
-        "every member's owner, dataclass field order (kw_only) and imports"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--members", required=True, action="append",
-            help="Comma-separated members to move; additional --from classes must declare them identically",
-        )
-        parser.add_argument(
-            "--from", dest="sources", required=True, action="append",
-            help="Comma-separated classes (`Class` when unique, `pkg.mod.Class`, `pkg.mod:Class` "
-            "or `file.py:Class`); the first one's copy becomes the mixin's",
-        )
-        parser.add_argument(
-            "--to", dest="destination", required=True,
-            help="`path/to/module.py:Mixin`; the module is created when it does not exist",
-        )
-        parser.add_argument(
-            "--doc", default="",
-            help="The mixin's one-line docstring: what it owns (default names the selected members)",
-        )
+class ExtractMixinCodemodVerb(ExtractMixinArguments, CodemodCliVerb):
 
     @classmethod
     def build_operations(
@@ -1979,32 +1759,7 @@ def _class_symbol(spec: str, snapshot: CodemodSourceSnapshot) -> str:
     ).required_symbol(snapshot)
 
 
-class ComposeBasesCodemodVerb(CodemodCliVerb):
-    verb_name = "compose-bases"
-    help_text = (
-        "Declare one class composing a base subset several classes list and put it in "
-        "each class's bases in the subset's place, proving every MRO lookup unchanged"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "--bases", required=True, action="append",
-            help="Comma-separated bases every --from class lists (`Class`, `file.py:Class`, "
-            "`pkg.mod:Class` or `pkg.mod.Class`)",
-        )
-        parser.add_argument(
-            "--from", dest="sources", required=True, action="append",
-            help="Comma-separated classes listing every --bases class",
-        )
-        parser.add_argument(
-            "--to", dest="destination", required=True,
-            help="`path/to/module.py:Composite`; the module is created when it does not exist",
-        )
-        parser.add_argument(
-            "--doc", default="",
-            help="The composite's one-line docstring: what it is (default names the bases)",
-        )
+class ComposeBasesCodemodVerb(ComposeBasesArguments, CodemodCliVerb):
 
     @classmethod
     def build_operations(
@@ -2028,19 +1783,6 @@ class ComposeBasesCodemodVerb(CodemodCliVerb):
                 home_module=destination.module_name(snapshot),
             ),
         )
-
-
-def _add_annotation_import_flags(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--annotation",
-        default=None,
-        help="Optional replacement type annotation expression",
-    )
-    parser.add_argument(
-        "--add-import",
-        default=None,
-        help="Optional import statement added to files whose annotation is updated",
-    )
 
 
 class RenameCodemodVerb(CodemodCliVerb):
@@ -2134,18 +1876,7 @@ class FoldKeywordsCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
-class BindLeadingArgCodemodVerb(SingleOperationCodemodVerb):
-    verb_name = "bind-leading-arg"
-    help_text = (
-        "Bind a parameter every family method takes right after its receiver into a copy of "
-        "the receiver: `h.m(root)` becomes `h.at(root).m()`, and method bodies read `self.root`"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the family base")
-        parser.add_argument("target_class", help="Qualname of the family base")
-        parser.add_argument("parameter", help="The parameter to bind")
+class BindLeadingArgCodemodVerb(BindLeadingArgArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -2271,20 +2002,7 @@ class MethodToClassVarCodemodVerb(SingleOperationCodemodVerb):
         return method_to_classvar_operation(args.target_file, args.target_class, args.method_name)
 
 
-class RenameMemberCodemodVerb(SingleOperationCodemodVerb):
-    verb_name = "rename-member"
-    help_text = (
-        "Rename a class member across its family, typed reads, and dataclass constructor kwargs "
-        "(optionally updating its annotation)"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the class")
-        parser.add_argument("target_class", help="Qualname of the declaring class")
-        parser.add_argument("member_name", help="Existing member name")
-        parser.add_argument("new_name", help="Replacement member name")
-        _add_annotation_import_flags(parser)
+class RenameMemberCodemodVerb(RenameMemberArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -2317,23 +2035,7 @@ class DeleteMemberCodemodVerb(SingleOperationCodemodVerb):
         return delete_class_member_operation(args.target_file, args.target_class, args.member_name)
 
 
-class RenameParamCodemodVerb(SingleOperationCodemodVerb):
-    verb_name = "rename-param"
-    help_text = (
-        "Rename a function or method parameter across its declaration, body, family overrides, "
-        "and proved keyword call sites (optionally updating its annotation)"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("target_file", help="Python file declaring the function or method")
-        parser.add_argument(
-            "target_qualname",
-            help="Function name or Class.method qualname",
-        )
-        parser.add_argument("parameter_name", help="Existing parameter name")
-        parser.add_argument("new_name", help="Replacement parameter name")
-        _add_annotation_import_flags(parser)
+class RenameParamCodemodVerb(RenameParamArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -2347,52 +2049,7 @@ class RenameParamCodemodVerb(SingleOperationCodemodVerb):
         )
 
 
-class ReplacePatternCodemodVerb(SingleOperationCodemodVerb):
-    verb_name = "replace-pattern"
-    help_text = (
-        "Structurally match and rewrite an AST expression pattern ($X metavariables) across modules "
-        "with automatic import insertion and dead-import pruning"
-    )
-
-    @classmethod
-    def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "pattern",
-            help="Python expression template with $VAR metavariables",
-        )
-        parser.add_argument(
-            "replacement",
-            help="Replacement expression template referencing matched $VAR metavariables",
-        )
-        parser.add_argument(
-            "--bound-from",
-            default=None,
-            help="Optional producer expression that the primary $VAR local must be assigned from",
-        )
-        parser.add_argument(
-            "--add-import",
-            default=None,
-            help="Optional import statement added to every modified module",
-        )
-        parser.add_argument(
-            "--no-prune-unused-imports",
-            action="store_true",
-            help="Disable automatic removal of imports whose last module reference was replaced",
-        )
-        parser.add_argument(
-            "--file",
-            action="append",
-            default=[],
-            help="Restrict rewrites to specific Python file(s) (default: all modules under --root)",
-        )
-        parser.add_argument(
-            "--drop-dead-del",
-            action="store_true",
-            help=(
-                "Remove a `del x` the replacement reads x after, in the same scope, when no "
-                "original code reads x after it; any other `del` stays (and still refuses)"
-            ),
-        )
+class ReplacePatternCodemodVerb(ReplacePatternArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -2525,68 +2182,6 @@ def _registered_codemod_verbs() -> dict[str, type[CodemodCliVerb]]:
     }
 
 
-def _add_shared_codemod_flags(
-    parser: argparse.ArgumentParser,
-    *,
-    suppress_defaults: bool = False,
-) -> None:
-    def _default(value: object) -> object:
-        return argparse.SUPPRESS if suppress_defaults else value
-
-    parser.add_argument(
-        "--root",
-        action="append",
-        default=_default([]),
-        help=(
-            "Select source file(s) or directory root(s) to read (repeatable; default: .). "
-            "Automatic context may widen these paths to enclosing package roots; "
-            "admission also includes enclosing repositories as reader inputs. "
-            "Selection is not proof of complete observer/member coverage or a capacity guarantee."
-        ),
-    )
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        default=_default(False),
-        help="Write the proved edits to disk (default: dry-run simulation)",
-    )
-    parser.add_argument(
-        "--diff",
-        action="store_true",
-        default=_default(False),
-        help="Print unified diff for all created/modified/deleted files",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        default=_default(False),
-        help="Emit structured JSON execution report",
-    )
-    parser.add_argument(
-        "--exclude-tests",
-        action="store_true",
-        default=_default(False),
-        help="Skip test files when rewriting imports (default: include tests)",
-    )
-    parser.add_argument(
-        "--exclude-path",
-        action="append",
-        default=_default([]),
-        help="Path(s) or directory subtrees to exclude from the codemod snapshot",
-    )
-    parser.add_argument(
-        "--no-auto-context",
-        action="store_true",
-        default=_default(False),
-        help=(
-            "Disable automatic widening of selected --root read paths to enclosing package roots. "
-            "Admission still includes enclosing repositories as reader inputs. "
-            "This does not discharge outside-observer, member or C3 proof obligations, "
-            "or guarantee lower capacity requirements."
-        ),
-    )
-
-
 def _build_codemod_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=" ".join(CodemodCliVerb.command_prefix),
@@ -2603,7 +2198,7 @@ def _build_codemod_parser() -> argparse.ArgumentParser:
             "               relocate_module_operation('pkg/b.py', 'pkg/sub/b.py')], paths='.', apply=True)"
         ),
     )
-    _add_shared_codemod_flags(parser, suppress_defaults=False)
+    add_shared_codemod_flags(parser, suppress_defaults=False)
     subparsers = parser.add_subparsers(dest="verb", metavar="VERB")
     for verb_name, verb_cls in _registered_codemod_verbs().items():
         sub = subparsers.add_parser(
@@ -2611,7 +2206,7 @@ def _build_codemod_parser() -> argparse.ArgumentParser:
             help=verb_cls.help_text,
             description=verb_cls.help_text,
         )
-        _add_shared_codemod_flags(sub, suppress_defaults=True)
+        add_shared_codemod_flags(sub, suppress_defaults=True)
         verb_cls.configure_parser(sub)
     return parser
 

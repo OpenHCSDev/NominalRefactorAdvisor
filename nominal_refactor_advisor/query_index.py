@@ -58,6 +58,7 @@ from nominal_refactor_advisor.query_syntax import _RootSyntaxStamps, _SourceSynt
 from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
+    SourceRoot,
 )
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
@@ -895,7 +896,7 @@ class RepositoryQueryIndex:
     ) -> RepositoryQueryIndex:
         """Read the live root; supplied ASTs replace their disk readers before compilation."""
         t0 = time.perf_counter()
-        resolved_root = root.resolve()
+        resolved_root = SourceRoot.admit(root).resolved_root
         summaries = cls._summary_store(use_cache, cache_dir)
         stamps = summaries.root_stamps(resolved_root, include_tests)
         bases = cls.vendored_import_bases(resolved_root)

@@ -8,12 +8,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 
-from nominal_refactor_advisor.codemod_cli import (
-    AdoptMixinCodemodVerb,
-    HoistBaseCodemodVerb,
-    RenameMemberCodemodVerb,
-    RenameParamCodemodVerb,
-    ReplacePatternCodemodVerb,
+from nominal_refactor_advisor.codemod_arguments import (
+    AdoptMixinArguments,
+    HoistBaseArguments,
+    RenameMemberArguments,
+    RenameParamArguments,
+    ReplacePatternArguments,
 )
 from nominal_refactor_advisor.query_ast import member_source_span
 from nominal_refactor_advisor.query_limit import ResultLimit
@@ -275,11 +275,11 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 f"Next: {len(bypasses_found)} leaf subclass(es) bypass richer specialization(s) "
                 f"({top_spec}) — check MRO or hoist shared methods with:"
             )
-            lines.append("  " + AdoptMixinCodemodVerb.example_command(
+            lines.append("  " + AdoptMixinArguments.example_command(
                 base=f"<module>:{top_spec}", targets=(f"{index.module_source_path(sample_leaf.owner_module)}:{sample_leaf.local_qualname}",),
                 root=str(index.root),
             ))
-            lines.append("  " + HoistBaseCodemodVerb.example_command(
+            lines.append("  " + HoistBaseArguments.example_command(
                 target_file=str(index.module_source_path(sample_leaf.owner_module)), target_class=sample_leaf.local_qualname,
                 root=str(index.root),
             ))
@@ -764,11 +764,11 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
         if not is_external_owner:
             lines.append("")
-            rename_member = RenameMemberCodemodVerb.example_command(
+            rename_member = RenameMemberArguments.example_command(
                 target_file=str(index.module_source_path(owner_cls.owner_module)), target_class=owner_cls.local_qualname,
                 member_name=m_name, root=str(index.root),
             )
-            rename_parameter = RenameParamCodemodVerb.example_command(
+            rename_parameter = RenameParamArguments.example_command(
                 target_file=str(index.module_source_path(owner_cls.owner_module)), target_qualname=f"{owner_cls.local_qualname}.{m_name}",
                 root=str(index.root),
             )
@@ -1702,7 +1702,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
 
         if roster_hits or colliding_families:
             lines.append("")
-            pattern_hint = ReplacePatternCodemodVerb.example_command(root=str(index.root))
+            pattern_hint = ReplacePatternArguments.example_command(root=str(index.root))
             lines.append(
                 f"Next: derive rosters from {family_cls.short_name}.members_with(...) "
                 f"or rewrite repeated call sites via `{pattern_hint}`"

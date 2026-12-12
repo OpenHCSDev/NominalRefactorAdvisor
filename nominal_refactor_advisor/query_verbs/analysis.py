@@ -15,7 +15,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.codemod_cli import AdoptMixinCodemodVerb
+from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments
 from nominal_refactor_advisor.query_callers import (
     DirectCallEdge,
     StaticCallers,
@@ -601,7 +601,7 @@ def _find_parallel_method_contracts(
             f"{index.module_source_path(cls_rec.owner_module)}:{cls_rec.local_qualname}"
             for cls_rec, _m, rel_file in root_entries[:4]
         )
-        codemod_hint = AdoptMixinCodemodVerb.example_command(
+        codemod_hint = AdoptMixinArguments.example_command(
             targets=sample_targets, drop_methods=m_name, root=str(index.root),
         )
         clusters.append(

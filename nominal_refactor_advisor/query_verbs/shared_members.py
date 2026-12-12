@@ -24,7 +24,7 @@ from typing import ClassVar, cast
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.codemod_cli import ComposeBasesCodemodVerb, ExtractMixinCodemodVerb
+from nominal_refactor_advisor.codemod_arguments import ComposeBasesArguments, ExtractMixinArguments
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
@@ -45,7 +45,7 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
 
     @classmethod
     def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str:
-        return ExtractMixinCodemodVerb.example_command(
+        return ExtractMixinArguments.example_command(
             members=','.join(item.name for item in declarations), sources=','.join(sources), root=root,
         )
 
@@ -126,7 +126,7 @@ class BaseKind(SharedKind):
 
     @classmethod
     def next_command(cls, declarations: tuple[Declaration, ...], sources: tuple[str, ...], root: str) -> str:
-        return ComposeBasesCodemodVerb.example_command(
+        return ComposeBasesArguments.example_command(
             bases=','.join(item.text for item in declarations), sources=','.join(sources), root=root,
         )
 

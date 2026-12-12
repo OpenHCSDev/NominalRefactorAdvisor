@@ -15,7 +15,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.codemod_cli import AdoptMixinCodemodVerb, HoistBaseCodemodVerb
+from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, HoistBaseArguments
 from nominal_refactor_advisor.adoption_reach import (
     AdoptionCells,
     AdoptionMatrixPage,
@@ -750,11 +750,11 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 sample_targets = tuple(dict.fromkeys(site.target for site in sample_cap.hand_sites))
                 capability = index.classes_by_fqn[sample_cap.capability_fqn]
                 base_source = index.module_source_path(capability.owner_module)
-                adopt = AdoptMixinCodemodVerb.example_command(
+                adopt = AdoptMixinArguments.example_command(
                     base=f"{base_source}:{capability.local_qualname}",
                     targets=sample_targets, root=str(index.root),
                 )
-                hoist = HoistBaseCodemodVerb.example_command(root=str(index.root))
+                hoist = HoistBaseArguments.example_command(root=str(index.root))
                 lines.append(f"Next (by-hand wiring): {adopt}  |  {hoist}")
             if snap.zero_caller_rows:
                 sample_zero = snap.zero_caller_rows[0]
