@@ -2749,8 +2749,8 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
         for module in self.modules:
             syntax = module.syntax_index
             if not (
-                syntax.indexed_nodes_of_type(ast.Global)
-                or syntax.indexed_nodes_of_type(ast.Nonlocal)
+                syntax.node_indices_by_type.get(ast.Global)
+                or syntax.node_indices_by_type.get(ast.Nonlocal)
             ):
                 continue
             yield from self.source_projection(module).compact.flow_contexts
