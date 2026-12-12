@@ -24,6 +24,7 @@ from nominal_refactor_advisor.codemod_arguments import (
 )
 from nominal_refactor_advisor.query_ast import member_source_span
 from nominal_refactor_advisor.query_limit import ResultLimit
+from nominal_refactor_advisor.query_report_rows import TextReportRow
 from nominal_refactor_advisor.query_index import (
     QueryResult,
     RepositoryQueryIndex,
@@ -61,6 +62,17 @@ class DirectInheritedReceiverCall:
             f"    {self.method} ({self.file}:{self.line}): {self.receiver}(...) "
             f"queried class {self.queried_class}; constructor binding {self.constructor_binding}"
         )
+
+
+@dataclass(frozen=True)
+class ExternalAncestorMember(TextReportRow):
+    """An installed-source declaration, without a native lookup-winner claim."""
+
+    symbol: str
+    signature: str
+
+    def lines(self) -> list[str]:
+        return [f"    {self.symbol} ({self.location})", f"      {self.signature}"]
 
 
 @dataclass(frozen=True)
@@ -351,7 +363,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             for name in selected_names:
                 entries = method_owners.get(name, [])
                 if not entries:
-                    lines.append(f"    {name}: <not found in MRO>")
+                    lines.append(f"    {name}: <not found in indexed MRO>")
                     continue
                 winner_fqn, winner_member, winner_file = entries[0]
                 winner_short = winner_fqn.rsplit(".", 1)[-1]
@@ -370,6 +382,27 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                         f"      overridden: {member[3]} <- {owner_short} "
                         f"({owner_file}:{member[2]})"
                     )
+
+        external_members: list[ExternalAncestorMember] = []
+        for name in selected_names:
+            answer = index.resolve_external_mro_member(target, name)
+            if answer is None:
+                continue
+            owner, member, source = answer
+            external_members.append(ExternalAncestorMember(
+                location=f"{source}:{member[2]}",
+                symbol=f"{owner.fqn}.{member[0]}",
+                signature=member[3],
+            ))
+        external_member_scope = (
+            "first available installed-source ancestor declaration; "
+            "native MRO winner and descriptor dispatch unproved"
+        )
+        if external_members:
+            lines.append(f"  external ancestor members ({len(external_members)}):")
+            lines.append(f"  external member scope: {external_member_scope}")
+            for member_row in external_members:
+                lines.extend(member_row.lines())
 
         inherited_methods = {
             f"{entries[0][0]}.{name}": index.classes_by_fqn[entries[0][0]]
@@ -455,6 +488,8 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 ]
                 for name in selected_names
             },
+            "external_member_scope": external_member_scope,
+            "external_ancestor_members": [row.to_payload() for row in external_members],
             "inherited_factory_observation_scope": receiver_call_scope,
             "inherited_receiver_calls": [call.payload() for call in receiver_calls],
             "subclasses": [
