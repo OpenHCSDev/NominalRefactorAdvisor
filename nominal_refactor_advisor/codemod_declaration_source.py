@@ -49,7 +49,10 @@ from nominal_refactor_advisor.codemod_statement_source import (
 )
 from nominal_refactor_advisor.declaration_dependencies import (
     FunctionBindingABC,
-    FunctionParameterBinding,
+    FunctionBindingSelections,
+    FunctionNamedBindingsABC,
+    FunctionParameterBindings,
+    ModuleLexicalDependencyProjection,
 )
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
@@ -986,6 +989,80 @@ class FunctionBodyPrefixSourceAuthority(FunctionSuiteSourceAuthority):
 
 
 @dataclass(frozen=True)
+class FunctionReadProjectionABC(ABC):
+    """A source binding and its authored expression in the receiving frame."""
+
+    binding: FunctionBindingABC
+    expression: ast.expr
+    attribute_path: tuple[str, ...] = ()
+
+    @property
+    @abstractmethod
+    def required_parameter_roots(self) -> frozenset[str]:
+        raise NotImplementedError
+
+    @property
+    @abstractmethod
+    def replacement_source(self) -> str:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class ParameterAccessReadProjection(FunctionReadProjectionABC):
+    """The original strict projection onto one parameter access path."""
+
+    @cached_property
+    def reference(self) -> LexicalValueReference:
+        reference = LexicalValueReference.from_expression(self.expression)
+        if reference is None:
+            raise ValueError("Binding projection requires a Name/Attribute access path")
+        return reference
+
+    @property
+    def required_parameter_roots(self) -> frozenset[str]:
+        return frozenset((self.reference.root_name,))
+
+    @property
+    def replacement_source(self) -> str:
+        return ast.unparse(self.reference.as_expression())
+
+
+@dataclass(frozen=True)
+class AuthoredExpressionReadProjection(FunctionReadProjectionABC):
+    """A general expression; evaluation and effects remain author-owned."""
+
+    @property
+    def required_parameter_roots(self) -> frozenset[str]:
+        if any(
+            isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+            for node in ast.walk(self.expression)
+        ):
+            raise ValueError(
+                "Binding projection expressions cannot bind or delete names"
+            )
+        return frozenset()
+
+    @property
+    def replacement_source(self) -> str:
+        return f"({ast.unparse(self.expression)})"
+
+
+@dataclass(frozen=True)
+class FunctionProjectedRead:
+    """One actual inserted occurrence, preserving its lexical node identity."""
+
+    read: ast.expr
+    projection: FunctionReadProjectionABC
+    expression: ast.expr
+
+    @cached_property
+    def external_roots(self) -> tuple[ast.Name, ...]:
+        return ModuleLexicalDependencyProjection.from_module(
+            ast.Module(body=[ast.Expr(value=self.expression)], type_ignores=[])
+        ).external_name_references
+
+
+@dataclass(frozen=True)
 class FunctionBindingProjectionSourceAuthority(FunctionSourceAuthority):
     """Project owned binding reads onto an existing parameter's access path."""
 
@@ -995,11 +1072,24 @@ class FunctionBindingProjectionSourceAuthority(FunctionSourceAuthority):
         attribute_path: tuple[str, ...],
     ) -> tuple[ast.expr, ...]:
         """Narrow owned roots, rejecting writes and discarded comments."""
-        roots = binding.required_references()
+        return self.selected_accesses(
+            binding.binding_name, binding.required_references(), attribute_path
+        )
+
+    @cached_property
+    def parents(self) -> AstParentIndex:
+        return AstParentIndex.of(self.node)
+
+    def selected_accesses(
+        self,
+        binding_name: str,
+        roots: tuple[ast.Name, ...],
+        attribute_path: tuple[str, ...],
+    ) -> tuple[ast.expr, ...]:
         if not attribute_path:
             return roots
-        selector = LexicalValueReference(binding.binding_name, attribute_path)
-        parents = AstParentIndex.of(self.node).parent_by_node
+        selector = LexicalValueReference(binding_name, attribute_path)
+        parents = self.parents.parent_by_node
         reads = tuple(
             expression
             for root in roots
@@ -1024,46 +1114,154 @@ class FunctionBindingProjectionSourceAuthority(FunctionSourceAuthority):
         *,
         attribute_path: tuple[str, ...] = (),
     ) -> tuple[SourceTextSpanReplacement, ...]:
-        reads = self.selected_reads(binding, attribute_path)
-        if not reads:
+        return self.replacements_for_projections(
+            (
+                ParameterAccessReadProjection(
+                    binding, reference.as_expression(), attribute_path
+                ),
+            )
+        )
+
+    def replacements_for_expression(
+        self,
+        binding: FunctionBindingABC,
+        expression: ast.expr,
+        *,
+        attribute_path: tuple[str, ...] = (),
+    ) -> tuple[SourceTextSpanReplacement, ...]:
+        """Project authored reads without claiming equal evaluation or effects.
+
+        Parameters must remain parameters and free names must remain free at every
+        inserted occurrence. Calls may be repeated or reordered by this authored
+        substitution; preserving their effects is a separate obligation.
+        """
+        return self.replacements_for_projections(
+            (AuthoredExpressionReadProjection(binding, expression, attribute_path),)
+        )
+
+    def replacements_for_projections(
+        self, projections: tuple[FunctionReadProjectionABC, ...]
+    ) -> tuple[SourceTextSpanReplacement, ...]:
+        """Bind all source reads and all inserted roots once for this frame."""
+        if not projections:
+            return ()
+        source_node = projections[0].binding.node
+        if source_node.body is not self.node.body or any(
+            projection.binding.node is not source_node for projection in projections
+        ):
             raise ValueError(
-                f"Binding {binding.binding_name!r} has no owned reads to project"
+                "Binding projections must share the original function body"
             )
-        expressions = tuple(
-            ast.fix_missing_locations(
-                ast.copy_location(reference.as_expression(), read)
+        groups: dict[type[FunctionNamedBindingsABC], set[str]] = defaultdict(set)
+        owners: dict[str, type[FunctionNamedBindingsABC]] = {}
+        parameter_names = set(LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node))
+        for projection in projections:
+            binding = projection.binding
+            selection_type = type(binding).selection_type
+            if (
+                owners.setdefault(binding.binding_name, selection_type)
+                is not selection_type
+            ):
+                raise ValueError(
+                    f"Binding {binding.binding_name!r} has conflicting source roles"
+                )
+            groups[selection_type].add(binding.binding_name)
+            parameter_names.update(projection.required_parameter_roots)
+        selected = FunctionBindingSelections(
+            source_node,
+            tuple(
+                selection_type(source_node, frozenset(names))
+                for selection_type, names in groups.items()
+            ),
+        )
+        roots_by_name: dict[str, list[ast.Name]] = defaultdict(list)
+        for root in selected.required_references():
+            roots_by_name[root.id].append(root)
+        uses: list[FunctionProjectedRead] = []
+        seen: set[ast.expr] = set()
+        for projection in projections:
+            reads = self.selected_accesses(
+                projection.binding.binding_name,
+                tuple(roots_by_name[projection.binding.binding_name]),
+                projection.attribute_path,
             )
-            for read in reads
+            if not reads:
+                raise ValueError(
+                    f"Binding {projection.binding.binding_name!r} has no owned reads to project"
+                )
+            for read in reads:
+                if read in seen:
+                    raise ValueError("Binding projections select the same read twice")
+                seen.add(read)
+                expression = ast.fix_missing_locations(
+                    ast.copy_location(copy.deepcopy(projection.expression), read)
+                )
+                uses.append(FunctionProjectedRead(read, projection, expression))
+        source_body_nodes = frozenset(
+            ast.walk(ast.Module(body=source_node.body, type_ignores=[]))
         )
-        projected_function = copy.deepcopy(
-            self.node,
-            {id(read): expression for read, expression in zip(reads, expressions)},
+        source_globals = tuple(
+            root
+            for root in ModuleLexicalDependencyProjection.from_module(
+                ast.Module(body=[source_node], type_ignores=[])
+            ).external_name_references
+            if root in source_body_nodes
         )
-        carrier_reads = frozenset(
-            FunctionParameterBinding(
-                projected_function,
-                reference.root_name,
-            ).required_references()
+        source_parameters = FunctionParameterBindings(
+            source_node, LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(source_node)
+        ).required_references()
+        memo: dict[int, object] = {id(use.read): use.expression for use in uses}
+        rewritten = frozenset(memo)
+        projected_function = copy.deepcopy(self.node, memo)
+        projected_dependencies = ModuleLexicalDependencyProjection.from_module(
+            ast.Module(body=[projected_function], type_ignores=[])
         )
-        projected_roots = tuple(
-            node
-            for expression in expressions
-            for node in ast.walk(expression)
-            if isinstance(node, ast.Name)
+        projected_globals = frozenset(projected_dependencies.external_name_references)
+        for root in source_globals:
+            if self.copied_reference(root, memo) not in projected_globals:
+                raise ValueError(
+                    f"Unprojected global {root.id!r} is captured by the receiving frame"
+                )
+        preserved_parameters = tuple(
+            self.copied_reference(root, memo)
+            for root in source_parameters
+            if id(root) not in rewritten and id(root) in memo
         )
-        if not all(root in carrier_reads for root in projected_roots):
-            raise ValueError(
-                f"Projection root {reference.root_name!r} is captured by another scope"
-            )
-        replacement_source = ast.unparse(reference.as_expression())
+        names = frozenset(root.id for use in uses for root in use.external_roots)
+        required_parameters = (names & parameter_names) | frozenset(
+            root.id for root in preserved_parameters
+        )
+        parameter_reads = FunctionParameterBindings(
+            projected_function, required_parameters
+        ).required_references()
+        owned_parameters = frozenset(parameter_reads)
+        if any(root not in owned_parameters for root in preserved_parameters):
+            raise ValueError("Unprojected parameter is captured by the receiving frame")
+        owned = owned_parameters | projected_globals
+        for use in uses:
+            for root in use.external_roots:
+                if root not in owned:
+                    raise ValueError(
+                        f"Projection root {root.id!r} is captured by another scope"
+                    )
         return tuple(
             SourceTextSpanReplacement.from_offsets(
                 start_offset=span.start_offset,
                 end_offset=span.end_offset,
-                replacement_source=replacement_source,
+                replacement_source=use.projection.replacement_source,
             )
-            for read in reads
+            for use in uses
             for span in (
-                SourceTextSpan.from_offsets(self.geometry.required_node_offsets(read)),
+                SourceTextSpan.from_offsets(
+                    self.geometry.required_node_offsets(use.read)
+                ),
             )
         )
+
+    @staticmethod
+    def copied_reference(root: ast.Name, memo: dict[int, object]) -> ast.Name:
+        """Decode a retained Name occurrence from the standard deepcopy mapping."""
+        copied = memo[id(root)]
+        if not isinstance(copied, ast.Name):
+            raise ValueError("An unprojected reference changed its syntax kind")
+        return copied

@@ -137,6 +137,28 @@ class FunctionReturnProjectionTarget(ResolvedFunctionProjectionTarget):
 
     return_node: ast.Return
 
+    def required_placeholder(self) -> ast.Constant:
+        """An explicit terminal return slot, not an existing implementation."""
+        value = self.return_node.value
+        if (
+            self.return_node is not self.node.body[-1]
+            or not isinstance(value, ast.Constant)
+            or value.value is not Ellipsis
+        ):
+            raise ValueError(
+                "Tuple destination must end in an explicit `return ...` placeholder"
+            )
+        return value
+
+    def required_tuple_elements(self) -> tuple[ast.expr, ...]:
+        """Select fixed literal elements, never positions after runtime unpacking."""
+        value = self.return_node.value
+        if not isinstance(value, ast.Tuple):
+            raise ValueError("Return projection requires a literal tuple")
+        if any(isinstance(element, ast.Starred) for element in value.elts):
+            raise ValueError("Return tuple unpacking has no fixed element positions")
+        return tuple(value.elts)
+
     @staticmethod
     def from_return_location(
         context: CodemodSelectorContext,
