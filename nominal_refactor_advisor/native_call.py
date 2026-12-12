@@ -387,14 +387,6 @@ class NativePythonFunctionSource:
         source_span = self.compilation.function_source_span(self.function)
         return compact_function_flow_projection(parsed, source_span)
 
-    def require_builtin_at_call(
-        self, authority: CallAuthority, name: str, expected: NativeDeclaration
-    ) -> None:
-        """Join a creator lookup to the original invocation's activation cut."""
-        self.require_builtin_at_prefix(
-            authority.environment.kernel, authority.activation_prefix, name, expected
-        )
-
     def require_builtin_at_prefix(
         self,
         kernel: CapturedReferenceKernel,
@@ -507,8 +499,11 @@ class NativeMroRegistryLookupCall(NativeCallAuthority):
             raise ValueError(
                 "MRO registry lookup has unproved mapping or subscription behavior"
             )
-        source.require_builtin_at_call(
-            self, invocation.func.id, NativeDeclaration(next)
+        source.require_builtin_at_prefix(
+            self.environment.kernel,
+            self.activation_prefix,
+            invocation.func.id,
+            NativeDeclaration(next),
         )
         return source
 
