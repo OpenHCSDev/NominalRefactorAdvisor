@@ -41,6 +41,7 @@ from uuid import uuid4
 
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.compiler_source_paths import (
+    CompilerNamespaceDirectory,
     CompilerNamespacePath,
     CompilerSourcePaths,
 )
@@ -763,22 +764,22 @@ class CompilerNamespaceSources:
             if source.path is None:
                 raise ValueError(f"Compiler entry has no original path: {source.module}")
             granted[source.module] = Path(source.path)
-        for original in providers:
-            for parent in original.parents:
+        for provider in providers:
+            for parent in provider.parents:
                 if parent not in roots:
                     continue
-                relative = original.relative_to(parent)
+                relative = provider.relative_to(parent)
                 parts = (
                     relative.parts[:-1]
-                    if original.stem == "__init__"
-                    else (*relative.parts[:-1], original.stem)
+                    if provider.stem == "__init__"
+                    else (*relative.parts[:-1], provider.stem)
                 )
                 if not parts:
                     continue
                 name = ".".join(parts)
                 found = finder.find_module(name)
-                if isinstance(found, str) and os.path.abspath(found) == str(original):
-                    granted.setdefault(name, original)
+                if isinstance(found, str) and os.path.abspath(found) == str(provider):
+                    granted.setdefault(name, provider)
         originals = dict(granted)
         for original, source in canonical:
             path = Path(original)
@@ -798,25 +799,35 @@ class CompilerNamespaceSources:
             ]))
         view_roots: dict[Path, Path] = {}
         namespaces: list[CompilerNamespacePath] = []
-        for name, original in originals.items():
-            address = original
+        directories: dict[str, CompilerNamespaceDirectory] = {}
+        for name, provider in originals.items():
+            address = provider
             if project:
                 policy_root = next(
-                    (parent for parent in original.parents if parent in policy_roots),
+                    (parent for parent in provider.parents if parent in policy_roots),
                     common,
                 )
                 root = view_roots.setdefault(
                     policy_root, policy_root / ".nra-compiler-namespaces" / scope,
                 )
-                parts = name.split(".")
+                parts = tuple(name.split("."))
                 address = (
-                    root.joinpath(*parts, original.name)
-                    if original.stem == "__init__"
-                    else root.joinpath(*parts[:-1], parts[-1] + original.suffix)
+                    root.joinpath(*parts, provider.name)
+                    if provider.stem == "__init__"
+                    else root.joinpath(*parts[:-1], parts[-1] + provider.suffix)
                 )
-            namespaces.append(CompilerNamespacePath(name, str(original), str(address)))
+                for depth in range(1, len(parts)):
+                    parent_name = ".".join(parts[:depth])
+                    found_parent = finder.find_module(parent_name)
+                    if isinstance(found_parent, str) and filesystem.isdir(found_parent):
+                        directory_address = str(root.joinpath(*parts[:depth]))
+                        directories[directory_address] = CompilerNamespaceDirectory(
+                            parent_name, os.path.abspath(found_parent), directory_address,
+                        )
+            namespaces.append(CompilerNamespacePath(name, str(provider), str(address)))
         paths = CompilerSourcePaths(
             tuple(source.module for _path, source in canonical), tuple(namespaces),
+            tuple(directories.values()),
         )
         if project:
             options.mypy_path = [
@@ -1032,7 +1043,9 @@ class TypeCheckerSession(ABC):
 
     @staticmethod
     def capture_compiler_providers(
-        corpus: SubmittedSourceCorpus, graph: Mapping[str, State], filesystem: FileSystemCache,
+        corpus: SubmittedSourceCorpus,
+        graph: Mapping[str, State],
+        compiler_sources: CompilerNamespaceSources,
     ) -> SubmittedSourceCorpus:
         """Capture a successor corpus from actual, still-current compiler reads.
 
@@ -1040,11 +1053,12 @@ class TypeCheckerSession(ABC):
         Unseen providers, negative lookups and generative readers stay OPEN.
         """
         files = {source.identity.resolved_path: source for source in corpus.files}
+        filesystem = compiler_sources.filesystem
         hash_digest = importlib.import_module('mypy.util').hash_digest
         for module_name, state in graph.items():
-            if state.path is None:
+            if state.path is None or filesystem.isdir(state.path):
                 continue
-            path = Path(state.path)
+            path = Path(compiler_sources.paths.original_path(state.path))
             if path.suffix not in ('.py', '.pyi'):
                 raise ValueError(f'Compiler provider is not retained Python source: {path}')
             if state.path not in filesystem.read_cache:
@@ -2047,7 +2061,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             **{
                 name: tuple(
                     dependency
-                    for dependency in (*state.ancestors, *state.dependencies)
+                    for dependency in chain(state.ancestors or (), state.dependencies)
                     if dependency in graph
                 )
                 for name, state in graph.items()
@@ -2216,9 +2230,9 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             if prefix is not None:
                 touched_modules.add(prefix)
         touched_paths = {
-            view.original
+            touched_view.original
             for module_name in touched_modules
-            if (view := self._compiler_sources.paths.by_module.get(module_name)) is not None
+            if (touched_view := self._compiler_sources.paths.by_module.get(module_name)) is not None
         }
         canonical_names: set[str] = set()
         for touched_path in touched_paths:

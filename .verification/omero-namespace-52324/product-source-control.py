@@ -93,6 +93,16 @@ with corpus.activated():
     assert len(errors[str(registry)]) == 1, errors
     assert 'Incompatible types' in errors[str(registry)][0], errors
     print('NATIVE_PRODUCT_SOURCE:', [token.fullname for token in tokens], errors, flush=True)
+    recaptured = TypeCheckerSession.capture_compiler_providers(
+        corpus, {view.module: result.graph[view.module] for view in aliases}, prepared,
+    )
+    assert {source.identity.resolved_path for source in recaptured.files} == {source.identity.resolved_path for source in corpus.files}
+    assert next(source.content for source in recaptured.files if source.identity.resolved_path == views.resolve()) == content
+    captured_graph = TypeCheckerSession.capture_compiler_providers(corpus, result.graph, prepared)
+    original_files = {source.identity.resolved_path for source in corpus.files}
+    observed_files = {Path(prepared.paths.original_path(state.path)).resolve() for state in result.graph.values() if state.path is not None and not filesystem.isdir(state.path)}
+    assert {source.identity.resolved_path for source in captured_graph.files} == original_files | observed_files
+    print('ACTUAL_ORIGINAL_ADDRESS_CAPTURE native alias and full graph states retain original identities/bytes; native namespace directories are not source files', flush=True)
     cold = TypeErrors._built(state)
     assert set(cold.by_file) == {str(registry)}, cold
     assert len(cold.by_file[str(registry)]) == 1, cold

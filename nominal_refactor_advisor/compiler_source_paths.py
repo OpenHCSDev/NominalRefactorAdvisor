@@ -21,6 +21,10 @@ class CompilerNamespacePath:
     address: str
 
 
+class CompilerNamespaceDirectory(CompilerNamespacePath):
+    """An original native namespace-package directory, never a source file."""
+
+
 @dataclass(frozen=True)
 class CompilerSourcePaths:
     """One path authority for canonical receiver queries and imported aliases.
@@ -32,11 +36,12 @@ class CompilerSourcePaths:
 
     canonical_names: tuple[str, ...]
     namespaces: tuple[CompilerNamespacePath, ...]
+    namespace_directories: tuple[CompilerNamespaceDirectory, ...] = ()
 
     def __post_init__(self) -> None:
         if len(self.by_module) != len(self.namespaces):
             raise ValueError("A compiler namespace has more than one path declaration")
-        if len(self.original_by_address) != len(self.namespaces):
+        if len(self.original_by_address) != len(self.namespaces) + len(self.namespace_directories):
             raise ValueError("Distinct compiler namespaces share one compiler address")
         for name in self.canonical_names:
             if name not in self.by_module:
@@ -49,7 +54,8 @@ class CompilerSourcePaths:
     @cached_property
     def original_by_address(self) -> Mapping[str, str]:
         return MappingProxyType(
-            {source.address: source.original for source in self.namespaces}
+            {source.address: source.original
+             for source in (*self.namespaces, *self.namespace_directories)}
         )
 
     @cached_property
@@ -65,7 +71,8 @@ class CompilerSourcePaths:
     def native_originals(self) -> Mapping[str, str]:
         """Names granted by original native lookup, independent of view addresses."""
         return MappingProxyType(
-            {name: source.original for name, source in self.by_module.items()}
+            {source.module: source.original
+             for source in (*self.namespaces, *self.namespace_directories)}
         )
 
     @cached_property
@@ -74,17 +81,13 @@ class CompilerSourcePaths:
             {name: self.by_module[name].original for name in self.canonical_names}
         )
 
-    @cached_property
-    def canonical_originals(self) -> frozenset[str]:
-        return frozenset(self.canonical_paths.values())
-
     def reselected(self, canonical: Mapping[str, str]) -> CompilerSourcePaths | None:
         """Select existing bindings; a new binding needs native source preparation."""
         for name, original in canonical.items():
             source = self.by_module.get(name)
             if source is None or source.original != original:
                 return None
-        return CompilerSourcePaths(tuple(canonical), self.namespaces)
+        return CompilerSourcePaths(tuple(canonical), self.namespaces, self.namespace_directories)
 
     def original_path(self, address: str) -> str:
         """Unprojected external provider paths keep their original identity."""
