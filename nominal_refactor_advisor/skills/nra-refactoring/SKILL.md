@@ -109,6 +109,31 @@ Decorator labels in source/query output are nominal syntax, not proof of the nat
 
 **Known OPEN boundary:** `add-param` and `rename-param` can return a clean preview while missing ordinary class constructions, including direct or inherited keyword callers. Do not treat a clean preview or exit0 as complete constructor migration. Keep the unproved sites OPEN and report the missing caller evidence to `#nra`; do not add a default to hide a missing migration. The constructor/caller repair owns this gap; reachability alone does not repair it.
 
+### Repair callers after an already-completed module cutover
+
+`ReplayGitModuleImportsOperation` discovers moves recorded as Git renames within one provider repository. Caller and provider trees may overlap: historical provider snapshots remain read-only while current callers are rewritten.
+
+A deletion in one repository and addition in another is not a Git rename. Supply that intended cutover explicitly with immutable source records, rather than guessing from basenames or recreating the deleted module:
+
+```python
+from nominal_refactor_advisor.codemod import (
+    GitModuleSource, RecordedGitModuleMove,
+    ReconcileGitModuleImportsOperation, run_codemod,
+)
+
+operation = ReconcileGitModuleImportsOperation(
+    caller_root="/work/core",
+    moves=(RecordedGitModuleMove(
+        before=GitModuleSource("/work/core", "OLD_COMMIT", "src/old_package/model.py"),
+        after=GitModuleSource("/work/registry", "NEW_COMMIT", "src/registry/model.py"),
+    ),),
+)
+result = run_codemod(operation, paths="/work/core", apply=False)
+print(result.unified_diff())
+```
+
+Each record freezes its revision and reads the tracked module and package identity from Git. Both operations use the same caller import-binding rewrite. Missing source/target bindings, ambiguous namespace pairs and historical star imports remain refusals. Review the full patch and exercise the real imported consumer before applying. The supplied pair declares the intended cutover; name availability and a clean rewrite do not prove arbitrary provider initialization, registration effects or runtime identity equivalence.
+
 ### Batch against the right source state
 
 Passing a list or tuple of operations to `run_codemod` creates **one reindexed stage per operation**, not one recipe against one snapshot. Later selectors see earlier projected output; application still writes the combined result transactionally:

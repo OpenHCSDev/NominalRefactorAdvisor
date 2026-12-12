@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import tomllib
+from abc import abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
@@ -14,6 +15,9 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_payload import (
+    CodemodPayloadRecord,
+    PayloadRecordArrayValueCodec,
+    PayloadRecordValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -99,8 +103,15 @@ class _HistoryModuleRedirect(WholeModuleNameRedirect):
             for statement in parsed.fact(ModuleNodeIndex).import_froms():
                 if source.module_path_identity.resolve_import_from_module(
                     imported_module=statement.module, level=statement.level
-                ) == source_name and any(alias.name == "*" for alias in statement.names):
-                    raise ValueError("Historical star imports need an explicit import-order proof")
+                ) != source_name:
+                    continue
+                for alias in statement.names:
+                    if alias.name == "*":
+                        raise ValueError("Historical star imports need an explicit import-order proof")
+                    if alias.name not in self.destinations:
+                        raise ValueError(
+                            f"Historical import {source_name}.{alias.name} has no recorded provider binding"
+                        )
         return super().consumer_edits(context, excluded_paths=excluded_paths)
 
 
@@ -210,54 +221,27 @@ class _RecordedModuleMove:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ReplayGitModuleImportsOperation(_CallerManifestScope, RepositorySourceReprovedOperation):
-    """Repair caller imports from Git-recorded moves; provider sources are read-only.
+class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceReprovedOperation):
+    """Rewrite callers through recorded modules, never editing historical providers.
 
-    References resolve to immutable commits at construction, so applying a saved
-    plan cannot silently follow a branch that changed after planning. Package
-    identities come from the recorded package files, not the current checkout.
+    Records declare the intended import cutover. Binding availability and caller
+    rewrites are checked here; arbitrary provider execution equivalence is not.
     """
 
-    provider_repository: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    source_revision: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    target_revision: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     caller_root: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
     def __post_init__(self) -> None:
-        repository = Repository(Path(self.provider_repository).resolve())
         caller = Path(self.caller_root).resolve()
         if not caller.is_dir():
             raise ValueError(f"Caller root is not a directory: {caller}")
-        if caller.is_relative_to(repository.path) or repository.path.is_relative_to(caller):
-            raise ValueError("Provider repository and caller tree must be separate")
-        object.__setattr__(self, "provider_repository", str(repository.path))
         object.__setattr__(self, "caller_root", str(caller))
-        object.__setattr__(self, "source_revision", repository.revision(self.source_revision))
-        object.__setattr__(self, "target_revision", repository.revision(self.target_revision))
 
-    def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...] = ()) -> tuple[_RecordedModuleMove, ...]:
-        repository = Repository(Path(self.provider_repository))
-        before = _GitPythonRevision(repository, self.source_revision)
-        after = _GitPythonRevision(repository, self.target_revision)
-        caller_sources = (*metadata, *(module.source for module in callers))
-        moves = tuple(
-            _RecordedModuleMove(before.module(old), after.module(new))
-            for change in repository.changes(self.source_revision, self.target_revision)
-            for old, new in change.moved()
-            if repository.python(old) and repository.python(new)
-            and before.identity(old).import_name != after.identity(new).import_name
-            and any(
-                before.identity(old).import_name.rpartition(".")[2] in source
-                for source in caller_sources
-            )
-        )
-        old_names = frozenset(move.before.module_name for move in moves)
-        new_names = frozenset(move.after.module_name for move in moves)
-        if old_names & new_names:
-            raise ValueError("Recorded module moves overlap old and new namespaces")
-        if len(old_names) != len(moves) or len(new_names) != len(moves):
-            raise ValueError("Recorded module moves have ambiguous package identities")
-        return moves
+    @abstractmethod
+    def recorded_moves(
+        self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...] = ()
+    ) -> tuple[_RecordedModuleMove, ...]:
+        """The immutable provider pairs declared by this operation."""
+        raise NotImplementedError
 
     def replay_proof(self, context: CodemodSelectorContext) -> tuple[tuple[_RecordedModuleMove, ...], CodemodSourceSnapshot, frozenset[str]]:
         def derive():
@@ -266,6 +250,12 @@ class ReplayGitModuleImportsOperation(_CallerManifestScope, RepositorySourceRepr
             metadata = tuple(snapshot.text_file(path).required_text(path)
                              for path in self.project_manifests(context))
             moves = self.recorded_moves(callers, metadata)
+            old_names = frozenset(move.before.module_name for move in moves)
+            new_names = frozenset(move.after.module_name for move in moves)
+            if old_names & new_names:
+                raise ValueError("Recorded module moves overlap old and new namespaces")
+            if len(old_names) != len(moves) or len(new_names) != len(moves):
+                raise ValueError("Recorded module moves have ambiguous package identities")
             provider_modules = tuple(module for move in moves for module in (move.before, move.after))
             proof = CodemodSourceSnapshot.from_modules(
                 ParsedModuleSet((*callers, *provider_modules))
@@ -286,3 +276,98 @@ class ReplayGitModuleImportsOperation(_CallerManifestScope, RepositorySourceRepr
             for group in move.entry_point_groups(self.caller_root)
             for edit in group.manifest_edits(proof, self)
         ))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReplayGitModuleImportsOperation(RecordedModuleImportsOperation):
+    """Repair caller imports from Git-recorded moves; provider sources are read-only.
+
+    References resolve to immutable commits at construction, so applying a saved
+    plan cannot silently follow a branch that changed after planning. Package
+    identities come from the recorded package files, not the current checkout.
+    """
+
+    provider_repository: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    source_revision: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target_revision: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        repository = Repository(Path(self.provider_repository).resolve())
+        object.__setattr__(self, "provider_repository", str(repository.path))
+        object.__setattr__(self, "source_revision", repository.revision(self.source_revision))
+        object.__setattr__(self, "target_revision", repository.revision(self.target_revision))
+
+    def recorded_moves(self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...] = ()) -> tuple[_RecordedModuleMove, ...]:
+        repository = Repository(Path(self.provider_repository))
+        before = _GitPythonRevision(repository, self.source_revision)
+        after = _GitPythonRevision(repository, self.target_revision)
+        caller_sources = (*metadata, *(module.source for module in callers))
+        moves = tuple(
+            _RecordedModuleMove(before.module(old), after.module(new))
+            for change in repository.changes(self.source_revision, self.target_revision)
+            for old, new in change.moved()
+            if repository.python(old) and repository.python(new)
+            and before.identity(old).import_name != after.identity(new).import_name
+            and any(
+                before.identity(old).import_name.rpartition(".")[2] in source
+                for source in caller_sources
+            )
+        )
+        return moves
+
+
+@dataclass(frozen=True)
+class GitModuleSource(CodemodPayloadRecord):
+    """A tracked module at one immutable commit, including its package identity."""
+
+    repository: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    revision: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+
+    def __post_init__(self) -> None:
+        repository = Repository(Path(self.repository).resolve())
+        path = PurePosixPath(self.path)
+        if path.is_absolute() or ".." in path.parts or not repository.python(self.path):
+            raise ValueError(f"Expected a repository-relative Python module: {self.path!r}")
+        revision = repository.revision(self.revision)
+        if str(path) not in repository.python_paths(revision, "."):
+            raise ValueError(f"Git revision {revision} does not track module {self.path!r}")
+        object.__setattr__(self, "repository", str(repository.path))
+        object.__setattr__(self, "revision", revision)
+        object.__setattr__(self, "path", str(path))
+
+    def parsed_module(self) -> ParsedModule:
+        return _GitPythonRevision(Repository(Path(self.repository)), self.revision).module(self.path)
+
+
+@dataclass(frozen=True)
+class RecordedGitModuleMove(CodemodPayloadRecord):
+    """An explicitly declared cutover; repositories need not share Git history."""
+
+    before: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+    after: GitModuleSource = codemod_payload_field(PayloadRecordValueCodec(GitModuleSource))
+
+    def recorded_move(self) -> _RecordedModuleMove:
+        return _RecordedModuleMove(self.before.parsed_module(), self.after.parsed_module())
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReconcileGitModuleImportsOperation(RecordedModuleImportsOperation):
+    """Repair later callers of explicit historical module cutovers.
+
+    This supports deletion in one repository and addition in another, including
+    callers inside the original provider tree. The records name intended moves;
+    matching names alone never discovers or authorizes a cutover.
+    """
+
+    moves: tuple[RecordedGitModuleMove, ...] = codemod_payload_field(
+        PayloadRecordArrayValueCodec(RecordedGitModuleMove)
+    )
+
+    def recorded_moves(
+        self, callers: tuple[ParsedModule, ...], metadata: tuple[str, ...] = ()
+    ) -> tuple[_RecordedModuleMove, ...]:
+        if not self.moves:
+            raise ValueError("Import reconciliation requires an explicit recorded module move")
+        return tuple(move.recorded_move() for move in self.moves)
