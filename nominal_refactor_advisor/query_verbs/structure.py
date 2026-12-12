@@ -1372,8 +1372,12 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
 class FieldQueryVerb(_BatchTargetQueryVerb):
     verb_name = "field"
-    help_text = "Cross-repo declarations, writes, and reads for one attribute/field name"
+    help_text = (
+        "Indexed attribute declarations, writes, and reads; "
+        "constructor-keyword caller coverage unproved"
+    )
     target_help = "Attribute or field name"
+    constructor_keyword_coverage = "unproved"
 
     @classmethod
     def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -1472,7 +1476,10 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
                 f"{other_total} other typed excluded)"
             ]
         else:
-            lines = [f"FIELD {field_name!r} in {index.root} ({total} sites: {summary_counts})"]
+            lines = [
+                f"FIELD {field_name!r} in {index.root} "
+                f"({total} indexed attribute sites: {summary_counts})"
+            ]
             typed_breakdown = [
                 f"{name} ({cnt})"
                 for name, cnt in sorted(
@@ -1487,6 +1494,10 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
                 )
                 lines.append(f"  receivers: {', '.join(typed_breakdown)}{extra_types}")
 
+        lines.append(
+            f"  constructor-keyword caller coverage: {cls.constructor_keyword_coverage} "
+            "(attribute sites are not a complete constructor-call search)"
+        )
         counts_json: dict[str, int] = {}
         sites_json: dict[str, list[dict[str, object]]] = {}
         limit = args.limit
@@ -1545,6 +1556,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
 
         payload: dict[str, object] = {
             "field": field_name,
+            "constructor_keyword_coverage": cls.constructor_keyword_coverage,
             "receiver": receiver_filter[0] if receiver_filter is not None else "",
             "in_subtrees": list(subtrees),
             "in_loop_only": in_loop_only,
