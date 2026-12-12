@@ -1,0 +1,69 @@
+VALID_SOURCE_CONSTRUCTION 0 str
+VALID_SOURCE_CONSTRUCTION 1 str
+BASELINE_FALSE_CONSTRUCTION_RETENTION 2 int
+BASELINE_FALSE_CONSTRUCTION_RETENTION 3 bool
+BASELINE_FALSE_CONSTRUCTION_RETENTION 4 NoneType
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-construction-source/qualified_name_controls.py", line 25, in <module>
+    entry.type_dictionary.require_admitted(execution.initial)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 4085, in require_admitted
+    self.entry.created_result.require_definition_application_argument()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 1214, in require_definition_application_argument
+    _ = self.entry.completed
+        ^^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 3440, in completed
+    _ = self.construction_admission
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/.local/share/uv/python/cpython-3.14.8-linux-x86_64-gnu/lib/python3.14/functools.py", line 1126, in __get__
+    val = self.func(instance)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 4066, in construction_admission
+    self.require_construction_inputs()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 3409, in require_construction_inputs
+    tail = self.native_tail
+           ^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 3453, in native_tail
+    _ = tail.completed
+        ^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 3805, in completed
+    receipt = self.receipt
+              ^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 3871, in receipt
+    receipt = completion.return_continuation(prefix)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 2867, in return_continuation
+    receipt = self.require_installation(prefix)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 2878, in require_installation
+    self.require_join(receipt.value)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 2558, in require_join
+    actual = self.native_value(value)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 1588, in native_value
+    return value.resolve(self)
+           ~~~~~~~~~~~~~^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/native_compilation.py", line 656, in resolve
+    return resolver._typed_native_value_resolution(self)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/source_execution.py", line 2650, in _typed_native_value_resolution
+    source.require_same_native_constant(value)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/native_declarations.py", line 201, in require_same_native_constant
+    self.require_constant_contents(other._native_constant_value())
+                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/native_declarations.py", line 264, in _native_constant_value
+    return self.require_native_scalar()
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/native_declarations.py", line 270, in require_native_scalar
+    value = self._native_scalar_value()
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/baseline-source/nominal_refactor_advisor/native_declarations.py", line 267, in _native_scalar_value
+    raise ValueError("Native scalar contents remain unproved")
+ValueError: Native scalar contents remain unproved
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-construction-source/qualified_name_controls.py", line 29, in <module>
+    assert mode=='candidate' and not valid,error
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Native scalar contents remain unproved

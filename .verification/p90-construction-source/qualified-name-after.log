@@ -1,0 +1,2 @@
+ACTUAL_NATIVE_CONSTRUCTION_REFUSED type __qualname__ must be a str, not int
+SOURCE_REFUSAL ValueError Native text requires an exact Unicode value

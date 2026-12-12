@@ -4763,6 +4763,16 @@ class CPythonClassConstructionField(StrEnum):
     ) -> None:
         value.require_class_construction_field(self, namespace)
 
+    def _require_qualified_name(
+        self,
+        value: CapturedReferenceResolution,
+        namespace: NamespaceCreationEvidenceABC,
+    ) -> None:
+        # type_new_set_ht_name consumes the final prepared field, not merely
+        # the compiler's original prologue value. It requires Unicode text.
+        value.require_closed()
+        value.require_native_text()
+
     def _require_documentation(
         self,
         value: CapturedReferenceResolution,
@@ -4794,6 +4804,7 @@ class CPythonClassConstructionField(StrEnum):
     SLOTS = "__slots__"
     CLASS_CELL = "__classcell__"
     CLASS_DICTIONARY_CELL = "__classdictcell__"
+    QUALIFIED_NAME = "__qualname__", _require_qualified_name
     # A lone surrogate, which no text encoding accepts. Built by chr so type checkers
     # infer str: mypy 2.3 crashes writing the literal '\ud800' to its UTF-8 cache.
     DOCUMENTATION = "__doc__", _require_documentation, chr(0xD800)

@@ -1,0 +1,11 @@
+START native-controls
+EXIT native-controls 0
+START birth-final
+EXIT birth-final 0
+START qualified-name-baseline
+EXIT qualified-name-baseline 1
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/qualify.py", line 25, in <module>
+    assert result.returncode in ((0,1) if name.startswith(('mypy','ruff')) else (0,)),name
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: qualified-name-baseline
