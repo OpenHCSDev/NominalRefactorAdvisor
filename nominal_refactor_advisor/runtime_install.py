@@ -18,6 +18,7 @@ import tomllib
 from uuid import uuid4
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.runtime_dependency_sources import RuntimeDependencySources
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef, RuntimeWrite
 
 
@@ -134,7 +135,7 @@ class RuntimeBuild(RuntimeBuildSettings):
             ref.python, "-I", "-m", "pip", "--isolated", "inspect", "--local",
         ], cwd=root, output=ref.environment_path)
         self.run([
-            ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_dependency_sources",
+            ref.python, "-I", "-m", RuntimeDependencySources.__module__,
         ], cwd=root)
         self.run([
             ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_probe",
@@ -160,7 +161,7 @@ class RuntimePublication:
         if actual_digest != self.ref.manifest.environment_sha256:
             raise ValueError(f"{self.ref.root}: installed environment receipt changed")
         self.settings.run([
-            self.ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_dependency_sources",
+            self.ref.python, "-I", "-m", RuntimeDependencySources.__module__,
         ], cwd=self.ref.root)
         self.check_skills()
         for name in self.ref.command_names:
