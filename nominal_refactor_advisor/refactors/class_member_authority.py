@@ -1656,13 +1656,13 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
 
 @dataclass(frozen=True)
 class ClassMemberMoveSelection:
-    """One source-proved member set moving upward to an existing authority."""
+    """One source-proved member set moving between existing class owners."""
 
     context: ClassMemberMoveProofContext
     members: tuple[ClassMemberPromotionStatement, ...]
 
     @classmethod
-    def require(
+    def selected(
         cls,
         snapshot: CodemodSourceSnapshot,
         source_class: ResolvedClassTarget,
@@ -1675,20 +1675,8 @@ class ClassMemberMoveSelection:
             )
         if source_class.target_id == destination_class.target_id:
             raise ValueError("Class-member promotion requires distinct class owners")
-        source_symbol = source_class.required_symbol(snapshot)
-        destination_symbol = destination_class.required_symbol(snapshot)
-        if (
-            destination_symbol
-            not in snapshot.required_class_family_index.ancestor_symbols(source_symbol)
-        ):
-            raise ValueError(
-                f"Destination class {destination_class.qualname!r} is not an ancestor "
-                f"of {source_class.qualname!r}"
-            )
         context = ClassMemberMoveProofContext.between(snapshot, source_class, destination_class)
-        requested_names = frozenset(member_names)
         members = ClassMemberPromotionStatement.selected(source_class.node, member_names)
-        resolved_names = tuple(member.name for member in members)
         destination_names = destination_class.bound_names
         collisions = destination_names.intersection(member_names)
         if collisions:
@@ -1696,8 +1684,30 @@ class ClassMemberMoveSelection:
                 f"Destination class {destination_class.qualname!r} already binds "
                 f"{tuple(sorted(collisions))!r}"
             )
-        for member in members:
-            member.require_safe_move(context)
+        return cls(context=context, members=members)
+
+    @classmethod
+    def require(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        source_class: ResolvedClassTarget,
+        destination_class: ResolvedClassTarget,
+        member_names: tuple[str, ...],
+    ) -> ClassMemberMoveSelection:
+        selection = cls.selected(snapshot, source_class, destination_class, member_names)
+        source_symbol = source_class.required_symbol(snapshot)
+        destination_symbol = destination_class.required_symbol(snapshot)
+        if destination_symbol not in snapshot.required_class_family_index.ancestor_symbols(
+            source_symbol
+        ):
+            raise ValueError(
+                f"Destination class {destination_class.qualname!r} is not an ancestor "
+                f"of {source_class.qualname!r}"
+            )
+        for member in selection.members:
+            member.require_safe_move(selection.context)
+        resolved_names = tuple(member.name for member in selection.members)
+        requested_names = frozenset(member_names)
         classes = snapshot.required_class_family_index.classes_by_symbol
         source_declaration = classes[source_symbol]
         destination_declaration = classes[destination_symbol]
@@ -1723,7 +1733,7 @@ class ClassMemberMoveSelection:
                         if previous_owner is source_declaration
                         else previous_owner,
                     )
-        return cls(context=context, members=members)
+        return selection
 
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         source = self.context.source
@@ -1748,7 +1758,7 @@ class ClassMemberMoveSelection:
                     ),
                 ),
                 rationale=rationale
-                or f"Promote class members into {destination.qualname!r}.",
+                or f"Move class members into {destination.qualname!r}.",
             ),
             *deletion.physical_edits(
                 file_path=deletion.file_path,
@@ -1756,14 +1766,14 @@ class ClassMemberMoveSelection:
                     tuple(member.statement for member in self.members)
                 ),
                 rationale=rationale
-                or f"Remove promoted members from {self.context.source_class.qualname!r}.",
+                or f"Remove moved members from {self.context.source_class.qualname!r}.",
             ),
         )
 
 
 @dataclass(frozen=True, kw_only=True)
-class PromoteClassMembersToAncestorOperation(RepositorySourceReprovedOperation):
-    """Move selected direct members into one existing nominal ancestor."""
+class MoveClassMembersOperationABC(RepositorySourceReprovedOperation):
+    """Shared selection and edits for moving direct members between existing owners."""
 
     destination: SourceRewriteTarget = codemod_payload_field(
         PayloadRecordValueCodec(SourceRewriteTarget)
@@ -1783,13 +1793,9 @@ class PromoteClassMembersToAncestorOperation(RepositorySourceReprovedOperation):
         ):
             raise ValueError("Class-member promotion requires Python identifiers")
 
+    @abstractmethod
     def selection(self, snapshot: CodemodSourceSnapshot) -> ClassMemberMoveSelection:
-        return ClassMemberMoveSelection.require(
-            snapshot,
-            ResolvedClassTarget.from_rewrite_target(snapshot, self.target),
-            ResolvedClassTarget.from_rewrite_target(snapshot, self.destination),
-            self.member_names,
-        )
+        """Prove the particular direction's change in member supply."""
 
     def source_edits_from_snapshot(
         self,
@@ -1807,6 +1813,19 @@ class PromoteClassMembersToAncestorOperation(RepositorySourceReprovedOperation):
                 selection.context.destination_class,
                 authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
             ),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PromoteClassMembersToAncestorOperation(MoveClassMembersOperationABC):
+    """Move selected direct members into one existing nominal ancestor."""
+
+    def selection(self, snapshot: CodemodSourceSnapshot) -> ClassMemberMoveSelection:
+        return ClassMemberMoveSelection.require(
+            snapshot,
+            ResolvedClassTarget.from_rewrite_target(snapshot, self.target),
+            ResolvedClassTarget.from_rewrite_target(snapshot, self.destination),
+            self.member_names,
         )
 
 
