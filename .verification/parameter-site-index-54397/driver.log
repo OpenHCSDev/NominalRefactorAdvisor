@@ -1,0 +1,16 @@
+START scaling
+EXIT scaling 0
+START parity
+EXIT parity 0
+START mypy-baseline
+EXIT mypy-baseline 0
+START mypy-candidate
+EXIT mypy-candidate 0
+START ruff-baseline
+EXIT ruff-baseline 1
+START ruff-candidate
+EXIT ruff-candidate 1
+MYPY 0 0 NEW []
+RUFF 1 1 NEW []
+PRODUCT_HASH e6dc1ffa254ecb81a9a9bcf29e0676ab619020b0fd2f7e28f4a3a7cc092a5981
+COMPLETE_RAW_SITE_INDEX_QUALIFICATION_NOT_NEW_NATIVE_DIFF_OR_CURRENT_VERDICT

@@ -8,6 +8,7 @@ import ast
 import keyword as keyword_module
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
@@ -39,7 +40,11 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.native_call import CallAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration
+from nominal_refactor_advisor.product_flow import (
+    CompactFlowContext,
+    CompactFunctionCall,
+    CompactFunctionDeclaration,
+)
 from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallResolution
 from nominal_refactor_advisor.refactors.answered_method import (
     AnsweredMethod,
@@ -66,22 +71,44 @@ class ParameterMethodCalls(AnsweredMethod):
     ) -> None:
         receivers.append(receiver)
 
+    @cached_property
+    def _call_sites_by_file(
+        self,
+    ) -> dict[str, dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]]:
+        return {}
+
+    def call_sites_for_file(
+        self, file_path: str,
+    ) -> dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]:
+        """Index raw occurrences once for a requested file; resolve none here.
+
+        Preserve all matching owners, contexts and calls in repository order.
+        In particular, repeated contexts at one span must remain ambiguous.
+        """
+        if file_path not in self._call_sites_by_file:
+            repository = self.snapshot.product_flow_repository
+            sites: dict[SourceByteSpan, list[tuple[CompactFlowContext, CompactFunctionCall]]] = {}
+            for module in repository.modules:
+                if module.file_path != file_path:
+                    continue
+                for context in repository.source_projection(module).compact.flow_contexts:
+                    if context.file_path != file_path:
+                        continue
+                    for call in context.flow.calls:
+                        sites.setdefault(call.target_use.source_span, []).append((context, call))
+            self._call_sites_by_file[file_path] = {
+                span: tuple(occurrences) for span, occurrences in sites.items()
+            }
+        return self._call_sites_by_file[file_path]
+
     def call_resolutions_for_target(
         self, file_path: str, span: SourceByteSpan,
     ) -> tuple[CompactFunctionCallResolution, ...]:
-        """Resolve every original occurrence at this exact site, not all calls.
-
-        Keep matching owners and their original order; duplicate contexts remain
-        visible to the caller's zero/one/many check. The repository is unchanged.
-        """
+        """Resolve only the selected site's original, multiplicity-preserved calls."""
         repository = self.snapshot.product_flow_repository
         return tuple(
             repository.resolve_function_call(context, call)
-            for module in repository.modules
-            if module.file_path == file_path
-            for context in repository.source_projection(module).compact.flow_contexts
-            for call in context.flow.calls
-            if context.file_path == file_path and call.target_use.source_span == span
+            for context, call in self.call_sites_for_file(file_path).get(span, ())
         )
 
     def declarations_for_targets(

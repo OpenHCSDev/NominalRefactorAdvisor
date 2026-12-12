@@ -31,6 +31,12 @@ The older original706 audit was native1/reaped/NEW9. Its retained findings drove
 
 No pytest/unit suites run. Native probes and bounded checker comparisons are separate evidence, not substitutes for missing execution authorities. Representative retained driver receipts: [class-cell owners](../../.verification/class-cell-owners-53917/driver.log), [binary identity pre-sort](../../.verification/capture-identity-53977/first-final/driver.log).
 
+## Review follow-up: raw-site indexing
+
+Review54397 identified a K-receiver by C-call rescan despite cached projections. The follow-up caches raw occurrences once per requested file/span, preserving owners, order and duplicates, then resolves only selected candidates. An actual1200-call source/profile control records one raw-owner scan with zero resolutions, then1200 selected resolutions with zero further scanner-owned projection visits; complete eager/scoped results agree. Resolver-transitive projection work is separate and is not claimed eliminated. Existing12-module/15-site ambiguity/missing controls pass; focused parameter-file mypy0/0 and Ruff1/1 introduced0. Two overbroad instrumentation assertions are retained/corrected, not product guard changes. This is no end-to-end timing claim.
+
+**4108 predates this review follow-up.** The table remains its exact older inputs; its NEW0 is not silently promoted to the changed parameter file. The current CURRENT13473 operation retains its separate immutable captured producer matching the table; neither that producer nor its inputs were edited or replayed.
+
 ## Remaining consumer work
 
 An explicitly authorized ONE fresh complete frozen CURRENT experiment, changed-producer operation `13473b92be954d969d03cc6d672017ca`, was already submitted before this bounded shipping request. Initial status QUEUED on shared memory capacity; no verdict/reaping/acceptance claimed here. Five producer bytes remain unchanged. Old53021/180-second records are preserved and not replayed.
