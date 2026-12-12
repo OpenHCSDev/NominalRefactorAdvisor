@@ -1,0 +1,72 @@
+I001 [*] Import block is un-sorted or un-formatted
+  --> nominal_refactor_advisor/operation_recovery.py:3:1
+   |
+ 1 |   """Read an existing operation with its owning runtime. Never resubmit it."""
+ 2 |
+ 3 | / from __future__ import annotations
+ 4 | |
+ 5 | | import argparse
+ 6 | | import json
+ 7 | | import math
+ 8 | | import subprocess
+ 9 | | import sys
+10 | | from collections.abc import Iterator, Sequence
+11 | | from contextlib import ExitStack, contextmanager
+12 | | from dataclasses import asdict, dataclass
+13 | | from pathlib import Path
+14 | |
+15 | | from zmqruntime.execution.responses import WireResponse
+16 | | from zmqruntime.messages import (
+17 | |     CancelRequest,
+18 | |     CancelResponse,
+19 | |     ExecutionRecord,
+20 | |     ExecutionStatus,
+21 | |     ExecutionStatusSnapshot,
+22 | |     PongResponse,
+23 | |     ProcessIdentity,
+24 | |     ResponseType,
+25 | | )
+26 | | from zmqruntime.timeouts import OperationDeadline
+27 | |
+28 | | from nominal_refactor_advisor.child_search_path import ChildSearchPath
+29 | | from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
+30 | | from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, HeavyRunConfig
+31 | | from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations, MemoryReservation
+32 | | from nominal_refactor_advisor.heavy_run_zygote import HeavyJobMemoryCost, HostMemory, repository_of
+33 | | from nominal_refactor_advisor.operation_identity import OperationIdentity
+34 | | from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RunReceipt
+35 | | from nominal_refactor_advisor.runtime_layout import RuntimeRef
+   | |______________________________________________________________^
+   |
+help: Organize imports
+   |
+29 | from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
+30 + from nominal_refactor_advisor.heavy_run_reservations import (
+31 +     HostMemoryReservations,
+32 +     MemoryReservation,
+33 + )
+34 | from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, HeavyRunConfig
+   - from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations, MemoryReservation
+   - from nominal_refactor_advisor.heavy_run_zygote import HeavyJobMemoryCost, HostMemory, repository_of
+35 + from nominal_refactor_advisor.heavy_run_zygote import (
+36 +     HeavyJobMemoryCost,
+37 +     HostMemory,
+38 +     repository_of,
+39 + )
+40 | from nominal_refactor_advisor.operation_identity import OperationIdentity
+   |
+
+PLW1510 `subprocess.run` without explicit `check` argument
+   --> nominal_refactor_advisor/operation_recovery.py:218:16
+    |
+216 |         )
+217 |         command[0] = str(owner.python)
+218 |         return subprocess.run(command).returncode
+    |                ^^^^^^^^^^^^^^
+219 |     with ExitStack() as observation:
+220 |         observer_exit = 0
+    |
+help: Add explicit `check=False`
+
+Found 2 errors.
+[*] 1 fixable with the `--fix` option.
