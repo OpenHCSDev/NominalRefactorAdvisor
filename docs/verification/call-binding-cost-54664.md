@@ -21,6 +21,10 @@ Programs and raw outputs are in `.verification/call-binding-cost/`.
 - A new native replacement with an unmigrated keyword caller still raises `CodemodPlanPreflightError / ComposedCallBindings`, naming `target.answer`. Its existing external-source-interference obligation remains OPEN; this is not an unexpected-keyword or activation proof. The uncaught negative control exits 1 and preserves the original source (`changed-call-application.log`).
 - Focused mypy checks both edited modules against an archived base package and the candidate: **8 → 8**, byte-identical diagnostic output, both EXIT1. This is not NEW0. Ruff's existing import/style findings remain recorded; no unrelated formatting was applied.
 
+## Original native diff audit
+
+Original operation `bcaf49c26e144558a7309dc503939205` was submitted once. Its client reached the 300-second bound while the baseline seed was running. Read-only recovery returns `ReapedRun`, complete, `execution_reaped=true`, native EXIT0 and **NEW0** for the two edited Python files, against fork point `47460d75`. It scanned 640 modules / 16,704,227 source bytes using published runtime `bff188d6`; diagnostic comparison is explicitly **fresh head against cached baseline**, not complete cold-base/head correctness. Raw recovery is retained in `original-audit-status.json`; the original was not resubmitted.
+
 ## Cost measurement and limits
 
 Two fresh unprofiled source-snapshot component runs per variant, same source text and operation-shaped deletion:
