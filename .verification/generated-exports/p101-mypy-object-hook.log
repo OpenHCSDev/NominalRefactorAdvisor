@@ -1,0 +1,101 @@
+{
+  "application": "train_offbox.application",
+  "topics": [
+    "execution_runtime",
+    "pipeline_model"
+  ],
+  "symbols": [
+    {
+      "topic": "pipeline_model",
+      "symbol": "core.FunctionStep",
+      "import": "arraypipe.steps.function_step.FunctionStep",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/steps/function_step.py",
+      "line": 23,
+      "signature": "(func: 'FunctionSpec | None' = None, **kwargs)"
+    },
+    {
+      "topic": "pipeline_model",
+      "symbol": "core.GlobalPipelineConfig",
+      "import": "arraypipe.config.pipeline_config.GlobalPipelineConfig",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/config/pipeline_config.py",
+      "line": 194,
+      "signature": "(materialization_results_path: Annotated[pathlib.Path, abbreviation('results_path')] = <factory>, materialize_runtime_artifacts: Annotated[bool, abbreviation('mat_artifacts')] = True, num_workers: Annotated[int, Gt(gt=0), abbreviation('W')] = 1, dataset_source: Annotated[type[arraypipe.dataset_sources.source.DatasetSourceChoice], abbreviation('source'), DatasetSourceChoices()] = <factory>, use_threading: Annotated[bool, abbreviation('threading')] = <factory>, multiprocessing_start_method: Annotated[arraypipe.config.pipeline_config.MultiprocessingStartMethod, abbreviation('mp_start')] = <factory>, auto_add_output_dataset: Annotated[bool, abbreviation('auto_add_output')] = False, partition_filter_config: arraypipe.config.streaming_config_base.PartitionFilterConfig = <factory>, step_partition_filter_config: arraypipe.config.streaming_config_base.StepPartitionFilterConfig = <factory>, streaming_defaults: arraypipe.config.streaming_config_base.StreamingDefaults = <factory>, zarr_config: arraypipe.config.pipeline_config.ZarrConfig = <factory>, tiff_config: arraypipe.config.pipeline_config.TiffConfig = <factory>, vfs_config: arraypipe.config.pipeline_config.VFSConfig = <factory>, dtype_config: arraypipe.config.pipeline_config.DtypeConfig = <factory>, processing_config: arraypipe.config.pipeline_config.ProcessingConfig = <factory>, source_bindings_config: arraypipe.config.pipeline_config.SourceBindingsConfig = <factory>, step_source_bindings_config: arraypipe.config.pipeline_config.StepSourceBindingsConfig = <factory>, sequential_processing_config: arraypipe.config.pipeline_config.SequentialProcessingConfig = <factory>, path_planning_config: arraypipe.config.pipeline_config.PathPlanningConfig = <factory>, step_materialization_config: arraypipe.config.pipeline_config.StepMaterializationConfig = <factory>, compilation_debug_config: arraypipe.config.pipeline_config.CompilationDebugConfig = <factory>) -> None"
+    },
+    {
+      "topic": "pipeline_model",
+      "symbol": "core.PipelineConfig",
+      "import": "arraypipe.config.pipeline_config.PipelineConfig",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/config/pipeline_config.py",
+      "line": 194,
+      "signature": "(**kwargs)"
+    },
+    {
+      "topic": "pipeline_model",
+      "symbol": "core.FunctionStepTransportAuthority",
+      "import": "arraypipe.callable.function_step_transport.FunctionStepTransportAuthority",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/callable/function_step_transport.py",
+      "line": 36,
+      "signature": "()"
+    },
+    {
+      "topic": "pipeline_model",
+      "symbol": "serialization.FunctionStepFormatter",
+      "import": "arraypipe.io.pycodify_formatters.FunctionStepFormatter",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/io/pycodify_formatters.py",
+      "line": 190,
+      "signature": "()"
+    },
+    {
+      "topic": "execution_runtime",
+      "symbol": "core.PipelineOrchestrator",
+      "import": "arraypipe.orchestrator.orchestrator.PipelineOrchestrator",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/orchestrator/orchestrator.py",
+      "line": 75,
+      "signature": "(dataset_root: 'Union[str, Path]', workspace_path: 'Optional[Union[str, Path]]' = None, *, pipeline_config: \"Optional['PipelineConfig']\" = None, resolved_config: 'GlobalPipelineConfig | None' = None, storage_registry: 'Optional[Any]' = None, selected_pipeline_path: 'Union[str, Path, None]' = None, progress_callback: 'Optional[Callable[[Dict[str, Any]], None]]' = None, transport_config: 'CheckoutZMQConfig' = ActiveApplicationZMQConfig(control_port_offset=1000, default_port=7777, ipc_socket_dir='ipc', ipc_socket_prefix='zmq', ipc_socket_extension='.sock', shared_ack_port=0, app_name='zmqruntime', server_poll_interval_seconds=0.01, client_host='localhost', server_host='*', transport_mode=<TransportMode.IPC: 'ipc'>, persistent=True, control_timeout_ms=5000, execution_submission_timeout_ms=30000, server_info_timeout_ms=500, server_scan_timeout_ms=200, client_connect_timeout_seconds=15.0, ports_per_server_type=10, compiled_artifact_ttl_seconds=1800.0))"
+    },
+    {
+      "topic": "execution_runtime",
+      "symbol": "core.FunctionStepTransportAuthority",
+      "import": "arraypipe.callable.function_step_transport.FunctionStepTransportAuthority",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/callable/function_step_transport.py",
+      "line": 36,
+      "signature": "()"
+    },
+    {
+      "topic": "execution_runtime",
+      "symbol": "runtime.PipelineExecutionSubmission",
+      "import": "arraypipe.runtime.zmq.zmq_execution_submission.PipelineExecutionSubmission",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/runtime/zmq/zmq_execution_submission.py",
+      "line": 44,
+      "signature": "(*, subject_id: 'SubjectIdentifier', pipeline_document: 'PipelineDocument', global_config: 'GlobalPipelineConfig', execution_subject_id: 'SubjectIdentifier | None' = None, selected_pipeline_path: 'SubjectIdentifier | None' = None, config_params: 'ZMQParams | None' = None, compile_artifact_id: 'str | None' = None, compile_only: 'bool' = False) -> 'None'"
+    },
+    {
+      "topic": "execution_runtime",
+      "symbol": "runtime.ZMQExecutionRequestPayload",
+      "import": "arraypipe.runtime.zmq.zmq_execution_signature.ZMQExecutionRequestPayload",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/runtime/zmq/zmq_execution_signature.py",
+      "line": 145,
+      "signature": "(*, identity: 'ZMQExecutionIdentity', compile_control: 'ZMQExecutionCompileControl', pipeline_code: 'str', config_transport: 'ZMQExecutionConfigTransport', client_address: 'str | None' = None) -> None"
+    },
+    {
+      "topic": "execution_runtime",
+      "symbol": "runtime.ZMQExecutionClient",
+      "import": "arraypipe.runtime.zmq.zmq_execution_client.ZMQExecutionClient",
+      "source": "../sol-arraypipe-training-map--P50--arraypipe/src/arraypipe/runtime/zmq/zmq_execution_client.py",
+      "line": 303,
+      "signature": "(port: 'int | None' = None, host: 'str | None' = None, persistent: 'bool | None' = None, progress_callback=None, transport_mode: 'TransportMode | None' = None, config: 'CheckoutZMQConfig' = ActiveApplicationZMQConfig(control_port_offset=1000, default_port=7777, ipc_socket_dir='ipc', ipc_socket_prefix='zmq', ipc_socket_extension='.sock', shared_ack_port=0, app_name='zmqruntime', server_poll_interval_seconds=0.01, client_host='localhost', server_host='*', transport_mode=<TransportMode.IPC: 'ipc'>, persistent=True, control_timeout_ms=5000, execution_submission_timeout_ms=30000, server_info_timeout_ms=500, server_scan_timeout_ms=200, client_connect_timeout_seconds=15.0, ports_per_server_type=10, compiled_artifact_ttl_seconds=1800.0), connection_status_callback: 'EndpointStartupStatusCallback | None' = None)"
+    }
+  ],
+  "openhcs_loaded": false,
+  "generated_config_registry_identity": true
+}
+ARCHITECTURE_CONSUMER_OK
+CURRENT_EXPORTS exact_lazy=true exact_replacement_global=true distinct=true
+MISSING_DICTIONARY_SLOT absent=true callback_verdict=none
+REBOUND_EXPORT_REFUSED Native dictionary binding changed after source entry
+RESTORED_CURRENT_SLOT historical_execution_proof=false
+P101_NATIVE_EXPORTS_EXIT=0
+COMPUTED_INPUT_NAMES ['LazyCompilationDebugConfig', 'LazyDtypeConfig', 'LazyPathPlanningConfig', 'LazyProcessingConfig', 'LazySequentialProcessingConfig', 'LazySourceBindingsConfig', 'LazyStepMaterializationConfig', 'LazyStepSourceBindingsConfig', 'LazyTiffConfig', 'LazyVFSConfig', 'LazyZarrConfig', 'PipelineConfig', '__annotations__', '__builtins__', '__cached__', '__conditional_annotations__', '__doc__', '__file__', '__loader__', '__name__', '__package__', '__spec__', 'global_pipeline_config']
+ACTUAL_MYPY_ERRORS
+P101_EXPORT_LOWERING_EXIT=0
+PROCESS_EXIT=0

@@ -854,6 +854,16 @@ class NamespaceEvidenceABC(ABC):
         self.require_key(key)
         return self._member(key)
 
+    def require_current_member(
+        self, key: NativeDictionaryKey
+    ) -> CapturedReferenceResolution | None:
+        """Require a current dictionary slot, not a callback or source execution.
+
+        None proves absence from this dictionary only. It does not prove that
+        module attribute lookup fails: a module hook may supply the attribute.
+        """
+        raise ValueError("Current dictionary-slot evidence remains unproved")
+
     def require_dictionary_contents_current(self, initial: InitialNativeIsland) -> None:
         """Require original exact-dictionary state at a native operation boundary."""
         raise ValueError("Native dictionary contents remain unproved")
@@ -1048,6 +1058,13 @@ class NativeNamespace(RecordedNamespace):
             raise ValueError(
                 "Native dictionary acquired an unproved key protocol"
             ) from error
+
+    def require_current_member(
+        self, key: NativeDictionaryKey
+    ) -> CapturedNativeObject | None:
+        self.require_key(key)
+        self.require_current_binding(key)
+        return self._member(key)
 
     def require_current_binding(self, key: NativeDictionaryKey) -> None:
         current = self.current_entries()
