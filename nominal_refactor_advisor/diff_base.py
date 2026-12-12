@@ -61,6 +61,7 @@ from nominal_refactor_advisor.result_reuse import ResultReuse, ReuseKey
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.fork_point_types import ForkPointIdentity, ForkPointKey
 from nominal_refactor_advisor.new_type_errors import type_errors_written
+from nominal_refactor_advisor.type_checker_session import SourceTexts
 from nominal_refactor_advisor.remembered_facts import remembered_facts_written
 from nominal_refactor_advisor.spelled_locations import spelled_locations_written
 from nominal_refactor_advisor.repeated_measurement import repeated_measurements_written
@@ -2582,7 +2583,7 @@ def run_diff_base_analysis(
                             ForkPointKey.of(
                                 repo_root=str(repo_root),
                                 fork_point=base_commit,
-                                base_sources=base_input.identity,
+                                base=SourceTexts(tuple(base_modules)),
                                 code=code_identity(),
                             ),
                         ),

@@ -39,6 +39,7 @@ from typing import ClassVar
 
 from zmqruntime.messages import ProcessIdentity
 
+from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations
 from nominal_refactor_advisor.heavy_run_progress import (
     HeavyRunProgress, QueuedMemoryProgress, RunningProgress, WaitingOnSeedProgress,
@@ -513,7 +514,9 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
         # One owned channel has no request-id multiplexing: replies cannot cross callers.
         with self._exchange:
-            self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(key, TextState(base.state))))
+            self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(
+                key, TextState(base.state), PythonModuleInputs.current(),
+            )))
             reply: ForkPointBuild = self.channel.recv()
             try:
                 if not isinstance(reply, ForkPointBuild):
