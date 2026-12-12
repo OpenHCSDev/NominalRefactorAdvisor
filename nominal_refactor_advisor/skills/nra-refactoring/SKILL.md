@@ -29,6 +29,8 @@ Use `nra query --help` and `nra codemod --help` for the complete inventory of th
 
 Batch targets in one call (`nra query mro A B C`), add `--include-tests` to index tests, and use `--in SUBTREE` where the verb's help offers filtering. Every query accepts `--root ROOT` before or after its verb; conflicting named roots fail. Use `--root FILE` for a single-file root: symbolic batch queries do not infer it from a positional file. `file-context` and `closure` accept files as targets. An explicit root keeps directory-shaped batch tokens as targets. With `nra-mcp` attached, call `nra_query` / `nra_query_batch` instead of the CLI.
 
+`symbol ClassName` and `mro ClassName` share indexed bases, record flags and MRO field evidence. Their JSON `value_summary` is source text, not a required/optional verdict: `field(kw_only=False)` and `field(metadata={})` still lack defaults, and explicit `MISSING` is not a default either. Both views mark constructor requiredness **unproved**. Use the actual constructor authority before assembling arguments or choosing a record-copy mechanism; a decorator label or stored-field list is not a generated dataclass or Pydantic signature.
+
 ## Rank possible next moves without writing source
 
 `nra path/to/small/package --search-refactors --search-depth 1 --search-width 1 --search-max-targets 8 --search-workers 1 --analysis-workers 1 --json` runs bounded lookahead over projected states. These are example bounds, not defaults or a cost guarantee. Inspect the running help for budget controls derived from `SearchBudget`; this can still be memory-intensive.
