@@ -2082,13 +2082,26 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             for module_name, _path, _text in changed
             if module_name not in self._path_by_module
         ]
+        if removed or entered or any(
+            self._path_by_module[module_name] != path
+            for module_name, path, _text in changed
+        ):
+            next_canonical = dict(self._path_by_module)
+            for module_name, _path in removed:
+                next_canonical.pop(module_name)
+            next_canonical.update(
+                (module_name, path) for module_name, path, _text in changed
+            )
+            self._compiler_sources.paths = self._compiler_sources.paths.reselected(next_canonical)
+        retained_originals = self._compiler_sources.paths.canonical_originals
         removed_views: dict[str, str] = {}
         for module_name, path in removed:
-            for view in self._compiler_sources.paths.by_original[path]:
-                if view.module in self._manager.graph:
-                    removed_views[view.module] = view.address
-                self._delete_memory_file(view.module, view.address)
-            self._delete_memory_file(module_name, path)
+            if path not in retained_originals:
+                for view in self._compiler_sources.paths.by_original[path]:
+                    if view.module in self._manager.graph:
+                        removed_views[view.module] = view.address
+                    self._delete_memory_file(view.module, view.address)
+                self._delete_memory_file(module_name, path)
             self._text_by_module.pop(module_name, None)
             self._path_by_module.pop(module_name, None)
             self._state_by_path.pop(path, None)
@@ -2157,7 +2170,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         built_changed = list(native_changed.items())
         built_removed = [
             (name, self._compiler_sources.paths.by_module[name].address)
-            for name, _path in built_removed
+            for name, path in built_removed if path not in retained_originals
         ]
         built_removed = list(dict((*built_removed, *removed_views.items())).items())
         self._manager.previous_targets_with_errors = set()
