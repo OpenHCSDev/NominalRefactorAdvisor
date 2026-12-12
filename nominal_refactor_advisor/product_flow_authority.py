@@ -1037,7 +1037,7 @@ class ProductFlowRepository(
         """Actual binding stores in another activation invalidate exact lookup."""
         writes: set[tuple[str, str]] = set()
         unproved_nonlocals: set[tuple[str, str]] = set()
-        for writer in self.flow_contexts:
+        for writer in self.iter_cross_scope_binding_contexts():
             global_names = frozenset(writer.flow.global_binding_names)
             nonlocal_names = frozenset(writer.flow.nonlocal_binding_names)
             if not global_names and not nonlocal_names:
@@ -1071,6 +1071,10 @@ class ProductFlowRepository(
     def iter_product_projections(self) -> Iterator[CompactProductFlowModuleProjection]:
         """Visit retained projections; source repositories supply their original demand."""
         yield from self.product_projections
+
+    def iter_cross_scope_binding_contexts(self) -> Iterator[CompactFlowContext]:
+        """Visit contexts that can declare global or nonlocal binding stores."""
+        yield from self.iter_flow_contexts()
 
     def iter_flow_contexts(self) -> Iterator[CompactFlowContext]:
         """Visit original contexts without materializing unrequested module graphs."""
@@ -2735,6 +2739,21 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
         """Preserve every original module without projecting unrequested successors."""
         for module in self.modules:
             yield self.source_projection(module).compact
+
+    def iter_cross_scope_binding_contexts(self) -> Iterator[CompactFlowContext]:
+        """Only declaration-bearing source can populate cross-scope binding names.
+
+        The flow collector starts both name sets empty and adds to them only
+        in visit_Global/visit_Nonlocal; unrelated modules need no flow graph.
+        """
+        for module in self.modules:
+            syntax = module.syntax_index
+            if not (
+                syntax.indexed_nodes_of_type(ast.Global)
+                or syntax.indexed_nodes_of_type(ast.Nonlocal)
+            ):
+                continue
+            yield from self.source_projection(module).compact.flow_contexts
 
     def _class_source(self, symbol: str) -> tuple[ParsedModule, ast.ClassDef] | None:
         declaration = self.class_index.class_for(symbol)

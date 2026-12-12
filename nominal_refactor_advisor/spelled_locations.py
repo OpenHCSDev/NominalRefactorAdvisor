@@ -331,17 +331,19 @@ def spelled_locations_written(
     findings: list[DiffGateFinding] = []
     for location, spelled in located.items():
         for site in spelled:
+            if not written(site):
+                continue
             others = tuple(f"{o.path}:{o.line}" for o in spelled if o is not site)
-            if others and written(site):
+            if others:
                 findings.append(LocationSpelledTwice(site, location, others))
     for key, uses in keyed.items():
         modules_spelling = {use.site.path for use in uses}
         set_somewhere = any(use.writes for use in uses)
         for use in uses:
-            others = tuple(f"{o.site.path}:{o.site.line}" for o in uses if o is not use)
             if not written(use.site):
                 continue
             if set_somewhere and len(modules_spelling) >= 2:
+                others = tuple(f"{o.site.path}:{o.site.line}" for o in uses if o is not use)
                 findings.append(EnvironmentFactSpelledTwice(use.site, key, others))
             elif not set_somewhere and key.startswith(owned_prefix):
                 findings.append(EnvironmentReadWithoutWriter(use.site, key))
