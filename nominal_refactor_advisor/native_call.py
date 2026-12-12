@@ -387,29 +387,34 @@ class NativePythonFunctionSource:
         source_span = self.compilation.function_source_span(self.function)
         return compact_function_flow_projection(parsed, source_span)
 
-    def require_builtin_at_call(
-        self, authority: CallAuthority, name: str, expected: NativeDeclaration
+    def require_builtin_at_prefix(
+        self,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+        name: str,
+        expected: NativeDeclaration,
     ) -> None:
-        """Join one creator-global lookup to entry facts and revalidate its dependencies."""
+        """Prove the current global/builtin at this cut, not later body execution."""
+        _ = self.definition
         code = self.function.__code__
         if name in (*code.co_varnames, *code.co_cellvars, *code.co_freevars):
             raise ValueError("Native body dependency is not a global/builtin lookup")
-        initial = authority.environment.kernel.initial
+        initial = kernel.initial
         globals_namespace = initial.namespace_for_storage(self.function.__globals__)
-        prefix = authority.activation_prefix
-        globals_namespace.require_available(authority.environment.kernel, prefix)
+        globals_namespace.require_available(kernel, prefix)
         # Revalidate the relevant mutable binding (including original absence),
         # never a cached validation receipt. Iteration admits keys before lookup.
         globals_namespace.require_current_binding(name)
-        captured = authority.environment.kernel._namespace_resolution(
+        captured = kernel._namespace_resolution(
             globals_namespace, name, prefix, frozenset()
         )
         if captured is None:
             builtins_namespace = initial.namespace_for_storage(
                 self.function.__builtins__
             )
+            builtins_namespace.require_available(kernel, prefix)
             builtins_namespace.require_current_binding(name)
-            captured = authority.environment.kernel._namespace_resolution(
+            captured = kernel._namespace_resolution(
                 builtins_namespace, name, prefix, frozenset()
             )
         if captured is None:
@@ -494,8 +499,11 @@ class NativeMroRegistryLookupCall(NativeCallAuthority):
             raise ValueError(
                 "MRO registry lookup has unproved mapping or subscription behavior"
             )
-        source.require_builtin_at_call(
-            self, invocation.func.id, NativeDeclaration(next)
+        source.require_builtin_at_prefix(
+            self.environment.kernel,
+            self.activation_prefix,
+            invocation.func.id,
+            NativeDeclaration(next),
         )
         return source
 
@@ -716,6 +724,18 @@ class NativeDefinitionApplicationAuthorityABC(NativeDeclarationFamily, ABC):
     def result(self) -> CapturedReferenceResolution:
         raise NotImplementedError
 
+    def attribute_namespace(
+        self, initial: InitialNativeIsland, attribute: str
+    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+        """Require transformed attribute storage, independently of returned identity.
+
+        An admitted native application may preserve its input object while changing
+        its dictionary. The selected authority must prove that dictionary's creation
+        and initial entries; its namespace then authenticates availability at the
+        consumer's admitted prefix and uses the existing mutation inventory.
+        """
+        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
+
     def require_plain_class_base(
         self,
         resolver: CapturedReferenceKernel,
@@ -729,10 +749,14 @@ class NativeDefinitionApplicationAuthorityABC(NativeDeclarationFamily, ABC):
 @dataclass(frozen=True, eq=False)
 class NativeDataclassDefinitionApplicationABC(
     CompactBranchPredicateResolverABC,
+    NativeDefinitionApplicationAuthorityABC,
     ABC,
 ):
     """Current dataclass source proving one in-place class transformation."""
 
+    # Factory-produced closures have no fixed native declaration to select by.
+    # Direct applications supply their captured native identity in the member.
+    native_declarations: ClassVar[tuple[NativeDeclaration, ...]] = ()
     application: SourceDefinitionApplicationAuthorityABC
 
     factory_declaration: ClassVar[NativeDeclaration] = (
@@ -888,14 +912,12 @@ class NativeDataclassDefinitionApplicationABC(
             raise ValueError("Native dataclass processor call binding is not exact")
 
     def require_processor_at_application(self) -> None:
-        environment = self.application.environment
-        namespace = environment.initial.namespace_for_storage(vars(dataclasses))
-        value = NamespaceMemberInventory(
-            environment.kernel,
-            namespace,
+        self.factory_source.source.require_builtin_at_prefix(
+            self.application.environment.kernel,
             self.application.application_prefix,
-        ).require_member(self.processor_declaration.declaration.__name__)
-        value.require_native_identity(self.processor_declaration)
+            self.processor_declaration.declaration.__name__,
+            self.processor_declaration,
+        )
 
     def require_factory_activation(self) -> None:
         """Require any earlier factory call before using its captured options."""
@@ -938,7 +960,6 @@ class NativeDataclassDefinitionApplicationABC(
 @dataclass(frozen=True, eq=False)
 class NativeDataclassDefinitionApplication(
     NativeDataclassDefinitionApplicationABC,
-    NativeDefinitionApplicationAuthorityABC,
 ):
     """Direct ``@dataclass`` application selected by captured function identity."""
 

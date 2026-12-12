@@ -823,6 +823,19 @@ class LexicalScopeBindingAuthority:
     """Recover names bound by one lexical scope without entering child scopes."""
 
     @staticmethod
+    def class_bound_name(class_name: str, name: str) -> str:
+        """Python's class-local private identifier spelling, not an import alias.
+
+        Inputs are parsed identifiers (already Unicode-normalized). Dunder and
+        dotted names keep their spelling; a class made only of underscores
+        contributes no private prefix.
+        """
+        if not name.startswith("__") or name.endswith("__") or "." in name:
+            return name
+        owner = class_name.lstrip("_")
+        return f"_{owner}{name}" if owner else name
+
+    @staticmethod
     def single_synchronous_function(
         nodes: Sequence[ast.stmt],
     ) -> ast.FunctionDef | None:
