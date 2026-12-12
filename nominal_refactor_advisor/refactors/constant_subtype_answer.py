@@ -60,6 +60,7 @@ from nominal_refactor_advisor.models import (
 )
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.query_ast import _function_signature
 from nominal_refactor_advisor.refactor_concepts import ConstantSubtypeAnswerConcept
 from nominal_refactor_advisor.refactors.class_overlap import (
     obsolete_import_edits,
@@ -1873,6 +1874,40 @@ class ConstantAnswerFamily:
             is_class_level=class_level_markers > 0 and instance_level_markers == 0,
         )
 
+    def existing_dispatch_summary(self, snapshot: CodemodSourceSnapshot) -> str:
+        """Show existing override declarations before proposing another family method.
+
+        These are source-backed choices for the owner to inspect, not a proof that
+        any existing behavior replaces the selected consumer branch.
+        """
+        classes = snapshot.class_overlap_verdicts.class_index.classes_by_symbol
+        declarations: dict[str, list[str]] = {}
+        for symbol in self.family_symbols:
+            indexed = classes[symbol]
+            target = ResolvedClassTarget.from_rewrite_target(
+                snapshot, source_rewrite_target(indexed)
+            )
+            for statement in target.node.body:
+                match statement:
+                    case ast.FunctionDef() | ast.AsyncFunctionDef():
+                        if statement.name != self.member_name:
+                            declarations.setdefault(statement.name, []).append(
+                                f"  {symbol}.{statement.name}: {_function_signature(statement)} "
+                                f"({indexed.file_path}:{statement.lineno})"
+                            )
+        rows = tuple(
+            row
+            for name, owners in sorted(declarations.items())
+            if len(owners) > 1
+            for row in owners
+        )
+        if not rows:
+            return ""
+        return (
+            "\nExisting family override declarations "
+            "(source evidence, not equivalence proofs):\n" + "\n".join(rows)
+        )
+
 
 def _method_header_text(
     function: FunctionNode, source_geometry: SourceTextGeometry
@@ -3055,6 +3090,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
             consumer for consumer, _t, _f, _s, needs_pick in resolved_consumers if needs_pick
         ]
         embedded_count = len(embedded_consumers)
+        existing_dispatches = family.existing_dispatch_summary(snapshot)
         consumers: list[ConstantAnswerPushConsumer] = []
         for consumer, consumer_target, function, _raw_site, needs_pick in resolved_consumers:
             if not needs_pick:
@@ -3076,7 +3112,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
                             f"embedded branch on `{metrics.member_name}` at "
                             f"{consumer.symbol}:{consumer.line} needs one matching entry in "
                             "`consumer_methods` (found "
-                            f"{len(matched)})",
+                            f"{len(matched)})" + existing_dispatches,
                             NeededInput.OWNER_PICK,
                         )
                     )
@@ -3107,7 +3143,8 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
                             f"multiple embedded branches ({embedded_count}) on `{metrics.member_name}` "
                             f"can push onto `{base_indexed.qualname}` ({sites}); supply `owner` "
                             f"`{metrics.consumer_symbol}` with `consumer_methods` entries "
-                            "(`line`, `name`, `judgement`) in `--codemod-owner-picks`",
+                            "(`line`, `name`, `judgement`) in `--codemod-owner-picks`"
+                            + existing_dispatches,
                             NeededInput.OWNER_PICK,
                         )
                     )
@@ -3116,7 +3153,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
                         f"embedded branch on `{metrics.member_name}` in `{consumer.symbol}` "
                         f"can push onto `{base_indexed.qualname}`; supply `owner` "
                         f"`{metrics.consumer_symbol}` with a method name and one-line judgement "
-                        "in `--codemod-owner-picks`",
+                        "in `--codemod-owner-picks`" + existing_dispatches,
                         NeededInput.OWNER_PICK,
                     )
                 )
@@ -3148,7 +3185,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(
             recipe_id=f"{finding.stable_id}-push-constant-subtype-answer",
             reason=(
                 f"Pushes branch consumer(s) of `{base_indexed.qualname}.{metrics.member_name}` "
-                "onto polymorphic methods on the family."
+                "onto polymorphic methods on the family." + existing_dispatches
             ),
         ).with_operation(operation)
         try:
