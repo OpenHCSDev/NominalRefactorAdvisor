@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from pathlib import Path
 
 
 from nominal_refactor_advisor.codemod_arguments import (
@@ -437,14 +436,9 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
         source_snippet = ""
         if args.source and mod_path:
-            raw_lines = Path(mod_path).read_text(
-                encoding="utf-8", errors="replace"
-            ).splitlines()
-            start = max(sym.start_line - 1, 0)
-            stop = min(sym.stop_line, len(raw_lines))
-            numbered = [
-                f"{ln:5d} | {raw_lines[ln - 1]}" for ln in range(start + 1, stop + 1)
-            ]
+            numbered = index.module_source_text(sym.owner_module).numbered_lines(
+                sym.start_line, sym.stop_line
+            )
             source_snippet = "\n".join(numbered)
             lines.append("  source:")
             lines.extend(f"  {line}" for line in numbered)
@@ -475,23 +469,15 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
     @staticmethod
     def _format_member_source(
-        mod_path: str,
+        index: RepositoryQueryIndex,
+        owner_module: str,
         cls_file: str,
         m_line: int,
         include_source: bool,
     ) -> tuple[str, int, str]:
-        if include_source and mod_path:
-            raw_text = Path(mod_path).read_text(
-                encoding="utf-8", errors="replace"
-            )
-            start_line, end_line = member_source_span(raw_text, m_line)
-            raw_lines = raw_text.splitlines()
-            start = max(start_line - 1, 0)
-            stop = min(end_line, len(raw_lines))
-            numbered = [
-                f"{ln:5d} | {raw_lines[ln - 1]}"
-                for ln in range(start + 1, stop + 1)
-            ]
+        if include_source:
+            start_line, end_line = member_source_span(index.module_source_tree(owner_module), m_line)
+            numbered = index.module_source_text(owner_module).numbered_lines(start_line, end_line)
             source_snippet = "\n".join(numbered)
             loc_str = (
                 f"{cls_file}:{start_line}-{end_line} "
@@ -681,7 +667,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             header = f"{header} (inherited by {requested_cls.fqn})"
         include_source = bool(args.source) or bool(args.all_sources)
         loc_str, end_line, source_snippet = cls._format_member_source(
-            mod_path, cls_file, m_line, include_source
+            index, owner_cls.owner_module, cls_file, m_line, include_source
         )
 
         limit = args.limit
@@ -782,7 +768,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 ov_mod_path = index.module_source_path(ov_cls.owner_module)
                 ov_rel = index.relpath(ov_mod_path)
                 ov_loc, _ov_end, ov_snippet = cls._format_member_source(
-                    ov_mod_path, ov_rel, ov_row[2], True
+                    index, ov_cls.owner_module, ov_rel, ov_row[2], True
                 )
                 if ov_snippet:
                     override_source_map[(ov_cls.fqn, ov_row[2])] = ov_snippet
@@ -957,7 +943,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if requested_ext_cls.fqn != owner_ext_cls.fqn:
             header = f"{header} (inherited by {requested_ext_cls.fqn})"
         loc_str, end_line, source_snippet = cls._format_member_source(
-            owner_source_path, owner_source_path, m_line, bool(args.source)
+            index, owner_ext_cls.owner_module, owner_source_path, m_line, bool(args.source)
         )
 
         limit = args.limit

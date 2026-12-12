@@ -33,6 +33,7 @@ from nominal_refactor_advisor.python_module_identity import (
     PythonModulePathIdentity,
 )
 from nominal_refactor_advisor.query_compilation import ModuleSummary, ModuleSummaryInput
+from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.query_ast_probes import (
     _bare_name_id,
     _CallFuncUnwrapProbe,
@@ -1118,10 +1119,9 @@ class _MemberSourceSpanVisitor(AstNodeVisitor):
             self._found = True
 
 
-def member_source_span(source_text: str, member_line: int) -> tuple[int, int]:
-    """Return `(start_line, end_line)` (including decorators) for a declaration at `member_line`."""
+def member_source_span(tree: ast.Module, member_line: int) -> tuple[int, int]:
+    """Locate a declaration in its admitted syntax, including its decorators."""
 
-    tree = ast.parse(source_text)
     visitor = _MemberSourceSpanVisitor(member_line)
     visitor.visit(tree)
     return visitor.span
@@ -1149,7 +1149,7 @@ class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
 
 
 def _summarize_module(
-    inputs: ModuleSummaryInput, tree: ast.Module,
+    inputs: ModuleSummaryInput, tree: ast.Module, source_text: QuerySourceText,
 ) -> ModuleSummary:
     module_name = inputs.import_name
     import_edges, top_bindings = _collect_imports(tree, inputs)
@@ -1289,6 +1289,7 @@ def _summarize_module(
     )
     return ModuleSummary(
         inputs=inputs,
+        source_text=source_text,
         record_factory=record_factory,
         references=tuple(collector.references),
         field_accesses=tuple(collector.field_accesses),
