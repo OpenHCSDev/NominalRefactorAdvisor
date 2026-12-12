@@ -1,0 +1,16 @@
+{
+  "before": ".verification/cold-capacity-v4/timing-3-parent",
+  "after": ".verification/cold-capacity-v4/timing-4-candidate",
+  "input_files_equal": true,
+  "cap_equal": true,
+  "plans": {
+    "before": [],
+    "after": []
+  },
+  "complete_records": {
+    "cold_summaries_equal": true,
+    "cold_identity_equal": true,
+    "warm_summaries_equal": true,
+    "warm_identity_equal": true
+  }
+}
