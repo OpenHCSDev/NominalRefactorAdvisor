@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import ctypes
 import marshal
+import sys
+import sysconfig
 import tokenize
 from abc import ABC, abstractmethod
 from collections.abc import (
@@ -3748,6 +3751,17 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Require a supported native wrapper over independently proved metadata."""
         raise ValueError("Native descriptor wrapping remains unproved")
 
+    def type_dictionary_storage(
+        self, declaration: NativeClassMroDeclaration
+    ) -> dict[NativeDictionaryKey, object]:
+        """Read actual type-dictionary identity, not a copied mapping-proxy view.
+
+        This exposes no source-created class birth or attribute-lookup law. A
+        caller must capture the storage in its initial island before making
+        frames and separately prove current bindings at its original use cut.
+        """
+        raise ValueError("Actual native type dictionary storage remains unproved")
+
     def require_type_descriptor_storage(
         self, name: str, constructor: NativeDeclaration
     ) -> None:
@@ -4811,6 +4825,31 @@ class CPythonClassConstruction(NativeCreationBackend):
         if declaration not in self.descriptor_wrappers:
             raise ValueError("Descriptor wrapping has no supported native contract")
         self.require_static_type_mro(declaration.declaration)
+
+    @cached_property
+    def _type_dictionary_getter(self) -> Callable[[type], object]:
+        # PYFUNCTYPE retains the GIL. PyType_GetDict is the CPython read-only
+        # borrowed-reference API; py_object retains its returned Python value.
+        return ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.py_object)(
+            ("PyType_GetDict", ctypes.pythonapi)
+        )
+
+    def type_dictionary_storage(
+        self, declaration: NativeClassMroDeclaration
+    ) -> dict[NativeDictionaryKey, object]:
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Native type storage requires its actual interpreter backend")
+        if sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or not sys._is_gil_enabled():
+            raise ValueError("Native type dictionary extraction requires a GIL-enabled build")
+        owner = declaration.declaration
+        if not isinstance(owner, type):
+            raise TypeError("Native type dictionary requires an actual type object")
+        storage = self._type_dictionary_getter(owner)
+        if type(storage) is not dict:
+            raise TypeError("Native type dictionary did not expose exact dictionary storage")
+        for key in storage:
+            self.require_dictionary_key(key)
+        return storage
 
     def require_type_descriptor_storage(
         self, name: str, constructor: NativeDeclaration
