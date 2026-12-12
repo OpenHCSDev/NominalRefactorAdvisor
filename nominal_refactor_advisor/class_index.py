@@ -26,7 +26,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import MISSING, Field, dataclass, field, fields, replace
-from enum import StrEnum
+from enum import StrEnum, auto
 from functools import (
     cache,
     cached_property,
@@ -48,6 +48,11 @@ from typing import (
     cast,
 )
 
+from nominal_refactor_advisor.call_binding import (
+    CompactFunctionParameter,
+    CompactFunctionSignature,
+    UndefaultedAnnotatedParameter,
+)
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.annotation_semantics import (
     NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
@@ -188,6 +193,7 @@ from nominal_refactor_advisor.enum_semantics import (
 )
 from nominal_refactor_advisor.export_tools import PYTHON_PUBLIC_EXPORT_ASSIGNMENT
 from nominal_refactor_advisor.lexical_bindings import (
+    CompactParameterKind,
     ImportBoundNameProjection,
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ScopeBindingCollector,
@@ -1131,6 +1137,52 @@ class OpenClassMember(ClassMemberLookup):
         return answers.open()
 
 
+class FieldDefaultPresence(StrEnum):
+    """Whether a captured value is the native dataclass missing sentinel."""
+
+    MISSING = auto()
+    PRESENT = auto()
+    OPEN = auto()
+
+    @classmethod
+    def of_expression(
+        cls,
+        value: ast.expr,
+        module_binding_snapshot: ModuleNominalBindingSnapshot | None = None,
+        class_aliases: dict[str, str] | None = None,
+        preceding_class_bound_names: frozenset[str] = frozenset(),
+    ) -> Self:
+        """Decode value shape once; names need their declaration-time binding."""
+
+        match value:
+            case (
+                ast.Constant() | ast.Tuple() | ast.List() | ast.Set() | ast.Dict()
+                | ast.Lambda() | ast.ListComp() | ast.SetComp() | ast.DictComp()
+                | ast.GeneratorExp() | ast.JoinedStr()
+                | ast.UnaryOp(operand=ast.Constant())
+            ):
+                return cls.PRESENT
+        if module_binding_snapshot is None:
+            return cls.OPEN
+        qualified = _class_scope_qualified_import_name(
+            module_binding_snapshot,
+            {} if class_aliases is None else class_aliases,
+            value,
+            preceding_class_bound_names,
+        )
+        if qualified == "dataclasses.MISSING":
+            return cls.MISSING
+        if (
+            qualified is None
+            and isinstance(value, ast.Name)
+            and module_binding_snapshot.resolves_unshadowed_builtin(
+                value.id, preceding_class_bound_names=preceding_class_bound_names
+            )
+        ):
+            return cls.PRESENT
+        return cls.OPEN
+
+
 class CompactDataclassFieldRole(StrEnum):
     """Dataclass field kinds with declaration-owned product admissibility."""
 
@@ -1151,6 +1203,10 @@ class CompactDataclassFieldRole(StrEnum):
         CompactProductAuthorityViolation.NON_INIT_FIELD,
         (),
         False,
+    )
+    INIT_ONLY_NON_INIT = (
+        auto(), False, True,
+        CompactProductAuthorityViolation.INIT_ONLY_FIELD, (), False,
     )
     INIT_ONLY = (
         "init_only",
@@ -1224,7 +1280,9 @@ class CompactDataclassFieldRole(StrEnum):
         """The call or reference a member's value makes, kept for the repository to judge."""
 
         value = statement.value
-        if self is not CompactDataclassFieldRole.DECLARED_BY_CALL or value is None:
+        if value is None:
+            return None
+        if not self.contributes_semantic_field and self is not CompactDataclassFieldRole.DECLARED_BY_CALL:
             return None
         if isinstance(value, ast.Call):
             callee = _class_scope_qualified_import_name(
@@ -1234,7 +1292,12 @@ class CompactDataclassFieldRole(StrEnum):
                 preceding_class_bound_names,
             )
             if callee is not None and not callee.startswith("math."):
-                return CompactFieldDeclarationCall.of_call(callee, value)
+                return CompactFieldDeclarationCall.of_call(
+                    callee, value,
+                    module_binding_snapshot=module_binding_snapshot,
+                    class_aliases=class_aliases,
+                    preceding_class_bound_names=preceding_class_bound_names,
+                )
         if isinstance(value, ast.Name | ast.Attribute):
             callee = _class_scope_qualified_reference_or_local_name(
                 module_binding_snapshot,
@@ -1333,7 +1396,11 @@ class CompactDataclassFieldDeclaration(NamedTuple):
     line: int
     role: CompactDataclassFieldRole
     binding: DataclassInitBinding
+    declaring_class_symbol: str
+    annotation_expression: str
     declaration_call: CompactFieldDeclarationCall | None = None
+    default_presence: FieldDefaultPresence = FieldDefaultPresence.OPEN
+    inherits_class_default: bool = False
 
     def binds_by_position(self, class_symbol: str) -> bool:
         """Whether a positional call to `class_symbol`'s generated `__init__`
@@ -1360,8 +1427,37 @@ class CompactDataclassFieldDeclaration(NamedTuple):
 
         if self.declaration_call is None:
             return self
+        role = (
+            index.field_role(self.declaration_call)
+            if self.role is CompactDataclassFieldRole.DECLARED_BY_CALL
+            else self.role
+        )
+        if (
+            role is CompactDataclassFieldRole.INIT_ONLY
+            and DataclassRuntimeDeclaration.for_qualified_name(self.declaration_call.callee) is None
+            and index.field_role(self.declaration_call) is CompactDataclassFieldRole.UNRESOLVED
+        ):
+            role = CompactDataclassFieldRole.UNRESOLVED
+        presence = self.default_presence
+        if (
+            self.declaration_call.called
+            and self.declaration_call.callee in index.signatures
+        ):
+            bare = index.declares_bare_field(self.declaration_call)
+            presence = (
+                FieldDefaultPresence.OPEN if bare is None
+                else FieldDefaultPresence.MISSING if bare
+                else FieldDefaultPresence.PRESENT
+            )
+        binding = self.binding
+        if (
+            not DataclassRuntimeDeclaration.FIELD.matches(self.declaration_call.callee)
+            and index.supplies(self.declaration_call, "kw_only")
+        ):
+            binding = DataclassInitBinding.UNKNOWN
         return self._replace(
-            role=index.field_role(self.declaration_call), declaration_call=None
+            role=role, declaration_call=None, default_presence=presence,
+            binding=binding,
         )
 
 
@@ -3766,8 +3862,80 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         }
 
     def construction_parameters(self, symbol: str) -> tuple[str, ...]:
-        """The positional parameters a call `symbol(...)` binds, in order: those
-        of the `__init__` the first dataclass along its declared MRO generates.
+        """The positional projection of the selected generated initializer."""
+
+        return tuple(
+            field.name for field in self.construction_fields(symbol)
+            if field.binds_by_position(symbol)
+        )
+
+    def construction_keyword_parameters(self, symbol: str) -> tuple[str, ...]:
+        """The keyword parameters the selected generated initializer accepts.
+
+        This selects the same initializer as positional binding; callers retain
+        the class-creation proof required by ``construction_fields``.
+        """
+
+        return tuple(
+            field.name for field in self.construction_fields(symbol)
+            if field.role.takes_init_parameter(f"`{symbol}`'s field `{field.name}`")
+        )
+
+    def construction_signature(self, symbol: str) -> CompactFunctionSignature:
+        """Bind the generated initializer through the shared call algebra.
+
+        Unknown defaults or field roles remain missing proof, not optional
+        parameters. This is a declaration signature, not a classmethod
+        specialization or execution receipt.
+        """
+
+        positional: list[CompactFunctionParameter] = []
+        keyword_only: list[CompactFunctionParameter] = []
+        positional_default_seen = False
+        for field in self.construction_fields(symbol):
+            if not field.role.takes_init_parameter(f"`{symbol}`'s field `{field.name}`"):
+                continue
+            if field.binding is DataclassInitBinding.UNKNOWN:
+                raise NeedsInput(f"`{symbol}.{field.name}` needs keyword-only binding", NeededInput.PROOF)
+            if field.default_presence is FieldDefaultPresence.OPEN:
+                raise NeedsInput(f"`{symbol}.{field.name}` needs its actual default value", NeededInput.PROOF)
+            if field.inherits_class_default:
+                owner_mro = self.declared_mro_authority.resolve(field.declaring_class_symbol).mro_type
+                if owner_mro is None:
+                    raise NeedsInput(f"`{field.declaring_class_symbol}` needs its MRO", NeededInput.PROOF)
+                if any(
+                    ancestor.dataclass_declaration.generates_construction
+                    or field.name in ancestor.member_binding_names
+                    for ancestor in owner_mro.declarations[1:]
+                ) or any(field.name in vars(ancestor) for ancestor in owner_mro.__mro__[1:]):
+                    raise NeedsInput(
+                        f"`{symbol}.{field.name}` needs its inherited class-attribute default",
+                        NeededInput.PROOF,
+                    )
+            kind = (
+                CompactParameterKind.KEYWORD_ONLY
+                if field.binding is DataclassInitBinding.KEYWORD_ONLY
+                else CompactParameterKind.POSITIONAL_OR_KEYWORD
+            )
+            if kind is CompactParameterKind.POSITIONAL_OR_KEYWORD:
+                if field.default_presence is FieldDefaultPresence.MISSING and positional_default_seen:
+                    raise NeedsInput(
+                        f"`{symbol}.{field.name}` is required after a defaulted positional field; no generated initializer exists",
+                        NeededInput.PROOF,
+                    )
+                positional_default_seen |= field.default_presence is FieldDefaultPresence.PRESENT
+            parameter = UndefaultedAnnotatedParameter(field.name, kind, field.annotation_expression)
+            resolved = (
+                parameter.defaulted()
+                if field.default_presence is FieldDefaultPresence.PRESENT
+                else parameter
+            )
+            destination = keyword_only if field.binding is DataclassInitBinding.KEYWORD_ONLY else positional
+            destination.append(resolved)
+        return CompactFunctionSignature(tuple((*positional, *keyword_only)))
+
+    def construction_fields(self, symbol: str) -> tuple[CompactDataclassFieldDeclaration, ...]:
+        """Fields of the `__init__` the first dataclass along its declared MRO generates.
 
         The caller proves first that creating the class keeps what its
         declarations bind (`ClassCreationProof.require_construction_kept`).
@@ -3806,11 +3974,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
                 failure.violation is CompactProductAuthorityViolation.GENERATED_INIT_DISABLED
                 for failure in facet.failures
             ):
-                return tuple(
-                    field.name
-                    for field in self.dataclass_fields(entry).values()
-                    if field.binds_by_position(symbol)
-                )
+                return tuple(self.dataclass_fields(entry).values())
         return ()
 
     def dataclass_fields(
@@ -3839,9 +4003,9 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
         )
         for failure in declaration.failures:
             if failure.violation.hides_fields:
-                raise ValueError(
-                    f"`{owner.declaration.symbol}`'s fields are not in its source: "
-                    f"{failure.violation.explanation}"
+                raise NeedsInput(
+                    f"`{owner.declaration.symbol}`'s fields are not proved by its source: "
+                    f"{failure.violation.explanation}", NeededInput.PROOF,
                 )
         fields: dict[str, CompactDataclassFieldDeclaration] = {}
         for base in reversed(owner.declared_base_entries):
@@ -7347,6 +7511,18 @@ def _dataclass_field_role(
             qualified_annotation
         )
     ) is not None:
+        if semantic_role is CompactDataclassFieldRole.INIT_ONLY:
+            value_role = StatementValue.of(statement).answer(
+                DataclassFieldDefaultRole(
+                    module_binding_snapshot, class_aliases,
+                    preceding_class_bound_names, module_name,
+                    module_literal_constants,
+                )
+            )
+            if value_role is CompactDataclassFieldRole.STORED_NON_INIT:
+                return CompactDataclassFieldRole.INIT_ONLY_NON_INIT
+            if value_role is CompactDataclassFieldRole.UNRESOLVED:
+                return value_role
         return semantic_role
     type_checking_target = (
         None
@@ -7560,6 +7736,9 @@ class CompactFieldDeclarationCall(NamedTuple):
     """False for a bare reference: the value is the callee itself."""
     constant_refs: tuple[str, ...] = ()
     """Nonempty for an arithmetic/container expression over these qualified constant refs."""
+    positional_defaults: tuple[FieldDefaultPresence, ...] = ()
+    keyword_defaults: tuple[tuple[str, FieldDefaultPresence], ...] = ()
+    """Value evidence, independent of whether an argument was supplied."""
 
     @classmethod
     def of_reference(cls, callee: str) -> Self:
@@ -7578,9 +7757,19 @@ class CompactFieldDeclarationCall(NamedTuple):
 
     @classmethod
     def of_call(
-        cls, callee: str, call: ast.Call, absent: frozenset[str] = frozenset()
+        cls, callee: str, call: ast.Call, absent: frozenset[str] = frozenset(),
+        *,
+        module_binding_snapshot: ModuleNominalBindingSnapshot | None = None,
+        class_aliases: dict[str, str] | None = None,
+        preceding_class_bound_names: frozenset[str] = frozenset(),
     ) -> Self:
         keywords = CallKeywords.of(call.keywords)
+
+        def presence(value: ast.expr) -> FieldDefaultPresence:
+            return FieldDefaultPresence.of_expression(
+                value, module_binding_snapshot, class_aliases,
+                preceding_class_bound_names,
+            )
         return cls(
             callee=callee,
             positional_count=len(call.args),
@@ -7593,6 +7782,12 @@ class CompactFieldDeclarationCall(NamedTuple):
             ),
             splats=bool(keywords.splats)
             or any(isinstance(argument, ast.Starred) for argument in call.args),
+            positional_defaults=tuple(presence(value) for value in call.args),
+            keyword_defaults=tuple(
+                (name, presence(value))
+                for name, value in sorted(keywords.by_name.items())
+                if not (isinstance(value, ast.Name) and value.id in absent)
+            ),
         )
 
 
@@ -7651,7 +7846,17 @@ class FieldDeclarationSignature(NamedTuple):
         supplied = self.supplied(call)
         if supplied is None:
             return None
-        return not self.defaulted and not supplied.intersection(self.missing)
+        if self.defaulted:
+            return False
+        default_arguments = supplied.intersection(self.missing)
+        if not default_arguments:
+            return True
+        values = dict(zip(self.positional, call.positional_defaults))
+        values.update(call.keyword_defaults)
+        states = tuple(values.get(name, FieldDefaultPresence.OPEN) for name in default_arguments)
+        if FieldDefaultPresence.OPEN in states or states.count(FieldDefaultPresence.PRESENT) > 1:
+            return None
+        return all(state is FieldDefaultPresence.MISSING for state in states)
 
 
 class _FieldDeclarationFoldOutcome(ABC):
@@ -8287,9 +8492,13 @@ class FieldDeclarationIndex:
             if callee is None or supplied is None:
                 refused.add(name)
                 return None
+            bare = callee.declares_bare_field(wrapper.returned)
+            if bare is None:
+                refused.add(name)
+                return None
             signature = wrapper.signature._replace(
                 supplied_on_the_way=tuple(sorted({*callee.supplied_on_the_way, *supplied})),
-                defaulted=callee.defaulted or bool(supplied.intersection(callee.missing)),
+                defaulted=not bare,
             )
             signatures[name] = signature
             return signature
@@ -8548,6 +8757,7 @@ def _dataclass_fields(
     class_binding: DataclassInitBinding,
     module_name: str = "",
     *,
+    declaring_class_symbol: str,
     type_checking_import_aliases: Mapping[str, str] = _EMPTY_STR_MAPPING,
     module_type_variable_names: frozenset[str] = frozenset(),
     module_literal_constants: frozenset[str] = frozenset(),
@@ -8571,26 +8781,43 @@ def _dataclass_fields(
                 type_checking_import_aliases=type_checking_import_aliases,
                 module_literal_constants=module_literal_constants,
             )
+            default_presence = (
+                FieldDefaultPresence.OPEN
+                if statement.value is None and statement.target.id in preceding_bound_names
+                else FieldDefaultPresence.MISSING
+                if statement.value is None
+                else FieldDefaultPresence.of_expression(
+                    statement.value, module_binding_snapshot, class_aliases,
+                    frozenset(preceding_bound_names),
+                )
+            )
+            if (
+                role is CompactDataclassFieldRole.DECLARED_BY_CALL
+                and default_presence is FieldDefaultPresence.MISSING
+            ):
+                role = CompactDataclassFieldRole.STORED_INIT
+            declaration_call = role.declaration_call(
+                statement, module_binding_snapshot, class_aliases,
+                frozenset(preceding_bound_names), module_name,
+            )
+            binding = class_binding
+            if (
+                declaration_call is not None
+                and DataclassRuntimeDeclaration.FIELD.matches(declaration_call.callee)
+                and isinstance(statement.value, ast.Call)
+            ):
+                binding = DataclassInitBinding.of_keywords(statement.value.keywords, class_binding)
             fields.append(
                 CompactDataclassFieldDeclaration(
                     name=statement.target.id,
+                    declaring_class_symbol=declaring_class_symbol,
+                    annotation_expression=ast.unparse(statement.annotation),
+                    inherits_class_default=statement.value is None,
                     line=statement.lineno,
                     role=role,
-                    binding=DataclassInitBinding.of_keywords(
-                        (
-                            statement.value.keywords
-                            if isinstance(statement.value, ast.Call)
-                            else ()
-                        ),
-                        class_binding,
-                    ),
-                    declaration_call=role.declaration_call(
-                        statement,
-                        module_binding_snapshot,
-                        class_aliases,
-                        frozenset(preceding_bound_names),
-                        module_name,
-                    ),
+                    default_presence=default_presence,
+                    binding=binding,
+                    declaration_call=declaration_call,
                 )
             )
             class_binding = role.binding_of_later_fields(class_binding)
@@ -8767,6 +8994,7 @@ def _dataclass_declaration(
             DataclassInitBinding.POSITIONAL,
         ),
         module_name,
+        declaring_class_symbol=f"{module_name}.{qualname}",
         type_checking_import_aliases=type_checking_import_aliases,
         module_type_variable_names=module_type_variable_names,
         module_literal_constants=module_literal_constants,
