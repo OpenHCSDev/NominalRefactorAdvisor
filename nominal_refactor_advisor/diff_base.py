@@ -20,6 +20,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.heavy_run_messages import code_identity
+from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.submission_inputs import (
     _GIT_TOPLEVEL_ARGS,
@@ -2442,6 +2443,7 @@ def run_diff_base_analysis(
                 if head_scope is None:
                     head_findings: tuple[RefactorFinding, ...] = ()
                 else:
+                    StructuralProgress('Analyzing head detectors').publish()
                     head_result = analyze_modules_with_cache(
                         head_scope.analysis_roots,
                         head_modules,
@@ -2466,6 +2468,7 @@ def run_diff_base_analysis(
                 if base_scope is None:
                     base_findings: tuple[RefactorFinding, ...] = ()
                 else:
+                    StructuralProgress('Analyzing baseline detectors').publish()
                     base_result = analyze_modules_with_cache(
                         base_scope.analysis_roots,
                         base_modules,
@@ -2487,6 +2490,7 @@ def run_diff_base_analysis(
                     )
                 base_seconds = round(base_preparation_seconds + time.perf_counter() - t_base, 3)
 
+                StructuralProgress('Comparing findings and checking surviving cross-file references').publish()
                 changed_file_set = frozenset(changed_files)
                 new_findings, gone_findings, unchanged_findings = _diff_normalized_findings(
                     head_findings,
@@ -2505,6 +2509,7 @@ def run_diff_base_analysis(
                 unchanged_count = len(unchanged_findings) + surviving_unchanged
                 class_complete_report: ClassCompleteAuditReport | None = None
                 if class_complete or explicit_class_detector_ids:
+                    StructuralProgress('Checking complete class coverage').publish()
                     audit_detector_ids = tuple(
                         sorted(
                             {
@@ -2525,6 +2530,7 @@ def run_diff_base_analysis(
                         allow_specs=allow_specs,
                     )
 
+                StructuralProgress('Inspecting touched symbols and class families').publish()
                 changed_lines_by_file, whole_files = submitted.changed_lines, submitted.whole_files
                 head_class_index_holder = _HeadClassFamilyIndexHolder(head_modules)
                 touched_symbol_existing = _touched_symbol_existing_findings(
@@ -2541,6 +2547,7 @@ def run_diff_base_analysis(
                     whole_files=whole_files,
                     class_index_holder=head_class_index_holder,
                 )
+                StructuralProgress('Comparing structure and checking dependency cycles').publish()
                 structural_delta = StructuralCouplingDelta.from_module_sets(
                     head_modules,
                     base_modules,
@@ -2553,12 +2560,14 @@ def run_diff_base_analysis(
                     repo_root=repo_root,
                     changed_files=changed_files,
                 )
+                StructuralProgress('Checking orphaned attribute readers').publish()
                 orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
                     head_modules,
                     base_modules,
                     index=head_query_index,
                     changed_files=changed_files,
                 )
+                StructuralProgress('Checking newly written member references').publish()
                 stale_read_findings = _newly_written_index_findings(
                     head_modules,
                     base_modules,
@@ -2566,6 +2575,7 @@ def run_diff_base_analysis(
                     changed_files=changed_files,
                     renamed=git_changes.renamed,
                 )
+                StructuralProgress('Checking newly written expressions and declarations').publish()
                 existed_at_base = frozenset(submitted.base_sources)
                 moved_from = git_changes.base_path_of
                 base_sources_by_path = {
@@ -2598,6 +2608,7 @@ def run_diff_base_analysis(
                         *type_findings,
                     )
                 )
+                StructuralProgress('Checking implementation adoption and factories').publish()
                 adoption_gate_findings = _newly_introduced_adoption_and_factory_findings(
                     head_modules,
                     base_modules,

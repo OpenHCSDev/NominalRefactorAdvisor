@@ -295,6 +295,7 @@ class ReceiptJournal:
     home: Path
     RECEIPT_ARTIFACT: ClassVar[str] = 'receipt'
     INPUT_ARTIFACT: ClassVar[str] = 'consumer-inputs'
+    RESULT_PREFIX: ClassVar[str] = 'result-'
 
     @classmethod
     def default(cls) -> ReceiptJournal:
@@ -327,7 +328,24 @@ class ReceiptJournal:
         value: object = json.loads(output.stdout)
         if not isinstance(value, dict):
             raise TypeError('The original receipt renderer did not return a summary')
-        return value
+        return {**value, 'available_results': self.available_results(operation)}
+
+    def available_results(self, operation: OperationIdentity) -> tuple[dict[str, object], ...]:
+        """Read completed phase results without an endpoint or a terminal answer."""
+        results: list[dict[str, object]] = []
+        for artifact in sorted(self.directory(operation).glob(f'{self.RESULT_PREFIX}*')):
+            with artifact.open('rb') as source:
+                result: object = pickle.load(source)
+            if not isinstance(result, dict):
+                raise TypeError(f'The retained phase result is not a summary: {artifact}')
+            results.append(result)
+        return tuple(results)
+
+    def progressed(self, operation: OperationIdentity, progress: HeavyRunProgress) -> RunReceipt:
+        progress.retain_result(lambda result: self._write_artifact(
+            self.directory(operation), f'{self.RESULT_PREFIX}{result.label}', result.summary(),
+        ))
+        return self.change(operation, lambda receipt: receipt.progressed(progress))
 
     def _capture_source(self, request: HeavyRequest, runtime: RuntimeRef) -> Path:
         package = ChildSearchPath.package_directory()

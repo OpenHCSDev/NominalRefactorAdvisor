@@ -24,6 +24,13 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.heavy_run_progress import (
+    BuildingSeedProgress,
+    FailedSeedProgress,
+    HeavyRunProgress,
+    ReadySeedProgress,
+    WaitingOnSeedProgress,
+)
 from nominal_refactor_advisor.type_checker_session import (
     SourceState,
     TextState,
@@ -158,6 +165,9 @@ class ForkPointBuild(ABC):
 
     needs_seed: ClassVar[bool] = False
 
+    def progress(self, key: ForkPointKey) -> HeavyRunProgress:
+        return WaitingOnSeedProgress(key.fork_point)
+
     def memory_kib(self) -> int:
         return 0
 
@@ -201,6 +211,9 @@ class FailedWarmBuild(ForkPointBuild):
     def __init__(self, detail: str) -> None:
         self.detail = detail
 
+    def progress(self, key: ForkPointKey) -> HeavyRunProgress:
+        return FailedSeedProgress(key.fork_point, self.detail)
+
     def reply_to(self, channel: Connection) -> bool:
         channel.send(self)
         return True
@@ -237,6 +250,9 @@ class SeedingWarmBuild(ForkPointBuild):
         self.pid = pid
         self.ready_pipe = ready_pipe
         self.started = started
+
+    def progress(self, key: ForkPointKey) -> HeavyRunProgress:
+        return BuildingSeedProgress(self.key.fork_point, self.pid)
 
     @classmethod
     def start(
@@ -303,6 +319,9 @@ class ReadyWarmBuild(ForkPointBuild):
     def __init__(self, key: ForkPointKey, base_errors: TypeErrors) -> None:
         self.key = key
         self.base_errors = base_errors
+
+    def progress(self, key: ForkPointKey) -> HeavyRunProgress:
+        return ReadySeedProgress(self.key.fork_point)
 
     def reply_to(self, channel: Connection) -> bool:
         channel.send(self)
