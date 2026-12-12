@@ -115,7 +115,11 @@ def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     args_src = ast.unparse(node.args)
     ret_anns = declared_annotations(node)
     ret_src = f" -> {ast.unparse(ret_anns[0])}" if ret_anns else ""
-    return f"{probe.prefix}{node.name}({args_src}){ret_src}"
+    type_params = (
+        f"[{', '.join(ast.unparse(parameter) for parameter in node.type_params)}]"
+        if node.type_params else ""
+    )
+    return f"{probe.prefix}{node.name}{type_params}({args_src}){ret_src}"
 
 
 class _DecoratorLabelProbe(ShallowAstNodeProbe):
