@@ -188,6 +188,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--receipt-home', type=Path, default=ReceiptJournal.default().home)
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--show-output', action='store_true', help='Print the recorded CLI output and return its exit code; execute nothing')
+    action.add_argument('--show-request', action='store_true', help='Print source generated from the retained request; execute nothing')
     action.add_argument('--cancel', action='store_true', help='Cancel the original execution and return only with removal/reaping proof; never resubmit')
     action.add_argument('--capacity', action='store_true', help='Read the original endpoint, memory forecast and host reservations; execute nothing')
     parser.add_argument('--wait', type=_wait_seconds, metavar='SECONDS', help='Bound original observation or cancellation to SECONDS; never submit a request')
@@ -199,6 +200,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
         if args.show_output:
             arguments.append('--show-output')
+        if args.show_request:
+            arguments.append('--show-request')
         if args.cancel:
             arguments.append('--cancel')
         if args.capacity:
@@ -251,8 +254,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if observed is not None:
                     return HeavyAnswer.of(observed).replay()
                 return receipt.answer().replay()
+        summary = journal.summary(args.operation, observed)
+        request_source = summary.pop('request_source')
+        if args.show_request:
+            print(request_source, end='', flush=True)
+            return observer_exit
         print(json.dumps({
-            **journal.summary(args.operation, observed),
+            **summary,
+            'operation': args.operation.hex,
             **({'capacity': asdict(capacity)} if capacity is not None else {}),
             'runtime': str(owner.root),
             'source_directory': str(source),

@@ -1,0 +1,69 @@
+{
+  "product_sha256": "67df357b0af8d68872c86bd67f89dc2099a0204d93c29f8dd20465937a973593",
+  "base_commit": "e5a8d828036507cfff10e6eedc130c32e68536fd",
+  "cli_log": ".verification/output54638-live-cli.log",
+  "bytes": {
+    "before-status.json": 160142,
+    "after-first.json": 3605,
+    "after-second.json": 3603,
+    "report.stdout": 1863,
+    "report.stderr": 123,
+    "request.py": 151782
+  },
+  "changed_keys": [
+    "observer_source_directory",
+    "operation",
+    "request_source"
+  ],
+  "all_other_status_fields_equal": true,
+  "exact_retained_stdout_stderr": true,
+  "export_matches_generated_source_field": true,
+  "first_operation": "7a0870e6c3134570b2afc11b5ea7d6b4",
+  "original_source_field_sha256": "1809e40caffff1e6fd451aa5eb30bff0a61dd96a7d86a3c4ee5b61a2dbcd5329",
+  "report_header": "Changed Python files: 3 | NEW: 0 | GONE: 0 | UNCHANGED: 10 | TOUCHED-EXISTING: 2 | Wall: 170.51s (head 58.72s, base 10.61s)",
+  "raw_artifacts": {
+    "before-status.json": "43e7db64a1c3135f85b523b43e4a64549a7bf7222325ee608db0eafe5b60a040",
+    "after-first.json": "6d7b6c9c920dcc80e8b609dcee6937c10123d1864e86aa267896a27855dec48c",
+    "after-second.json": "4309356cb1daf08b60edc8261413d2b86dd9ce13baa94f300c5dd30e2b752d81",
+    "report.stdout": "c895bf22cd9103a78b52517935ba2db1cb90577d5eec17d6923db38e5f42340e",
+    "report.stderr": "f0f1bb6fa98989c12c0b86695831c8a238402b43e1de5915ef67c452ab319aa8",
+    "request.py": "1809e40caffff1e6fd451aa5eb30bff0a61dd96a7d86a3c4ee5b61a2dbcd5329"
+  },
+  "typing": {
+    "base_exit": 1,
+    "head_exit": 1,
+    "base_errors": 1,
+    "head_errors": 1,
+    "identical_messages": true
+  },
+  "ruff": {
+    "base_exit": 1,
+    "head_exit": 1,
+    "base_findings": 2,
+    "head_findings": 2,
+    "new_findings": 0
+  },
+  "source_export_is_not_a_new_frozen_execution_byte_guarantee": true,
+  "no_original_execution_submitted": true,
+  "historical_pending_outputs": [
+    {
+      "operation": "7a0870e6c3134570b2afc11b5ea7d6b4",
+      "state": "AdmittedRun",
+      "outcome": "UNKNOWN",
+      "bytes": 157894,
+      "sha256": "e7029cdc293c78f6a099b46be771963c66a9af813ec95d37de501af8538998bf",
+      "saved_path": "/home/ts/.cache/agent-scratch/sol-nra-diff-receipt/output54638/7a0870e6c3134570b2afc11b5ea7d6b4-historical-pending.json",
+      "request_source_matches_retained_summary": true
+    },
+    {
+      "operation": "7d836252833642dbad489520761c6d08",
+      "state": "AdmittedRun",
+      "outcome": "UNKNOWN",
+      "bytes": 157894,
+      "sha256": "e8c0b4b7830452f11542be1bce820ccc02c174ccfcf811b5d43e9b94ea58027d",
+      "saved_path": "/home/ts/.cache/agent-scratch/sol-nra-diff-receipt/output54638/7d836252833642dbad489520761c6d08-historical-pending.json",
+      "request_source_matches_retained_summary": true
+    }
+  ],
+  "historical_pending_not_a_new_live_pending_probe": true
+}
