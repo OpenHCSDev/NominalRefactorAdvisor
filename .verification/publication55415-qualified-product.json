@@ -1,0 +1,22 @@
+{
+  "qualified_revision": "84993b604b55bbbc278881d2abb4b1f3f859b582",
+  "product_sha256": {
+    "nominal_refactor_advisor/runtime_dependency_sources.py": "2b88dd131e3c6a16f9f0d89e4749eaf65991202d0ec9e83dca71583b4c2b94a3",
+    "nominal_refactor_advisor/runtime_install.py": "9b54e4f788be2434afa60162655787aebab1ceed6b90a87adc129c477c8f7366",
+    "nominal_refactor_advisor/runtime_layout.py": "d315e5a1fab1e544e21b4f32a61826cd802e5cf152100dd491c72613e466879f",
+    "nominal_refactor_advisor/runtime_probe.py": "11411aea2f282727518b4a84146a0d2eb4c1a243b7fea14e46e230d0a1f4ba43"
+  },
+  "mypy_exit": 0,
+  "ruff_base_codes": [
+    "I001",
+    "I001",
+    "B018",
+    "I001"
+  ],
+  "ruff_head_codes": [
+    "I001",
+    "I001",
+    "B018",
+    "I001"
+  ]
+}
