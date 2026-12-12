@@ -2,7 +2,7 @@
 from pathlib import Path
 import ast
 from nominal_refactor_advisor.ast_tools import SourceModule
-from nominal_refactor_advisor.source_execution import SourceModuleExecution
+from nominal_refactor_advisor.source_execution import SourceModuleExecution, SourceClassEntry
 from nominal_refactor_advisor.captured_reference import NamespaceMemberInventory, OpenCapturedReference
 out=Path(__file__).resolve().parent
 cases={
@@ -15,12 +15,13 @@ cases={
 }
 for name,text in cases.items():
  path=out/('root_'+name+'.py');path.write_text(text)
- actual={'__name__':'root_'+name};exec(compile(text,str(path),'exec'),actual)
+ actual: dict[str,object]={'__name__':'root_'+name};exec(compile(text,str(path),'exec'),actual)
  native=type.__getattribute__(actual['Owner'],'__dict__')
  module=SourceModule.from_source_path(path,text).parse()
  execution=SourceModuleExecution.from_module(module)
  node=next(node for node in module.module.body if isinstance(node,ast.ClassDef))
- entry=execution.class_entry(node);dictionary=entry.type_dictionary
+ entry=execution.class_entry(node);assert isinstance(entry,SourceClassEntry)
+ dictionary=entry.type_dictionary
  prefix=execution.required_prefix(execution.source.module_context,None)
  dictionary.require_available(execution.kernel,prefix)
  inventory=NamespaceMemberInventory(execution.kernel,dictionary,prefix)
@@ -49,7 +50,9 @@ for name,text in cases.items():
 text='class Parent:\n    pass\nclass Owner(Parent):\n    pass\n'
 path=out/'root_inherited.py';path.write_text(text)
 module=SourceModule.from_source_path(path,text).parse();execution=SourceModuleExecution.from_module(module)
-entry=execution.class_entry(module.module.body[1]);prefix=execution.required_prefix(execution.source.module_context,None)
+inherited_node=module.module.body[1];assert isinstance(inherited_node,ast.ClassDef)
+entry=execution.class_entry(inherited_node);assert isinstance(entry,SourceClassEntry)
+prefix=execution.required_prefix(execution.source.module_context,None)
 try:entry.type_dictionary.require_available(execution.kernel,prefix)
 except ValueError as error:
  assert str(error)=='Native inherited type layout remains unproved',error
@@ -63,7 +66,8 @@ for name,text,reason in (
  path=out/('root_open_'+name+'.py');path.write_text(text)
  module=SourceModule.from_source_path(path,text).parse();execution=SourceModuleExecution.from_module(module)
  node=next(node for node in module.module.body if isinstance(node,ast.ClassDef))
- namespace=execution.class_entry(node).type_dictionary
+ entry=execution.class_entry(node);assert isinstance(entry,SourceClassEntry)
+ namespace=entry.type_dictionary
  try:namespace.constructed_contents.require_closed()
  except ValueError as error:assert str(error)==reason,(name,error)
  else:raise AssertionError(('Unsupported native construction effects admitted',name))

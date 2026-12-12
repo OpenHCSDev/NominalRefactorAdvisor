@@ -1,9 +1,10 @@
 """Actual native/source construction inputs, exact baseline/candidate producers."""
 from pathlib import Path
 import sys
+import ast
 import nominal_refactor_advisor
 from nominal_refactor_advisor.ast_tools import SourceModule
-from nominal_refactor_advisor.source_execution import SourceModuleExecution
+from nominal_refactor_advisor.source_execution import SourceModuleExecution, SourceClassEntry
 expected=Path(sys.argv[1]).resolve();mode=sys.argv[2]
 assert Path(nominal_refactor_advisor.__file__).resolve().is_relative_to(expected)
 out=Path(__file__).resolve().parent
@@ -11,16 +12,18 @@ for index,value in enumerate(('Renamed.Owner','',7,False,None,b'bytes')):
  path=out/f'qualified_case_{index}.py'
  text=f'class Owner:\n    __qualname__ = {value!r}\n'
  path.write_text(text)
- actual={'__name__':f'qualified_case_{index}'}
+ actual: dict[str,object]={'__name__':f'qualified_case_{index}'}
  valid=type(value) is str
  try:exec(compile(text,str(path),'exec'),actual)
  except TypeError:
   assert not valid
  else:
-  assert valid and actual['Owner'].__qualname__==value
+  native_owner=actual['Owner'];assert isinstance(native_owner,type)
+  assert valid and native_owner.__qualname__==value
  module=SourceModule.from_source_path(path,text).parse()
  execution=SourceModuleExecution.from_module(module)
- entry=execution.class_entry(module.module.body[0])
+ node=module.module.body[0];assert isinstance(node,ast.ClassDef)
+ entry=execution.class_entry(node);assert isinstance(entry,SourceClassEntry)
  try:
   entry.type_dictionary.require_admitted(execution.initial)
   prefix=execution.required_prefix(execution.source.module_context,None)

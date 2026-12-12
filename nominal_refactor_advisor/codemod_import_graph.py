@@ -708,7 +708,7 @@ class SourceModuleImportGraph:
         for source_file in self.source_index.files:
             module_node = self.module_nodes_by_file_path.get(source_file.file_path)
             if module_node is None:
-                edges_by_module[source_file.module_name] = frozenset()
+                edges_by_module.setdefault(source_file.module_name, frozenset())
                 continue
             edges: set[str] = set()
             for statement in module_node.body:
@@ -719,7 +719,11 @@ class SourceModuleImportGraph:
                 for target in stmt_edges:
                     line_by_edge.setdefault((source_file.module_name, target), lineno)
                 edges.update(stmt_edges)
-            edges_by_module[source_file.module_name] = frozenset(edges)
+            # A nominal module can have several physical source authorities.
+            # Keep every possible runtime edge; source order cannot erase one.
+            edges_by_module[source_file.module_name] = (
+                edges_by_module.get(source_file.module_name, frozenset()) | edges
+            )
         return edges_by_module, line_by_edge
 
     def newly_introduced_cycles_against(
@@ -742,9 +746,6 @@ class SourceModuleImportGraph:
         base_edges, _ = base_graph._runtime_edges_and_lines()
         best_by_site: dict[tuple[str, int], IntroducedImportCycle] = {}
         for importer in sorted(changed_modules):
-            source_file = self.unique_source_file_for_module_name(importer)
-            if source_file is None:
-                continue
             added_targets = sorted(
                 head_edges.get(importer, frozenset())
                 - base_edges.get(importer, frozenset())
@@ -757,6 +758,11 @@ class SourceModuleImportGraph:
                     _shortest_directed_path(base_edges, importer, target) is not None
                     and _shortest_directed_path(base_edges, target, importer) is not None
                 ):
+                    continue
+                # Only a newly closing cycle needs an actual report-site owner.
+                # Ambiguity here remains a refusal, not an arbitrary file pick.
+                source_file = self.unique_source_file_for_module_name(importer)
+                if source_file is None:
                     continue
                 lineno = head_lines.get((importer, target), 1)
                 cycle = (importer, *path)

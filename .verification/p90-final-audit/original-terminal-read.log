@@ -1,0 +1,67 @@
+nra: type errors: fresh head against cached baseline errors of fork point 57d0ea8e in 40.03 s
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/heavy_run_messages.py", line 260, in capture
+    code = run()
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/heavy_run_messages.py", line 183, in invoke
+    return super().invoke()
+           ~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/heavy_run_messages.py", line 140, in invoke
+    return self.execution_options.invoke()
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/cli.py", line 2652, in invoke
+    return main(execution_options=self)
+  File "/home/ts/.local/share/uv/python/cpython-3.14.8-linux-x86_64-gnu/lib/python3.14/contextlib.py", line 85, in inner
+    return func(*args, **kwds)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/cli.py", line 5797, in main
+    return _main_without_deadline(invocation)
+  File "/home/ts/.local/share/uv/python/cpython-3.14.8-linux-x86_64-gnu/lib/python3.14/contextlib.py", line 85, in inner
+    return func(*args, **kwds)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/heavy_run_server.py", line 529, in heavy
+    return run(invocation)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/cli.py", line 5262, in _main_without_deadline
+    early_exit_code = selected_command_type.run_before_scan(invocation)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/cli.py", line 2951, in run_before_scan
+    return cls.request_invocation(invocation).run()
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/cli.py", line 3083, in run
+    code = super().run()
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/cli.py", line 2976, in run
+    else self.markdown
+         ^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/cli.py", line 3072, in markdown
+    return self.report.format_markdown()
+           ^^^^^^^^^^^
+  File "/home/ts/.local/share/uv/python/cpython-3.14.8-linux-x86_64-gnu/lib/python3.14/functools.py", line 1126, in __get__
+    val = self.func(instance)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/cli.py", line 3053, in report
+    return run_diff_base_analysis(
+        requested_paths,
+    ...<10 lines>...
+        target_class_tokens=tuple(self.args.target_classes or ()),
+    )
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/diff_base.py", line 2647, in run_diff_base_analysis
+    return ResultReuse.reports.recall(report_key, report)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/result_reuse.py", line 85, in recall
+    return self._compute(stored, result, compute)
+           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/result_reuse.py", line 92, in _compute
+    value = compute()
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/diff_base.py", line 2550, in report
+    cycle_findings = _newly_introduced_top_level_cycle_findings(
+        head_modules,
+    ...<2 lines>...
+        changed_files=changed_files,
+    )
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/diff_base.py", line 1453, in _newly_introduced_top_level_cycle_findings
+    new_cycles = head_graph.newly_introduced_cycles_against(
+        base_graph,
+        changed_modules=changed_modules,
+    )
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/codemod_import_graph.py", line 745, in newly_introduced_cycles_against
+    source_file = self.unique_source_file_for_module_name(importer)
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/nominal_refactor_advisor/codemod_import_graph.py", line 217, in unique_source_file_for_module_name
+    raise ValueError(
+    ...<2 lines>...
+    )
+ValueError: Module identity 'qualify' has multiple source authorities: ('/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/call-binding-cost/qualify.py', '/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/module-site-index-54547/qualify.py', '/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-absorption-54700/qualify.py', '/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-decorator-transport/qualify.py', '/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-main-integration/qualify.py', '/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-qualified-name/qualify.py', '/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-root-normalization/qualify.py', '/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-slot-entry-54890/qualify.py')

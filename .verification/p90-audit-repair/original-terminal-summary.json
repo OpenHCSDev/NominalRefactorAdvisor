@@ -1,0 +1,20 @@
+{
+  "operation": "8aa8c54b54f541bda1f3fad15575c748",
+  "execution_id": "3510840c-8d83-410c-b826-5cdfbb961f48",
+  "state": "ReapedRun",
+  "outcome": "complete",
+  "execution_reaped": true,
+  "execution_status": "complete",
+  "native_exit_code": 1,
+  "stdout": "",
+  "streamed_introduced_type_diagnostics": 37,
+  "structural_report_completed": false,
+  "failure": "Module identity 'qualify' has multiple source authorities",
+  "consumer_module_count": 671,
+  "consumer_source_bytes": 16800739,
+  "captured_code": "b7d78a96e0f4117f",
+  "runtime": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/9fa97125ebda4d8b8fda28fd1c648c2a",
+  "raw_release_status": "../p90-final-audit/original-release-status.json",
+  "raw_output": "../p90-final-audit/original-terminal-read.log",
+  "replayed": false
+}

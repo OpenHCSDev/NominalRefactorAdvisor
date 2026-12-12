@@ -1,0 +1,25 @@
+{
+  "operation": "8aa8c54b54f541bda1f3fad15575c748",
+  "captured_package": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/b7d78a96e0f4117f/nominal_refactor_advisor",
+  "claims_executing_binding": false,
+  "rows": [
+    {
+      "path": "nominal_refactor_advisor/native_compilation.py",
+      "captured": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/b7d78a96e0f4117f/nominal_refactor_advisor/native_compilation.py",
+      "sha256": "354c65d477ba4d867b17f26d2466a5a8a87d3f7baaa9f97e4a5e6322cbc5e997",
+      "matches_qualified": true
+    },
+    {
+      "path": "nominal_refactor_advisor/source_execution.py",
+      "captured": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/b7d78a96e0f4117f/nominal_refactor_advisor/source_execution.py",
+      "sha256": "75ac9bc2a46341704311a07e2b7a727a5d7b5b5c907b9d5d381452b762c1a32b",
+      "matches_qualified": true
+    },
+    {
+      "path": "nominal_refactor_advisor/captured_reference.py",
+      "captured": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/b7d78a96e0f4117f/nominal_refactor_advisor/captured_reference.py",
+      "sha256": "64f2d0624f6ff050044fb161c733b77036d31e16cbb527ebb5ec68583fa3e127",
+      "matches_qualified": true
+    }
+  ]
+}

@@ -1,13 +1,14 @@
 """Trace the real definition-application path; explicit premise is not default proof."""
 from pathlib import Path
+import ast
 import traceback
 from nominal_refactor_advisor.ast_tools import SourceModule
-from nominal_refactor_advisor.source_execution import SourceModuleExecution
+from nominal_refactor_advisor.source_execution import SourceModuleExecution, SourceClassEntry, SourceClassDecoratorApplication
 from nominal_refactor_advisor.source_entry import NoninterferingSourceModuleEntryPremise
 p=Path(__file__).resolve().parent/'decorator_cut_source.py'
 text='def identity(cls):\n    local = cls\n    return local\n@identity\nclass Owner:\n    marker = 7\n'
 p.write_text(text)
-actual={'__name__':'decorator_cut_source'};exec(compile(text,str(p),'exec'),actual)
+actual: dict[str,object]={'__name__':'decorator_cut_source'};exec(compile(text,str(p),'exec'),actual)
 assert type(actual['Owner']) is type and actual['Owner'].__dict__['marker']==7
 module=SourceModule.from_source_path(p,text).parse()
 standard=SourceModuleExecution.from_module(module)
@@ -16,7 +17,9 @@ entry=standard.entry
 conditional=SourceModuleExecution(NoninterferingSourceModuleEntryPremise(standard.source,standard.initial,dict(entry.initial_entries),entry.builtins))
 for label,execution in (('DEFAULT',standard),('EXPLICIT_NONINTERFERENCE_CONDITIONAL_ONLY',conditional)):
  try:
-  owner=execution.class_entry(module.module.body[1]);application=owner.creation_results[1]
+  node=module.module.body[1];assert isinstance(node,ast.ClassDef)
+  owner=execution.class_entry(node);assert isinstance(owner,SourceClassEntry)
+  application=owner.creation_results[1];assert isinstance(application,SourceClassDecoratorApplication)
   activation=application.callee.definition_application_activation(application)
   function=activation.activation
   # Use the original first body-store event, not a fabricated entry position

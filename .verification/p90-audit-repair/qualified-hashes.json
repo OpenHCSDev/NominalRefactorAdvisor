@@ -1,0 +1,14 @@
+{
+  "nominal_refactor_advisor/native_compilation.py": "354c65d477ba4d867b17f26d2466a5a8a87d3f7baaa9f97e4a5e6322cbc5e997",
+  "nominal_refactor_advisor/source_execution.py": "75ac9bc2a46341704311a07e2b7a727a5d7b5b5c907b9d5d381452b762c1a32b",
+  "nominal_refactor_advisor/captured_reference.py": "64f2d0624f6ff050044fb161c733b77036d31e16cbb527ebb5ec68583fa3e127",
+  "nominal_refactor_advisor/codemod_import_graph.py": "64f6989bc6b0cbda008d6c41d5a703a37608e5cc612f1a04ea7325769f07778a",
+  ".verification/p90-absorption-54700/native_controls.py": "7515ec7acc50a09463b9330b392a779d06cbb7138f3be44641624ea08a90858f",
+  ".verification/p90-absorption-54700/birth_controls.py": "c1528b8be34cd6602916ff3882340ba7788a9b044ea819db1cd4d79f4ff48f71",
+  ".verification/p90-construction-source/qualified_name_controls.py": "3a5a6a68c2a2517fcaeb9969fa68ac058e3f617d06ab5f5514476fe4de920179",
+  ".verification/p90-construction-source/qualified_name_probe.py": "69d0f627631b068879907a7b53db6974af8c0235f564a29f6c6999b030a284ef",
+  ".verification/p90-construction-source/root_contents_controls.py": "63f2cc112bb18eedfd12a92e08bd5723d5316bca90561b946335fd3317473b8c",
+  ".verification/p90-main-integration/decorator_cut_probe.py": "3eaaefb5cd6455b9924126e09089846fbdea5602cfe2696d5379b16e90caf78c",
+  ".verification/p90-root-normalization/mutation_cut.py": "a0f9941cecc1c6d1050a64094546f74b8e0f8f31fffcffa786cefe63aa260a98",
+  ".verification/p90-slot-entry-54890/direct_slot_repro.py": "281cd3480d8e9c6080c13624571d9d65ad154a96d842f5e04c3ce3a291394dbe"
+}

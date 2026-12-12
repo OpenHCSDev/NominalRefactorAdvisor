@@ -1,0 +1,76 @@
+START actual-import-cycle-boundary
+EXIT actual-import-cycle-boundary 0
+START assert-entry-boundary
+EXIT assert-entry-boundary 0
+START native-controls
+EXIT native-controls 0
+START birth-final
+EXIT birth-final 0
+START conditional-decorator-probe
+EXIT conditional-decorator-probe 0
+START qualified-name-retained
+EXIT qualified-name-retained 0
+START root-normalization
+EXIT root-normalization 0
+START mutation-cut
+EXIT mutation-cut 0
+START direct-slot-normalized
+EXIT direct-slot-normalized 0
+START mypy-baseline
+EXIT mypy-baseline 1
+START mypy-candidate
+EXIT mypy-candidate 1
+START ruff-baseline-0
+EXIT ruff-baseline-0 1
+START ruff-candidate-0
+EXIT ruff-candidate-0 1
+START ruff-baseline-1
+EXIT ruff-baseline-1 1
+START ruff-candidate-1
+EXIT ruff-candidate-1 1
+START ruff-baseline-2
+EXIT ruff-baseline-2 1
+START ruff-candidate-2
+EXIT ruff-candidate-2 1
+START ruff-baseline-3
+EXIT ruff-baseline-3 1
+START ruff-candidate-3
+EXIT ruff-candidate-3 1
+START ruff-baseline-4
+EXIT ruff-baseline-4 1
+START ruff-candidate-4
+EXIT ruff-candidate-4 1
+START ruff-baseline-5
+EXIT ruff-baseline-5 1
+START ruff-candidate-5
+EXIT ruff-candidate-5 1
+START ruff-baseline-6
+EXIT ruff-baseline-6 1
+START ruff-candidate-6
+EXIT ruff-candidate-6 1
+START ruff-baseline-7
+EXIT ruff-baseline-7 1
+START ruff-candidate-7
+EXIT ruff-candidate-7 1
+START ruff-baseline-8
+EXIT ruff-baseline-8 1
+START ruff-candidate-8
+EXIT ruff-candidate-8 1
+START ruff-baseline-9
+EXIT ruff-baseline-9 1
+START ruff-candidate-9
+EXIT ruff-candidate-9 1
+START ruff-baseline-10
+EXIT ruff-baseline-10 1
+START ruff-candidate-10
+EXIT ruff-candidate-10 1
+START ruff-baseline-11
+EXIT ruff-baseline-11 1
+START ruff-candidate-11
+EXIT ruff-candidate-11 1
+MYPY 186 161 NEW ['.verification/p90-main-integration/decorator_cut_probe.py: error: Argument 1 to "class_entry" of "SourceExecutionABC" has incompatible type "stmt"; expected "ClassDef"  [arg-type]', '.verification/p90-main-integration/decorator_cut_probe.py: error: "SourceDefinitionResultABC" has no attribute "callee"  [attr-defined]', '.verification/p90-main-integration/decorator_cut_probe.py: error: "SourceClassBodyEntryABC" has no attribute "type_dictionary"  [attr-defined]', '.verification/p90-construction-source/root_contents_controls.py: error: Incompatible types in assignment (expression has type "stmt", variable has type "ClassDef")  [assignment]']
+Traceback (most recent call last):
+  File "/home/ts/wt/sol-nra-binding-proof--7f8bf5fdc2704869a7f756bd28893013--nominalrefactoradvisor/.verification/p90-audit-repair/qualify_audit_repair.py", line 29, in <module>
+    b=mypy('mypy-baseline');c=mypy('mypy-candidate');print('MYPY',sum(b.values()),sum(c.values()),'NEW',list((c-b).elements()),flush=True);assert not c-b
+                                                                                                                                                  ^^^^^^^
+AssertionError
