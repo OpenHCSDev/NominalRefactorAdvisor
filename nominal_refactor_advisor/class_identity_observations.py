@@ -26,6 +26,7 @@ from functools import cache, cached_property
 from pathlib import Path
 from typing import ClassVar
 
+from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
@@ -39,7 +40,6 @@ from nominal_refactor_advisor.ast_projection import (
     StatementValues,
 )
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
     ModuleSyntaxIndex,
     ParsedModule,
     ParsedModuleFact,
@@ -55,7 +55,6 @@ from nominal_refactor_advisor.quoted_reference import (
     ReferenceRewrite,
     SpelledModules,
 )
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteFamily,
@@ -63,6 +62,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

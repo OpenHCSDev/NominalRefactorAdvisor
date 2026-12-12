@@ -27,7 +27,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.models import SourceLocation
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

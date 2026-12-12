@@ -17,7 +17,6 @@ missing record or family owner so zero `exact_key_set` findings stall in
 
 from __future__ import annotations
 
-from nominal_refactor_advisor.models import SourceLineReference
 
 import ast
 import re
@@ -66,6 +65,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 from nominal_refactor_advisor.refactors.latent_roster import (
     concrete_descendants_of,
 )
+from nominal_refactor_advisor.source_location import SourceLineReference
 
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<!^)(?=[A-Z])")
 

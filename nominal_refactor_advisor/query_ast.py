@@ -21,7 +21,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import BuiltinCall
+from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_creation_store import (
     CreatedClassStore,
     module_callees,

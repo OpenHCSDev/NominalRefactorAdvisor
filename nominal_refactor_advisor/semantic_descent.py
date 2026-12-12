@@ -121,7 +121,6 @@ from nominal_refactor_advisor.models import (
     RefactorFinding,
     RegistrationMetrics,
     SemanticMirrorMetricRelation,
-    SourceLocation,
 )
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
@@ -135,6 +134,7 @@ from nominal_refactor_advisor.semantic_identity import (
     SemanticRoleIdentityToken,
 )
 from nominal_refactor_advisor.source_identity import resolved_source_path_text
+from nominal_refactor_advisor.source_location import SourceLocation
 
 _SEMANTIC_STRING_LITERAL_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]*$")
 _CLASS_SUFFIXES = (

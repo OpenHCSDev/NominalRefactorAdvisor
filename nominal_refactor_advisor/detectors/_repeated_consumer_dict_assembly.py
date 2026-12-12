@@ -32,7 +32,7 @@ from nominal_refactor_advisor.detectors._base import (
     IssueDetector,
     finding_spec_template,
 )
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.probe_owner import ProbeOwner, ProbeOwnerResolver
@@ -41,6 +41,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
     imported_module_names,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 

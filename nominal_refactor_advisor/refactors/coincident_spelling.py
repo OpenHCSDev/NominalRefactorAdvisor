@@ -36,13 +36,14 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
 from nominal_refactor_advisor.refactor_concepts import CoincidentSpellingConcept
 from nominal_refactor_advisor.refactors.finding_recipes import (
     SingleEvidenceSiteFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

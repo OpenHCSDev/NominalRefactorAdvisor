@@ -25,10 +25,10 @@ from nominal_refactor_advisor.json_reports import (
 from nominal_refactor_advisor.models import (
     NominalDeclarationIdentity,
     RequiredRelationIdentity,
-    SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 class DetectorContributionRole(StrEnum):

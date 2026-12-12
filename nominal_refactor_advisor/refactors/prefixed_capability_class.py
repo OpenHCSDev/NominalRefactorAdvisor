@@ -28,7 +28,6 @@ from nominal_refactor_advisor.models import (
     FindingMetrics,
     MappingMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import PrefixedCapabilityClassConcept
@@ -44,6 +43,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
     PrimaryEvidenceActionKeysMixin,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 _CAMEL_TOKEN_PATTERN = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z][a-z\d]*|\d+")
 _MIN_GENERIC_SUFFIX_COUNT = 5

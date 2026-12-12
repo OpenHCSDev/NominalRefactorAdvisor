@@ -32,7 +32,6 @@ from nominal_refactor_advisor.json_reports import (
     JsonValue,
     json_report_object,
 )
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
@@ -40,6 +39,7 @@ from nominal_refactor_advisor.source_index import (
     SourceIndex,
     SourceTargetIdentity,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

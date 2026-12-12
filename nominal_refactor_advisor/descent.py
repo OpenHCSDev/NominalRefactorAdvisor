@@ -11,6 +11,7 @@ refusal lists each one at its file:line.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
 import ast
@@ -34,7 +35,6 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import (
     REGISTERED_TYPE_LINEAGE,
-    BuiltinCallName,
     ParsedModule,
     PythonSourcePathPolicy,
 )

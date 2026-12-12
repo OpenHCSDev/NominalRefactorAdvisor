@@ -45,7 +45,6 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import (
     RefactorFinding,
     SilentExceptionFallbackMetrics,
-    SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.finding_recipes import (
@@ -65,6 +64,7 @@ from nominal_refactor_advisor.refactors.silent_exception_fallback import (
 from nominal_refactor_advisor.refactors.subclass_lookup_family import (
     SubclassLookupFamilyFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 

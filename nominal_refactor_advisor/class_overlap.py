@@ -97,8 +97,8 @@ from nominal_refactor_advisor.models import (
     FindingMetrics,
     ImpactDelta,
     RefactorFinding,
-    SourceLocation,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

@@ -44,6 +44,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     end_line_numbers,
     optional_values,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.implementation_identity import AnswerDeclaration
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -117,7 +118,6 @@ from nominal_refactor_advisor.semantic_shape_algebra import (
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.ast_tools import (
     ParsedModuleFact,
-    BuiltinCallName,
     BuilderCallShape,
     ClassFunctionStackNodeVisitor,
     CollectedFamily,
@@ -196,8 +196,6 @@ from nominal_refactor_advisor.models import (
     ResolutionAxisMetrics,
     SemanticFieldRole,
     SentinelSimulationMetrics,
-    SourceLineReference,
-    SourceLocation,
     SourceLocationZipDescriptorShape,
     WitnessCarrierMetrics,
 )
@@ -209,6 +207,10 @@ from nominal_refactor_advisor.observation_graph import (
     StructuralObservationCarrier,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.source_location import (
+    SourceLineReference,
+    SourceLocation,
+)
 from nominal_refactor_advisor.taxonomy import (
     HIGH_CONFIDENCE,
     MEDIUM_CONFIDENCE,

@@ -49,7 +49,6 @@ from nominal_refactor_advisor.declaration_dependencies import (
     ModuleLexicalDependencyProjection,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
 from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
@@ -58,6 +57,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetNodeKind,
     IndexedSourceAuthority,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot

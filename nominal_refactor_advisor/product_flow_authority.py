@@ -25,6 +25,7 @@ from nominal_refactor_advisor.binding_proofs import (
     FunctionNominalParameterBindingAuthority,
     RepositoryModuleBindingProof,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.public_exports import CompactPublicNameExposure
 from nominal_refactor_advisor.value_expression import CompactValueExpression
@@ -33,7 +34,6 @@ from nominal_refactor_advisor.annotation_semantics import (
     TypeWrapper,
 )
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCallName,
     CollectedFamily,
     ParsedModule,
     ParsedModuleFact,

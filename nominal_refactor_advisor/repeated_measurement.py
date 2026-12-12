@@ -37,9 +37,9 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 MUTATING_CALLS = frozenset(

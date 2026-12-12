@@ -11,10 +11,10 @@ from functools import cached_property, partial
 from importlib import import_module
 from typing import ClassVar, Self
 
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCallName,
     FocusedSiteModuleFamilyMixin,
     ParsedModule,
 )

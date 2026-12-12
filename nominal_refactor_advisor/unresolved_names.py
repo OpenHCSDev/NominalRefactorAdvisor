@@ -30,8 +30,8 @@ from nominal_refactor_advisor.audit.checkers import CheckerSite, LintFindings
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 UNRESOLVED_NAME_RULES = ("F821", "F823")

@@ -20,6 +20,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.heavy_run_messages import code_identity
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.submission_inputs import (
     _GIT_TOPLEVEL_ARGS,
     DiffInvocation,
@@ -78,7 +79,7 @@ from nominal_refactor_advisor.installed_ancestry import (
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast import _extract_class_members
 from nominal_refactor_advisor.query_index import QueryIndexIdentity, RepositoryQueryIndex

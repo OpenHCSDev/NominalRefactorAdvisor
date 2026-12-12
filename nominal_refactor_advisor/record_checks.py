@@ -10,10 +10,12 @@ from nominal_refactor_advisor.annotation_semantics import (
 )
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
-    BuiltinCallName,
     ClassFunctionStackNodeVisitor,
     ParsedModule,
+)
+from nominal_refactor_advisor.builtin_calls import (
+    BuiltinCall,
+    BuiltinCallName,
     TypeQuery,
 )
 from nominal_refactor_advisor.class_index import (
@@ -26,7 +28,7 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.models import SourceLocation
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

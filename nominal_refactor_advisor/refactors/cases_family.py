@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
 import ast
@@ -41,7 +42,6 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
-    BuiltinCallName,
     ParsedModule,
     PythonSourcePathPolicy,
 )

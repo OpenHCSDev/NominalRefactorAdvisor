@@ -19,6 +19,7 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_index import (
     CompactModuleClassProjection,
     InstalledClassDeclarations,
@@ -71,7 +72,6 @@ from nominal_refactor_advisor.class_index import (
     STATIC_METHOD_DECORATOR,
 )
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCallName,
     AstNameFamily,
     AssignObservationSpec,
     AutoRegisterMeta,

@@ -46,7 +46,6 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.models import (
     MappingMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import RepeatedLeafMixinConcept
@@ -70,6 +69,7 @@ from nominal_refactor_advisor.refactors.module_move import (
     RelocateSymbolsToModuleOperation,
 )
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
+from nominal_refactor_advisor.source_location import SourceLocation
 
 _LIFECYCLE_MEMBER_NAMES = frozenset(
     (

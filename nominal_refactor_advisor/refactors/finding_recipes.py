@@ -53,7 +53,6 @@ from nominal_refactor_advisor.json_reports import (
 from nominal_refactor_advisor.models import (
     EnvironmentBooleanDriftMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.planner import (
@@ -72,6 +71,7 @@ from nominal_refactor_advisor.semantic_descent import (
     FindingDescentCertificateAuthority,
     build_finding_backed_semantic_descent_graph,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 
 @dataclass(frozen=True)

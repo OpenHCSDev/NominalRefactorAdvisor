@@ -43,7 +43,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     FunctionArgumentSource,
     ImportBoundNameProjection,
 )
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
 from nominal_refactor_advisor.refactor_concepts import ErasedDecodeRecordConcept
@@ -51,6 +51,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     SingleEvidenceSiteFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.restated_fact_observations import ErasedRecordSiteFamily
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
 _BUILTIN_SINGLE_ARG_DECODERS: Mapping[str, str] = {

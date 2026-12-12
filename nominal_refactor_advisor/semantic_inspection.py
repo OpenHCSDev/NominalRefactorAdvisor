@@ -25,11 +25,7 @@ from nominal_refactor_advisor.export_tools import (
     PublicExportPolicy,
     derive_public_exports,
 )
-from nominal_refactor_advisor.models import (
-    RefactorFinding,
-    SourceLineReference,
-    stable_source_location_id,
-)
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_declarations import DataclassRuntimeDeclaration
 from nominal_refactor_advisor.source_index import (
     STABLE_ID_AUTHORITY,
@@ -44,6 +40,10 @@ from nominal_refactor_advisor.source_identity import source_path_is_package_init
 from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
     json_report_property,
+)
+from nominal_refactor_advisor.source_location import (
+    SourceLineReference,
+    stable_source_location_id,
 )
 
 

@@ -16,7 +16,6 @@ from nominal_refactor_advisor.query_records import (
     FieldAccessTuple,
     QueryModuleRecord,
     ReferenceSiteTuple,
-    query_cache_revision,
 )
 
 
@@ -49,20 +48,10 @@ class ModuleSummaryInput(PythonImportNamespace):
     def cache_key(self) -> str:
         return hashlib.sha256(pickle.dumps(astuple(self), protocol=pickle.HIGHEST_PROTOCOL)).hexdigest()
 
-    @classmethod
-    def capture(
-        cls,
-        identity: PythonImportNamespace,
-        tree: ast.Module,
-        repo_roots: frozenset[str],
-    ) -> tuple[ModuleSummaryInput, bytes]:
-        # Pickling retains positioned fields and any extra caller-supplied AST
-        # state. Extra state may prevent reuse; it must never enable false reuse.
-        syntax = cls.syntax_bytes(tree)
-        return cls.from_digest(identity, hashlib.sha256(syntax).hexdigest(), repo_roots), syntax
-
     @staticmethod
     def syntax_bytes(tree: ast.Module) -> bytes:
+        # Retain positioned fields and extra caller-supplied AST state: extra
+        # state may prevent reuse, but must never enable false reuse.
         return pickle.dumps(tree, protocol=pickle.HIGHEST_PROTOCOL)
 
     @classmethod
@@ -71,14 +60,16 @@ class ModuleSummaryInput(PythonImportNamespace):
         identity: PythonImportNamespace,
         syntax_digest: str,
         repo_roots: frozenset[str],
+        *,
+        producer_revision: str,
     ) -> ModuleSummaryInput:
-        """Reuse a disk syntax stamp only after its source stat was checked."""
+        """Bind checked syntax to the compilation authority's actual producer."""
         return cls(
             import_name=identity.import_name,
             relative_import_package=identity.package_name,
             repository_roots=tuple(sorted(repo_roots)),
             syntax_digest=syntax_digest,
-            producer_revision=query_cache_revision(),
+            producer_revision=producer_revision,
             interpreter=query_runtime_identity(),
         )
 

@@ -20,9 +20,10 @@ from typing import (
 
 from metaclass_registry import AutoRegisterMeta
 
+from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.codemod_paths import (
     SourcePathCandidateSet,
     SourcePathResolutionAuthority,
@@ -47,7 +48,6 @@ from nominal_refactor_advisor.json_reports import (
     json_report_field,
     json_report_property,
 )
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.source_index import (
     AstTargetDigest,
     SourceIndex,

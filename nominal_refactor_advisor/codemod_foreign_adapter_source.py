@@ -12,10 +12,10 @@ from functools import cache, cached_property
 from typing import Self
 
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCallName,
     FocusedSiteModuleFamilyMixin,
     ParsedModule,
 )
+from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.refactors.cases_family import body_without_docstring
 from nominal_refactor_advisor.codemod_foreign_family_source import (
     FunctionNode,

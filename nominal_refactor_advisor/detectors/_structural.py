@@ -30,6 +30,7 @@ from nominal_refactor_advisor.semantic_match import (
     Maybe,
     attribute_call_match,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from dataclasses import dataclass
 from typing import Generic, TypeVar
@@ -45,7 +46,6 @@ from nominal_refactor_advisor.models import (
     RegistrationMetrics,
     RepeatedMethodMetrics,
     SentinelSimulationMetrics,
-    SourceLocation,
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_match import as_ast, ast_sequence, name_id

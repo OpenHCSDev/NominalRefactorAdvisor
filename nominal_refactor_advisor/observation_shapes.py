@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import Any, ClassVar, cast
 
 from nominal_refactor_advisor.constructor_algebra import (
     ConstructorDerivedField,
@@ -25,7 +25,6 @@ from nominal_refactor_advisor.export_tools import (
     PublicExportPolicy,
     derive_public_exports,
 )
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.observation_graph import (
     ObservationKind,
     StructuralExecutionLevel,
@@ -33,9 +32,8 @@ from nominal_refactor_advisor.observation_graph import (
     StructuralObservationCarrier,
 )
 from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
-
-if TYPE_CHECKING:
-    from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.module_path_record import ModulePathRecord
 
 
 class LiteralKind(StrEnum):
@@ -969,7 +967,7 @@ class RegistrationShape:
     @classmethod
     def from_assignment(
         cls,
-        parsed_module: ParsedModule,
+        parsed_module: ModulePathRecord,
         node: ast.Assign,
         registry_name: str,
         key_fingerprint: str,

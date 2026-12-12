@@ -27,7 +27,6 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import (
     ParameterThreadMetrics,
     RefactorFinding,
-    SourceLocation,
 )
 from nominal_refactor_advisor.parameter_conveyor import (
     ClosedParameterConveyorComponentBuilder,
@@ -41,6 +40,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     ProductFlowRepository,
     SourceProductFlowRepository,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
     CompactMultiProjectionCandidateDetector,

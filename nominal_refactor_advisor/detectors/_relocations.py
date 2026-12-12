@@ -30,7 +30,6 @@ from nominal_refactor_advisor.models import (
     FindingMetrics,
     OwnStateBranchAnswerMetrics,
     RefactorFinding,
-    SourceLocation,
     ThreadedAbsenceMetrics,
     ZeroOneTupleMetrics,
 )
@@ -73,6 +72,7 @@ from nominal_refactor_advisor.relocation_observations import (
     ZeroOneTupleSiteFamily,
 )
 from nominal_refactor_advisor.observation_shapes import RestatingSite
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import CompactProjectionGroups
 from nominal_refactor_advisor.detectors._restated_facts import (

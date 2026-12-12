@@ -28,11 +28,13 @@ from pathlib import Path
 from types import EllipsisType
 from typing import Any, ClassVar, cast
 
+from nominal_refactor_advisor.builtin_calls import (
+    BuiltinCall,
+    BuiltinCallName,
+)
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
-    BuiltinCall,
-    BuiltinCallName,
     CollectedFamily,
     ParsedModule,
     ParsedModuleSet,

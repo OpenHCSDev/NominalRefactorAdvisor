@@ -30,6 +30,11 @@ from nominal_refactor_advisor.ast_field_decoders import (
     kwarg_parameters,
     vararg_parameters,
 )
+from nominal_refactor_advisor.builtin_calls import (
+    AttributeAccessCall,
+    BuiltinCall,
+    BuiltinCallName,
+)
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.lexical_bindings import (
     ImportAlias,
@@ -41,9 +46,6 @@ from nominal_refactor_advisor.ast_projection import (
     StatementValues,
 )
 from nominal_refactor_advisor.ast_tools import (
-    AttributeAccessCall,
-    BuiltinCall,
-    BuiltinCallName,
     CollectedFamilyCacheContext,
     FocusedSiteModuleFamilyMixin,
     ModuleSyntaxIndex,
@@ -57,7 +59,6 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_families import ShapeFamily
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.observation_shapes import AssertedSubject, RestatingSite
 from nominal_refactor_advisor.package_walks import WALKS_RECURSIVELY
 from nominal_refactor_advisor.probe_owner import (
@@ -71,6 +72,7 @@ from nominal_refactor_advisor.registration_facets import (
     registry_config_walk_root,
     static_module_name,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 
 # A subject needs this many distinct string arms before it is a family spelled out.
 STRING_DISPATCH_MIN_ARMS = 3

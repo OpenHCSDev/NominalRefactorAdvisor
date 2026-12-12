@@ -43,7 +43,6 @@ from nominal_refactor_advisor.models import (
     ForeignTypeSwitchMetrics,
     RefactorFinding,
     RepeatedModuleExpressionMetrics,
-    SourceLocation,
 )
 from nominal_refactor_advisor.observation_families import (
     ModuleExpressionShapeFamily,
@@ -65,6 +64,7 @@ from nominal_refactor_advisor.refactors.repeated_module_expression import (
     RepeatedModuleExpressionFindingRecipeSynthesizer,
 )
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 T = TypeVar("T")

@@ -21,7 +21,6 @@ from nominal_refactor_advisor.json_reports import (
     json_report_property,
 )
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaimResolution,
@@ -35,6 +34,7 @@ from nominal_refactor_advisor.semantic_descent import (
     SemanticDescentGraph,
     build_finding_backed_semantic_descent_graph,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLevel
 
 

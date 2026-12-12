@@ -13,11 +13,12 @@ from nominal_refactor_advisor.installed_owners import (
     RegistrationRole,
 )
 from nominal_refactor_advisor.owner_candidates import OwnerCandidate, ranked
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.hand_rolled_registration import (
     HandRolledRegistrationFindingRecipeSynthesizer,
 )
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.detectors._base import (
     CompactClassRepositoryCandidateDetector,
