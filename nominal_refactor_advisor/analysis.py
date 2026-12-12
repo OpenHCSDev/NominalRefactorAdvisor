@@ -1733,6 +1733,13 @@ class BoundedCompactProjectionManifest:
         field(default_factory=dict, init=False, repr=False)
     )
 
+    _projection_family_selection: tuple[
+        tuple[type[IssueDetector], ...], tuple[type[CollectedFamily], ...]
+    ] = field(default=((), ()), init=False, repr=False)
+    _selected_projection_families: tuple[type[CollectedFamily], ...] = field(
+        default=(), init=False, repr=False
+    )
+
     def deferred_projections_for_family(
         self,
         family: type[CollectedFamily],
@@ -1800,6 +1807,7 @@ class BoundedCompactProjectionManifest:
 
     def add_source(self, source: CompactProjectionCacheSource) -> None:
         self.sources.append(source)
+        self._projection_signatures_by_family.clear()
 
     def _is_context_demand_source(
         self,
@@ -1824,6 +1832,9 @@ class BoundedCompactProjectionManifest:
 
     @property
     def projection_families(self) -> tuple[type[CollectedFamily], ...]:
+        detectors, required = self._projection_family_selection
+        if detectors is self.detector_types and required is self.required_families:
+            return self._selected_projection_families
         families: list[type[CollectedFamily]] = []
         seen: set[type[CollectedFamily]] = set()
         for family in self.required_families:
@@ -1840,7 +1851,9 @@ class BoundedCompactProjectionManifest:
                     continue
                 seen.add(family)
                 families.append(family)
-        return tuple(families)
+        self._projection_family_selection = self.detector_types, self.required_families
+        self._selected_projection_families = tuple(families)
+        return self._selected_projection_families
 
     def _content_signature_index(
         self,
@@ -1886,7 +1899,10 @@ class BoundedCompactProjectionManifest:
         family: type[CollectedFamily],
         signature: str,
     ) -> None:
-        self._source_projection_signatures[family, source.resolved_path_text] = signature
+        key = family, source.resolved_path_text
+        if self._source_projection_signatures.get(key) != signature:
+            self._projection_signatures_by_family.pop(family, None)
+        self._source_projection_signatures[key] = signature
         index = self._content_signature_index(source)
         if index is None:
             return
