@@ -101,8 +101,13 @@ if TYPE_CHECKING:
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
     from nominal_refactor_advisor.source_entry import SourceModuleEntryPremise
     from nominal_refactor_advisor.source_execution import (
+        SourceAllocatedInstance,
+        SourceClassCellResultCheck,
+        SourceClassEntry,
         SourceDefinitionDecoratorApplicationABC,
+        SourceFreshCellCapture,
         SourceFunctionActivationABC,
+        SourceInitializerActivation,
     )
 
 
@@ -200,6 +205,24 @@ class CapturedReferenceResolution(NativeScalarValueABC):
     def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
         """Return a same-object proof; False leaves identity unknown, not distinct."""
         return False
+
+    def proves_receiver_identity(self, receiver: SourceAllocatedInstance) -> bool:
+        """Prove identity with an allocation receiver; False remains unknown."""
+        return False
+
+    def proves_cell_identity(self, cell: SourceFreshCellCapture) -> bool:
+        """Prove identity with an original compiler cell; False remains unknown."""
+        return False
+
+    def require_class_cell_origin(self, creator: NamespaceCreationEvidenceABC) -> None:
+        """Authenticate the original compiler cell of this class-body creation."""
+        raise ValueError("Original closure operand has no proved fresh class-cell origin")
+
+    def class_cell_result_check(
+        self, cell: CapturedReferenceResolution,
+    ) -> SourceClassCellResultCheck:
+        """Require the original native builder comparison, never a current read."""
+        raise ValueError("Class-cell attachment has no proved raw native class result")
 
     def call_authority(
         self,
@@ -526,6 +549,10 @@ class OpenCapturedReference(OpaqueCapturedObjectOperations):
     mutation: CompactMutation | None = None
     cause: ValueError | None = field(default=None, compare=False, repr=False)
 
+    def class_cell_creator(self) -> SourceClassEntry:
+        """An unresolved namespace cannot authenticate a class-body creator."""
+        raise ValueError("Class-cell attachment has no proved ordinary class-body creator")
+
     def __post_init__(self) -> None:
         """Keep original diagnostic links, but no captured execution stacks."""
         pending: list[BaseException] = [] if self.cause is None else [self.cause]
@@ -757,6 +784,10 @@ class NamespaceEvidenceABC(ABC):
     canonical owner; raw dictionary equality never authenticates namespace
     identity. None from member is proved initial absence, not uncertainty.
     """
+
+    def class_cell_creator(self) -> SourceClassEntry:
+        """Require an ordinary native class-body creator for a closure attachment."""
+        raise ValueError("Class-cell attachment has no proved ordinary class-body creator")
 
     def require_native_creator(self, execution: ExactNativeFunctionExecution) -> None:
         """Require the original raw code whose active locals this namespace owns."""
@@ -1652,6 +1683,35 @@ class FunctionInvocationPrefix(AdmittedExecutionPrefixABC):
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]:
         return (self.parent, self.child)
+
+
+@dataclass(frozen=True, eq=False)
+class InitializerInvocationPrefix(AdmittedExecutionPrefixABC):
+    """Original class-call allocation followed by its source initializer entry.
+
+    This is not an ordinary function call or a completed construction. The
+    allocation authority owns the receiver and authenticates native dispatch.
+    """
+
+    activation: SourceInitializerActivation
+    child: AdmittedExecutionPrefixABC
+
+    def __post_init__(self) -> None:
+        activation = self.activation
+        activation.require_original_entry()
+        parent = activation.caller_prefix.endpoint
+        invocation = activation.construction.call
+        child = self.child.intervals[0]
+        if (
+            not any(invocation is call for call in parent.context.flow.calls)
+            or parent.position != invocation.position
+        ):
+            raise ValueError("Initializer entry requires its original class-call cut")
+        activation.require_fresh_callee_interval(child)
+
+    @property
+    def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]:
+        return (self.activation.caller_prefix, self.child)
 
 
 class SourceDefinitionApplicationAuthorityABC(ABC):

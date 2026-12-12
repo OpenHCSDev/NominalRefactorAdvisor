@@ -24,6 +24,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import (
     CompactCallArgument,
     CompactCallBinding,
+    CompactFunctionParameter,
     CompactFunctionSignature,
 )
 from nominal_refactor_advisor.captured_reference import (
@@ -40,6 +41,7 @@ from nominal_refactor_advisor.captured_reference import (
     DefinitionApplicationPrefix,
     EmptyDictionaryCreation,
     FunctionInvocationPrefix,
+    InitializerInvocationPrefix,
     InitialNamespaceContents,
     InitialNativeFrame,
     InitialNativeIsland,
@@ -633,6 +635,11 @@ class SourceCreatedFunctionCapture(
             )
         return native
 
+    @cached_property
+    def original_class_cell_attachment(self) -> SourceClassCellAttachment:
+        """Original closure attachment only, not current cell contents or activation."""
+        return SourceClassCellAttachment(self)
+
     def call_authority(
         self,
         environment: NativeReferenceEnvironment,
@@ -725,10 +732,9 @@ class SourceFunctionActivationABC(ABC):
         """Return values bound to one declaration-owned parameter."""
         raise NotImplementedError
 
-    @abstractmethod
     def require_argument_value(self, value: CapturedReferenceResolution) -> None:
-        """Discharge the value under this invocation family's argument protocol."""
-        raise NotImplementedError
+        """Ordinary source arguments must already be closed captured values."""
+        value.require_closed()
 
     @abstractmethod
     def callee_prefix(
@@ -829,9 +835,6 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
             self.environment.kernel._read_use(value, self.context, frozenset())
             for value in argument.values
         )
-
-    def require_argument_value(self, value: CapturedReferenceResolution) -> None:
-        value.require_closed()
 
     def callee_prefix(
         self, child: AdmittedExecutionPrefixABC
@@ -1157,6 +1160,13 @@ class SourceCreatedClassCapture(
 
     production = AliasProperty[NativeValueStore]("entry.native_result_store")
 
+    def class_cell_result_check(
+        self, cell: CapturedReferenceResolution,
+    ) -> SourceClassCellResultCheck:
+        check = SourceClassCellResultCheck(self, cell)
+        check.require_closed()
+        return check
+
     def _require_native_production(self, value: NativeProducedValue) -> None:
         self.production.require_value(value)
 
@@ -1241,7 +1251,53 @@ class SourceCreatedClassCapture(
 
 
 class SourceObjectConstruction(DefaultObjectConstruction):
-    """One default object construction; no analyzer instance substitutes for it."""
+    """One original class call, with default allocation and separate initialization."""
+
+    initializer_name: ClassVar[str] = (
+        DefaultObjectConstruction.native_constructor.declaration.__init__.__name__
+    )
+
+    @cached_property
+    def source_initializer(self) -> SourceCreatedFunctionCapture | None:
+        """Select once from the actual admitted C3; None proves source absence only."""
+        self.require_original_operation()
+        constructor = self.callee
+        if not isinstance(constructor, SourceCreatedClassCapture):
+            raise TypeError("Initializer selection needs its original source class")
+        constructor.require_closed()
+        constructor.require_available_for(self)
+        constructor.entry.require_absent_native_hooks(self.allocation_hooks)
+        for ancestor in constructor.entry.mro_type.declarations:
+            inventory = NamespaceMemberInventory(
+                self.environment.kernel, ancestor, ancestor.completion_prefix,
+            )
+            if self.initializer_name not in inventory.names:
+                continue
+            value = ancestor.completion_member(self.initializer_name)
+            if not isinstance(value, SourceCreatedFunctionCapture):
+                raise ValueError("Initializer signature needs a plain source function")
+            value.require_closed()
+            return value
+        return None
+
+    def require_closed(self) -> None:
+        if self.source_initializer is None:
+            super().require_closed()
+            return
+        activation = self.initializer_activation
+        activation.require_completion()
+        activation.require_caller_operand_cleanup()
+
+    def result(self) -> CapturedReferenceResolution:
+        self.require_closed()
+        if self.source_initializer is None:
+            return self
+        return self.initializer_activation.receiver
+
+    @cached_property
+    def initializer_activation(self) -> SourceInitializerActivation:
+        """Enter an original source initializer without claiming construction completed."""
+        return SourceInitializerActivation(self)
 
     def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
         self.constructor.require_inert_instance_hooks(
@@ -1266,10 +1322,6 @@ class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectCons
     arbitrary later type storage, external callers and lifetime stay separate.
     """
 
-    initializer_name: ClassVar[str] = (
-        DefaultObjectConstruction.native_constructor.declaration.__init__.__name__
-    )
-
     @property
     def source_signature_declarations(self) -> tuple[CompactFunctionDeclaration, ...]:
         return (self.initializer.declaration,)
@@ -1287,22 +1339,21 @@ class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectCons
 
     @cached_property
     def initializer(self) -> SourceCreatedFunctionCapture:
-        self.require_original_operation()
-        self.callee.require_closed()
-        self.require_instance_hooks(self.allocation_hooks)
-        name = self.initializer_name
-        for ancestor in self.callee.entry.mro_type.declarations:
-            inventory = NamespaceMemberInventory(
-                self.environment.kernel, ancestor, ancestor.completion_prefix
-            )
-            if name not in inventory.names:
-                continue
-            value = ancestor.completion_member(name)
-            if not isinstance(value, SourceCreatedFunctionCapture):
-                raise ValueError("Initializer signature needs a plain source function")
-            value.require_closed()
-            return value
-        raise ValueError("Class call has no source initializer declaration")
+        value = self.source_initializer
+        if value is None:
+            raise ValueError("Class call has no source initializer declaration")
+        return value
+
+    @property
+    def receiver_parameter(self) -> CompactFunctionParameter:
+        """Require the declaration's one ordinary implicit receiver slot."""
+        parameters = self.initializer.declaration.signature.parameters
+        if not parameters:
+            raise ValueError("Initializer entry requires one ordinary positional receiver")
+        receiver = parameters[0]
+        if not receiver.kind.accepts_positional or receiver.kind.variadic:
+            raise ValueError("Initializer entry requires one ordinary positional receiver")
+        return receiver
 
     @property
     def signature(self) -> CompactFunctionSignature:
@@ -1312,6 +1363,179 @@ class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectCons
         if signature is None:
             raise ValueError("Initializer descriptor does not prove argument binding")
         return signature
+
+
+@dataclass(frozen=True, eq=False)
+class SourceAllocatedInstance(OpaqueCapturedObjectOperations):
+    """The allocation occurrence's receiver, before initialization completes.
+
+    Identity at initializer entry is distinct from the class-call result. Native
+    type lookup, instance fields, escape, unconditional release and completed
+    construction are not inferred from this capture.
+    """
+
+    allocation: SourceInitializerActivation
+    violation = CapturedReferenceViolation.UNPROVED_BINDING
+
+    def require_closed(self) -> None:
+        self.allocation.require_original_entry()
+
+    def require_release_in(self, frame: InitialNativeFrame) -> None:
+        self.require_closed()
+        if frame is not self.allocation.activation.entry.frame:
+            raise ValueError("Allocated receiver retention requires its original active initializer frame")
+        NativeCreationBackend.current().require_initializer_receiver_retention(
+            NativeDeclaration(type.__call__), NativeDeclaration(object.__new__),
+        )
+
+    def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
+        return other.proves_receiver_identity(self)
+
+    def proves_receiver_identity(self, receiver: SourceAllocatedInstance) -> bool:
+        receiver.require_closed()
+        self.require_closed()
+        return receiver.allocation is self.allocation
+
+
+@dataclass(frozen=True, eq=False)
+class SourceInitializerActivation(SourceFunctionActivationABC):
+    """An original class call's default allocation-to-initializer entry only.
+
+    Keep the class as the actual call authority's callee. The selected source
+    function and allocation receiver belong to this separate activation edge;
+    neither signature projection nor body entry proves an initialized result.
+    """
+
+    construction: SourceObjectConstruction
+
+    environment = AliasProperty[NativeReferenceEnvironment]("construction.environment")
+
+    @cached_property
+    def signature_call(self) -> SourceInitializerSignatureCall:
+        construction = self.construction
+        return SourceInitializerSignatureCall.for_call(
+            self.environment, construction.context, construction.call,
+        )
+
+    callee = AliasProperty[SourceCreatedFunctionCapture]("signature_call.initializer")
+
+    @cached_property
+    def receiver(self) -> SourceAllocatedInstance:
+        return SourceAllocatedInstance(self)
+
+    caller_prefix = AliasProperty[AdmittedExecutionPrefixABC]("_caller_prefix")
+
+    @cached_property
+    def _caller_prefix(self) -> AdmittedExecutionPrefixABC:
+        prefix = self.callee.require_available_for(self.construction)
+        self.callee.execution.entry.require_external_noninterference(prefix)
+        return prefix
+
+    def require_canonical_activation(self) -> None:
+        construction = self.construction
+        if (
+            self.environment.call_authority(construction.context, construction.call)
+            is not construction
+            or construction.initializer_activation is not self
+        ):
+            raise ValueError("Initializer entry requires its canonical class-call activation")
+
+    def require_original_entry(self) -> None:
+        self.require_canonical_activation()
+        construction = self.construction
+        construction.require_original_operation()
+        signature = self.signature_call
+        _ = signature.receiver_parameter
+        _ = signature.require_signature_binding()
+        mode = self.callee.native_execution.mode
+        if mode is None:
+            raise ValueError("Initializer entry requires its native execution mode")
+        mode.require_immediate_activation()
+        if not signature.callee.proves_same_object(construction.callee):
+            raise ValueError("Initializer entry differs from its original allocated class")
+        # Ordinary type creation plus unchanged default __new__ establishes an
+        # exact requested-type allocation, not a hypothetical descendant. An
+        # abstract flag or user allocator must never manufacture a receiver.
+        for ancestor in signature.callee.entry.mro_type.declarations:
+            inventory = NamespaceMemberInventory(
+                self.environment.kernel, ancestor, ancestor.completion_prefix,
+            )
+            if "__abstractmethods__" in inventory.names:
+                raise ValueError("Initializer entry requires nonabstract default allocation")
+        NativeCreationBackend.current().require_default_initializer_entry(
+            NativeDeclaration(type.__call__), NativeDeclaration(object.__new__),
+        )
+        prefix = self.caller_prefix
+        # Signature projection alone does not authenticate current type storage.
+        # Require each original raw type installation at the actual caller cut;
+        # transformed/decorated classes and untransported source entries stay open.
+        for ancestor in signature.callee.entry.mro_type.declarations:
+            ancestor.created_result.require_native_installation(prefix)
+
+    def require_fresh_callee_interval(self, child: SingleFlowPrefix) -> None:
+        """Join the selected declaration and this allocation's exact body frame."""
+        callee = self.callee
+        if child.context is not callee.context or child.context.flow.owner is not callee.declaration:
+            raise ValueError("Initializer entry requires its original fresh callee frame")
+        if child.frame is not self.activation.entry.frame:
+            raise ValueError("Initializer entry requires its original fresh callee frame")
+        child.require_fresh_body_interval()
+
+    def argument_values(
+        self, parameter_name: str,
+    ) -> tuple[CapturedReferenceResolution, ...] | None:
+        self.require_original_entry()
+        receiver = self.signature_call.receiver_parameter
+        if parameter_name == receiver.name:
+            return (self.receiver,)
+        argument = self.signature_call.bound_arguments.argument_for(parameter_name)
+        if argument is None:
+            return None
+        return tuple(
+            self.environment.kernel._read_use(
+                value, self.construction.context, frozenset(),
+            )
+            for value in argument.values
+        )
+
+    def callee_prefix(
+        self, child: AdmittedExecutionPrefixABC,
+    ) -> AdmittedExecutionPrefixABC:
+        return InitializerInvocationPrefix(self, child)
+
+    def require_completion(self) -> None:
+        """Close body/effects/cleanup and exact None, separately from entry."""
+        self.require_original_entry()
+        returned = self.activation.result()
+        returned.require_constant_contents(None)
+        # slot_tp_init consumes the function result. Source function return
+        # transfer alone supplies no evidence for that separate release.
+        returned.require_release_in(self.activation.entry.frame)
+        NativeCreationBackend.current().require_default_initializer_return(
+            NativeDeclaration(type.__call__), NativeDeclaration(object.__new__),
+        )
+
+    def require_caller_operand_cleanup(self) -> None:
+        """Original CALL cleanup remains separate from callee frame cleanup.
+
+        This grants no operand retention during the body: specialized initializer
+        entry can transfer arguments and release the original class callee early.
+        """
+        self.require_original_entry()
+        frame = self.caller_prefix.endpoint.frame
+        self.construction.callee.require_release_in(frame)
+        for use in self.construction.call.arguments.values:
+            value = self.environment.kernel._read_use(
+                use, self.construction.context, frozenset(),
+            )
+            value.require_closed()
+            value.require_release_in(frame)
+
+    def result(self) -> SourceAllocatedInstance:
+        """Return the original receiver after normal initialization and operand cleanup."""
+        self.require_completion()
+        self.require_caller_operand_cleanup()
+        return self.receiver
 
 
 class SourceNativeStorageABC(
@@ -1527,6 +1751,26 @@ class SourceFreshCellCapture(SourceNativeCaptureABC):
 
     entry: SourceNativeNamespaceABC
 
+    def require_class_cell_origin(self, creator: NamespaceCreationEvidenceABC) -> None:
+        if self.entry.native_class_entry is not creator or self.value.name != "__class__":
+            raise ValueError("Original closure operand has no proved fresh class-cell origin")
+        self.require_closed()
+
+    def proves_same_object(self, other: CapturedReferenceResolution) -> bool:
+        return other.proves_cell_identity(self)
+
+    def proves_cell_identity(self, cell: SourceFreshCellCapture) -> bool:
+        cell.require_closed()
+        self.require_closed()
+        # Distinct LOAD_FAST productions can load the same prologue-owned cell.
+        # STORE_DEREF changes its contents, not this original cell identity. The
+        # native admission/frame is essential; matching names/indexes alone is not.
+        return (
+            cell.entry.native_class_entry is self.entry.native_class_entry
+            and cell.value.name == self.value.name
+            and cell.value.operand_index == self.value.operand_index
+        )
+
     def require_class_construction_field(
         self,
         field: CPythonClassConstructionField,
@@ -1569,6 +1813,76 @@ class SourceClassCellResultCheck:
     def native_cell(self) -> NativeProducedValue:
         self.require_closed()
         return self.raw_class.entry.native_tail.receipt.value
+
+
+@dataclass(frozen=True, eq=False)
+class SourceClassCellAttachment:
+    """An original function closure points to its creator's checked class cell.
+
+    This authenticates native attachment and a PAST builder check. It supplies
+    no current LOAD_DEREF value, cell-write exclusion, lifetime or body entry.
+    """
+
+    function: SourceCreatedFunctionCapture
+
+    @cached_property
+    def creator(self) -> SourceClassEntry:
+        self.function.require_descriptor_argument()
+        namespace = self.function.native_frame_prefix.endpoint.frame.locals
+        return namespace.class_cell_creator()
+
+    @cached_property
+    def original_cell(self) -> CapturedReferenceResolution:
+        creator = self.creator
+        self.function.require_closed()
+        native = self.function.native_execution
+        names = native.require_closure_names()
+        compilation = self.function.execution.module.native_compilation
+        operands = compilation.function_closure_arguments(native)
+        if names.count("__class__") != 1 or len(names) != len(operands):
+            raise ValueError("Original function has no unique native class-cell attachment")
+        value = SourceClassCellHeaderStorage(self).native_value(
+            operands[names.index("__class__")]
+        )
+        value.require_class_cell_origin(creator)
+        return value
+
+    @cached_property
+    def builder_check(self) -> SourceClassCellResultCheck:
+        creator = self.creator
+        tail = creator.native_tail
+        returned_cell = tail.native_value(tail.receipt.value)
+        if not self.original_cell.proves_same_object(returned_cell):
+            raise ValueError("Attached closure cell differs from the original builder cell")
+        return creator.created_result.class_cell_result_check(returned_cell)
+
+    def require_closed(self) -> None:
+        check = self.builder_check
+        self.function.require_closed()
+        if not self.original_cell.proves_same_object(check.cell):
+            raise ValueError("Original closure attachment no longer matches its builder receipt")
+        check.require_closed()
+
+
+@dataclass(frozen=True, eq=False)
+class SourceClassCellHeaderStorage(SourceNativeNamespaceABC, SourceNativePrefixStorageABC):
+    """Native closure operands belong to the original function header, not a tail."""
+
+    attachment: SourceClassCellAttachment
+
+    execution = AliasProperty["SourceExecutionABC"]("attachment.function.execution")
+    native_class_entry = AliasProperty["SourceClassBodyEntryABC"]("attachment.creator")
+    native_lookup_prefix = AliasProperty[AdmittedExecutionPrefixABC](
+        "attachment.function.native_frame_prefix"
+    )
+    native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]](
+        "attachment.creator.native_bindings"
+    )
+
+    def _require_native_production(self, value: NativeProducedValue) -> None:
+        function = self.attachment.function
+        function.require_descriptor_argument()
+        function.native_result_store.require_value(value)
 
 
 @dataclass(frozen=True, eq=False)
@@ -3605,6 +3919,9 @@ class EntryOnlyNamespaceContinuation(PreparedNamespaceContinuationABC):
 class SourceClassEntry(SourceClassBodyEntryABC):
     """Ordinary native type construction over the actual prepared body."""
 
+    def class_cell_creator(self) -> SourceClassEntry:
+        return self
+
     def require_class_cell_result_check(
         self, check: SourceClassCellResultCheck,
     ) -> None:
@@ -3787,6 +4104,17 @@ class SourceClassDecoratorApplication(
             raise ValueError("Class decorator result remains unproved") from error
         if result is not self.argument:
             raise ValueError("Class decorator returned a different definition object")
+
+    def attribute_namespace(
+        self, initial: InitialNativeIsland, attribute: str
+    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+        """Ask the selected application for its actual transformed storage.
+
+        Returned class identity does not establish a post-decoration dictionary;
+        its native authority must authenticate that storage at the consumer cut.
+        """
+        self.require_closed()
+        return self.application_authority.attribute_namespace(initial, attribute)
 
     def native_definition_application_authority(
         self, callee: CapturedNativeObject
@@ -4401,7 +4729,9 @@ class SourceFunctionEntry(
 
     activation: SourceFunctionActivationABC
 
-    source = AliasProperty[SourceProductFlowProjection]("activation.environment.source")
+    # Body observations belong to the defining source, not the caller module.
+    # The caller still owns argument capture and the native admission island.
+    source = AliasProperty[SourceProductFlowProjection]("activation.callee.execution.source")
     initial = AliasProperty[InitialNativeIsland](
         "activation.environment.kernel.initial"
     )

@@ -1,0 +1,10 @@
+{
+  "scope": "five product files, final typing-import sort only",
+  "baseline": 83,
+  "candidate": 83,
+  "introduced_messages": [],
+  "candidate_tool_exit": 1,
+  "raw_candidate_path": ".verification/capture-identity-53977/import-sorted-ruff.json",
+  "raw_candidate_sha256": "cfd05264b0001988ed73c14bd0d2d1dc10741764ed535fcf7154dcc4beeb5480",
+  "limitation": "Focused Ruff result, not a complete final full-driver cohort or native acceptance"
+}

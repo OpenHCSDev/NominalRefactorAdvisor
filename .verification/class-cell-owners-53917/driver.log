@@ -1,0 +1,37 @@
+INPUTS /home/ts/.local/share/nominal-refactor-advisor/runtimes/ef90b35283ce45bbbf7976ce2200a33e/bin/python {'nominal_refactor_advisor/captured_reference.py': 'a931819f10d9cd1f8f69b72e2d2796444e3e4846f90cf17159b834db2eb3731d', 'nominal_refactor_advisor/native_compilation.py': '0413b1f184bc8d0b8efe9d3ef1fba007c0d4d8e4f7d2505edf7f20fcb2f142e4', 'nominal_refactor_advisor/source_execution.py': '8f616a376fdba5c36ad56b8c973ba1de108160b57742d77636edd3fdcd6ebadd', 'nominal_refactor_advisor/refactors/parameter_rename.py': '0fc17318cf420aa43b68046f67f4fc094ae57764db1da50d27fbcb3e5596a00c', 'nominal_refactor_advisor/native_call.py': '2c0d541f80e795361aec7e5457676fa6b985a8ecbb49d059f660ea18340a3d09'}
+START namespace
+EXIT namespace 0
+START controls
+EXIT controls 0
+START mypy-baseline
+EXIT mypy-baseline 1
+START mypy-candidate
+EXIT mypy-candidate 1
+START ruff-baseline-native_call
+EXIT ruff-baseline-native_call 1
+START ruff-baseline-source_execution
+EXIT ruff-baseline-source_execution 1
+START ruff-baseline-captured_reference
+EXIT ruff-baseline-captured_reference 1
+START ruff-baseline-other
+EXIT ruff-baseline-other 1
+START ruff-candidate
+EXIT ruff-candidate 1
+START attachment
+EXIT attachment 0
+START caller
+EXIT caller 0
+START super
+EXIT super 0
+START retention
+EXIT retention 0
+START completion
+EXIT completion 0
+START guards
+EXIT guards 0
+START default
+EXIT default 0
+MYPY_FIVE_FILE_BASELINE_CANDIDATE 173 173 INTRODUCED []
+RUFF_FIVE_FILE_BASELINE_CANDIDATE 83 83 INTRODUCED []
+ALL_PRODUCT_INPUTS_UNCHANGED
+COMPLETE_NAMESPACE_DELEGATION_QUALIFICATION_NOT_GENERATED_INSTALLATION_OR_NEW0
