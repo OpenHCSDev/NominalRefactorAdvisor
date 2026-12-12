@@ -20,11 +20,21 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, PythonModuleInputs
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    PythonModuleInputs,
+    collect_family_items,
+)
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.cli_progress import CliProgress
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.product_flow import (
+    CompactFlowContext,
+    CompactProductFlowModuleProjectionFamily,
+)
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import _summarize_module, compile_summary_request
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
@@ -1557,6 +1567,51 @@ class RepositoryQueryIndex:
     def module_source_tree(self, source: QuerySourceSnapshot) -> ast.Module:
         """The original positioned syntax admitted with this particular snapshot."""
         return self._summary_authority.tree_for(source.syntax_input)
+
+    @cached_property
+    def _module_parsed_sources_memo(self) -> dict[str, ParsedModule]:
+        return {}
+
+    def module_parsed_source(self, module_name: str) -> ParsedModule:
+        """One canonical parse/fact owner over this index's authenticated snapshot."""
+        if module_name not in self._module_parsed_sources_memo:
+            snapshot = self.module_source_snapshot(module_name)
+            self._module_parsed_sources_memo[module_name] = ParsedModule(
+                path=Path(self.module_source_path(module_name)),
+                module_name=module_name,
+                module=self.module_source_tree(snapshot),
+                source=snapshot.source_text.text,
+            )
+        return self._module_parsed_sources_memo[module_name]
+
+    @cached_property
+    def _module_product_contexts_memo(self) -> dict[str, Mapping[str, CompactFlowContext]]:
+        return {}
+
+    def module_product_flow_contexts(
+        self, module_name: str
+    ) -> Mapping[str, CompactFlowContext]:
+        """Demand original compiler contexts once per immutable module snapshot.
+
+        Batch class queries select methods by symbol rather than repeatedly
+        compiling or walking every function in a shared ancestor module.
+        Duplicate source identities remain unavailable, not last-writer winners.
+        """
+        if module_name not in self._module_product_contexts_memo:
+            parsed = self.module_parsed_source(module_name)
+            contexts = (
+                context
+                for projection in collect_family_items(
+                    parsed, CompactProductFlowModuleProjectionFamily
+                )
+                for context in projection.flow_contexts
+            )
+            self._module_product_contexts_memo[module_name] = (
+                UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
+                    contexts, lambda context: context.owner_symbol
+                )
+            )
+        return self._module_product_contexts_memo[module_name]
 
     def module_source_path(self, module_name: str) -> str:
         mod = self.modules_by_name.get(module_name)

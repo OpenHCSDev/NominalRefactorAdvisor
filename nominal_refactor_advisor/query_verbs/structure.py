@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 from collections import Counter, defaultdict
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
 from functools import cached_property
+
+from nominal_refactor_advisor.product_flow import CompactDescriptorAccess
+from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot
 
@@ -39,6 +43,27 @@ from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 
 
 @dataclass(frozen=True)
+class DirectInheritedReceiverCall:
+    """An original indexed receiver call, not a specialized descendant invocation."""
+
+    queried_class: str
+    method: str
+    file: str
+    line: int
+    receiver: str
+    constructor_binding: str = dataclasses.field(init=False, default="unproved")
+
+    def payload(self) -> dict[str, object]:
+        return asdict(self)
+
+    def line_text(self) -> str:
+        return (
+            f"    {self.method} ({self.file}:{self.line}): {self.receiver}(...) "
+            f"queried class {self.queried_class}; constructor binding {self.constructor_binding}"
+        )
+
+
+@dataclass(frozen=True)
 class ClassQueryEvidence:
     """The indexed class facts both symbol and MRO views expose.
 
@@ -62,6 +87,44 @@ class ClassQueryEvidence:
                 for field in owner.dataclass_fields:
                     fields.setdefault(field[0], (owner_fqn, field))
         return tuple(fields.values())
+
+    def inherited_receiver_calls(
+        self, inherited_methods: Mapping[str, QueryClassRecord]
+    ) -> tuple[DirectInheritedReceiverCall, ...]:
+        """Reuse original compiler calls; never synthesize a call on the queried class.
+
+        Only direct indexed class-receiver spellings are observations here.
+        Descriptor identity, rebinding, aliases and constructor specialization
+        remain unproved, including generated dataclass initializers.
+        """
+        observations: list[DirectInheritedReceiverCall] = []
+        for symbol, owner in inherited_methods.items():
+            contexts = self.index.module_product_flow_contexts(owner.owner_module)
+            context = contexts.get(symbol)
+            if context is None:
+                continue
+            declaration = context.declaration
+            if declaration is None or (
+                declaration.binding_kind.receiver_access
+                is not CompactDescriptorAccess.CLASS
+            ):
+                continue
+            receiver = declaration.nominal_receiver_name
+            if receiver is None:
+                continue
+            reference = LexicalValueReference(receiver)
+            observations.extend(
+                DirectInheritedReceiverCall(
+                    queried_class=self.target.fqn,
+                    method=context.owner_symbol,
+                    file=self.index.relpath(context.file_path),
+                    line=call.line,
+                    receiver=receiver,
+                )
+                for call in context.flow.calls
+                if call.target_use.lexical_reference == reference
+            )
+        return tuple(observations)
 
     @property
     def tags(self) -> list[str]:
@@ -308,6 +371,21 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                         f"({owner_file}:{member[2]})"
                     )
 
+        inherited_methods = {
+            f"{entries[0][0]}.{name}": index.classes_by_fqn[entries[0][0]]
+            for name in selected_names
+            if (entries := method_owners.get(name)) and entries[0][0] != target.fqn
+        }
+        receiver_calls = evidence.inherited_receiver_calls(inherited_methods)
+        receiver_call_scope = (
+            "direct indexed class-receiver calls only; descriptor identity, "
+            "aliases and selected-descendant constructor binding unproved"
+        )
+        lines.append(f"  inherited factory observation scope: {receiver_call_scope}")
+        if receiver_calls:
+            lines.append(f"  inherited receiver construction candidates ({len(receiver_calls)}):")
+            lines.extend(call.line_text() for call in receiver_calls)
+
         subclass_rows = cls._build_subclass_tree_rows(index, target.fqn, subclasses)
         limit = args.limit
         if subclass_rows:
@@ -377,6 +455,8 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 ]
                 for name in selected_names
             },
+            "inherited_factory_observation_scope": receiver_call_scope,
+            "inherited_receiver_calls": [call.payload() for call in receiver_calls],
             "subclasses": [
                 {
                     "fqn": s.fqn,
