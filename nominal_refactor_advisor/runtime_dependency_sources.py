@@ -66,8 +66,8 @@ class DeclaredGitDependency:
                             raise ValueError(f"{name}: unsupported declared Git source option {key!r}")
                 if len(references) > 1:
                     raise ValueError(f"{name}: multiple Git source references")
-                reference = references[0] if references else None
-                return cls(distribution_name(name), repository, reference)
+                selected_reference = references[0] if references else None
+                return cls(distribution_name(name), repository, selected_reference)
             case _:
                 raise ValueError(f"{name}: runtime source verification requires a Git declaration")
 
