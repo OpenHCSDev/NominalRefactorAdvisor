@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -27,6 +28,26 @@ class QuerySourceText:
         start = max(start_line - 1, 0)
         stop = min(end_line, len(self.lines))
         return tuple(f"{line:5d} | {self.lines[line - 1]}" for line in range(start + 1, stop + 1))
+
+
+class QuerySyntaxInput(ABC):
+    """An authenticated location for one original positioned syntax payload."""
+
+    syntax_digest: str
+
+    @property
+    @abstractmethod
+    def cache_key(self) -> str: ...
+
+
+class QuerySourceSnapshot(ABC):
+    """Captured text and the syntax certificate admitted with its module facts."""
+
+    source_text: QuerySourceText
+
+    @property
+    @abstractmethod
+    def syntax_input(self) -> QuerySyntaxInput: ...
 
 
 @dataclass(frozen=True)

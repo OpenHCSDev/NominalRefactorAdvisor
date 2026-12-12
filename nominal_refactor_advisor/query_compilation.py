@@ -11,12 +11,16 @@ from functools import cache, cached_property, partial
 from pathlib import Path
 
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.query_records import (
     CallSiteTuple,
     FieldAccessTuple,
     QueryModuleRecord,
     ReferenceSiteTuple,
+)
+from nominal_refactor_advisor.query_syntax import (
+    QuerySourceSnapshot,
+    QuerySourceText,
+    QuerySyntaxInput,
 )
 
 
@@ -27,7 +31,7 @@ def query_runtime_identity() -> tuple[str, str, str]:
 
 
 @dataclass(frozen=True)
-class ModuleSummaryInput(PythonImportNamespace):
+class ModuleSummaryInput(PythonImportNamespace, QuerySyntaxInput):
     """Every semantic input to a summary; checkout paths and stats are absent."""
 
     import_name: str
@@ -79,7 +83,7 @@ class ModuleSummaryInput(PythonImportNamespace):
 
 
 @dataclass(frozen=True)
-class ModuleSummary:
+class ModuleSummary(QuerySourceSnapshot):
     """One compilation, ready to bind the current source's path and stat values.
 
     The owned record constructor retains its declared field schema. Deferring
@@ -94,6 +98,10 @@ class ModuleSummary:
     references: tuple[ReferenceSiteTuple, ...]
     field_accesses: tuple[FieldAccessTuple, ...]
     call_sites: tuple[CallSiteTuple, ...]
+
+    @property
+    def syntax_input(self) -> QuerySyntaxInput:
+        return self.inputs
 
     def at_source(self, source_path: str, *, mtime_ns: int, byte_size: int) -> QueryModuleRecord:
         return self.record_factory(source_path=source_path, mtime_ns=mtime_ns, byte_size=byte_size)

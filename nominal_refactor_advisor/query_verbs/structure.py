@@ -6,6 +6,8 @@ import argparse
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 
+from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot
+
 
 from nominal_refactor_advisor.codemod_arguments import (
     AdoptMixinArguments,
@@ -436,7 +438,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
         source_snippet = ""
         if args.source and mod_path:
-            numbered = index.module_source_text(sym.owner_module).numbered_lines(
+            numbered = index.module_source_snapshot(sym.owner_module).source_text.numbered_lines(
                 sym.start_line, sym.stop_line
             )
             source_snippet = "\n".join(numbered)
@@ -470,14 +472,14 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
     @staticmethod
     def _format_member_source(
         index: RepositoryQueryIndex,
-        owner_module: str,
+        source: QuerySourceSnapshot,
         cls_file: str,
         m_line: int,
         include_source: bool,
     ) -> tuple[str, int, str]:
         if include_source:
-            start_line, end_line = member_source_span(index.module_source_tree(owner_module), m_line)
-            numbered = index.module_source_text(owner_module).numbered_lines(start_line, end_line)
+            start_line, end_line = member_source_span(index.module_source_tree(source), m_line)
+            numbered = source.source_text.numbered_lines(start_line, end_line)
             source_snippet = "\n".join(numbered)
             loc_str = (
                 f"{cls_file}:{start_line}-{end_line} "
@@ -567,6 +569,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         owner_cls: QueryClassRecord,
         member_row: ClassMemberTuple,
         *,
+        source: QuerySourceSnapshot,
         owner_source_path: str = "",
         is_external_owner: bool = False,
         family_overrides: Sequence[tuple[QueryClassRecord, ClassMemberTuple]] = (),
@@ -667,7 +670,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             header = f"{header} (inherited by {requested_cls.fqn})"
         include_source = bool(args.source) or bool(args.all_sources)
         loc_str, end_line, source_snippet = cls._format_member_source(
-            index, owner_cls.owner_module, cls_file, m_line, include_source
+            index, source, cls_file, m_line, include_source
         )
 
         limit = args.limit
@@ -768,7 +771,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 ov_mod_path = index.module_source_path(ov_cls.owner_module)
                 ov_rel = index.relpath(ov_mod_path)
                 ov_loc, _ov_end, ov_snippet = cls._format_member_source(
-                    index, ov_cls.owner_module, ov_rel, ov_row[2], True
+                    index, index.module_source_snapshot(ov_cls.owner_module), ov_rel, ov_row[2], True
                 )
                 if ov_snippet:
                     override_source_map[(ov_cls.fqn, ov_row[2])] = ov_snippet
@@ -943,7 +946,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if requested_ext_cls.fqn != owner_ext_cls.fqn:
             header = f"{header} (inherited by {requested_ext_cls.fqn})"
         loc_str, end_line, source_snippet = cls._format_member_source(
-            index, owner_ext_cls.owner_module, owner_source_path, m_line, bool(args.source)
+            index, index.external_module_source_snapshot(owner_ext_cls.owner_module),
+            owner_source_path, m_line, bool(args.source)
         )
 
         limit = args.limit
@@ -1126,7 +1130,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 if scoped_cls:
                     cls_matches = scoped_cls
             resolved: list[
-                tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str, bool]
+                tuple[QueryClassRecord, QueryClassRecord, ClassMemberTuple, str, bool, QuerySourceSnapshot]
             ] = []
             seen_owners: set[tuple[str, str]] = set()
             for requested_cls in cls_matches:
@@ -1137,7 +1141,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     if key not in seen_owners:
                         seen_owners.add(key)
                         resolved.append(
-                            (requested_cls, owner_cls, member_row, "", False)
+                            (requested_cls, owner_cls, member_row, "", False,
+                             index.module_source_snapshot(owner_cls.owner_module))
                         )
                     continue
                 ext_hit = index.resolve_external_mro_member(requested_cls, method_name)
@@ -1147,16 +1152,18 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     if key not in seen_owners:
                         seen_owners.add(key)
                         resolved.append(
-                            (requested_cls, ext_owner, member_row, ext_src, True)
+                            (requested_cls, ext_owner, member_row, ext_src, True,
+                             index.external_module_source_snapshot(ext_owner.owner_module))
                         )
             if len(resolved) == 1:
-                requested_cls, owner_cls, member_row, ext_src, is_ext = resolved[0]
+                requested_cls, owner_cls, member_row, ext_src, is_ext, source = resolved[0]
                 return cls._render_member_result(
                     index,
                     args,
                     requested_cls,
                     owner_cls,
                     member_row,
+                    source=source,
                     owner_source_path=ext_src,
                     is_external_owner=is_ext,
                 )
@@ -1166,7 +1173,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     target_name,
                     [
                         (owner_cls, member_row, ext_src)
-                        for _req, owner_cls, member_row, ext_src, _is_ext in resolved
+                        for _req, owner_cls, member_row, ext_src, _is_ext, _source in resolved
                     ],
                 )
 
@@ -1251,6 +1258,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                     root_cls,
                     root_cls,
                     root_row,
+                    source=index.module_source_snapshot(root_cls.owner_module),
                     family_overrides=overrides,
                 )
         if len(ext_matches) == 1:
