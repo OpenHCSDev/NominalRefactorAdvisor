@@ -1,6 +1,17 @@
 # Product alias edits and native instance lifetime — WIP on draft1124
 
-## Qualified producer
+## Fresh-diagnostic join: product-source-v9
+
+Rebased onto main015a4c8f, qualified product commit7d8533b89fd70eca9b6244a601e223b9b29dfd59. The v9 native control exits0 / PROCESS_EXIT0 with the same bounded outcomes below, including actual cold TypeErrors._built. It uses TypeErrors.options(); FineGrainedTypeErrors and its diagnostic view stay deleted. Conflict resolution retains native retirement and both update batches' touched modules/targets, not the retired diagnostic invalidator or error accumulator.
+
+- type_checker_session.py SHA256 13ed4253cbd1256108821104845f726238e0298fe3b06640401c577a11b6e72f
+- compiler_source_paths.py SHA256 0ab0f3dadfaf0854a9b0b3311b83c3f57d487661afe56f0316d2e24ea489d862
+- current driver SHA256 4678b3d8ae89399e05b25244410f06765dbaec5b4732c8f780b9fc5249e10488
+- product-source-control-v9.log SHA256 015dc0db8755c0fef1f56faaef9dd8df28431b31040eb95621505ec2f07735b6
+
+Fresh-join Ruff is12 findings in the existing module, matching all12 on main015a4c8f; the new module has zero. Both runs exit1. This is no new scoped Ruff finding, not a full NRA NEW0 or typing claim. The rebuild/grow controls still call the existing inference helpers directly; they do not establish a live diagnostic consumer. OMERO acceptance and the remaining source-catalog/split paths remain unproved.
+
+## Earlier qualified producer
 
 Product-source-v8 actual native control exits0 / PROCESS_EXIT0 under mypy2.3.0/core40d, not another runtime. Executed product sources and driver are retained under executed/product-source-v8; full output is product-source-control-v8.log.
 
@@ -38,4 +49,4 @@ Scoped Ruff remains13 existing old-module findings, new module0, exit1. git diff
 
 Native metadata/layout must follow new/rebound canonical names, actual provider deletion and small requested-scope growth using original search geometry and stable available views. _path_by_module changes must not accidentally turn canonical namespace reselection at the same original into provider deletion. Split/speculative paths and provider capture still need reconciliation; encoding-changing proposed edits, no-projection builds and final package/stub/selective policy controls remain. Actual OMERO acceptance remains open.
 
-Forge's fresh diagnostic cut is now merged015a4c8f (#1127). Join it with TypeErrors.options(), remove the retired FineGrainedTypeErrors imports from the new driver, and keep his deleted diagnostic machinery deleted. The old proof programs keep their historical imports/bytes; do not rewrite them or promote v8 to new-main qualification.
+Forge's fresh diagnostic cut015a4c8f (#1127) is joined and separately qualified by v9 above. The old proof programs keep their historical imports/bytes; v8 remains evidence only for its original producer.
