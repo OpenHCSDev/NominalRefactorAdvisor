@@ -11,6 +11,7 @@ from functools import cache, cached_property, partial
 from pathlib import Path
 
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
+from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.query_records import (
     CallSiteTuple,
     FieldAccessTuple,
@@ -33,6 +34,7 @@ class ModuleSummaryInput(PythonImportNamespace):
     relative_import_package: str
     repository_roots: tuple[str, ...]
     syntax_digest: str
+    source_digest: str
     producer_revision: str
     interpreter: tuple[str, str, str]
 
@@ -61,6 +63,7 @@ class ModuleSummaryInput(PythonImportNamespace):
         syntax_digest: str,
         repo_roots: frozenset[str],
         *,
+        source_digest: str,
         producer_revision: str,
     ) -> ModuleSummaryInput:
         """Bind checked syntax to the compilation authority's actual producer."""
@@ -69,6 +72,7 @@ class ModuleSummaryInput(PythonImportNamespace):
             relative_import_package=identity.package_name,
             repository_roots=tuple(sorted(repo_roots)),
             syntax_digest=syntax_digest,
+            source_digest=source_digest,
             producer_revision=producer_revision,
             interpreter=query_runtime_identity(),
         )
@@ -85,6 +89,7 @@ class ModuleSummary:
     """
 
     inputs: ModuleSummaryInput
+    source_text: QuerySourceText
     record_factory: partial[QueryModuleRecord]
     references: tuple[ReferenceSiteTuple, ...]
     field_accesses: tuple[FieldAccessTuple, ...]

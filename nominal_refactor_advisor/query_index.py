@@ -54,7 +54,7 @@ from nominal_refactor_advisor.query_records import (
     _declared_words,
     _suggest_close_names,
 )
-from nominal_refactor_advisor.query_syntax import _RootSyntaxStamps, _SourceSyntaxStamp
+from nominal_refactor_advisor.query_syntax import QuerySourceText, _RootSyntaxStamps, _SourceSyntaxStamp
 from nominal_refactor_advisor.source_identity import (
     PythonSourcePathDiscovery,
     PythonSourcePathPolicy,
@@ -560,6 +560,7 @@ class _ModuleSummaries:
         self.compiled_count = 0
         self.parsed_count = 0
         self._syntax: dict[ModuleSummaryInput, bytes] = {}
+        self._trees: dict[ModuleSummaryInput, ast.Module] = {}
 
     def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
         return None
@@ -574,27 +575,45 @@ class _ModuleSummaries:
     def store_syntax(self, inputs: ModuleSummaryInput, syntax: bytes) -> None:
         self._syntax[inputs] = syntax
 
+    def decode_tree(self, inputs: ModuleSummaryInput) -> ast.Module:
+        """Recover compilation syntax without retaining every rebuilt module's AST."""
+        tree: object = pickle.loads(self.syntax_for(inputs))
+        if not isinstance(tree, ast.Module):
+            raise TypeError(f"Invalid captured syntax for {inputs.import_name}")
+        return tree
+
+    def tree_for(self, inputs: ModuleSummaryInput) -> ast.Module:
+        """Retain only syntax explicitly requested for source rendering."""
+        if inputs not in self._trees:
+            self._trees[inputs] = self.decode_tree(inputs)
+        return self._trees[inputs]
+
     def inputs_for(
-        self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str]
+        self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str],
+        *, source_digest: str,
     ) -> ModuleSummaryInput:
         return ModuleSummaryInput.from_digest(
-            identity, syntax_digest, roots,
+            identity, syntax_digest, roots, source_digest=source_digest,
             producer_revision=query_cache_revision(_summarize_module.__module__),
         )
 
     def for_tree(
-        self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str]
+        self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str],
+        *, source_text: QuerySourceText,
     ) -> tuple[ModuleSummaryInput, ModuleSummary]:
         syntax = ModuleSummaryInput.syntax_bytes(tree)
-        inputs = self.inputs_for(identity, hashlib.sha256(syntax).hexdigest(), roots)
-        return inputs, self.for_input(inputs, tree, syntax)
+        inputs = self.inputs_for(
+            identity, hashlib.sha256(syntax).hexdigest(), roots, source_digest=source_text.digest
+        )
+        return inputs, self.for_input(inputs, tree, syntax, source_text=source_text)
 
     def for_input(
         self, inputs: ModuleSummaryInput, tree: ast.Module, syntax: bytes,
+        *, source_text: QuerySourceText,
     ) -> ModuleSummary:
         summary = self.get(inputs)
         if summary is None:
-            summary = _summarize_module(inputs, tree)
+            summary = _summarize_module(inputs, tree, source_text)
             self.compiled_count += 1
             self.store_syntax(inputs, syntax)
             self.store(inputs, summary)
@@ -641,6 +660,8 @@ class _CachedModuleSummaries(_ModuleSummaries):
             raise TypeError(f"Invalid module summary at {path}")
         if raw.inputs != inputs:
             raise ValueError(f"Module summary input mismatch at {path}")
+        if raw.source_text.digest != inputs.source_digest:
+            raise ValueError(f"Module summary source mismatch at {path}")
         self.hit_count += 1
         return raw
 
@@ -725,15 +746,17 @@ class _DiskQuerySource(_QuerySource):
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
         if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            inputs = summaries.inputs_for(self.identity, stamp.syntax_digest, roots)
+            inputs = summaries.inputs_for(
+                self.identity, stamp.syntax_digest, roots, source_digest=stamp.source_digest
+            )
             summary = summaries.get(inputs)
             if summary is not None:
                 return summary
-        tree = _SourceSyntaxStamp.read_tree(self.identity.path, self.source_path)
+        tree, source_text = _SourceSyntaxStamp.read_source(self.identity.path, self.source_path)
         summaries.parsed_count += 1
-        inputs, summary = summaries.for_tree(self.identity, tree, roots)
+        inputs, summary = summaries.for_tree(self.identity, tree, roots, source_text=source_text)
         self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
-            stat.st_mtime_ns, stat.st_size, inputs.syntax_digest
+            stat.st_mtime_ns, stat.st_size, inputs.syntax_digest, inputs.source_digest
         )
         return summary
 
@@ -754,7 +777,9 @@ class _CapturedQuerySource(_QuerySource):
         return len(self.module.source.encode("utf-8"))
 
     def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
-        _inputs, summary = summaries.for_tree(self.identity, self.module.module, roots)
+        _inputs, summary = summaries.for_tree(
+            self.identity, self.module.module, roots, source_text=QuerySourceText(self.module.source)
+        )
         return summary
 
 
@@ -786,17 +811,18 @@ class _RecordedQuerySource(_QuerySource):
             summaries.hit_count += 1
             return self.summary
         inputs = summaries.inputs_for(
-            self.identity, self.summary.inputs.syntax_digest, roots
+            self.identity, self.summary.inputs.syntax_digest, roots,
+            source_digest=self.summary.inputs.source_digest,
         )
         summary = summaries.get(inputs)
         if summary is None:
             syntax = summaries.syntax_for(self.summary.inputs)
-            tree: object = pickle.loads(syntax)
-            if not isinstance(tree, ast.Module):
-                raise TypeError(f"Invalid captured syntax for {self.source_path}")
+            tree = summaries.decode_tree(self.summary.inputs)
             # Retain the certified original bytes. Re-pickling an equal AST can
             # change incidental object sharing and manufacture a new identity.
-            summary = summaries.for_input(inputs, tree, syntax)
+            summary = summaries.for_input(
+                inputs, tree, syntax, source_text=self.summary.source_text
+            )
         return summary
 
 
@@ -1427,7 +1453,7 @@ class RepositoryQueryIndex:
 
     def relpath(self, source_path: str) -> str:
         path = Path(source_path)
-        if self.root.is_file():
+        if self.root.as_posix() in self._summaries:
             if path == self.root:
                 return path.name
             try:
@@ -1438,6 +1464,16 @@ class RepositoryQueryIndex:
             return str(path.relative_to(self.root))
         except ValueError:
             return source_path
+
+    def module_source_text(self, module_name: str) -> QuerySourceText:
+        """The text captured with this reader's module facts, never a live path read."""
+        return self._summaries[self.module_source_path(module_name)].source_text
+
+    def module_source_tree(self, module_name: str) -> ast.Module:
+        """The original positioned syntax already admitted with those facts."""
+        return self._summary_authority.tree_for(
+            self._summaries[self.module_source_path(module_name)].inputs
+        )
 
     def module_source_path(self, module_name: str) -> str:
         mod = self.modules_by_name.get(module_name)
