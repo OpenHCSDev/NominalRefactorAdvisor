@@ -1,0 +1,9 @@
+SELECTED_SINGLE_DETECTOR ambient_global_rng_mutation
+empty ACTUAL_REUSE_KEYS 0
+empty FILES () UNTRACKED ['outside/other.py', 'tests/test_extra.py'] SELECTED [] EXCLUDED ['outside/other.py', 'tests/test_extra.py']
+restricted ACTUAL_REUSE_KEYS 1
+restricted FILES ('src/model.py', 'src/new.py') UNTRACKED ['outside/other.py', 'src/new.py', 'tests/test_extra.py'] SELECTED ['src/new.py'] EXCLUDED ['outside/other.py', 'tests/test_extra.py']
+expanded ACTUAL_REUSE_KEYS 1
+expanded FILES ('outside/other.py', 'src/model.py', 'src/new.py', 'tests/test_extra.py') UNTRACKED ['outside/other.py', 'src/new.py', 'tests/test_extra.py'] SELECTED ['outside/other.py', 'src/new.py', 'tests/test_extra.py'] EXCLUDED []
+REAL_EMPTY_NONEMPTY_EXPANDED_REPORT_SERIALIZATION_OK
+EXIT_CODE=0

@@ -1,0 +1,9 @@
+{
+  "base": "a13958840f872755325ed43e9a70a574c1320b5c",
+  "sources": {
+    "nominal_refactor_advisor/diff_report_inputs.py": "8937167b43be2190e656b5fa8ea7e98f232b5221d561e8156cf9f9a15141a309",
+    "nominal_refactor_advisor/diff_base.py": "a61f70d03e32864be32696d99a0a7f36a43f07182c9894572d816709b5d29dfb",
+    "nominal_refactor_advisor/source_identity.py": "a2bfd71f8ab302309a831593a5072371bf54a9d40a0e292f9616a04da5b4a106",
+    "nominal_refactor_advisor/detectors/_base.py": "6e7d2ff5ac314fc802a16d56816718478b2005a8cf3effff935ff39d9709f768"
+  }
+}

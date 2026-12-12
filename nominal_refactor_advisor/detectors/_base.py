@@ -207,6 +207,7 @@ from nominal_refactor_advisor.observation_graph import (
     StructuralObservationCarrier,
 )
 from nominal_refactor_advisor.patterns import PatternId
+from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.source_location import (
     SourceLineReference,
     SourceLocation,
@@ -436,7 +437,7 @@ def detector_config_option(default: int, help_text: str) -> int:
 
 
 @dataclass(frozen=True)
-class DetectorConfig:
+class DetectorConfig(SemanticRecord):
     """Thresholds and tuning knobs shared by all detectors."""
 
     min_duplicate_statements: int = detector_config_option(
