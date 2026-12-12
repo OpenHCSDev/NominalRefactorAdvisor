@@ -1,5 +1,7 @@
 """Keep compiler addresses separate from original files and module identities."""
 
+from __future__ import annotations
+
 from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -64,6 +66,20 @@ class CompilerSourcePaths:
         return MappingProxyType(
             {name: self.by_module[name].original for name in self.canonical_names}
         )
+
+    @cached_property
+    def canonical_originals(self) -> frozenset[str]:
+        return frozenset(self.canonical_paths.values())
+
+    def reselected(self, canonical: Mapping[str, str]) -> CompilerSourcePaths:
+        """Change receiver selection without removing available native namespaces."""
+        for name, original in canonical.items():
+            source = self.by_module.get(name)
+            if source is None or source.original != original:
+                raise ValueError(
+                    f"Canonical source needs a new native path binding: {name} at {original}"
+                )
+        return CompilerSourcePaths(tuple(canonical), self.namespaces)
 
     def original_path(self, address: str) -> str:
         """Unprojected external provider paths keep their original identity."""

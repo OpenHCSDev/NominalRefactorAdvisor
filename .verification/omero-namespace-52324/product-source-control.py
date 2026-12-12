@@ -210,6 +210,27 @@ with corpus.activated():
     assert engine.receiver_types((span,))[span] == inferred
     assert all(engine._fscache.read(address) == data for address, data in available_before.items())
     print('ACTUAL_NATIVE_REIMPORT retained providers; original graph and receiver restored', flush=True)
+    reselected_module = SourceModule.from_path_identity(
+        PythonModulePathIdentity(views, 'host_pkg.plugins.plugin_pkg.views'), original_module.source,
+    ).parse()
+    reselected_sources = SourceTexts(tuple(
+        reselected_module if module.file_path == str(views) else module
+        for module in parsed_sources.modules
+    ))
+    assert engine.sync_corpus(reselected_sources) is engine
+    assert engine._compiler_sources.paths.canonical_paths['host_pkg.plugins.plugin_pkg.views'] == str(views)
+    assert 'plugin_pkg.views' not in engine._compiler_sources.paths.canonical_paths
+    assert engine._state_by_path[str(views)] is engine._manager.graph['host_pkg.plugins.plugin_pkg.views']
+    assert all(engine._fscache.read(address) == data for address, data in available_before.items())
+    assert all(view.module in engine._manager.graph for view in loaded_views)
+    reselected_tokens = [engine._manager.graph[view.module].tree.names['Token'].node for view in loaded_views]
+    assert len({id(token) for token in reselected_tokens}) == len(loaded_views)
+    assert [token.fullname for token in reselected_tokens] == [f'{view.module}.Token' for view in loaded_views]
+    assert engine.receiver_types((span,))[span] == inferred
+    assert engine.sync_corpus(parsed_sources) is engine
+    assert engine._state_by_path[str(views)] is engine._manager.graph[original_module.module_name]
+    assert all(engine._fscache.read(address) == data for address, data in available_before.items())
+    print('ACTUAL_CANONICAL_RESELECTION retained alias graph/providers; selected native state restored', flush=True)
     assert engine._rebuild_whole_scan()
     rebuilt_answer = engine.receiver_types((span,))[span]
     assert rebuilt_answer == inferred, (rebuilt_answer, inferred)
