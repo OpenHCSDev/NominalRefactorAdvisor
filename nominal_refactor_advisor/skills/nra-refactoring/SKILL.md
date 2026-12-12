@@ -140,6 +140,10 @@ print(result.unified_diff())
 
 Each record freezes its revision and reads the tracked module and package identity from Git. Both operations use the same caller import-binding rewrite. Missing source/target bindings, ambiguous namespace pairs and historical star imports remain refusals. Review the full patch and exercise the real imported consumer before applying. The supplied pair declares the intended cutover; name availability and a clean rewrite do not prove arbitrary provider initialization, registration effects or runtime identity equivalence.
 
+For a split provider, use `ReconcileGitDeclarationImportsOperation` instead of declaring a whole-module move. Each `RecordedGitDeclarationMove` pairs `GitDeclarationSource(module=GitModuleSource(...), name="SessionOperation")` endpoints. Only that recorded name moves; neighboring imports remain owned by their original modules. Several names from one source can have separate recorded destinations.
+
+Both endpoints must own one unambiguous declaration with the same name. Imported aliases, missing declarations, duplicate cutovers, overlapping namespaces and historical stars fail loudly. Declaration renaming is outside this operation. It reuses the whole-module operation's immutable source snapshot and the existing selective import surgery; it does not establish provider execution or registration equivalence. Exercise the actual target consumer after its source lease is released; a successful private-copy rewrite is not that acceptance.
+
 ### Batch against the right source state
 
 Passing a list or tuple of operations to `run_codemod` creates **one reindexed stage per operation**, not one recipe against one snapshot. Later selectors see earlier projected output; application still writes the combined result transactionally:

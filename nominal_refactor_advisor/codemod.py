@@ -663,8 +663,11 @@ from nominal_refactor_advisor.lexical_bindings import (
 )
 from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
 from nominal_refactor_advisor.refactors.module_history import (
+    GitDeclarationSource as GitDeclarationSource,
     GitModuleSource as GitModuleSource,
+    RecordedGitDeclarationMove as RecordedGitDeclarationMove,
     RecordedGitModuleMove as RecordedGitModuleMove,
+    ReconcileGitDeclarationImportsOperation as ReconcileGitDeclarationImportsOperation,
     ReconcileGitModuleImportsOperation as ReconcileGitModuleImportsOperation,
     ReplayGitModuleImportsOperation as ReplayGitModuleImportsOperation,
 )
