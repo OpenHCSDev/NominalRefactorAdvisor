@@ -22,6 +22,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, PythonModuleInputs
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
+from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
@@ -634,6 +635,9 @@ class _ModuleSummaries:
             for preparation in preparations
             for request in preparation.pending()
         }
+        CliProgress.phase(
+            f"Summaries: {len(preparations)} modules; {len(requests)} need compilation"
+        )
         plan = DetectorAnalysisWorkerPlan(0, len(requests))
         results = plan.map(compile_summary_request, requests.values())
         compiled: dict[ModuleCompilationContext, ModuleSummary] = {}
@@ -738,6 +742,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return raw
 
     def save_root_stamps(self, root: Path, include_tests: bool, stamps: _RootSyntaxStamps) -> None:
+        CliProgress.phase(f"Publishing root cache: {root}")
         _write_pickle_atomic(self._root_path(root, include_tests), stamps)
 
 
@@ -990,6 +995,7 @@ class RepositoryQueryIndex:
         """Read the live root; supplied ASTs replace their disk readers before compilation."""
         t0 = time.perf_counter()
         resolved_root = SourceRoot.admit(root).resolved_root
+        CliProgress.phase(f"Loading sources and cache: {resolved_root}")
         summaries = cls._summary_store(use_cache, cache_dir)
         stamps = summaries.root_stamps(resolved_root, include_tests)
         bases = cls.vendored_import_bases(resolved_root)
@@ -1094,6 +1100,7 @@ class RepositoryQueryIndex:
         hits_before = summaries.hit_count
         parsed_before = summaries.parsed_count
         admitted_sources = tuple(sources)
+        CliProgress.phase(f"Checking summary cache: {len(admitted_sources)} modules")
         preparations = tuple(source.prepare_summary(summaries, roots) for source in admitted_sources)
         compiled = summaries.complete(preparations)
         del preparations
