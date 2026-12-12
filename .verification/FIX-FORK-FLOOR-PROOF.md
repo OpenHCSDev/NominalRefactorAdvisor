@@ -1,6 +1,6 @@
-# Finding-backed fix workload ownership: qualification in progress
+# Finding-backed fix workload ownership: qualified product bytes
 
-Branch: work/sol-nra-fix-fork-floor. Parent3da181c3; no installation.
+Branch: work/sol-nra-fix-fork-floor. Qualified product commit71fdc0f7, baseline624da83d; no installation.
 
 ## Determining authority
 
@@ -18,8 +18,16 @@ The native adopt-mixin previewcfd52d4f succeeded structurally but appends the ne
 
 First distinct live fix559f31d8 was admitted at220699KiB/shortfall0, then exited1 at shared _scan_main command construction. Actual base and candidate signatures both declare args/argv keyword-only, while that pre-existing caller passed them positionally. The shared call is corrected once, passing args/argv by name. Full traceback, original receipt and both fresh constructor signatures retained. This failed control is not called a successful fix.
 
-Fresh follow-up control474498b5 traverses the corrected constructor path without TypeError, then exits1 with No finding at the selected anchor. It was launched from the outer NRA checkout against a nested private Git project, so it does not qualify a successful applied recipe. Full output remains retained. The next owned consumer is selected from actual scanner findings in its own project cwd.
+Fresh follow-up control474498b5 traverses the corrected constructor path without TypeError, then exits1 with No finding at the selected anchor. Actual scan2b3e094b completes all182 detectors with zero findings: that stdlib-import fixture is a negative control, not a successful applied recipe. Full outputs remain retained.
 
-Fresh scoped one-file mypy before the constructor-call correction:20existing errors on both sides, no introduced messages; source hashes/full output retained under fix-fork-floor-types/. Final exact source still needs typing/native diff qualification and real application output.
+Final fresh scoped CLI mypy against624da83d has20existing errors on each side, zero introduced/removed messages; exact source hashes/full output are retained under fix-fork-floor-types-final/.
+
+Positive original8bc385e7b88d4aa2a55a43154c976690 is complete/ReapedRun/reapedtrue/native0. Its scanned-helper fixture captures4modules/217bytes; the synthesis finds one hidden import, applies one PromoteHiddenImportsOperation, and writes pkg/case.py. The real program's before/after stdout is byte-equal (`value`). Captured producer cli.py equals qualified71fdc0f7 and the working source, SHA2566a1ec9bdcddb299492df63f74148a8302a7d3cd9afb4437ccb2753969a404337. Full original output, terminal record and compact positive-qualified.json remain retained. This controlled fixture does not replace the original1181-module domain or establish a speedup.
+
+Native self-diff original51885173697d4baaa2fa13e9a16e54a0 is complete/ReapedRun/reapedtrue/native0: NEW0/GONE0/UNCHANGED23,418.427seconds. It captures650consumer modules/16,735,816bytes and shares the positive operation's producer archivebd1bbd1e24472234. Its client and single bounded observer previously exited124; those timeouts are retained separately from this terminal result. Full native-capacity.json and native-final-report.json remain retained.
+
+An additional post-fix raw scan31500b176c2046909356bd217db0eb42 queued at hostbudget0, then its client exited124 with KeyboardInterrupt. Its original receipt is preserved; no replay, terminal result or post-fix zero-findings claim. The applied source and actual program run above establish the demonstrated consumer behavior.
+
+Forge's lookup display follow-up1138 is display-only; it does not change mixin placement or provide intended-method admission.
 
 No unit suites, original-operation replay, admission bypass, arbitrary memory cap, source-scope narrowing, merge or speedup claim.
