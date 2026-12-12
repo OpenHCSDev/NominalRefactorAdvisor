@@ -11,10 +11,10 @@ from contextlib import (
     contextmanager,
     nullcontext,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
-from typing import Callable, TypeAlias
+from typing import Callable, ClassVar, TypeAlias
 
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS
 from nominal_refactor_advisor.ast_projection import (
@@ -500,11 +500,15 @@ _MODULE_LEXICAL_DEPENDENCY_CACHE: weakref.WeakKeyDictionary[
 
 
 @dataclass(frozen=True)
-class FunctionBindingABC(ABC):
-    """Recover owned reads by removing exactly one declared lexical binding."""
+class FunctionBindingsABC(ABC):
+    """Recover owned reads after removing the selected lexical bindings once."""
 
     node: ast.FunctionDef | ast.AsyncFunctionDef
-    binding_name: str
+
+    @abstractmethod
+    def selected_names(self) -> frozenset[str]:
+        """The bindings removed by this projection."""
+        raise NotImplementedError
 
     @abstractmethod
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
@@ -514,40 +518,69 @@ class FunctionBindingABC(ABC):
     def required_references(self) -> tuple[ast.Name, ...]:
         without_binding = self.without_binding()
         bindings = FunctionBindingProjection.from_function(without_binding)
-        if self.binding_name in (
+        names = self.selected_names()
+        if names & (
             bindings.local_names | bindings.global_names | bindings.nonlocal_names
         ) or any(
-            isinstance(child, ast.Nonlocal) and self.binding_name in child.names
+            isinstance(child, ast.Nonlocal) and names.intersection(child.names)
             for child in ast.walk(self.node)
         ):
-            raise ValueError(f"Binding {self.binding_name!r} has additional bindings")
+            raise ValueError(f"Bindings {sorted(names)!r} have additional bindings")
         original_external = frozenset(self.external_references(self.node))
-        return tuple(
+        references = tuple(
             reference
             for reference in self.external_references(without_binding)
             if reference not in original_external
         )
+        self.require_reference_order(references)
+        return references
+
+    def require_reference_order(self, references: tuple[ast.Name, ...]) -> None:
+        """Parameter bindings have no initializer-order constraint."""
 
     def external_references(
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> tuple[ast.Name, ...]:
-        return ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[node], type_ignores=[]),
-        ).external_references_named(self.binding_name)
+        names = self.selected_names()
+        return tuple(
+            reference
+            for reference in ModuleLexicalDependencyProjection.from_module(
+                ast.Module(body=[node], type_ignores=[]),
+            ).external_name_references
+            if reference.id in names
+        )
 
 
 @dataclass(frozen=True)
-class FunctionParameterBinding(FunctionBindingABC):
-    """One unmodified function-parameter binding."""
+class FunctionBindingABC(FunctionBindingsABC):
+    """One selected binding using the shared multi-binding reference proof."""
+
+    binding_name: str
+    selection_type: ClassVar[type[FunctionNamedBindingsABC]]
+
+    def selected_names(self) -> frozenset[str]:
+        return frozenset((self.binding_name,))
+
+
+@dataclass(frozen=True)
+class FunctionNamedBindingsABC(FunctionBindingsABC):
+    """One source-selected set sharing its names and lexical proof."""
+
+    binding_names: frozenset[str]
+
+    def selected_names(self) -> frozenset[str]:
+        return self.binding_names
+
+
+class ParameterBindingSelection(FunctionBindingsABC):
+    """Remove selected parameters without changing reference identities."""
 
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        if self.binding_name not in (
-            LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node)
-        ):
-            raise ValueError(
-                f"No parameter {self.binding_name!r} on {self.node.name!r}"
-            )
+        names = self.selected_names()
+        missing = names - LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node)
+        if missing:
+            raise ValueError(f"No parameters {sorted(missing)!r} on {self.node.name!r}")
         arguments = copy.copy(self.node.args)
         for field_name, value in ast.iter_fields(arguments):
             if isinstance(value, list):
@@ -557,11 +590,10 @@ class FunctionParameterBinding(FunctionBindingABC):
                     [
                         item
                         for item in value
-                        if not isinstance(item, ast.arg)
-                        or item.arg != self.binding_name
+                        if not isinstance(item, ast.arg) or item.arg not in names
                     ],
                 )
-            elif isinstance(value, ast.arg) and value.arg == self.binding_name:
+            elif isinstance(value, ast.arg) and value.arg in names:
                 setattr(arguments, field_name, None)
         without_binding = copy.copy(self.node)
         without_binding.args = arguments
@@ -569,40 +601,101 @@ class FunctionParameterBinding(FunctionBindingABC):
 
 
 @dataclass(frozen=True)
-class FunctionLocalBinding(FunctionBindingABC):
-    """One direct, single-name assignment with no other writes to its binding."""
+class FunctionParameterBindings(ParameterBindingSelection, FunctionNamedBindingsABC):
+    """Unmodified parameters removed together for one lexical traversal."""
+
+
+@dataclass(frozen=True)
+class FunctionParameterBinding(FunctionBindingABC, ParameterBindingSelection):
+    """One unmodified parameter using the shared parameter-removal authority."""
+
+    selection_type = FunctionParameterBindings
+
+
+class LocalBindingSelection(FunctionBindingsABC):
+    """Select and remove direct single-name initializers in one pass."""
 
     @cached_property
-    def assignment(self) -> ast.stmt:
-        (statement,) = NamedAssignmentSelection((self.binding_name,)).statements(
-            self.node.body
-        )
-        return statement
+    def assignments_by_name(self) -> dict[str, ast.stmt]:
+        return {
+            SingleAssignmentAndValueNameProjection(statement).required_name: statement
+            for statement in NamedAssignmentSelection(
+                tuple(sorted(self.selected_names()))
+            ).statements(self.node.body)
+        }
 
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        value = SingleAssignmentAndValueNameProjection(self.assignment).value
-        if value is None:
-            raise ValueError(
-                "Local projection requires a single-name assignment with a value"
-            )
+        selected = frozenset(self.assignments_by_name.values())
+        body: list[ast.stmt] = []
+        for statement in self.node.body:
+            if statement not in selected:
+                body.append(statement)
+                continue
+            value = SingleAssignmentAndValueNameProjection(statement).value
+            if value is None:
+                raise ValueError(
+                    "Local projection requires a single-name assignment with a value"
+                )
+            body.append(ast.Expr(value=value))
         without_binding = copy.copy(self.node)
-        without_binding.body = [
-            ast.Expr(value=value) if statement is self.assignment else statement
-            for statement in self.node.body
-        ]
+        without_binding.body = body
         return without_binding
 
-    def required_references(self) -> tuple[ast.Name, ...]:
-        references = super().required_references()
-        span = SourceByteSpan.require_node(self.assignment)
-        if any(
-            (read.lineno - 1, read.col_offset) < (span.end_line_index, span.end_byte)
-            for read in references
-        ):
-            raise ValueError(
-                f"Local binding {self.binding_name!r} is read before its initializer completes"
+    def require_reference_order(self, references: tuple[ast.Name, ...]) -> None:
+        spans = {
+            name: SourceByteSpan.require_node(statement)
+            for name, statement in self.assignments_by_name.items()
+        }
+        for read in references:
+            span = spans[read.id]
+            if (read.lineno - 1, read.col_offset) < (
+                span.end_line_index,
+                span.end_byte,
+            ):
+                raise ValueError(
+                    f"Local binding {read.id!r} is read before its initializer completes"
+                )
+
+
+@dataclass(frozen=True)
+class FunctionLocalBindings(LocalBindingSelection, FunctionNamedBindingsABC):
+    """Selected local bindings share one initializer and scope traversal."""
+
+
+@dataclass(frozen=True)
+class FunctionLocalBinding(FunctionBindingABC, LocalBindingSelection):
+    """One direct, single-name assignment with no other writes to its binding."""
+
+    selection_type = FunctionLocalBindings
+
+    @property
+    def assignment(self) -> ast.stmt:
+        return self.assignments_by_name[self.binding_name]
+
+
+@dataclass(frozen=True)
+class FunctionBindingSelections(FunctionBindingsABC):
+    """Joint parameter/local selection, sharing the final lexical traversal."""
+
+    selections: tuple[FunctionBindingsABC, ...]
+
+    def selected_names(self) -> frozenset[str]:
+        return frozenset().union(
+            *(selection.selected_names() for selection in self.selections)
+        )
+
+    def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
+        node = self.node
+        for selection in self.selections:
+            node = replace(selection, node=node).without_binding()
+        return node
+
+    def require_reference_order(self, references: tuple[ast.Name, ...]) -> None:
+        for selection in self.selections:
+            names = selection.selected_names()
+            selection.require_reference_order(
+                tuple(read for read in references if read.id in names)
             )
-        return references
 
 
 @dataclass(frozen=True)

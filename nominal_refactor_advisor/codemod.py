@@ -131,6 +131,7 @@ from nominal_refactor_advisor.refactors.function_operations import (
     InlineForwarderOperation as InlineForwarderOperation,
     PrependFunctionBodyOperation as PrependFunctionBodyOperation,
     ProjectFunctionLocalOperation as ProjectFunctionLocalOperation,
+    ProjectFunctionLocalExpressionOperation as ProjectFunctionLocalExpressionOperation,
     ProjectFunctionParameterOperation as ProjectFunctionParameterOperation,
     ReplaceDeclaredCallArgumentsOperation as ReplaceDeclaredCallArgumentsOperation,
     ReplaceDeclaredCallOperation as ReplaceDeclaredCallOperation,
@@ -141,6 +142,10 @@ from nominal_refactor_advisor.refactors.function_operations import (
     FoldAdapterBindChainOperation as FoldAdapterBindChainOperation,
     ProjectStaticCallsToAdapterOperation as ProjectStaticCallsToAdapterOperation,
     RouteForeignFamilyFilterOperation as RouteForeignFamilyFilterOperation,
+)
+from nominal_refactor_advisor.refactors.tuple_element import (
+    CopyProjectedReturnedTupleElementsOperation as CopyProjectedReturnedTupleElementsOperation,
+    CopyReturnedTupleElementsOperation as CopyReturnedTupleElementsOperation,
 )
 from nominal_refactor_advisor.codemod_operations import (
     RefactorRecipeOperation as RefactorRecipeOperation,
