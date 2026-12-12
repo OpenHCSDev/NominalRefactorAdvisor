@@ -491,20 +491,36 @@ class HeavyOutcome(ABC):
     ) -> HeavyOutcome:
         """Decode one terminal reply without turning cancellation into a second run."""
         if waited.status == ExecutionStatus.CANCELLED.value:
-            record = waited.execution
-            if (
-                record is None
-                or record.execution_id != waited.execution_id
-                or record.status != ExecutionStatus.CANCELLED.value
-            ):
-                raise RuntimeError("The cancellation reply has no matching cancelled execution record")
             receipt = journal.read(request.operation)
-            receipt.require_terminal(record)
-            return ServerCancelled(receipt.completed(record))
+            record = waited.execution
+            if record is None:
+                original_execution_id = receipt.inspect_execution(
+                    lambda execution_id: execution_id,
+                    lambda retained: retained.execution_id,
+                )
+                if original_execution_id != waited.execution_id:
+                    raise RuntimeError("The interrupted wait belongs to another execution")
+                return receipt.inspect_execution(
+                    lambda _execution_id: WaitInterrupted(request),
+                    lambda retained: HeavyOutcome.from_record(receipt, retained),
+                )
+            if record.execution_id != waited.execution_id:
+                raise RuntimeError("The cancellation reply belongs to another execution")
+            if record.status != ExecutionStatus.CANCELLED.value:
+                raise RuntimeError("The cancellation reply has no cancelled execution record")
+            return HeavyOutcome.from_record(receipt, record)
         record = waited.require_completed_execution(
             "the host's heavy NRA server could not answer",
             expected_execution_id=str(waited.execution_id),
         )
+        return ServerAnswered(HeavyAnswer.of(record))
+
+    @staticmethod
+    def from_record(receipt: RunReceipt, record: ExecutionRecord) -> HeavyOutcome:
+        """Only an original terminal record establishes the execution's outcome."""
+        receipt.require_terminal(record)
+        if record.status == ExecutionStatus.CANCELLED.value:
+            return ServerCancelled(receipt.completed(record))
         return ServerAnswered(HeavyAnswer.of(record))
 
     @abstractmethod
@@ -512,24 +528,40 @@ class HeavyOutcome(ABC):
         """The run's exit code; `own` runs it in this process."""
 
 
-@dataclass(frozen=True)
-class ServerCancelled(HeavyOutcome):
-    """A client cancellation result, not an invented captured worker exit."""
+class InterruptedOutcome(HeavyOutcome):
+    """A client interruption exit is not a captured worker exit."""
 
-    receipt: RunReceipt
     exit_code: ClassVar[int] = 130
 
+    @abstractmethod
+    def message(self) -> str: ...
+
     def result(self, own: Callable[[], int]) -> int:
-        reaping = (
-            "reaped" if self.receipt.execution_reaped
-            else "reaping pending; keep the original inputs unchanged"
-        )
-        print(
-            f"nra: operation {self.receipt.request.operation.hex} cancelled; {reaping}",
-            file=sys.stderr,
-            flush=True,
-        )
+        print(f"nra: {self.message()}", file=sys.stderr, flush=True)
         return self.exit_code
+
+
+@dataclass(frozen=True)
+class ServerCancelled(InterruptedOutcome):
+    receipt: RunReceipt
+
+    def message(self) -> str:
+        return (
+            f"operation {self.receipt.request.operation.hex} cancelled; "
+            f"{self.receipt.reaping_description()}"
+        )
+
+
+@dataclass(frozen=True)
+class WaitInterrupted(InterruptedOutcome):
+    request: HeavyRequest
+
+    def message(self) -> str:
+        return (
+            f"wait interrupted; original operation {self.request.operation.hex} "
+            "has no retained terminal result; keep inputs unchanged and recover with "
+            f"nra operation {self.request.operation.hex}"
+        )
 
 
 @dataclass(frozen=True)
