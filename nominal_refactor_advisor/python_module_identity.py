@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from importlib.util import resolve_name
 from functools import cached_property, lru_cache
+from os.path import abspath
 from pathlib import Path, PurePath
 
 from nominal_refactor_advisor.source_identity import (
@@ -88,7 +89,8 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
         path: Path,
         import_root: Path,
     ) -> PythonModulePathIdentity:
-        relative = path.resolve().relative_to(import_root.resolve())
+        # Import names follow the declared directory entry, not a symlink's target.
+        relative = Path(abspath(path)).relative_to(Path(abspath(import_root)))
         return cls(path=path, import_name=cls.import_name_of(relative))
 
     @staticmethod
@@ -140,7 +142,9 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
         if import_root is not None:
             return _namespace_package_import_root(import_root)
         try:
-            parts = path.parent.resolve().relative_to(analysis_root.resolve()).parts
+            parts = Path(abspath(path.parent)).relative_to(
+                Path(abspath(analysis_root))
+            ).parts
         except ValueError:
             return analysis_root
         unnameable = [
@@ -174,7 +178,7 @@ class PythonModulePathIdentity(PythonImportNamespace, SourceFileIdentity):
 
     @cached_property
     def declared_import_root(self) -> Path:
-        import_root = self.resolved_path
+        import_root = Path(abspath(self.path))
         for _part in self.declared_source_relative_path.parts:
             import_root = import_root.parent
         if (
