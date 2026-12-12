@@ -1,0 +1,4 @@
+{"case": "decorator", "changes": [["module_000.function_0", 1, 1, [[["keyword_only", "value", false]]], [[["keyword_only", "value", false]]]]], "comparisons": 1200, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 80, "seconds": 1.299590558046475, "variant": "baseline"}
+EXIT 0
+{"case": "decorator", "changes": [["module_000.function_0", 1, 1, [[["keyword_only", "value", false]]], [[["keyword_only", "value", false]]]]], "comparisons": 30, "functions": 1200, "modules": 40, "profiled": true, "retained_module_projections": 2, "seconds": 0.0318231750279665, "variant": "candidate"}
+EXIT 0

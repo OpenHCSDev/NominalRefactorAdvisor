@@ -39,6 +39,7 @@ from typing import ClassVar
 
 from zmqruntime.messages import ProcessIdentity
 
+from nominal_refactor_advisor.ast_tools import PythonModuleInputs
 from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations
 from nominal_refactor_advisor.heavy_run_progress import (
     HeavyRunProgress, QueuedMemoryProgress, RunningProgress, WaitingOnSeedProgress,
@@ -467,6 +468,16 @@ class WorkerEvent[Answer](ABC):
 
 
 @dataclass(frozen=True)
+class ReportedProgress[Answer](WorkerEvent[Answer]):
+    """Partial worker output on its existing channel; the job remains running."""
+
+    progress: HeavyRunProgress
+
+    def apply[Request](self, zygote: Zygote[Request, Answer], running: RunningJob[Request]) -> None:
+        zygote.server.send(ProgressedJob[Answer](running.job.job_id, self.progress))
+
+
+@dataclass(frozen=True)
 class CompletedWork[Answer](WorkerEvent[Answer]):
     answer: Answer
     produced: tuple[tuple[ReuseKey[object], object], ...]
@@ -513,7 +524,9 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
         # One owned channel has no request-id multiplexing: replies cannot cross callers.
         with self._exchange:
-            self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(key, TextState(base.state))))
+            self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(
+                key, TextState(base.state), PythonModuleInputs.current(),
+            )))
             reply: ForkPointBuild = self.channel.recv()
             try:
                 if not isinstance(reply, ForkPointBuild):
@@ -654,6 +667,9 @@ class Zygote[Request, Answer]:
                 if not isinstance(grant, WorkerAdmission):
                     raise TypeError(f'Expected worker admission, got {type(grant).__name__}')
                 ForkPointTypes.use(BrokeredWarmBuild[Answer](sender))
+                HeavyRunProgress.publish_through(
+                    lambda progress: sender.send(ReportedProgress[Answer](progress))
+                )
                 WorkerMemoryBudget.admit(grant.peak_kib)
                 answer = self.run(job.request)
                 sender.send(CompletedWork(answer, ResultReuse.reports.produced()))

@@ -5537,6 +5537,13 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
     on the source the previous step left, each through the compose-existing
     proof. Any refusal refuses the whole operation, so a mixin is never created
     without every composer that restates its block.
+
+    Creation requires a permitted scan-picked ``NewMixinOwner``. Setting
+    ``composers`` does not select that owner. For explicitly selected source
+    classes, including a singleton, use ``ExtractMixinOperation.from_sources``
+    from ``nominal_refactor_advisor.refactors.extract_mixin``. That operation
+    retains the member-movement, relocation and composition proofs; explicit
+    selection does not supply missing import evidence.
     """
 
     member_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())

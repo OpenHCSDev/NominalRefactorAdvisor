@@ -17,6 +17,15 @@ class QuerySourceText:
 
     text: str
 
+    @classmethod
+    def read(cls, path: Path) -> QuerySourceText:
+        """Capture disk text once under the query decoding policy."""
+        return cls(path.read_text(encoding="utf-8", errors="replace"))
+
+    def parse(self, source_path: str) -> ast.Module:
+        """Prepare positioned syntax from captured text, never by reopening its file."""
+        return ast.parse(self.text, filename=source_path)
+
     @cached_property
     def digest(self) -> str:
         return hashlib.sha256(self.text.encode("utf-8")).hexdigest()
@@ -67,12 +76,6 @@ class _SourceSyntaxStamp:
 
     def matches(self, mtime_ns: int, byte_size: int) -> bool:
         return self.mtime_ns == mtime_ns and self.byte_size == byte_size
-
-    @staticmethod
-    def read_source(path: Path, source_path: str) -> tuple[ast.Module, QuerySourceText]:
-        """Capture text and positioned syntax together under one decoding policy."""
-        source = QuerySourceText(path.read_text(encoding="utf-8", errors="replace"))
-        return ast.parse(source.text, filename=source_path), source
 
 
 @dataclass

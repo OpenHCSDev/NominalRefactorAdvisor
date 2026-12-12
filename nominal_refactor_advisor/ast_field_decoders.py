@@ -197,7 +197,9 @@ def end_column_offsets(node: PositionedAstNode) -> tuple[int, ...]:
     return ()
 
 
-TypeParameterDefinition = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+TypeParameterDefinition = (
+    ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias
+)
 
 
 class TypeParameterSyntax:

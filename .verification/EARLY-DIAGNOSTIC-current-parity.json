@@ -1,0 +1,33 @@
+{
+  "parity": {
+    "base_ref": true,
+    "base_commit": true,
+    "repo_root": true,
+    "changed_files": true,
+    "head_finding_count": true,
+    "base_finding_count": true,
+    "unchanged_count": true,
+    "new_findings": true,
+    "gone_findings": true,
+    "structural_delta": true,
+    "touched_symbol_existing": true,
+    "touched_family_contexts": true,
+    "class_complete": true
+  },
+  "input_parity": {
+    "head": true,
+    "base": true,
+    "head_files": true,
+    "base_files": true,
+    "config": true,
+    "analysis_roots": true,
+    "project_declarations_identity": true,
+    "submitted_git_ref": true
+  },
+  "candidate_cached_report_equal": true,
+  "runtime_prefixes": [
+    "/home/ts/.local/share/nominal-refactor-advisor/runtimes/bff188d6a7d34f0abc2f7c2afeec460a",
+    "/home/ts/.local/share/nominal-refactor-advisor/runtimes/bff188d6a7d34f0abc2f7c2afeec460a",
+    "/home/ts/.local/share/nominal-refactor-advisor/runtimes/bff188d6a7d34f0abc2f7c2afeec460a"
+  ]
+}

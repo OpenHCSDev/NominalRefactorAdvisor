@@ -311,17 +311,27 @@ class StaleReferences:
         return frozenset(accepted)
 
     def keywords(self, within: Collection[str] = ()) -> tuple[StaleKeywordArgument, ...]:
-        """Every stale keyword, or only those in the source files `within` names."""
+        """Every stale keyword in scope, sharing each callee/receiver's signature answer
+        within this query. Calls without keywords cannot contribute a finding.
+        """
 
         index = self.index
         files = frozenset(within)
         found: list[StaleKeywordArgument] = []
+        accepted_by_target: dict[tuple[str, str], frozenset[str] | None] = {}
         for module in index.modules:
             if files and module.source_path not in files:
                 continue
             for owner_key, member, keywords, line, scope, _leading in module.call_shapes:
+                if not keywords:
+                    continue
                 func_fqn, receiver, _bound = index.callee(owner_key, member)
-                accepted = self._accepted_keywords(func_fqn, receiver) if func_fqn else None
+                if not func_fqn:
+                    continue
+                target = func_fqn, receiver
+                if target not in accepted_by_target:
+                    accepted_by_target[target] = self._accepted_keywords(func_fqn, receiver)
+                accepted = accepted_by_target[target]
                 if accepted is None:
                     continue
                 found.extend(

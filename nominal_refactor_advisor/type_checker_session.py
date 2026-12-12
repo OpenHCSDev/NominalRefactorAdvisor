@@ -14,7 +14,6 @@ from bisect import bisect_left, bisect_right
 import fcntl
 import gc
 import importlib
-import logging
 import importlib.util
 import io
 import os
@@ -48,7 +47,13 @@ from nominal_refactor_advisor.ast_field_decoders import (
     declared_annotations,
     statement_start_line,
 )
-from nominal_refactor_advisor.ast_tools import FileStat, ParsedModule, ParsedModuleFact, PythonModuleInputs, SourceModule, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import (
+    FileStat,
+    ParsedModule,
+    ParsedModuleFact,
+    PythonModuleInputs,
+    SourceModule,
+)
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.module_node_index import (
@@ -60,7 +65,6 @@ from nominal_refactor_advisor.python_module_identity import PythonModulePathIden
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.submission_inputs import SubmittedModule, SubmittedSourceCorpus
-from nominal_refactor_advisor.worker_plan import ChildProcessGroup, InheritedProcessGroup
 from nominal_refactor_advisor.probe_owner import (
     FailedReceiverType,
     InferredReceiverType,
@@ -70,7 +74,6 @@ from nominal_refactor_advisor.probe_owner import (
 
 if TYPE_CHECKING:
     from mypy.build import BuildResult, State
-    from mypy.errors import ErrorInfo, Errors
     from mypy.fscache import FileSystemCache
     from mypy.modulefinder import BuildSource
     from mypy.nodes import Expression, MypyFile
@@ -1372,13 +1375,6 @@ class ScannedBuild(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def whole_scan_errors(
-        self, checker: FineGrainedTypeChecker
-    ) -> FineGrainedTypeErrors | None:
-        """The whole-tree errors view `checker`'s build backs, growing a closure build on demand."""
-        raise NotImplementedError
-
-    @abstractmethod
     def describe(self, scanned: int) -> str:
         raise NotImplementedError
 
@@ -1405,11 +1401,6 @@ class WholeScanBuild(ScannedBuild):
     def unbuilt(self, module_names: Iterable[str]) -> list[str]:
         del module_names
         return []
-
-    def whole_scan_errors(
-        self, checker: FineGrainedTypeChecker
-    ) -> FineGrainedTypeErrors | None:
-        return checker._type_errors
 
     def describe(self, scanned: int) -> str:
         return f"{scanned} module(s)"
@@ -1532,13 +1523,6 @@ class ImportClosureBuild(ScannedBuild):
     def unbuilt(self, module_names: Iterable[str]) -> list[str]:
         return sorted(set(module_names) - self.built)
 
-    def whole_scan_errors(
-        self, checker: FineGrainedTypeChecker
-    ) -> FineGrainedTypeErrors | None:
-        if not checker._grow_to_whole_scan():
-            return None
-        return checker._type_errors
-
     def describe(self, scanned: int) -> str:
         return (
             f"{len(self.built)} built, the import closure of those asked about, "
@@ -1613,7 +1597,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         ) = None
         self._member_expr_cls = importlib.import_module("mypy.nodes").MemberExpr
         self._failed: bool = False
-        self._type_errors: FineGrainedTypeErrors | None = None
         self._ast_fallback = AstAnnotationResolver(
             path_by_module=self._path_by_module,
             text_by_module=self._text_by_module,
@@ -1632,7 +1615,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             modulefinder.BuildSource(path, module_name, None)
             for module_name, path in self._path_by_module.items()
         ]
-        self._invalidate_shared_type_errors()
         self._state_by_path.clear()
         self._raw_by_file.clear()
         self._formatted_by_file.clear()
@@ -1652,7 +1634,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             state.xpath: state for state in self._manager.graph.values()
         }
         self._build_scope = WholeScanBuild()
-        self._type_errors = FineGrainedTypeErrors.sharing(self)
         TypeCheckerTimingLedger.active().record(
             TypeCheckerTiming(build_seconds=perf_counter() - started)
         )
@@ -1671,14 +1652,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             return False
         self._build_scope = WholeScanBuild()
         return not self._failed
-
-    def shared_type_errors(self) -> FineGrainedTypeErrors | None:
-        """The lockstep ``FineGrainedTypeErrors`` view backed by this engine, if active.
-        A closure build grows to the whole scan on demand so callers asking for whole-tree
-        errors share this engine instead of starting a second mypy build."""
-        if self._failed or self._type_errors is None:
-            return None
-        return self._build_scope.whole_scan_errors(self)
 
     def file_version(self, file_path: str) -> int | None:
         return self._file_versions.get(file_path, 0)
@@ -1863,17 +1836,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             mtime=mtime,
             build_scope=build_scope,
         )
-        if sys.platform.startswith("linux") and len(path_by_module) >= 16:
-            checker._type_errors = FineGrainedTypeErrors.sharing(checker)
         return checker
-
-    def _invalidate_shared_type_errors(self) -> None:
-        shared = self._type_errors
-        self._type_errors = None
-        if shared is not None and ScanCache.active() is not None:
-            errors_slot = _incremental_type_errors_slot()
-            if errors_slot[0] is shared:
-                errors_slot[0] = None
 
     def _apply_delta_and_touched(
         self,
@@ -1890,7 +1853,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             self._shared = shared
             return set()
         started = perf_counter()
-        shared_errors = self._type_errors
         entered = [
             module_name
             for module_name, _path, _text in changed
@@ -1905,8 +1867,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             self._formatted_by_file.pop(path, None)
             self._split_typed_coords_by_file.pop(path, None)
             self._file_versions[path] = self._file_versions.get(path, 0) + 1
-            if shared_errors is not None:
-                shared_errors._set_file_targets(path, None)
         for module_name, path, text in changed:
             old_path = self._path_by_module.get(module_name)
             if old_path is not None and old_path != path:
@@ -1916,8 +1876,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                 self._formatted_by_file.pop(old_path, None)
                 self._split_typed_coords_by_file.pop(old_path, None)
                 self._file_versions[old_path] = self._file_versions.get(old_path, 0) + 1
-                if shared_errors is not None:
-                    shared_errors._set_file_targets(old_path, None)
             self._mtime += 1
             is_new = module_name not in self._path_by_module or old_path != path
             self._put_memory_file(
@@ -1963,19 +1921,12 @@ class FineGrainedTypeChecker(TypeCheckerSession):
                     self._manager.update(built_changed, built_removed)
             except (Exception, SystemExit):  # noqa: BLE001 - mypy fine-grained ICE
                 self._failed = True
-                self._invalidate_shared_type_errors()
                 return None
             if self._manager.blocking_error is not None or self._manager.stale:
                 self._failed = True
-                self._invalidate_shared_type_errors()
                 return None
             updated_modules = self._manager.updated_modules
             processed_targets = self._manager.processed_targets
-            if shared_errors is not None:
-                shared_errors._mtime = self._mtime
-                shared_errors._record_updated_errors(
-                    [module_name for module_name, _path in built_changed]
-                )
         touched_modules: set[str] = (
             {module_name for module_name, _path, _text in changed}
             | {module_name for module_name, _path in removed}
@@ -3016,412 +2967,6 @@ def _type_errors_by_state() -> dict[tuple[tuple[str, str, str], ...], TypeErrors
     return {}
 
 
-@ScanCache.cached
-def _incremental_type_errors_slot() -> list[FineGrainedTypeErrors | None]:
-    """The active fine-grained mypy error engine for this ``ScanCache.scope()``."""
-
-    return [None]
-
-
-class FineGrainedTypeErrors:
-    """In-memory fine-grained mypy error checker for repeated candidate proofs.
-
-    Mypy's ``FineGrainedBuildManager.update()`` normally re-triggers every
-    target that previously reported an error (hundreds of untouched files on a
-    real repo). Retaining errors per ``(file_path, target)`` lets each candidate
-    update recheck only the changed modules and their triggered dependents and
-    merge only the reprocessed targets in memory while keeping whole-tree
-    ``TypeErrors`` exact."""
-
-    def __init__(
-        self,
-        *,
-        manager: FineGrainedBuildManager,
-        fscache: FileSystemCache,
-        options: Options,
-        module_prefix: Callable[[dict[str, State], str], str | None],
-        hash_digest: Callable[[bytes], str],
-        text_by_module: dict[str, str],
-        path_by_module: dict[str, str],
-        errors_by_file_target: dict[str, dict[str, tuple[str, ...]]],
-        mtime: int,
-        source_checker: FineGrainedTypeChecker | None = None,
-    ) -> None:
-        self._manager = manager
-        self._fscache = fscache
-        self._options = options
-        self._module_prefix = module_prefix
-        self._hash_digest = hash_digest
-        self._text_by_module = text_by_module
-        self._path_by_module = path_by_module
-        self._errors_by_file_target = errors_by_file_target
-        self._errors_by_file: dict[str, tuple[str, ...]] = {
-            path: self._flatten_targets(targets)
-            for path, targets in errors_by_file_target.items()
-            if targets
-        }
-        self._mtime = mtime
-        self._source_checker = source_checker
-        self._failed: bool = False
-
-    @classmethod
-    def sharing(cls, checker: FineGrainedTypeChecker) -> FineGrainedTypeErrors:
-        """The errors view backed by `checker`'s live build, updated in lockstep with it."""
-
-        return cls(
-            manager=checker._manager,
-            fscache=checker._fscache,
-            options=checker._options,
-            module_prefix=checker._module_prefix,
-            hash_digest=checker._hash_digest,
-            text_by_module=checker._text_by_module,
-            path_by_module=checker._path_by_module,
-            errors_by_file_target=cls._extract_errors_by_file_target(
-                checker._manager.manager.errors
-            ),
-            mtime=checker._mtime,
-            source_checker=checker,
-        )
-
-    @staticmethod
-    def _flatten_targets(targets: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
-        return tuple(
-            message for messages in targets.values() for message in messages
-        )
-
-    @staticmethod
-    def _extract_errors_by_file_target(
-        errors_obj: Errors,
-    ) -> dict[str, dict[str, tuple[str, ...]]]:
-        extracted: dict[str, dict[str, tuple[str, ...]]] = {}
-        for path, infos in errors_obj.error_info_map.items():
-            visible = [info for info in infos if not info.hidden]
-            if not visible:
-                continue
-            deduped = errors_obj.remove_duplicates(errors_obj.sort_messages(visible))
-            by_target_infos: defaultdict[str, list[ErrorInfo]] = defaultdict(list)
-            for info in deduped:
-                by_target_infos[info.target or ""].append(info)
-            target_messages: dict[str, tuple[str, ...]] = {}
-            for target, target_infos in by_target_infos.items():
-                lines = errors_obj.format_messages(
-                    path, errors_obj.render_messages(path, target_infos)
-                )
-                parsed = TypeErrors._parse_error_lines(lines)
-                flat = tuple(
-                    message for msgs in parsed.values() for message in msgs
-                )
-                if flat:
-                    target_messages[target] = flat
-            if target_messages:
-                extracted[path] = target_messages
-        return extracted
-
-    def _set_file_targets(
-        self, path: str, targets: dict[str, tuple[str, ...]] | None
-    ) -> None:
-        if targets:
-            self._errors_by_file_target[path] = targets
-            self._errors_by_file[path] = self._flatten_targets(targets)
-        else:
-            self._errors_by_file_target.pop(path, None)
-            self._errors_by_file.pop(path, None)
-
-    def _delete_memory_file(self, module_name: str, path: str) -> None:
-        FineGrainedTypeChecker._remove_memory_file(
-            self._fscache, self._manager, module_name, path
-        )
-
-    def _targets_by_module(self, targets: Iterable[str]) -> dict[str, set[str]]:
-        grouped: dict[str, set[str]] = defaultdict(set)
-        graph = self._manager.graph
-        for target in targets:
-            prefix = self._module_prefix(graph, target)
-            if prefix is not None:
-                grouped[prefix].add(target)
-        return grouped
-
-    @classmethod
-    def seeded(
-        cls, sources: SourceState
-    ) -> tuple[FineGrainedTypeErrors, TypeErrors]:
-        TypeErrors.require_available()
-        build = importlib.import_module("mypy.build")
-        modulefinder = importlib.import_module("mypy.modulefinder")
-        update_mod = importlib.import_module("mypy.server.update")
-        util_mod = importlib.import_module("mypy.util")
-
-        options = cls.options()
-        unique, _shared = TypeCheckerSession.unique_sources(sources, options)
-        fscache: FileSystemCache = TypeCheckerSession.compiler_filesystem()
-        hash_digest: Callable[[bytes], str] = util_mod.hash_digest
-        build_source = modulefinder.BuildSource
-        text_by_module: dict[str, str] = {}
-        path_by_module: dict[str, str] = {}
-        build_sources: list[BuildSource] = []
-        mtime = 1
-        for path, source in unique:
-            text = source.text or ""
-            mtime += 1
-            FineGrainedTypeChecker._put_memory_file(
-                fscache,
-                hash_digest,
-                path,
-                text,
-                mtime,
-                register_in_dir=not os.path.exists(path),
-            )
-            text_by_module[source.module] = text
-            path_by_module[source.module] = path
-            build_sources.append(build_source(path, source.module, None))
-
-        with _quiet_mypy():
-            result = build.build(build_sources, options, fscache=fscache)
-            manager: FineGrainedBuildManager = update_mod.FineGrainedBuildManager(
-                result
-            )
-
-        errors_by_file_target = cls._extract_errors_by_file_target(
-            manager.manager.errors
-        )
-        module_prefix = update_mod.module_prefix
-        manager.previous_targets_with_errors = set()
-        engine = cls(
-            manager=manager,
-            fscache=fscache,
-            options=options,
-            module_prefix=module_prefix,
-            hash_digest=hash_digest,
-            text_by_module=text_by_module,
-            path_by_module=path_by_module,
-            errors_by_file_target=errors_by_file_target,
-            mtime=mtime,
-        )
-        return engine, TypeErrors(dict(engine._errors_by_file))
-
-    @staticmethod
-    def options() -> Options:
-        """The shared build's options: held in memory and updated fine-grained."""
-
-        options = TypeCheckerSession.options()
-        options.incremental = True
-        options.fine_grained_incremental = True
-        options.use_fine_grained_cache = False
-        options.local_partial_types = True
-        options.cache_dir = os.devnull
-        options.export_types = False
-        options.preserve_asts = True
-        options.ignore_errors = False
-        return options
-
-    @property
-    def module_count(self) -> int:
-        """How many modules this build holds."""
-
-        return len(self._path_by_module)
-
-    @staticmethod
-    def update_fits(before: SourceState, after: SourceState) -> bool:
-        """Whether a build of `before` would answer `after` with one fine-grained update, by the
-        limit `errors_for` applies, counted before anything is built."""
-
-        known = {module: (path, text) for path, module, text in before.state}
-        wanted = {module: (path, text) for path, module, text in after.state}
-        changed = sum(1 for module, entry in wanted.items() if known.get(module) != entry)
-        removed = sum(1 for module in known if module not in wanted)
-        return _fine_grained_update_fits(changed + removed, known)
-
-    def _delta(
-        self, sources: SourceState
-    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]]]:
-        """The modules `sources` changes against this build, with their path and text, and the
-        modules it removes."""
-
-        unique, _shared = TypeCheckerSession.unique_sources(sources, self._options)
-        next_by_module = {
-            source.module: (path, source.text or "") for path, source in unique
-        }
-        changed = [
-            (module_name, path, text)
-            for module_name, (path, text) in next_by_module.items()
-            if self._path_by_module.get(module_name) != path
-            or self._text_by_module.get(module_name) != text
-        ]
-        removed = [
-            (module_name, path)
-            for module_name, path in self._path_by_module.items()
-            if module_name not in next_by_module
-        ]
-        return changed, removed
-
-    def errors_for(self, sources: SourceState) -> TypeErrors | None:
-        if self._source_checker is not None:
-            if self._source_checker._failed or not self._source_checker._flush_deferred_split_delta():
-                self._failed = True
-                return None
-            self._mtime = self._source_checker._mtime
-        changed, removed = self._delta(sources)
-        if not changed and not removed:
-            return TypeErrors(dict(self._errors_by_file))
-        if not _fine_grained_update_fits(len(changed) + len(removed), self._path_by_module):
-            return None
-        if sys.platform.startswith("linux") and len(self._path_by_module) >= 16:
-            return self._errors_for_forked(changed, removed, InheritedProcessGroup())
-        return self._errors_for_in_place(changed, removed)
-
-    def forked_errors_for(
-        self, sources: SourceState, child_group: ChildProcessGroup = InheritedProcessGroup(),
-    ) -> tuple[int, TypeErrors | None]:
-        """How many modules `sources` changes or removes against this build, and the errors of
-        their build from one fine-grained update in a forked child, so this build stays exactly
-        as it was whatever the update does. The errors are None when the update failed or the
-        delta is past the limit `errors_for` applies."""
-
-        changed, removed = self._delta(sources)
-        delta = len(changed) + len(removed)
-        if not changed and not removed:
-            return delta, TypeErrors.from_errors_by_file(self._errors_by_file)
-        if not _fine_grained_update_fits(delta, self._path_by_module):
-            return delta, None
-        return delta, self._errors_for_forked(changed, removed, child_group)
-
-    def _errors_for_forked(
-        self,
-        changed: list[tuple[str, str, str]],
-        removed: list[tuple[str, str]],
-        child_group: ChildProcessGroup,
-    ) -> TypeErrors | None:
-        """Evaluate one speculative delta in a COW child so the parent engine
-        stays at its clean baseline (no revert work and no ICE corruption)."""
-
-        chunks: list[bytes] = []
-        with suspend_cyclic_gc():
-            reader, writer = os.pipe()
-            pid = os.fork()
-            if pid == 0:
-                os.close(reader)
-                gc.disable()
-                try:
-                    try:
-                        child_group.enter_child()
-                        self._options.export_types = False
-                        self._manager.manager.options.export_types = False
-                        result = self._errors_for_in_place(changed, removed)
-                        payload = pickle.dumps((True, result))
-                    except BaseException:  # noqa: BLE001
-                        payload = pickle.dumps((False, None))
-                    with os.fdopen(writer, "wb") as out:
-                        out.write(payload)
-                finally:
-                    os._exit(0)
-            os.close(writer)
-            try:
-                while chunk := os.read(reader, 1 << 20):
-                    chunks.append(chunk)
-            finally:
-                os.close(reader)
-                ScanCache.defer_child_reap(pid)
-        if not chunks:
-            return None
-        ok, result = pickle.loads(b"".join(chunks))
-        if not ok:
-            logging.getLogger(__name__).warning("fine-grained forked type check failed:\n%s", result)
-            return None
-        return result
-
-    def _errors_for_in_place(
-        self,
-        changed: list[tuple[str, str, str]],
-        removed: list[tuple[str, str]],
-    ) -> TypeErrors | None:
-        for module_name, path in removed:
-            self._delete_memory_file(module_name, path)
-            self._text_by_module.pop(module_name, None)
-            self._path_by_module.pop(module_name, None)
-            self._set_file_targets(path, None)
-        for module_name, path, text in changed:
-            old_path = self._path_by_module.get(module_name)
-            if old_path is not None and old_path != path:
-                self._delete_memory_file(module_name, old_path)
-                self._set_file_targets(old_path, None)
-            self._mtime += 1
-            is_new = module_name not in self._path_by_module or old_path != path
-            FineGrainedTypeChecker._put_memory_file(
-                self._fscache,
-                self._hash_digest,
-                path,
-                text,
-                self._mtime,
-                register_in_dir=is_new or not os.path.exists(path),
-            )
-            self._manager.manager.ast_cache.pop(module_name, None)
-            self._text_by_module[module_name] = text
-            self._path_by_module[module_name] = path
-
-        self._manager.previous_targets_with_errors = set()
-        try:
-            with _quiet_mypy():
-                self._manager.update(
-                    [(module_name, path) for module_name, path, _text in changed],
-                    removed,
-                )
-        except (Exception, SystemExit):  # noqa: BLE001 - mypy fine-grained ICE
-            self._failed = True
-            return None
-        if self._manager.blocking_error is not None or self._manager.stale:
-            self._failed = True
-            return None
-
-        self._record_updated_errors([module_name for module_name, _path, _text in changed])
-        return TypeErrors(dict(self._errors_by_file))
-
-    def _record_updated_errors(
-        self,
-        changed_modules: Iterable[str],
-    ) -> None:
-        """Merge reprocessed target errors after ``self._manager.update``."""
-
-        new_by_file_target = self._extract_errors_by_file_target(
-            self._manager.manager.errors
-        )
-        proc_targets_by_mod = self._targets_by_module(self._manager.processed_targets)
-        self._manager.previous_targets_with_errors = set()
-
-        whole_rechecked = set(changed_modules) | set(self._manager.updated_modules)
-        partial_rechecked = set(proc_targets_by_mod) - whole_rechecked
-
-        handled_paths: set[str] = set()
-        for module_name in whole_rechecked:
-            path = self._path_by_module.get(module_name)
-            if path is None:
-                continue
-            handled_paths.add(path)
-            self._set_file_targets(path, new_by_file_target.get(path))
-
-        for module_name in partial_rechecked:
-            path = self._path_by_module.get(module_name)
-            if path is None:
-                continue
-            handled_paths.add(path)
-            existing_targets = dict(self._errors_by_file_target.get(path, {}))
-            new_targets = new_by_file_target.get(path, {})
-            for target in proc_targets_by_mod.get(module_name, ()):
-                if target in new_targets:
-                    existing_targets[target] = new_targets[target]
-                else:
-                    existing_targets.pop(target, None)
-            for target, msgs in new_targets.items():
-                existing_targets[target] = msgs
-            self._set_file_targets(path, existing_targets)
-
-        for path, new_targets in new_by_file_target.items():
-            if path in handled_paths:
-                continue
-            existing_targets = dict(self._errors_by_file_target.get(path, {}))
-            existing_targets.update(new_targets)
-            self._set_file_targets(path, existing_targets)
-
-
 _LINE_IN_MESSAGE = re.compile(r"\bline \d+")
 
 
@@ -3472,45 +3017,17 @@ class TypeErrors:
 
     @classmethod
     def of(cls, sources: SourceState) -> TypeErrors:
-        """The errors of these sources' build, built once per source state in a scan.
+        """Fresh native diagnostics, memoized only for the exact same source state.
 
-        Inside a ``ScanCache.scope()``, an in-memory ``FineGrainedTypeErrors``
-        engine is seeded on first use and updated incrementally for subsequent
-        candidate states instead of running a cold whole-tree mypy build per
-        candidate.
+        Native whole-module refresh can change inferred members and both invent
+        and lose errors on unchanged source. Each distinct state needs its own
+        build; the inference session's mutable graph is not a diagnostic receipt.
         """
 
         built = _type_errors_by_state()
         state = sources.state
-        if state in built:
-            return built[state]
-        if ScanCache.active() is not None:
-            slot = _incremental_type_errors_slot()
-            existing = slot[0]
-            if existing is not None:
-                incremental = existing.errors_for(sources)
-                if incremental is not None:
-                    built[state] = incremental
-                    return incremental
-                if existing._failed:
-                    slot[0] = None
-            if slot[0] is None:
-                checker = TypeCheckerSession._active_incremental()
-                shared_engine = (
-                    checker.shared_type_errors() if checker is not None else None
-                )
-                if shared_engine is not None:
-                    slot[0] = shared_engine
-                    incremental = shared_engine.errors_for(sources)
-                    if incremental is not None:
-                        built[state] = incremental
-                        return incremental
-                else:
-                    engine, initial = FineGrainedTypeErrors.seeded(sources)
-                    slot[0] = engine
-                    built[state] = initial
-                    return initial
-        built[state] = cls._built(sources)
+        if state not in built:
+            built[state] = cls._built(sources)
         return built[state]
 
     @classmethod
@@ -3518,6 +3035,21 @@ class TypeErrors:
         """Whether mypy is importable in this runtime for whole-tree error diffs."""
 
         return importlib.util.find_spec("mypy") is not None
+
+    @staticmethod
+    def options() -> Options:
+        """Diagnostic build flags, shared by the exact baseline key and fresh builds."""
+
+        options = TypeCheckerSession.options()
+        options.incremental = True
+        options.fine_grained_incremental = True
+        options.use_fine_grained_cache = False
+        options.local_partial_types = True
+        options.cache_dir = os.devnull
+        options.export_types = False
+        options.preserve_asts = True
+        options.ignore_errors = False
+        return options
 
     @classmethod
     def require_available(cls) -> None:
@@ -3528,7 +3060,7 @@ class TypeErrors:
     def _built(cls, sources: TypeCheckerSources) -> TypeErrors:
         cls.require_available()
         build = importlib.import_module("mypy.build")
-        options = TypeCheckerSession.options()
+        options = TypeErrors.options()
         unique, _shared = TypeCheckerSession.unique_sources(sources, options)
         with _quiet_mypy():
             result = build.build(
@@ -3539,11 +3071,11 @@ class TypeErrors:
 
     @classmethod
     def in_child(cls, states: Sequence[SourceState]) -> tuple[TypeErrors, ...]:
-        """The errors of each state's build, in order, computed by `of` in one child process:
-        the first state seeds the fine-grained engine and the rest update it, as in this process,
-        but the mypy graph (~770 MB for NRA's own tree) lives and dies in the child.
-        The active input authority travels once alongside all candidate states;
-        their source overlays do not replace its retained provider bytes.
+        """Fresh errors for every distinct state, in order, in an isolated child.
+
+        Exact-state memoization is shared within this call, never a mutable native
+        update between different states. The active input authority travels once;
+        source overlays do not replace its retained provider bytes.
         """
 
         cls.require_available()

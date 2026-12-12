@@ -40,18 +40,20 @@ class CheckoutRoot:
 
 @ScanCache.cached
 def _admitted_checkout_path(candidate: Path, roots: tuple[CheckoutRoot, ...]) -> str:
-    """Pure admission under the complete, currently observed ordered root set."""
-    matches = tuple(
+    """Address a path through its first declared root, as source discovery does.
+
+    Nested readers remain necessary when a parent's git roster omits them. The
+    root slot makes the address reversible even when several roots contain it;
+    semantic_root_labels separately records their relative layout.
+    """
+    match = next((
         (index, relative)
         for index, root in enumerate(roots)
         if (relative := root.relative_path(candidate)) is not None
-    )
-    if len(matches) != 1:
-        reason = (
-            "outside every admitted root" if not matches else "matches multiple roots"
-        )
-        raise CacheCheckoutPathError(f"{candidate} {reason}")
-    root_index, relative_path = matches[0]
+    ), None)
+    if match is None:
+        raise CacheCheckoutPathError(f"{candidate} outside every admitted root")
+    root_index, relative_path = match
     relative_text = relative_path.as_posix()
     _validate_relative_text(relative_text)
     return f"{root_index}:{relative_text}"
@@ -64,7 +66,7 @@ def _absolute_path_value(absolute_text: str) -> Path:
 
 
 class CacheCheckoutPathError(ValueError):
-    """A cached path cannot be proved to belong to exactly one admitted root."""
+    """A cached path has no unambiguous address in the declared root slots."""
 
 
 def presentation_root_texts(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
@@ -74,9 +76,25 @@ def presentation_root_texts(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
 
 
 def semantic_root_labels(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
-    """Represent only ordered root slots in semantic cache identity."""
+    """Keep ordered reader slots and nested geometry without checkout prefixes.
 
-    return tuple(f"root:{index}" for index, _root in enumerate(roots))
+    Two nested context selections can list identical files but assign different
+    import names. Their relative root positions must not share a cache key.
+    """
+
+    paths = tuple(lexical_absolute_path(root) for root in roots)
+    slots: dict[Path, int] = {}
+    for index, path in enumerate(paths):
+        slots.setdefault(path, index)
+    labels = tuple(f"root:{index}" for index, _root in enumerate(paths))
+    result: list[str] = []
+    for index, path in enumerate(paths):
+        parent = next((parent for parent in path.parents if parent in slots), None)
+        label = labels[index]
+        if parent is not None:
+            label = f"{label}:{labels[slots[parent]]}/{path.relative_to(parent).as_posix()}"
+        result.append(label)
+    return tuple(result)
 
 
 def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:

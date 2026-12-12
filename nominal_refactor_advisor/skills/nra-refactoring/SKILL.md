@@ -7,6 +7,8 @@ description: "Use NRA before reading, grepping or editing Python: query owners, 
 
 NRA's structural queries parse target source without importing it. Warm queries reuse the index; a cold load must build it. Use `--timing` for the running build's actual load/cache measurements, not a blanket sub-second promise. Native proof and real runtime values are separate evidence. Use NRA **first**: open a file or grep for what its structural answers do not establish (string contents, comments, non-Python files, live state).
 
+The query CLI flushes elapsed phase notices to stderr while loading sources/cache, checking summaries, compiling misses, publishing the root cache and resolving the query. JSON stays on stdout. Compilation and per-module cache writes interleave; phase notices are not separate timings, successful results or worker-reaping evidence. Programmatic queries stay quiet outside an explicit CLI progress scope.
+
 Use `nra query --help` and `nra codemod --help` for the complete inventory of the **running build**. These lists come from registered command declarations; the tables below are selected workflow recipes, not a second verb roster. Use each verb's `--help` for its actual arguments and output options.
 
 ## Understand code before you read or grep it
@@ -17,6 +19,7 @@ Use `nra query --help` and `nra codemod --help` for the complete inventory of th
 | What is this class? MRO, overrides, subclasses | `nra query mro ClassName` |
 | Where is X, who calls it, show its source | `nra query symbol Class.method --source` |
 | Show a known declaration without indexing the whole repository (references are file-scoped) | `nra query symbol EnvironmentStep.apply --root tools/live_training_vm.py --source` |
+| Find a named function inside a method | `nra query symbol Class.method.local_function --root path/to/file.py --source` |
 | Which entry points (`__main__`, `__main__.py`, pyproject scripts) reach X, by which chain? | `nra query reachers Class.method --entry-points` |
 | Who reads or writes this field? | `nra query field name --receiver ClassName` |
 | Does something already do this? | `nra query owners "group items by twin key"` |
@@ -28,6 +31,14 @@ Use `nra query --help` and `nra codemod --help` for the complete inventory of th
 | How do I carve this monolith? | `nra query slice pkg.monolith` |
 
 Batch targets in one call (`nra query mro A B C`), add `--include-tests` to index tests, and use `--in SUBTREE` where the verb's help offers filtering. Every query accepts `--root ROOT` before or after its verb; conflicting named roots fail. Use `--root FILE` for a single-file root: symbolic batch queries do not infer it from a positional file. `file-context` and `closure` accept files as targets. An explicit root keeps directory-shaped batch tokens as targets. With `nra-mcp` attached, call `nra_query` / `nra_query_batch` instead of the CLI.
+
+Named functions nested inside function or method bodies are indexed under their lexical paths, such as `Class.method.local_function`. Bare names preserve ambiguity across scopes; qualify the name or select a file root to narrow it. These are source identities, not importable-attribute or callable-binding proofs. Reference counts cover indexed sites, not complete caller discovery or deletion safety.
+
+`symbol ClassName` and `mro ClassName` share indexed bases, record flags and MRO field evidence. Their JSON `value_summary` is source text, not a required/optional verdict: `field(kw_only=False)` and `field(metadata={})` still lack defaults, and explicit `MISSING` is not a default either. Both views mark constructor requiredness **unproved**. Use the actual constructor authority before assembling arguments or choosing a record-copy mechanism; a decorator label or stored-field list is not a generated dataclass or Pydantic signature.
+
+`mro` also exposes original direct class-receiver calls in inherited methods (including receiver names other than `cls`). These are factory candidates, with their actual source locations and constructor binding **unproved**—not a verdict that the factory accepts or rejects the queried descendant. The compiler's existing flow supplies the observations; alias coverage, native descriptor identity, selected-descendant activation and generated initializer binding remain separate obligations. Native query consumers share `RepositoryQueryIndex.module_parsed_source(module_name)` and its retained fact/family batches; method observations use the demand-indexed original contexts, not another parse per class. `--method` restricts these observations too; an empty list does not certify factory safety.
+
+`query field NAME` counts indexed declarations and attribute accesses. Constructor-keyword caller coverage is **unproved**, including zero-site results and typed receiver filters. A keyword such as `ProcessPathWalk(query_options=...)` can require migration without appearing among those attribute sites; do not treat the count as a complete caller search or deletion proof.
 
 ## Rank possible next moves without writing source
 
@@ -47,6 +58,7 @@ Read each operation's configured proof and every resulting diff before applying 
 | Make an `= None` parameter required | `nra codemod require-param FILE func param` |
 | Add a keyword-only parameter and migrate proved calls | `nra codemod add-param FILE func name --at-callers EXPR` |
 | Give selected nested closures their shared owner | `nra codemod closure-to-owner FILE func --closures a,b --owner Owner` |
+| Copy returned tuple elements into declared owners without adding fake receiving arguments | Native SDK [tuple-owner recipe](references/consumer-capabilities.md#copy-returned-tuple-elements-into-declared-owners); inspect binding and evaluation-count limits before selecting it. |
 | Move a module or package, rewriting importers | `nra codemod move SRC DST` / `move-package SRC_DIR DST_DIR` |
 | Carve symbols out of a monolith | `nra codemod extract SRC DST --roots A,B` |
 | Delete a facade, retargeting its importers | `nra codemod dissolve SRC --successor DST` |
@@ -72,7 +84,7 @@ Read each operation's configured proof and every resulting diff before applying 
 
 ### Select read paths; keep proof coverage separate
 
-Shared codemod `--root` selects source files or directory roots to read (repeatable; default `.`). Automatic context can expand those selections to enclosing package roots; `--no-auto-context` disables that widening. Admission separately includes enclosing repositories as reader inputs, even with `--no-auto-context`; selected paths are not the final reader scope. These controls do not establish the complete set of observers whose behavior must survive. Neither a single-file root nor disabled widening certifies complete observer/member coverage or guarantees lower capacity requirements. Include the context needed by the operation's proof and keep missing evidence OPEN.
+Shared codemod `--root` selects source files or directory roots to read (repeatable; default `.`). Automatic context can expand those selections to enclosing package roots; `--no-auto-context` disables that widening. The source snapshot retains declared child readers beneath its selected analysis roots without adding an enclosing admission reader to its selected files. Native admission separately captures enclosing repositories as reader inputs, even with `--no-auto-context`; that capture can be broader than the source snapshot. These controls do not establish the complete set of observers whose behavior must survive. Neither a single-file root nor disabled widening certifies complete observer/member coverage or guarantees lower capacity requirements. Include the context needed by the operation's proof and keep missing evidence OPEN.
 
 `extract-mixin` accepts one real source. It proves that the selected declarations can move, creates the provider, proves any relocation/import changes, then proves composition into every selected source. Additional sources must declare the selected members identically. When `--to FILE:Mixin` names the anchor's existing module, it skips relocation only: outside-observer obligations and member/C3/dataclass composition proofs remain. A same-file destination does not establish narrow completeness or capacity relief. The SDK uses the same selection constructor:
 
@@ -92,7 +104,7 @@ result = run_codemod(operation, paths="pkg", apply=False)
 print(result.unified_diff())
 ```
 
-Review the patch and every remaining obligation before selecting `apply=True`. This explicit-source operation does not need an overlap-discovery candidate; lower-level `MixinCreation.require` still does. Neither path invents native activation, effects or consumer behavior. A new destination module must have an admitted package home; do not add a fake second source to satisfy an unrelated discovery contract.
+Review the patch and every remaining obligation before selecting `apply=True`. Method-promotion diagnostics name the original declaration and [the missing evidence](references/consumer-capabilities.md#interpret-method-promotion-evidence); a namespace-sensitive dunder is not necessarily a `super()` finding. This explicit-source operation does not need an overlap-discovery candidate; lower-level `MixinCreation.require` still does. Neither path invents native activation, effects or consumer behavior. A new destination module must have an admitted package home; do not add a fake second source to satisfy an unrelated discovery contract.
 
 `bind-leading-arg` shallow-copies the receiver. If `visit` increments `self.count`, `reader.at(ctx).visit()` changes the copy's count rather than the original reader's count; referenced mutable objects can still be shared. Admit those identity/state semantics before selecting it. A clean preview does not make that rewrite behavior-preserving for an observed mutable accumulator.
 
@@ -139,6 +151,10 @@ print(result.unified_diff())
 ```
 
 Each record freezes its revision and reads the tracked module and package identity from Git. Both operations use the same caller import-binding rewrite. Missing source/target bindings, ambiguous namespace pairs and historical star imports remain refusals. Review the full patch and exercise the real imported consumer before applying. The supplied pair declares the intended cutover; name availability and a clean rewrite do not prove arbitrary provider initialization, registration effects or runtime identity equivalence.
+
+For a split provider, use `ReconcileGitDeclarationImportsOperation` instead of declaring a whole-module move. Each `RecordedGitDeclarationMove` pairs `GitDeclarationSource(module=GitModuleSource(...), name="SessionOperation")` endpoints. Only that recorded name moves; neighboring imports remain owned by their original modules. Several names from one source can have separate recorded destinations.
+
+Both endpoints must own one unambiguous declaration with the same name. Imported aliases, missing declarations, duplicate cutovers, overlapping namespaces and historical stars fail loudly. Declaration renaming is outside this operation. It reuses the whole-module operation's immutable source snapshot and the existing selective import surgery; it does not establish provider execution or registration equivalence. Exercise the actual target consumer after its source lease is released; a successful private-copy rewrite is not that acceptance.
 
 ### Batch against the right source state
 
@@ -194,6 +210,7 @@ Design to two rules: consumers never switch on kinds (`isinstance`, kind strings
 
 ## Deep references
 
+- [Current consumer capabilities: query costs/cache identity, installed-build observation, nested readers and tuple-owner extraction](references/consumer-capabilities.md)
 - [Theory → evidence → migration](references/theory-to-workflow.md)
 - [Anti-pattern → owned-structure cookbook](references/pattern-cookbook.md)
 - [Action-dispatch batching example](references/action-batch.md)

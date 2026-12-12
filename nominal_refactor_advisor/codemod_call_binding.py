@@ -121,20 +121,54 @@ class ComposedCallBindings(DataclassJsonReport):
 
 @dataclass(frozen=True)
 class ChangedCallBindingProof:
-    before: ProductFlowRepository
+    before: SourceProductFlowRepository
     after: SourceProductFlowRepository
     modules: tuple[ParsedModule, ...]
     before_modules: tuple[ParsedModule, ...]
 
-    @staticmethod
     def declarations(
-        repository: ProductFlowRepository,
+        self, repository: SourceProductFlowRepository,
     ) -> dict[str, tuple[CompactFunctionDeclaration, ...]]:
+        if not self.candidate_symbols:
+            return {}
         grouped: dict[str, list[CompactFunctionDeclaration]] = {}
-        for projection in repository.product_projections:
+        for projection in repository.projections_for_symbol(*sorted(self.candidate_symbols)):
             for declaration in projection.function_declarations:
-                grouped.setdefault(declaration.identity.symbol, []).append(declaration)
+                if declaration.identity.symbol in self.candidate_symbols:
+                    grouped.setdefault(declaration.identity.symbol, []).append(declaration)
         return {symbol: tuple(rows) for symbol, rows in grouped.items()}
+
+    @staticmethod
+    def module_sources(
+        modules: tuple[ParsedModule, ...],
+    ) -> dict[tuple[str, str], tuple[str, ...]]:
+        """Group original source text without collapsing repeated module owners."""
+        grouped: dict[tuple[str, str], list[str]] = {}
+        for module in modules:
+            grouped.setdefault((module.file_path, module.module_name), []).append(
+                module.source
+            )
+        return {identity: tuple(sources) for identity, sources in grouped.items()}
+
+    @cached_property
+    def unchanged_source_modules(self) -> frozenset[tuple[str, str]]:
+        before = self.module_sources(self.before_modules)
+        after = self.module_sources(self.modules)
+        return frozenset(
+            identity for identity in before.keys() & after.keys()
+            if before[identity] == after[identity]
+        )
+
+    @cached_property
+    def candidate_symbols(self) -> frozenset[str]:
+        """Demand headers only from changed source owners before selecting full groups."""
+        return frozenset(
+            declaration.identity.symbol
+            for repository in (self.before, self.after)
+            for module in repository.modules
+            if (module.file_path, module.module_name) not in self.unchanged_source_modules
+            for declaration in repository.source_projection(module).compact.function_declarations
+        )
 
     @cached_property
     def parameter_changes(self) -> tuple[ChangedSourceSignature, ...]:

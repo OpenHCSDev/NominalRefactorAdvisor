@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Never
 
 from nominal_refactor_advisor.agent_tasks import UNDERSTAND, render_sections
+from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_cross_repo import (
     load_sibling_indexes,
@@ -29,6 +30,12 @@ def registered_query_verbs() -> dict[str, type[QueryVerb]]:
     return dict(sorted(QueryVerb.__registry__.items()))
 
 
+class QueryProgress(CliProgress):
+    """The query command's progress label, derived from its command declaration."""
+
+    command_prefix = QueryVerb.command_prefix
+
+
 class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
     """ArgumentParser variant that raises `ValueError` instead of calling `sys.exit`."""
 
@@ -42,7 +49,8 @@ class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
 _QUERY_HELP_DESCRIPTION = (
     "Answer questions about Python code from a cached static index without importing\n"
     "the target code. Cold loads build the index; warm queries reuse it. Use --timing\n"
-    "for actual load/cache measurements. Ask here before opening files or grepping.\n"
+    "for actual load/cache measurements. Progress goes to stderr; JSON stays on stdout.\n"
+    "Ask here before opening files or grepping.\n"
     "Use each verb's --help for its target and scope options.\n\n"
     + render_sections((UNDERSTAND,))
     + "\n\nEvery verb, with its own --help:"
@@ -166,38 +174,40 @@ def run_query_argv(argv: Sequence[str]) -> int:
             SourceRoot.admit(root)
     except (ValueError, OSError) as error:
         parser.error(str(error))
-    cache_dir_override = Path(args.cache_dir) if args.cache_dir else None
-    index = RepositoryQueryIndex.load(
-        root_path,
-        include_tests=bool(args.include_tests),
-        use_cache=not bool(args.no_cache),
-        cache_dir=cache_dir_override,
-    )
-    siblings = load_sibling_indexes(
-        args.with_roots,
-        include_tests=bool(args.include_tests),
-        use_cache=not bool(args.no_cache),
-        cache_dir=cache_dir_override,
-    )
-    # Bases installed outside the scan are read through the repository's venv, as a scan reads them.
-    with InstalledModule.cached_if_unset(
-        None, scanned=Path(root_path).resolve()
-    ):
-        result = execute_query_with_index(index, verb_cls, args, siblings)
-
-    if args.timing:
-        print(
-            f"[nra query] modules={len(index.modules)} "
-            f"cached={index.cache_hit_count} parsed={index.parsed_count} "
-            f"load={index.load_seconds:.3f}s",
-            file=sys.stderr,
+    with QueryProgress.run():
+        cache_dir_override = Path(args.cache_dir) if args.cache_dir else None
+        index = RepositoryQueryIndex.load(
+            root_path,
+            include_tests=bool(args.include_tests),
+            use_cache=not bool(args.no_cache),
+            cache_dir=cache_dir_override,
         )
+        siblings = load_sibling_indexes(
+            args.with_roots,
+            include_tests=bool(args.include_tests),
+            use_cache=not bool(args.no_cache),
+            cache_dir=cache_dir_override,
+        )
+        QueryProgress.phase(f"Resolving {args.verb} query")
+        # Bases outside the scan are read through the repository's venv, as a scan reads them.
+        with InstalledModule.cached_if_unset(
+            None, scanned=Path(root_path).resolve()
+        ):
+            result = execute_query_with_index(index, verb_cls, args, siblings)
 
-    if args.json:
-        print(json.dumps(result.json_payload, indent=2, sort_keys=True))
-    else:
-        print(result.text)
-    return result.exit_code
+        if args.timing:
+            print(
+                f"[nra query] modules={len(index.modules)} "
+                f"cached={index.cache_hit_count} parsed={index.parsed_count} "
+                f"load={index.load_seconds:.3f}s",
+                file=sys.stderr,
+            )
+
+        if args.json:
+            print(json.dumps(result.json_payload, indent=2, sort_keys=True))
+        else:
+            print(result.text)
+        return result.exit_code
 
 
 def process_main() -> int:

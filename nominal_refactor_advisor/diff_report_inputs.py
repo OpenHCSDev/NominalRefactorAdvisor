@@ -8,9 +8,14 @@ from importlib.metadata import distributions
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
+from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.heavy_run_messages import code_identity
-from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.submission_inputs import DiffInvocationFields, SubmittedGitRef
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
+from nominal_refactor_advisor.submission_inputs import (
+    _DiscoveredDiffScope,
+    SubmittedDiffSelectionFields,
+    SubmittedGitRef,
+)
 
 
 @dataclass(frozen=True)
@@ -105,12 +110,29 @@ class DiffCaptureProvenance(DataclassJsonReport):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DiffReportContext(DiffInvocationFields):
-    """Execution context exposed by a receipt and included in its reuse identity."""
+class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope):
+    """Actual invocation, source/report boundaries and config shared with reuse identity.
+
+    Untracked paths are the captured Git roster; head/base files are submitted report
+    boundaries, distinct from the broader parsed-source and retained reader inputs.
+    """
 
     environment: ReportEnvironment
     analysis_roots: tuple[str, ...]
     submitted_git_ref: SubmittedGitRef
+    config: DetectorConfig
+
+    @json_report_property()
+    def selected_untracked_paths(self) -> tuple[str, ...]:
+        """Captured Git-untracked paths selected for the head report, not reader inputs."""
+        selected = frozenset(self.head_files)
+        return tuple(path for path in self.untracked_paths if path in selected)
+
+    @json_report_property()
+    def excluded_untracked_paths(self) -> tuple[str, ...]:
+        """Captured Git-untracked paths outside the submitted head report boundary."""
+        selected = frozenset(self.selected_untracked_paths)
+        return tuple(path for path in self.untracked_paths if path not in selected)
 
 
 @dataclass(frozen=True)

@@ -39,6 +39,7 @@ from nominal_refactor_advisor.codemod_arguments import (
     add_shared_codemod_flags,
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
@@ -262,8 +263,23 @@ def snapshot_from_paths(
         if explicit_context or not auto_context
         else _respect_explicit_split_subtrees(requested_roots, scope.analysis_roots)
     )
+    # Keep declared child readers that parent git rosters omit. Enclosing
+    # admission readers must not widen the selected read paths.
+    context_readers = inputs.context_roots(
+        lambda: tuple(dict.fromkeys(
+            path
+            for root in analysis_roots
+            for path in (root, *RepositoryQueryIndex.vendored_import_bases(root))
+        ))
+    )
+    selected_roots = frozenset(analysis_roots)
+    reader_roots = tuple(dict.fromkeys((
+        *analysis_roots,
+        *(path for path in context_readers
+          if not selected_roots.isdisjoint((path, *path.parents))),
+    )))
     modules = parse_python_module_roots(
-        analysis_roots,
+        reader_roots,
         source_policy=PythonSourcePathPolicy(include_tests=include_tests),
     )
     excluded_roots = tuple(inputs.normalized_path(Path(path)) for path in exclude_paths)

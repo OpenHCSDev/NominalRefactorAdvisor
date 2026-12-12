@@ -392,10 +392,10 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
                     source_lines=source_lines,
                 )
                 if profile.hazards:
-                    return (
-                        f"Method {class_target.qualname}.{statement.name} has "
-                        "promotion hazards "
-                        f"{tuple(hazard.value for hazard in profile.hazards)!r}"
+                    return profile.failure_at(
+                        qualname=f"{class_target.qualname}.{statement.name}",
+                        file_path=class_target.file_path,
+                        line=statement.lineno,
                     )
         if not self.methods_match_exactly(method_names):
             return (
@@ -1581,8 +1581,11 @@ class ClassMethodPromotionStatement(ClassMemberPromotionStatement):
         ))
         if hazards:
             raise ValueError(
-                f"Class method {self.statement.name!r} has promotion hazards "
-                f"{tuple(hazard.value for hazard in hazards)!r}"
+                ClassMethodPromotionSafetyProfile(hazards).failure_at(
+                    qualname=f"{context.source_class.qualname}.{self.statement.name}",
+                    file_path=context.source_class.file_path,
+                    line=self.statement.lineno,
+                )
             )
 
 

@@ -1031,6 +1031,14 @@ class _FormattedPartProbe(ShallowAstNodeProbe):
                 self.refs.append(key)
 
 
+@dataclass(frozen=True)
+class _NestedFunctionDeclaration:
+    """An original function node and its enclosing lexical scope."""
+
+    scope: tuple[str, ...]
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+
+
 class _ReferenceAndFieldCollector(AstNodeVisitor):
     """Single-pass AST collector for cross-module refs, typed field accesses, calls, rosters, and argv builders."""
 
@@ -1090,6 +1098,7 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         self.receiver_constructions: list[ReceiverConstructionTuple] = []
         self.super_calls: list[SuperCallTuple] = []
         self.docstrings: list[tuple[str, str]] = []
+        self.nested_functions: list[_NestedFunctionDeclaration] = []
 
     def visit_Module(self, node: ast.Module) -> None:
         self.generic_visit(node)
@@ -1933,6 +1942,10 @@ class _ReferenceAndFieldCollector(AstNodeVisitor):
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> None:
+        if self._local_bound_stack:
+            self.nested_functions.append(
+                _NestedFunctionDeclaration(tuple(self._scope_stack), node)
+            )
         for dec in node.decorator_list:
             self.visit(dec)
         for default in node.args.defaults:

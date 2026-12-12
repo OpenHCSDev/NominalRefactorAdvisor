@@ -32,7 +32,8 @@ from nominal_refactor_advisor.python_module_identity import PythonImportNamespac
 from nominal_refactor_advisor.query_compilation import (
     ModuleSummary,
     ModuleSummaryInput,
-    ModuleSummaryRequest,
+    CompiledModuleSummary,
+    PendingModuleSummary,
 )
 from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.query_ast_probes import (
@@ -535,22 +536,24 @@ def _resolve_expr_to_symbol(
 
 
 class _FreeNameCollector(AstNodeVisitor):
-    """Pure-visitor lexical free-name collector for one top-level declaration."""
+    """Collect original declaration names and retain requested child answers."""
 
     def __init__(
         self,
         root: ast.AST,
         declarations: dict[ast.AST, tuple[str, ...]],
+        requested_functions: frozenset[ast.FunctionDef | ast.AsyncFunctionDef] = frozenset(),
     ) -> None:
         self._root = root
         self._declarations = declarations
+        self._requested_functions = requested_functions
         self.bound: set[str] = set()
         self.loaded: set[str] = set()
 
     def free_names(self) -> tuple[str, ...]:
         return tuple(sorted(self.loaded - self.bound - _BUILTIN_NAMES))
 
-    def _include_class(self, child: _FreeNameCollector) -> None:
+    def _include_declaration(self, child: _FreeNameCollector) -> None:
         # Transfer the larger sets instead of copying a growing subtree summary
         # at every enclosing class. Retained answers are immutable tuples.
         if len(self.bound) < len(child.bound):
@@ -569,17 +572,25 @@ class _FreeNameCollector(AstNodeVisitor):
         ):
             self.bound.add(arg.arg)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+    def _collect_nested(
+        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> None:
+        self.bound.add(node.name)
+        child = _FreeNameCollector(node, self._declarations, self._requested_functions)
+        child.visit(node)
+        self._declarations[node] = child.free_names()
+        self._include_declaration(child)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node is not self._root:
+            if node in self._requested_functions:
+                self._collect_nested(node)
+                return
             self.bound.add(node.name)
         self._collect_args(node.args)
         self.generic_visit(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if node is not self._root:
-            self.bound.add(node.name)
-        self._collect_args(node.args)
-        self.generic_visit(node)
+    visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._collect_args(node.args)
@@ -589,11 +600,7 @@ class _FreeNameCollector(AstNodeVisitor):
         if node is self._root:
             self.generic_visit(node)
             return
-        self.bound.add(node.name)
-        child = _FreeNameCollector(node, self._declarations)
-        child.visit(node)
-        self._declarations[node] = child.free_names()
-        self._include_class(child)
+        self._collect_nested(node)
 
     def visit_arg(self, node: ast.arg) -> None:
         self.bound.add(node.arg)
@@ -630,10 +637,14 @@ class _DeclarationFreeNames:
 
     def __init__(self) -> None:
         self._declarations: dict[ast.AST, tuple[str, ...]] = {}
+        self._requested_functions: frozenset[ast.FunctionDef | ast.AsyncFunctionDef] = frozenset()
+
+    def request_functions(self, nodes: Sequence[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
+        self._requested_functions |= frozenset(nodes)
 
     def for_node(self, node: ast.AST) -> tuple[str, ...]:
         if node not in self._declarations:
-            collector = _FreeNameCollector(node, self._declarations)
+            collector = _FreeNameCollector(node, self._declarations, self._requested_functions)
             collector.visit(node)
             self._declarations[node] = collector.free_names()
         return self._declarations[node]
@@ -921,7 +932,9 @@ class _ClassDefListProbe(ShallowAstNodeProbe):
         self.class_defs.append(node)
 
 
-class _TopLevelSymbolProbe(ShallowAstNodeProbe):
+class _LexicalSymbolProbe(ShallowAstNodeProbe):
+    """One declaration emitter for module statements and captured lexical nodes."""
+
     def __init__(
         self,
         *,
@@ -936,6 +949,7 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
         self._symbols = symbols
         self._seen = seen_names
         self._handler_ordinals = handler_ordinals
+        self._scope_prefix: tuple[str, ...] = ()
         self._guard_free_names: tuple[str, ...] = ()
         self._free_names: tuple[str, ...] = ()
 
@@ -943,10 +957,13 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
         self,
         stmt: ast.stmt,
         guard_free_names: tuple[str, ...],
+        *,
+        scope: tuple[str, ...] = (),
     ) -> None:
         free_names = self._declaration_free_names.for_node(stmt)
         if guard_free_names:
             free_names = tuple(sorted({*free_names, *guard_free_names}))
+        self._scope_prefix = scope
         self._guard_free_names = guard_free_names
         self._free_names = free_names
         self.visit(stmt)
@@ -1001,10 +1018,11 @@ class _TopLevelSymbolProbe(ShallowAstNodeProbe):
             if owner:
                 reg_owner = owner
                 break
-        qual = stmt.name
+        qual = ".".join((*self._scope_prefix, stmt.name))
         if reg_owner and stmt.name == "_":
-            self._handler_ordinals[reg_owner] += 1
-            qual = f"{reg_owner}.__register_{self._handler_ordinals[reg_owner]}"
+            scoped_owner = ".".join((*self._scope_prefix, reg_owner))
+            self._handler_ordinals[scoped_owner] += 1
+            qual = f"{scoped_owner}.__register_{self._handler_ordinals[scoped_owner]}"
         if qual in self._seen:
             return
         self._seen.add(qual)
@@ -1148,11 +1166,11 @@ class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
     """Original use positions and dynamic class bases share one syntax walk."""
 
 
-def compile_summary_request(request: ModuleSummaryRequest) -> ModuleSummary:
-    """Compile one admitted worker payload; publication remains with its parent."""
-    return _summarize_module(
-        request.inputs, request.inputs.decode_tree(request.syntax), request.source_text
-    )
+def compile_summary_request(request: PendingModuleSummary) -> CompiledModuleSummary:
+    """Prepare syntax and facts in one worker; publication remains with its parent."""
+    prepared, tree = request.prepare()
+    summary = _summarize_module(prepared.inputs, tree, prepared.source_text)
+    return CompiledModuleSummary(summary=summary, syntax=prepared.syntax)
 
 
 def _summarize_module(
@@ -1187,6 +1205,9 @@ def _summarize_module(
     )
     collector.precollect_module(tree)
     collector.visit(tree)
+    free_name_facts.request_functions(
+        tuple(declaration.node for declaration in collector.nested_functions)
+    )
     callees = module_callees(tree.body)
 
     classes: list[QueryClassRecord] = []
@@ -1254,7 +1275,7 @@ def _summarize_module(
     symbols: list[QuerySymbolRecord] = []
     seen_symbol_names: set[str] = set()
     handler_ordinals: dict[str, int] = defaultdict(int)
-    symbol_probe = _TopLevelSymbolProbe(
+    symbol_probe = _LexicalSymbolProbe(
         module_name=module_name,
         symbols=symbols,
         seen_names=seen_symbol_names,
@@ -1263,6 +1284,8 @@ def _summarize_module(
     )
     for stmt, guard_free_names in top_level_decls:
         symbol_probe.visit_stmt(stmt, guard_free_names)
+    for declaration in collector.nested_functions:
+        symbol_probe.visit_stmt(declaration.node, (), scope=declaration.scope)
 
     lightweight = collect_module_lightweight_declarations(tree)
     record_factory = partial(

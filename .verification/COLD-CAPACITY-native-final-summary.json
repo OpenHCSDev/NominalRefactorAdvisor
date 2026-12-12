@@ -1,0 +1,14 @@
+{
+  "state": "ReapedRun",
+  "outcome": "complete",
+  "execution_reaped": true,
+  "runtime": "/home/ts/.local/share/nominal-refactor-advisor/runtimes/9ddfdbc3310f462abe8b6ff0438e37e7",
+  "source_directory": "/home/ts/.local/share/nominal-refactor-advisor/operations/sources/e5c82aee1c5f9735/nominal_refactor_advisor",
+  "consumer_module_count": 640,
+  "consumer_source_bytes": 16702516,
+  "head": "d414fab3d7df85e84816a07b9cad74510ee0e5a1",
+  "product_file": "nominal_refactor_advisor/worker_plan.py",
+  "product_equal_frozen": true,
+  "product_sha256": "c7b3842fd8976dfafb2edf1452aeb1514ab09fac43513ede465051ca8f003f53",
+  "native_exit_code": 0
+}

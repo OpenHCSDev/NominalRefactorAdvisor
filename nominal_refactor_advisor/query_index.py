@@ -11,23 +11,37 @@ import subprocess
 import tempfile
 import time
 from abc import ABC, abstractmethod
+from bisect import bisect_left
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, PythonModuleInputs
+from nominal_refactor_advisor.ast_tools import (
+    ParsedModule,
+    ParsedModuleSet,
+    PythonModuleInputs,
+    collect_family_items,
+)
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
+from nominal_refactor_advisor.cli_progress import CliProgress
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
+from nominal_refactor_advisor.product_flow import (
+    CompactFlowContext,
+    CompactProductFlowModuleProjectionFamily,
+)
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import _summarize_module, compile_summary_request
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import (
+    ModuleCompilationContext,
+    SourceModuleSummaryRequest,
     ModuleSummary,
     ModuleSummaryInput,
     ModuleSummaryPreparation,
@@ -66,7 +80,7 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
     SourceRoot,
 )
-from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
+from nominal_refactor_advisor.worker_plan import ReceivingAnalysisWorkerPlan
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     """A receiver-chain step through a container whose recorded element type is `elem`."""
@@ -628,21 +642,30 @@ class _ModuleSummaries:
     ) -> tuple[ModuleSummary, ...]:
         """Only misses enter the bounded worker plan; publish once in source order."""
         requests = {
-            request.inputs: request
+            request.request_key: request
             for preparation in preparations
             for request in preparation.pending()
         }
-        plan = DetectorAnalysisWorkerPlan(0, len(requests))
+        CliProgress.phase(
+            f"Summaries: {len(preparations)} modules; {len(requests)} need compilation"
+        )
+        plan = ReceivingAnalysisWorkerPlan(0, len(requests))
         results = plan.map(compile_summary_request, requests.values())
-        compiled: dict[ModuleSummaryInput, ModuleSummary] = {}
-        for request, summary in zip(requests.values(), results, strict=True):
-            if summary.inputs != request.inputs:
+        compiled: dict[ModuleCompilationContext, ModuleSummary] = {}
+        for request, result in zip(requests.values(), results, strict=True):
+            summary = result.summary
+            digest = hashlib.sha256(result.syntax).hexdigest()
+            if summary.inputs != request.inputs_for_digest(digest) or summary.inputs.syntax_digest != digest:
                 raise ValueError("Compiled module did not retain its admitted inputs")
-            self.store_syntax(request.inputs, request.syntax)
-            self.store(request.inputs, summary)
+            self.store_syntax(summary.inputs, result.syntax)
+            self.store(summary.inputs, summary)
             self.compiled_count += 1
-            compiled[request.inputs] = summary
+            self.parsed_count += request.parsed_source_count
+            compiled[request.request_key] = summary
         return tuple(preparation.finish(compiled) for preparation in preparations)
+
+    def report_reads(self) -> None:
+        """Nonpersistent queries perform no cached record reads."""
 
     def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
         return _RootSyntaxStamps({})
@@ -651,10 +674,36 @@ class _ModuleSummaries:
         """Nonpersistent queries publish no disk syntax stamps."""
 
 
+@dataclass
+class _CacheReadStats:
+    lookups: int = 0
+    seconds: float = 0.0
+    reported_at: float = field(default_factory=time.perf_counter)
+    report_interval: ClassVar[float] = 1.0
+
+    def observe(self, path: Path, started: float) -> None:
+        now = time.perf_counter()
+        elapsed = now - started
+        self.lookups += 1
+        self.seconds += elapsed
+        if elapsed >= self.report_interval:
+            CliProgress.phase(f"Slow cache record: {path} ({elapsed:.3f}s)")
+        if now - self.reported_at >= self.report_interval:
+            self.report()
+
+    def report(self) -> None:
+        CliProgress.phase(f"Cache reads: {self.lookups} record lookups in {self.seconds:.3f}s")
+        self.reported_at = time.perf_counter()
+
+
 class _CachedModuleSummaries(_ModuleSummaries):
     def __init__(self, directory: Path) -> None:
         super().__init__()
         self.directory = directory
+        self.read_stats = _CacheReadStats()
+
+    def report_reads(self) -> None:
+        self.read_stats.report()
 
     def _module_path(self, inputs: ModuleSummaryInput) -> Path:
         return self.directory / "modules" / f"{inputs.cache_key}.pkl"
@@ -675,15 +724,18 @@ class _CachedModuleSummaries(_ModuleSummaries):
         # Publish the input before any fact payload that may later require it.
         _write_pickle_atomic(self._syntax_path(inputs), syntax)
 
-    @staticmethod
-    def _read_record[Record](path: Path, record_type: type[Record]) -> Record | None:
+    def _read_record[Record](self, path: Path, record_type: type[Record]) -> Record | None:
+        started = time.perf_counter()
         try:
-            raw: object = pickle.loads(path.read_bytes())
-        except FileNotFoundError:
-            return None
-        if not isinstance(raw, record_type):
-            raise TypeError(f"Invalid {record_type.__name__} at {path}")
-        return raw
+            try:
+                raw: object = pickle.loads(path.read_bytes())
+            except FileNotFoundError:
+                return None
+            if not isinstance(raw, record_type):
+                raise TypeError(f"Invalid {record_type.__name__} at {path}")
+            return raw
+        finally:
+            self.read_stats.observe(path, started)
 
     def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
         path = self._module_path(inputs)
@@ -733,6 +785,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return raw
 
     def save_root_stamps(self, root: Path, include_tests: bool, stamps: _RootSyntaxStamps) -> None:
+        CliProgress.phase(f"Publishing root cache: {root}")
         _write_pickle_atomic(self._root_path(root, include_tests), stamps)
 
 
@@ -798,13 +851,27 @@ class _DiskQuerySource(_QuerySource):
             summary = summaries.get(inputs)
             if summary is not None:
                 return summary
-        tree, source_text = _SourceSyntaxStamp.read_source(self.identity.path, self.source_path)
-        summaries.parsed_count += 1
-        inputs, summary = summaries.prepare_tree(self.identity, tree, roots, source_text=source_text)
-        self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
-            stat.st_mtime_ns, stat.st_size, inputs.syntax_digest, inputs.source_digest
+        source_text = QuerySourceText.read(self.identity.path)
+        if stamp is not None and source_text.digest == stamp.source_digest:
+            inputs = summaries.inputs_for(
+                self.identity, stamp.syntax_digest, roots, source_digest=stamp.source_digest,
+            )
+            summary = summaries.get(inputs)
+            if summary is not None:
+                return summary
+        context = ModuleCompilationContext.bind_source(
+            self.identity, roots, source_digest=source_text.digest,
+            producer_revision=query_cache_revision(_summarize_module.__module__),
+        )()
+        return SourceModuleSummaryRequest(
+            context=context, source_text=source_text, source_path=self.source_path,
         )
-        return summary
+
+    def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
+        self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
+            self.mtime_ns, self.byte_size, summary.inputs.syntax_digest, summary.inputs.source_digest,
+        )
+        return super().bind(summary)
 
 
 class _CapturedQuerySource(_QuerySource):
@@ -971,6 +1038,7 @@ class RepositoryQueryIndex:
         """Read the live root; supplied ASTs replace their disk readers before compilation."""
         t0 = time.perf_counter()
         resolved_root = SourceRoot.admit(root).resolved_root
+        CliProgress.phase(f"Loading sources and cache: {resolved_root}")
         summaries = cls._summary_store(use_cache, cache_dir)
         stamps = summaries.root_stamps(resolved_root, include_tests)
         bases = cls.vendored_import_bases(resolved_root)
@@ -1075,7 +1143,9 @@ class RepositoryQueryIndex:
         hits_before = summaries.hit_count
         parsed_before = summaries.parsed_count
         admitted_sources = tuple(sources)
+        CliProgress.phase(f"Checking summary cache: {len(admitted_sources)} modules")
         preparations = tuple(source.prepare_summary(summaries, roots) for source in admitted_sources)
+        summaries.report_reads()
         compiled = summaries.complete(preparations)
         del preparations
         bound = tuple(
@@ -1264,8 +1334,7 @@ class RepositoryQueryIndex:
         """(function fqn, receiver class, whether `self` binds implicitly) a recorded call
         reaches, with an empty function when the callee is unknown."""
 
-        if params is None:
-            params = self.inferred_param_types
+        parameter_type = self._inferred_parameter_type if params is None else params.get
         if owner_key.startswith("@F:") and not member:
             target = owner_key[3:]
             cls_fqn = self._resolve_class_fqn(target) or ""
@@ -1280,7 +1349,7 @@ class RepositoryQueryIndex:
         if owner_key.startswith("@S:"):
             found = self.method_owner(owner_key[3:], member, skip_self=True)
             return (f"{found[0].fqn}.{member}" if found else "", "", True)
-        owner_type = self._resolve_chain(owner_key, params)
+        owner_type = self._resolve_chain(owner_key, parameter_type)
         cls_fqn = (self._resolve_class_fqn(owner_type) if owner_type else None) or ""
         return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, True)
 
@@ -1322,7 +1391,7 @@ class RepositoryQueryIndex:
                 for owner_key, member, slot, arg_key in mod.call_args:
                     param = self._called_param(owner_key, member, slot, params)
                     if param:
-                        votes[param].add(self._resolve_chain(arg_key, params))
+                        votes[param].add(self._resolve_chain(arg_key, params.get))
             settled = {
                 param: next(iter(types))
                 for param, types in votes.items()
@@ -1341,17 +1410,23 @@ class RepositoryQueryIndex:
         memo = self._receiver_chain_memo
         cached = memo.get(chain)
         if cached is None:
-            cached = self._resolve_chain(chain, self.inferred_param_types)
+            cached = self._resolve_chain(chain, self._inferred_parameter_type)
             memo[chain] = cached
         return cached
 
-    def _resolve_chain(self, chain: str, params: Mapping[str, str]) -> str:
+    def _inferred_parameter_type(self, parameter: str, default: str) -> str:
+        """Do not build parameter votes until the chain decoder requests a parameter."""
+        return self.inferred_param_types.get(parameter, default)
+
+    def _resolve_chain(
+        self, chain: str, parameter_type: Callable[[str, str], str],
+    ) -> str:
         parts = chain.split("|")
         head = parts[0]
         cur_val = ""
         cur_elem = ""
         if head.startswith("@P:"):
-            cur_val = params.get(head[3:], "")
+            cur_val = parameter_type(head[3:], "")
         elif head.startswith("@T:"):
             cur_val = head[3:]
         elif head.startswith("@E:"):
@@ -1421,11 +1496,7 @@ class RepositoryQueryIndex:
         """Member name -> its recorded accesses of `kinds`, receivers resolved."""
         memo = self._accesses_by_name_memo
         if kinds not in memo:
-            memo[kinds] = {
-                name: kept
-                for name, sites in self.field_accesses_by_name.items()
-                if (kept := tuple(site for site in sites if AccessMode.admits(site[3], kinds)))
-            }
+            memo[kinds] = _ModeMemberAccessMap(self, kinds)
         return memo[kinds]
 
     def accesses_by_path(
@@ -1454,40 +1525,22 @@ class RepositoryQueryIndex:
         return {}
 
     @cached_property
-    def field_accesses_by_name(
+    def _recorded_accesses_by_name(
         self,
-    ) -> dict[str, tuple[ResolvedFieldAccessTuple, ...]]:
-        grouped: dict[str, list[ResolvedFieldAccessTuple]] = defaultdict(list)
+    ) -> Mapping[str, tuple[_RecordedFieldAccess, ...]]:
+        grouped: dict[str, list[_RecordedFieldAccess]] = defaultdict(list)
         fields_by_path = self.field_accesses_by_path
         for mod in self.modules:
             src_path = mod.source_path
-            for (
-                fname,
-                lineno,
-                scope,
-                mode,
-                owner_hint,
-                loop_depth,
-                receiver_type,
-                receiver_chain,
-            ) in fields_by_path.get(src_path, ()):
-                resolved_receiver = receiver_type or (
-                    self.resolve_receiver_chain(receiver_chain)
-                    if receiver_chain
-                    else ""
-                )
-                grouped[fname].append(
-                    (
-                        src_path,
-                        lineno,
-                        scope,
-                        mode,
-                        owner_hint,
-                        loop_depth,
-                        resolved_receiver,
-                    )
-                )
-        return {k: tuple(v) for k, v in grouped.items()}
+            for site in fields_by_path.get(src_path, ()):
+                grouped[site[0]].append((src_path, site))
+        return {name: tuple(sites) for name, sites in grouped.items()}
+
+    @cached_property
+    def field_accesses_by_name(
+        self,
+    ) -> dict[str, tuple[ResolvedFieldAccessTuple, ...]]:
+        return dict(_MemberAccessMap(self))
 
     @cached_property
     def field_accesses_by_receiver(
@@ -1531,6 +1584,51 @@ class RepositoryQueryIndex:
     def module_source_tree(self, source: QuerySourceSnapshot) -> ast.Module:
         """The original positioned syntax admitted with this particular snapshot."""
         return self._summary_authority.tree_for(source.syntax_input)
+
+    @cached_property
+    def _module_parsed_sources_memo(self) -> dict[str, ParsedModule]:
+        return {}
+
+    def module_parsed_source(self, module_name: str) -> ParsedModule:
+        """One canonical parse/fact owner over this index's authenticated snapshot."""
+        if module_name not in self._module_parsed_sources_memo:
+            snapshot = self.module_source_snapshot(module_name)
+            self._module_parsed_sources_memo[module_name] = ParsedModule(
+                path=Path(self.module_source_path(module_name)),
+                module_name=module_name,
+                module=self.module_source_tree(snapshot),
+                source=snapshot.source_text.text,
+            )
+        return self._module_parsed_sources_memo[module_name]
+
+    @cached_property
+    def _module_product_contexts_memo(self) -> dict[str, Mapping[str, CompactFlowContext]]:
+        return {}
+
+    def module_product_flow_contexts(
+        self, module_name: str
+    ) -> Mapping[str, CompactFlowContext]:
+        """Demand original compiler contexts once per immutable module snapshot.
+
+        Batch class queries select methods by symbol rather than repeatedly
+        compiling or walking every function in a shared ancestor module.
+        Duplicate source identities remain unavailable, not last-writer winners.
+        """
+        if module_name not in self._module_product_contexts_memo:
+            parsed = self.module_parsed_source(module_name)
+            contexts = (
+                context
+                for projection in collect_family_items(
+                    parsed, CompactProductFlowModuleProjectionFamily
+                )
+                for context in projection.flow_contexts
+            )
+            self._module_product_contexts_memo[module_name] = (
+                UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
+                    contexts, lambda context: context.owner_symbol
+                )
+            )
+        return self._module_product_contexts_memo[module_name]
 
     def module_source_path(self, module_name: str) -> str:
         mod = self.modules_by_name.get(module_name)
@@ -1889,43 +1987,51 @@ class RepositoryQueryIndex:
         return tuple(sorted(all_fqns))
 
     @cached_property
-    def _references_by_key(
-        self,
-    ) -> dict[str, tuple[tuple[str, int, str, str, str], ...]]:
-        grouped: dict[str, list[tuple[str, int, str, str, str]]] = defaultdict(list)
+    def _reference_occurrences_by_target(self) -> Mapping[str, tuple[_ReferenceOccurrence, ...]]:
+        """Index each captured occurrence once, without expanding every dotted ancestor."""
+        grouped: dict[str, list[_ReferenceOccurrence]] = defaultdict(list)
         refs_by_path = self.references_by_path
+        source_order = 0
         for mod in self.modules:
-            src_path = mod.source_path
-            for target, lineno, scope, role, expr in refs_by_path.get(src_path, ()):
-                entry = (src_path, lineno, scope, role, expr)
-                grouped[target].append(entry)
-                prefix = target
-                while "." in prefix:
-                    prefix = prefix.rsplit(".", 1)[0]
-                    grouped[prefix].append(entry)
-        return {k: tuple(v) for k, v in grouped.items()}
+            for reference in refs_by_path.get(mod.source_path, ()):
+                grouped[reference[0]].append((source_order, mod.source_path, reference))
+                source_order += 1
+        return {target: tuple(sites) for target, sites in grouped.items()}
+
+    @cached_property
+    def _reference_targets(self) -> tuple[str, ...]:
+        return tuple(sorted(self._reference_occurrences_by_target))
+
+    def _reference_occurrences_for(self, key: str) -> Iterator[_ReferenceOccurrence]:
+        by_target = self._reference_occurrences_by_target
+        yield from by_target.get(key, ())
+        targets = self._reference_targets
+        # '/' immediately follows '.' lexically: this interval contains precisely key.*.
+        start = bisect_left(targets, key + ".")
+        stop = bisect_left(targets, key + "/")
+        for position in range(start, stop):
+            yield from by_target[targets[position]]
 
     def references_to(
         self,
         symbol_fqn: str,
         *,
         short_name: str,
-    ) -> tuple[tuple[str, int, str, str, str], ...]:
+    ) -> tuple[_ResolvedReferenceSite, ...]:
         """Return `(source_path, line, scope, role, expr)` matching `symbol_fqn`
         directly or via any top-level module re-export."""
 
         target_fqns = self._reexport_fqns_for(symbol_fqn)
-        by_key = self._references_by_key
-        seen: set[tuple[str, int, str, str, str]] = set()
-        out: list[tuple[str, int, str, str, str]] = []
+        positions: dict[_ResolvedReferenceSite, tuple[int, int]] = {}
         lookup_keys = (*target_fqns, short_name) if short_name else target_fqns
-        for key in lookup_keys:
-            for entry in by_key.get(key, ()):
-                if entry not in seen:
-                    seen.add(entry)
-                    out.append(entry)
-        out.sort(key=lambda item: (item[0], item[1], item[3]))
-        return tuple(out)
+        for lookup_order, key in enumerate(lookup_keys):
+            for source_order, path, (_target, line, scope, role, expr) in self._reference_occurrences_for(key):
+                entry = (path, line, scope, role, expr)
+                position = (lookup_order, source_order)
+                if entry not in positions or position < positions[entry]:
+                    positions[entry] = position
+        # Preserve the old lookup-key/source traversal order when public sort keys tie.
+        return tuple(sorted(positions, key=lambda item: (item[0], item[1], item[3], *positions[item])))
 
     @cached_property
     def _dir_mtimes(self) -> dict[str, int]:
@@ -2308,3 +2414,68 @@ class RepositoryQueryIndex:
                 if derived:
                     names[derived] = sub.fqn
         return names
+
+
+type _RecordedFieldAccess = tuple[str, FieldAccessTuple]
+type _ReferenceOccurrence = tuple[int, str, ReferenceSiteTuple]
+type _ResolvedReferenceSite = tuple[str, int, str, str, str]
+
+
+class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
+    """Select raw sites by name and resolve only values the caller requests."""
+
+    def __init__(self, index: RepositoryQueryIndex) -> None:
+        self.index = index
+        self._selected: dict[str, tuple[_RecordedFieldAccess, ...]] = {}
+        self._resolved: dict[str, tuple[ResolvedFieldAccessTuple, ...]] = {}
+
+    def _select(
+        self, sites: tuple[_RecordedFieldAccess, ...],
+    ) -> tuple[_RecordedFieldAccess, ...]:
+        return sites
+
+    def _recorded(self, name: str) -> tuple[_RecordedFieldAccess, ...]:
+        if name not in self._selected:
+            self._selected[name] = self._select(self.index._recorded_accesses_by_name[name])
+        return self._selected[name]
+
+    @cached_property
+    def _names(self) -> tuple[str, ...]:
+        return tuple(name for name in self.index._recorded_accesses_by_name if self._recorded(name))
+
+    def __getitem__(self, name: str) -> tuple[ResolvedFieldAccessTuple, ...]:
+        if name not in self._resolved:
+            sites = self._recorded(name)
+            if not sites:
+                raise KeyError(name)
+            resolved: list[ResolvedFieldAccessTuple] = []
+            for src_path, site in sites:
+                (
+                    _fname, lineno, scope, mode, owner_hint, loop_depth,
+                    receiver_type, receiver_chain,
+                ) = site
+                resolved_receiver = receiver_type or (
+                    self.index.resolve_receiver_chain(receiver_chain) if receiver_chain else ""
+                )
+                resolved.append((
+                    src_path, lineno, scope, mode, owner_hint, loop_depth, resolved_receiver,
+                ))
+            self._resolved[name] = tuple(resolved)
+        return self._resolved[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+
+class _ModeMemberAccessMap(_MemberAccessMap):
+    def __init__(self, index: RepositoryQueryIndex, kinds: tuple[type[AccessMode], ...]) -> None:
+        super().__init__(index)
+        self.kinds = kinds
+
+    def _select(
+        self, sites: tuple[_RecordedFieldAccess, ...],
+    ) -> tuple[_RecordedFieldAccess, ...]:
+        return tuple(site for site in sites if AccessMode.admits(site[1][3], self.kinds))

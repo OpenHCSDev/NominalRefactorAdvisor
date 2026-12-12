@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -15,6 +14,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, parse_python_module
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.economics import TimedScan
+from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_index import build_source_index
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming
@@ -66,51 +66,6 @@ class ScanPredictionReport(SemanticRecord):
     changed_python_paths: tuple[str, ...]
     total_module_count: int
     branches: tuple[ScanBranchPrediction, ...]
-
-
-@dataclass(frozen=True)
-class RunGitAuthority:
-    """Run git commands for scan-prediction repository discovery."""
-
-    root: Path
-
-    def run(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", "-C", str(self.root), *arguments],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-
-@dataclass(frozen=True)
-class GitCommandOutput:
-    """Typed projection of a completed git command."""
-
-    result: subprocess.CompletedProcess[str]
-
-    def success_lines(self) -> tuple[str, ...]:
-        if self.result.returncode != 0:
-            return ()
-        return tuple(self.result.stdout.splitlines())
-
-
-def changed_python_paths(root: Path, compare_ref: str = "HEAD") -> tuple[str, ...]:
-    """Return tracked and untracked Python paths changed relative to a ref."""
-
-    git = RunGitAuthority(root)
-    diff_result = git.run("diff", "--name-only", compare_ref)
-    if diff_result.returncode != 0:
-        return ()
-    untracked_result = git.run("ls-files", "--others", "--exclude-standard", "*.py")
-    untracked_paths = GitCommandOutput(untracked_result).success_lines()
-    return sorted_tuple(
-        {
-            path
-            for path in (*diff_result.stdout.splitlines(), *untracked_paths)
-            if path.endswith(".py")
-        }
-    )
 
 
 @dataclass(frozen=True)

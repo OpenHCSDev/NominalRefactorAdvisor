@@ -1,0 +1,25 @@
+ENGINE /home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/codemod_cli.py
+--- a/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/detectors/_base.py
++++ b/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/detectors/_base.py
+@@ -437,7 +437,7 @@
+ 
+ 
+ @dataclass(frozen=True)
+-class DetectorConfig:
++class DetectorConfig(SemanticRecord):
+     """Thresholds and tuning knobs shared by all detectors."""
+ 
+     min_duplicate_statements: int = detector_config_option(
+--- a/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/source_identity.py
++++ b/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/source_identity.py
+@@ -140,7 +140,7 @@
+ 
+ 
+ @dataclass(frozen=True)
+-class PythonSourcePathPolicy:
++class PythonSourcePathPolicy(SemanticRecord):
+     """Decide which Python source files belong to one scan."""
+ 
+     include_tests: bool = True
+
+EXIT_CODE=0

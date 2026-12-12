@@ -1,0 +1,9 @@
+nominal_refactor_advisor/product_flow_authority.py:1581: error: Argument 1 to "CompactRepositoryPublicExposureIndex" has incompatible type "Sequence[CompactModuleClassHeader]"; expected "tuple[CompactModuleClassHeader, ...]"  [arg-type]
+nominal_refactor_advisor/product_flow_authority.py:1867: error: Item "CompactResolvableValue" of "CompactValueExpression | CompactResolvableValue" has no attribute "constant_string"  [union-attr]
+nominal_refactor_advisor/product_flow_authority.py:1937: error: Incompatible return value type (got "frozenset[str] | None", expected "tuple[str, ...] | None")  [return-value]
+nominal_refactor_advisor/product_flow_authority.py:1949: error: Incompatible return value type (got "tuple[str, ...] | None", expected "frozenset[str] | None")  [return-value]
+nominal_refactor_advisor/product_flow_authority.py:2481: error: "CompactModuleStarImportOrigin" has no attribute "module_name"  [attr-defined]
+nominal_refactor_advisor/product_flow_authority.py:2487: error: "CompactModuleStarImportOrigin" has no attribute "module_name"  [attr-defined]
+nominal_refactor_advisor/product_flow_authority.py:2652: error: Incompatible types in assignment (expression has type "tuple[CompactIndexedClass, ...]", variable has type "tuple[CompactIndexedClass]")  [assignment]
+nominal_refactor_advisor/product_flow_authority.py:3053: error: Incompatible types in assignment (expression has type "AST | None", variable has type "expr | None")  [assignment]
+Found 8 errors in 1 file (checked 2 source files)

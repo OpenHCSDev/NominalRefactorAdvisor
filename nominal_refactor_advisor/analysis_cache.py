@@ -17,9 +17,9 @@ from time import monotonic, sleep
 from types import TracebackType
 from typing import BinaryIO, Generic, TypeAlias, TypeVar
 
+from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
     FileStat,
     ParsedModule,
     PythonModuleInputs,
@@ -380,17 +380,6 @@ class AnalysisFindingSummaryLookup:
             self.status.require_summary_payload_absent()
         else:
             self.status.require_summary_payload_present()
-
-
-class ReprCacheTokenMixin:
-    """Derive a stable cache token from one immutable identity representation."""
-
-    __slots__ = ()
-
-    @property
-    def cache_token(self) -> str:
-        payload = repr(self).encode("utf-8")
-        return hashlib.blake2s(payload, digest_size=16).hexdigest()
 
 
 @dataclass(frozen=True)

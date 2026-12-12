@@ -1,0 +1,22 @@
+{
+  "head": "d414fab3d7df85e84816a07b9cad74510ee0e5a1",
+  "worker_plan_sha256": "c7b3842fd8976dfafb2edf1452aeb1514ab09fac43513ede465051ca8f003f53",
+  "compiler_sources": [
+    {
+      "path": "nominal_refactor_advisor/query_index.py",
+      "equal_to_measured_parent": true,
+      "sha256": "204df3de2e6882ebd985865cce95e76dac840bce8bb2a416ba80fb571701d737"
+    },
+    {
+      "path": "nominal_refactor_advisor/query_compilation.py",
+      "equal_to_measured_parent": true,
+      "sha256": "3cf83a9d8eddcbd501681b3a7c6c331d9c6ebd9040fd50b1339b1d6a37265fe7"
+    },
+    {
+      "path": "nominal_refactor_advisor/query_ast.py",
+      "equal_to_measured_parent": true,
+      "sha256": "76d9f0854a2f35f71bda2af8798780864bc824b9aaba9f08a6c403dbffd2b2d2"
+    }
+  ],
+  "rebase_boundary": "Other startup modules changed by independently qualified #1121; timing scope remains measured720de9bc producer, not every byte of current head."
+}

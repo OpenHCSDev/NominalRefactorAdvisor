@@ -1,0 +1,9 @@
+PRODUCT /home/ts/wt/sol-nra-forge--82124df2d269480aa92af12d12ffb1da--nominalrefactoradvisor/nominal_refactor_advisor/type_checker_session.py PYTHON /home/ts/.local/share/nominal-refactor-advisor/runtimes/7a30e99f7caa4eb89b57b9e14585073e/bin/python
+PRODUCT_HASHES {"/home/ts/wt/sol-nra-forge--82124df2d269480aa92af12d12ffb1da--nominalrefactoradvisor/nominal_refactor_advisor/type_checker_session.py": "d35f64f54d04bcdcb695f2d7b7d45f53ad7372145cd489f8c6ff9463f238bb03", "/home/ts/wt/sol-nra-forge--82124df2d269480aa92af12d12ffb1da--nominalrefactoradvisor/nominal_refactor_advisor/fork_point_types.py": "b090ce696ffca04de7fc2055c6517d539e1cacf204b261754b9d13a704e94672"}
+BASELINE_READY_REAPED 2949771 SECONDS 31.84662262815982
+FIVE_KEY_CONTROLS_PASS
+nra: type errors: fresh head against cached baseline errors of fork point 8dfa8f66 in 32.48 s
+CACHED_BASE_FRESH_HEAD_COMPLETE_MESSAGES_MATCH
+TWO_STATE_CHILD_COMPLETE_MESSAGES_MATCH
+EXACT_STATE_MEMO_REUSES_COMPLETE_REAL_ERRORS
+APPLICATION_COMPLETE

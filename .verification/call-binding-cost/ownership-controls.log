@@ -1,0 +1,7 @@
+baseline overlapping owners (('a.b.target', 2, 2),)
+OPEN Changed signature a.b.target needs unique declaration ownership
+candidate overlapping owners (('a.b.target', 2, 2),)
+OPEN Changed signature a.b.target needs unique declaration ownership
+candidate repeated originals (('single.target', 2, 2),)
+batch module owners ('a', 'a.b', 'unrelated')
+EXIT0 original owner order/multiplicity preserved

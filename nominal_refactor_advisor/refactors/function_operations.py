@@ -27,7 +27,6 @@ from nominal_refactor_advisor.refactors.declaration_operations import (
     DeclarationDecoratorsPayload,
     DeclarationMutationOperationABC,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_call_source import (
     DeclaredCallArgumentsRewrite,
     DeclaredCallExpressionRewrite,
@@ -35,6 +34,9 @@ from nominal_refactor_advisor.codemod_call_source import (
     DeclaredCallTargetRewrite,
 )
 from nominal_refactor_advisor.codemod_declaration_source import (
+    AuthoredExpressionReadProjection,
+    FunctionReadProjectionABC,
+    ParameterAccessReadProjection,
     FunctionAliasSourceAuthority,
     FunctionBindingProjectionSourceAuthority,
     FunctionBodyPrefixSourceAuthority,
@@ -103,7 +105,6 @@ from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.product_flow import BareCallTargetReference
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
-from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
@@ -301,6 +302,9 @@ class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
 
     projection_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     binding_type: ClassVar[type[FunctionBindingABC]]
+    read_projection_type: ClassVar[type[FunctionReadProjectionABC]] = (
+        ParameterAccessReadProjection
+    )
 
     attribute_path: tuple[str, ...] = codemod_payload_field(
         OptionalStringArrayPayloadValueCodec(), default=()
@@ -321,19 +325,22 @@ class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
             node=node,
             source=snapshot.sources_by_file_path[target.file_path],
         )
-        expression = ast.parse(self.projection_source, mode="eval").body
-        reference = LexicalValueReference.from_expression(expression)
-        if reference is None:
-            raise ValueError("Binding projection requires a Name/Attribute access path")
         return authority.geometry.physical_edits(
             file_path=target.file_path,
-            replacements=authority.replacements_for(
-                type(self).binding_type(node, self.binding_name),
-                reference,
-                attribute_path=self.attribute_path,
+            replacements=authority.replacements_for_projections(
+                (self.read_projection(node),)
             ),
             rationale=self.rationale
             or f"Project binding {self.binding_name!r} in {target.qualname!r}.",
+        )
+
+    def read_projection(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> FunctionReadProjectionABC:
+        return type(self).read_projection_type(
+            type(self).binding_type(node, self.binding_name),
+            ast.parse(self.projection_source, mode="eval").body,
+            self.attribute_path,
         )
 
 
@@ -353,6 +360,13 @@ class ProjectFunctionLocalOperation(FunctionBindingProjectionOperationABC):
     local_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
     binding_type = FunctionLocalBinding
     binding_name = AliasProperty[str]("local_name")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProjectFunctionLocalExpressionOperation(ProjectFunctionLocalOperation):
+    """Substitute an authored expression; evaluation/effect equivalence is author-owned."""
+
+    read_projection_type = AuthoredExpressionReadProjection
 
 
 @dataclass(frozen=True, kw_only=True)

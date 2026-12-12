@@ -1,10 +1,8 @@
 """Fast top-level `nra` CLI entry point.
 
-Dispatches `nra query ...` directly to `nominal_refactor_advisor.query` without
-importing the full detector and codemod engine so interactive static queries
-start in tens of milliseconds; all other invocations load `cli.process_main`.
-`nra --from CHECKOUT ...` runs the same command with a checkout's NRA instead of
-the installed one.
+Each fast command loads its own payload when selected; other invocations load
+`cli.process_main`. `nra --from CHECKOUT ...` delegates to the checkout before
+loading command payloads from the installed build.
 """
 
 from __future__ import annotations
@@ -19,13 +17,25 @@ from typing import ClassVar, Protocol, cast
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.query import run_query_argv
-from nominal_refactor_advisor.runtime_install import (
-    run_bootstrap_argv, run_install_argv, run_publish_skills_argv,
-)
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
-from nominal_refactor_advisor.runtime_update import run_update_argv
-from nominal_refactor_advisor.verify import run_verify_argv
+
+
+class _CliQueryModule(Protocol):
+    def run_query_argv(self, argv: Sequence[str]) -> int: ...
+
+
+class _CliVerifyModule(Protocol):
+    def run_verify_argv(self, argv: Sequence[str]) -> int: ...
+
+
+class _CliInstallModule(Protocol):
+    def run_install_argv(self, argv: Sequence[str]) -> int: ...
+    def run_bootstrap_argv(self, argv: Sequence[str]) -> int: ...
+    def run_publish_skills_argv(self, argv: Sequence[str]) -> int: ...
+
+
+class _CliUpdateModule(Protocol):
+    def run_update_argv(self, argv: Sequence[str]) -> int: ...
 
 
 class _CliProcessMainModule(Protocol):
@@ -63,7 +73,8 @@ class _QuerySubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        return run_query_argv(tuple(argv))
+        module = cast(_CliQueryModule, import_module(f"{__package__}.query"))
+        return module.run_query_argv(tuple(argv))
 
 
 class _VerifySubcommand(_FastSubcommand):
@@ -71,15 +82,24 @@ class _VerifySubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        return run_verify_argv(argv)
+        module = cast(_CliVerifyModule, import_module(f"{__package__}.verify"))
+        return module.run_verify_argv(argv)
 
 
-class _InstallSubcommand(_FastSubcommand):
-    name = "install"
+class _RuntimeInstallSubcommand(_FastSubcommand):
+    """Commands sharing the runtime publication payload."""
 
     @staticmethod
-    def run(argv: Sequence[str]) -> int:
-        return run_install_argv(argv)
+    def module() -> _CliInstallModule:
+        return cast(_CliInstallModule, import_module(f"{__package__}.runtime_install"))
+
+
+class _InstallSubcommand(_RuntimeInstallSubcommand):
+    name = "install"
+
+    @classmethod
+    def run(cls, argv: Sequence[str]) -> int:
+        return cls.module().run_install_argv(argv)
 
 
 class _UpdateSubcommand(_FastSubcommand):
@@ -87,23 +107,24 @@ class _UpdateSubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        return run_update_argv(argv)
+        module = cast(_CliUpdateModule, import_module(f"{__package__}.runtime_update"))
+        return module.run_update_argv(argv)
 
 
-class _BootstrapSubcommand(_FastSubcommand):
+class _BootstrapSubcommand(_RuntimeInstallSubcommand):
     name = "bootstrap"
 
-    @staticmethod
-    def run(argv: Sequence[str]) -> int:
-        return run_bootstrap_argv(argv)
+    @classmethod
+    def run(cls, argv: Sequence[str]) -> int:
+        return cls.module().run_bootstrap_argv(argv)
 
 
-class _PublishSkillsSubcommand(_FastSubcommand):
+class _PublishSkillsSubcommand(_RuntimeInstallSubcommand):
     name = "publish-skills"
 
-    @staticmethod
-    def run(argv: Sequence[str]) -> int:
-        return run_publish_skills_argv(argv)
+    @classmethod
+    def run(cls, argv: Sequence[str]) -> int:
+        return cls.module().run_publish_skills_argv(argv)
 
 
 class _RuntimeSubcommand(_FastSubcommand):

@@ -20,9 +20,9 @@ import subprocess
 from collections import defaultdict
 from pathlib import Path
 
+from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
-from nominal_refactor_advisor.scan_prediction import changed_python_paths
 
 
 def _pinned_commit(superproject: Path, ref: str, submodule: Path) -> str:

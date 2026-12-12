@@ -14,6 +14,8 @@ from functools import cached_property
 from os import PathLike, fspath
 from pathlib import Path, PurePath
 
+from nominal_refactor_advisor.json_reports import SemanticRecord
+
 _IGNORED_PYTHON_TREE_DIRS = frozenset(
     {
         ".eggs",
@@ -138,7 +140,7 @@ def canonical_source_mapping(
 
 
 @dataclass(frozen=True)
-class PythonSourcePathPolicy:
+class PythonSourcePathPolicy(SemanticRecord):
     """Decide which Python source files belong to one scan."""
 
     include_tests: bool = True

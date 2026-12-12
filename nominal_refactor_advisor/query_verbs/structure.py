@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from functools import cached_property
+
+from nominal_refactor_advisor.product_flow import CompactDescriptorAccess
+from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot
 
@@ -34,6 +40,150 @@ from nominal_refactor_advisor.query_records import (
     normalize_subtree_prefixes,
 )
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
+
+
+@dataclass(frozen=True)
+class DirectInheritedReceiverCall:
+    """An original indexed receiver call, not a specialized descendant invocation."""
+
+    queried_class: str
+    method: str
+    file: str
+    line: int
+    receiver: str
+    constructor_binding: str = dataclasses.field(init=False, default="unproved")
+
+    def payload(self) -> dict[str, object]:
+        return asdict(self)
+
+    def line_text(self) -> str:
+        return (
+            f"    {self.method} ({self.file}:{self.line}): {self.receiver}(...) "
+            f"queried class {self.queried_class}; constructor binding {self.constructor_binding}"
+        )
+
+
+@dataclass(frozen=True)
+class ClassQueryEvidence:
+    """The indexed class facts both symbol and MRO views expose.
+
+    Field value summaries are source evidence, not generated constructor
+    signatures: `field(kw_only=False)` still has no default.
+    """
+
+    index: RepositoryQueryIndex
+    target: QueryClassRecord
+
+    @cached_property
+    def mro(self) -> tuple[str, ...]:
+        return self.index.c3_mro(self.target.fqn)
+
+    @cached_property
+    def fields(self) -> tuple[tuple[str, DataclassFieldTuple], ...]:
+        fields: dict[str, tuple[str, DataclassFieldTuple]] = {}
+        for owner_fqn in self.mro:
+            owner = self.index.classes_by_fqn.get(owner_fqn)
+            if owner is not None:
+                for field in owner.dataclass_fields:
+                    fields.setdefault(field[0], (owner_fqn, field))
+        return tuple(fields.values())
+
+    def inherited_receiver_calls(
+        self, inherited_methods: Mapping[str, QueryClassRecord]
+    ) -> tuple[DirectInheritedReceiverCall, ...]:
+        """Reuse original compiler calls; never synthesize a call on the queried class.
+
+        Only direct indexed class-receiver spellings are observations here.
+        Descriptor identity, rebinding, aliases and constructor specialization
+        remain unproved, including generated dataclass initializers.
+        """
+        observations: list[DirectInheritedReceiverCall] = []
+        for symbol, owner in inherited_methods.items():
+            contexts = self.index.module_product_flow_contexts(owner.owner_module)
+            context = contexts.get(symbol)
+            if context is None:
+                continue
+            declaration = context.declaration
+            if declaration is None or (
+                declaration.binding_kind.receiver_access
+                is not CompactDescriptorAccess.CLASS
+            ):
+                continue
+            receiver = declaration.nominal_receiver_name
+            if receiver is None:
+                continue
+            reference = LexicalValueReference(receiver)
+            observations.extend(
+                DirectInheritedReceiverCall(
+                    queried_class=self.target.fqn,
+                    method=context.owner_symbol,
+                    file=self.index.relpath(context.file_path),
+                    line=call.line,
+                    receiver=receiver,
+                )
+                for call in context.flow.calls
+                if call.target_use.lexical_reference == reference
+            )
+        return tuple(observations)
+
+    @property
+    def tags(self) -> list[str]:
+        tags: list[str] = []
+        if self.target.is_dataclass_class:
+            tags.append("dataclass(frozen)" if self.target.is_frozen else "dataclass")
+        if self.target.is_nominal_family:
+            tags.append("family")
+        if self.target.is_abstract:
+            tags.append("ABC")
+        return tags
+
+    @property
+    def tag_text(self) -> str:
+        return f" [{' '.join(self.tags)}]" if self.tags else ""
+
+    @property
+    def constructor_requiredness(self) -> str:
+        return "unproved"
+
+    @property
+    def requiredness_reason(self) -> str:
+        return "indexed field values are not a constructor signature"
+
+    def lines(self) -> list[str]:
+        lines = [
+            f"  bases: {', '.join(self.target.raw_bases) or '(none declared)'}",
+            f"  indexed record flags: {', '.join(self.tags) or '(none)'}",
+            f"  constructor requiredness: {self.constructor_requiredness} "
+            f"({self.requiredness_reason})",
+        ]
+        if self.fields:
+            lines.append(f"  mro fields ({len(self.fields)}; source value summaries):")
+            for owner_fqn, (name, annotation, value) in self.fields:
+                source_value = f"; source value: {value}" if value else "; no written value"
+                lines.append(
+                    f"    {name}: {annotation}{source_value} "
+                    f" <- {owner_fqn.rsplit('.', 1)[-1]}"
+                )
+        return lines
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "raw_bases": list(self.target.raw_bases),
+            "resolved_bases": list(self.target.resolved_bases),
+            "record_flags": self.tags,
+            "constructor_requiredness": self.constructor_requiredness,
+            "constructor_requiredness_reason": self.requiredness_reason,
+            "mro": list(self.mro),
+            "fields": [
+                {
+                    "name": field[0],
+                    "type": field[1],
+                    "value_summary": field[2],
+                    "owner": owner,
+                }
+                for owner, field in self.fields
+            ],
+        }
 
 
 class MroQueryVerb(_BatchTargetQueryVerb):
@@ -141,7 +291,8 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             return QueryResult.ambiguous_classes(index, target_name, matches)
 
         target = matches[0]
-        mro = index.c3_mro(target.fqn)
+        evidence = ClassQueryEvidence(index, target)
+        mro = evidence.mro
         subclasses = index.all_subclasses(target.fqn)
         if subtrees:
             subclasses = tuple(
@@ -156,8 +307,6 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         method_owners: dict[str, list[tuple[str, ClassMemberTuple, str]]] = defaultdict(
             list
         )
-        mro_fields: list[tuple[str, DataclassFieldTuple]] = []
-        seen_field_names: set[str] = set()
         for anc_fqn in mro:
             anc = index.classes_by_fqn.get(anc_fqn)
             if not anc:
@@ -165,24 +314,10 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             anc_file = index.relpath(index.module_source_path(anc.owner_module))
             for member in anc.members:
                 method_owners[member[0]].append((anc.fqn, member, anc_file))
-            for dc_field in anc.dataclass_fields:
-                if dc_field[0] not in seen_field_names:
-                    seen_field_names.add(dc_field[0])
-                    mro_fields.append((anc.fqn, dc_field))
-
-        tags: list[str] = []
-        if target.is_dataclass_class:
-            dc_tag = "dataclass(frozen)" if target.is_frozen else "dataclass"
-            tags.append(dc_tag)
-        if target.is_nominal_family:
-            tags.append("family")
-        if target.is_abstract:
-            tags.append("ABC")
-        tag_str = f" [{' '.join(tags)}]" if tags else ""
 
         target_file = index.relpath(index.module_source_path(target.owner_module))
         lines = [
-            f"CLASS {target.fqn}{tag_str}",
+            f"CLASS {target.fqn}{evidence.tag_text}",
             f"  loc: {target_file}:{target.start_line}-{target.stop_line}",
         ]
         if target.doc_summary:
@@ -191,6 +326,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             lines.append(
                 f"  decorators: {', '.join('@' + d for d in target.decorator_names)}"
             )
+        lines.extend(evidence.lines())
         lines.append(f"  mro ({len(mro)}):")
         for idx, anc_fqn in enumerate(mro):
             anc = index.classes_by_fqn.get(anc_fqn)
@@ -199,15 +335,6 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 lines.append(f"    {idx}. {anc_fqn}  ({anc_loc})")
             else:
                 lines.append(f"    {idx}. {anc_fqn}  [external]")
-
-        if mro_fields:
-            lines.append(f"  mro fields ({len(mro_fields)}):")
-            for owner_fqn, (fname, ftype, fdefault) in mro_fields:
-                owner_short = owner_fqn.rsplit(".", 1)[-1]
-                default_part = f" = {fdefault}" if fdefault else ""
-                lines.append(
-                    f"    {fname}: {ftype}{default_part}  <- {owner_short}"
-                )
 
         filter_method = args.method
         selected_names = (
@@ -243,6 +370,21 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                         f"      overridden: {member[3]} <- {owner_short} "
                         f"({owner_file}:{member[2]})"
                     )
+
+        inherited_methods = {
+            f"{entries[0][0]}.{name}": index.classes_by_fqn[entries[0][0]]
+            for name in selected_names
+            if (entries := method_owners.get(name)) and entries[0][0] != target.fqn
+        }
+        receiver_calls = evidence.inherited_receiver_calls(inherited_methods)
+        receiver_call_scope = (
+            "direct indexed class-receiver calls only; descriptor identity, "
+            "aliases and selected-descendant constructor binding unproved"
+        )
+        lines.append(f"  inherited factory observation scope: {receiver_call_scope}")
+        if receiver_calls:
+            lines.append(f"  inherited receiver construction candidates ({len(receiver_calls)}):")
+            lines.extend(call.line_text() for call in receiver_calls)
 
         subclass_rows = cls._build_subclass_tree_rows(index, target.fqn, subclasses)
         limit = args.limit
@@ -298,16 +440,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             "line": target.start_line,
             "end_line": target.stop_line,
             "in_subtrees": list(subtrees),
-            "mro": list(mro),
-            "fields": [
-                {
-                    "name": f[0],
-                    "type": f[1],
-                    "default": f[2],
-                    "owner": owner,
-                }
-                for owner, f in mro_fields
-            ],
+            **evidence.payload(),
             "methods": {
                 name: [
                     {
@@ -322,6 +455,8 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                 ]
                 for name in selected_names
             },
+            "inherited_factory_observation_scope": receiver_call_scope,
+            "inherited_receiver_calls": [call.payload() for call in receiver_calls],
             "subclasses": [
                 {
                     "fqn": s.fqn,
@@ -340,8 +475,11 @@ class MroQueryVerb(_BatchTargetQueryVerb):
 
 class SymbolQueryVerb(_BatchTargetQueryVerb):
     verb_name = "symbol"
-    help_text = "Declaration location, signature, lexical deps, callers, and optional source"
-    target_help = "Symbol name, bare method/member name, Module.Symbol, or Class.method"
+    help_text = (
+        "Declaration (including nested functions), class bases/record fields (constructor requiredness unproved), "
+        "lexical deps, callers, and optional source"
+    )
+    target_help = "Symbol name, bare method/member name, or qualified lexical path (including nested functions)"
 
     @classmethod
     def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -415,6 +553,12 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             lines.append(
                 f"  decorators: {', '.join('@' + d for d in sym.decorator_names)}"
             )
+        class_record = index.classes_by_fqn.get(sym.fqn)
+        class_evidence = (
+            None if class_record is None else ClassQueryEvidence(index, class_record)
+        )
+        if class_evidence is not None:
+            lines.extend(class_evidence.lines())
         if sym.free_names:
             shown_deps = ", ".join(sym.free_names[:24])
             extra = (
@@ -425,7 +569,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             lines.append(f"  free refs ({len(sym.free_names)}): {shown_deps}{extra}")
 
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
-        lines.append(f"  references ({len(refs)} total{scope_note}):")
+        lines.append(f"  indexed references ({len(refs)} total{scope_note}):")
         shown = 0
         for role in ("call", "base", "type_test", "reference"):
             role_refs = by_role.get(role, [])
@@ -472,6 +616,8 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
                 for r in refs
             ],
         }
+        if class_evidence is not None:
+            payload.update(class_evidence.payload())
         if args.source:
             payload["source"] = source_snippet
         return QueryResult.from_lines(lines, payload)
@@ -1306,8 +1452,12 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
 
 class FieldQueryVerb(_BatchTargetQueryVerb):
     verb_name = "field"
-    help_text = "Cross-repo declarations, writes, and reads for one attribute/field name"
+    help_text = (
+        "Indexed attribute declarations, writes, and reads; "
+        "constructor-keyword caller coverage unproved"
+    )
     target_help = "Attribute or field name"
+    constructor_keyword_coverage = "unproved"
 
     @classmethod
     def configure_verb_arguments(cls, parser: argparse.ArgumentParser) -> None:
@@ -1406,7 +1556,10 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
                 f"{other_total} other typed excluded)"
             ]
         else:
-            lines = [f"FIELD {field_name!r} in {index.root} ({total} sites: {summary_counts})"]
+            lines = [
+                f"FIELD {field_name!r} in {index.root} "
+                f"({total} indexed attribute sites: {summary_counts})"
+            ]
             typed_breakdown = [
                 f"{name} ({cnt})"
                 for name, cnt in sorted(
@@ -1421,6 +1574,10 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
                 )
                 lines.append(f"  receivers: {', '.join(typed_breakdown)}{extra_types}")
 
+        lines.append(
+            f"  constructor-keyword caller coverage: {cls.constructor_keyword_coverage} "
+            "(attribute sites are not a complete constructor-call search)"
+        )
         counts_json: dict[str, int] = {}
         sites_json: dict[str, list[dict[str, object]]] = {}
         limit = args.limit
@@ -1479,6 +1636,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
 
         payload: dict[str, object] = {
             "field": field_name,
+            "constructor_keyword_coverage": cls.constructor_keyword_coverage,
             "receiver": receiver_filter[0] if receiver_filter is not None else "",
             "in_subtrees": list(subtrees),
             "in_loop_only": in_loop_only,

@@ -1,0 +1,7 @@
+nra: operation 723145c974f3410fb59845dd03392545; recover with nra operation 723145c974f3410fb59845dd03392545
+nra: connected to the host's heavy NRA server; submitting once (a slot per repository, more while memory allows)
+nra: QUEUED: Waiting for repository and host memory capacity; at queue entry: forecast 220708 KiB (including initial-fork floor), host budget 3256357 KiB (after reserve), remaining reservations 0 KiB, memory shortfall 0 KiB
+nra: RUNNING: The admitted worker is running
+nra: WAITING_ON_SEED: Waiting for baseline 47460d75 within admitted job capacity
+nra: RUNNING: The admitted worker is running
+nra: type errors: forked update of 1 changed modules against the warm build of fork point 47460d75 (498 modules) in 0.37 s

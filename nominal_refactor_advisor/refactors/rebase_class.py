@@ -136,13 +136,19 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
             .snapshot_before(target_class.node.lineno)
             .reference_for((new_name,))
         )
-        if table.binding_statements(new_name) and not replacement.has_bound_name(
-            self.new_base
-        ):
+        bindings = table.binding_statements(new_name)
+        if bindings and not replacement.has_bound_name(self.new_base):
+            binding_locations = ", ".join(
+                f"{target_class.file_path}:{statement.lineno}" for statement in bindings
+            )
             raise NeedsInput(
                 f"Rebasing {target_symbol!r} needs {new_name!r} to resolve to "
-                f"{self.new_base!r} before its class declaration in "
-                f"{target_class.file_path!r}",
+                f"{self.new_base!r} before its class declaration: base use at "
+                f"{target_class.file_path}:{old_node.lineno}; written module bindings "
+                f"for {new_name!r} at {binding_locations}. Python evaluates bases "
+                "when defining the class. An earlier declaration/binding is a "
+                "separate source change; rebase-class does not perform or prove "
+                "declaration reordering.",
                 NeededInput.PROOF,
             )
         start, end = header.geometry.required_node_offsets(old_node)

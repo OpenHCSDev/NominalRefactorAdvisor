@@ -1,0 +1,64 @@
+{
+  "scope": "486-module cold index; explicit 1200000KiB process budget; shared measured worker-cost directory; two unprofiled samples per variant; not default-user latency",
+  "wall": {
+    "parent": [
+      18.708953691180795,
+      19.784293703036383
+    ],
+    "candidate": [
+      10.67811606102623,
+      12.027374963043258
+    ]
+  },
+  "median_wall": {
+    "parent": 19.24662369710859,
+    "candidate": 11.352745512034744
+  },
+  "parent_cpu": {
+    "parent": [
+      18.574833914,
+      19.62440467
+    ],
+    "candidate": [
+      10.503038351999999,
+      11.34449948
+    ]
+  },
+  "warm_wall": {
+    "parent": [
+      1.515582910971716,
+      0.608290656004101
+    ],
+    "candidate": [
+      0.5334353859070688,
+      0.5506805388722569
+    ]
+  },
+  "all_cold_486_and_warm_hits_486": true,
+  "all_reaped": true,
+  "source_inputs_equal": true,
+  "worker_costs": {
+    "parent": [
+      [
+        650508,
+        650508
+      ],
+      [
+        650508,
+        650508
+      ]
+    ],
+    "candidate": [
+      [
+        652728,
+        650508
+      ],
+      [
+        650508,
+        650524
+      ]
+    ]
+  },
+  "seconds_saved": 7.893878185073845,
+  "reduction_percent": 41.014353007066575
+}
