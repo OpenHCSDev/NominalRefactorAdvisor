@@ -106,6 +106,7 @@ if TYPE_CHECKING:
         SourceClassEntry,
         SourceCreatedClassCapture,
         SourceDefinitionDecoratorApplicationABC,
+        SourceDefinitionFunctionActivation,
         SourceFreshCellCapture,
         SourceFunctionActivationABC,
         SourceInitializerActivation,
@@ -135,7 +136,21 @@ class CapturedReferenceRejection(ValueError):
         self.__cause__ = evidence.cause
 
 
-class CapturedReferenceResolution(NativeScalarValueABC):
+class ClassArgumentTransportABC(ABC):
+    """Only an actual namespace/activation authority can transport a raw class."""
+
+    def require_class_argument_transport(
+        self,
+        creation: SourceClassEntry,
+        argument: SourceCreatedClassCapture,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        """Unknown values and other activation families supply no such role."""
+        raise ValueError("Type dictionary has no original class argument transport")
+
+
+class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportABC):
 
     def at_source_mutation(self, mutation: CompactMutation) -> CapturedReferenceResolution:
         """Closed identities do not acquire failure-only source evidence."""
@@ -781,7 +796,7 @@ NamespaceEntryT = TypeVar("NamespaceEntryT")
 FoldT = TypeVar("FoldT")
 
 
-class NamespaceEvidenceABC(ABC):
+class NamespaceEvidenceABC(ClassArgumentTransportABC):
     """A canonical admitted namespace identity and its initial binding evidence.
 
     Source-created namespaces must carry proven creation, not substitute a
@@ -1297,6 +1312,12 @@ class AdmittedExecutionPrefixABC(ABC):
         """This receipt's ordered parts, in execution order; none when atomic."""
         raise NotImplementedError
 
+    def require_definition_argument_frame(
+        self, activation: SourceDefinitionFunctionActivation,
+    ) -> None:
+        """Other prefix families do not establish an original definition call."""
+        raise ValueError("Argument transport requires its original application frame")
+
     def _expand_intervals(
         self,
         pending: list[AdmittedExecutionPrefixABC],
@@ -1518,6 +1539,16 @@ class SingleFlowPrefix(AdmittedExecutionPrefixABC):
     frame: InitialNativeFrame
     position: CompactFlowPosition | None
     after: CompactFlowPosition | None = None
+
+    def require_definition_activation_frame(
+        self, activation: SourceDefinitionFunctionActivation,
+    ) -> None:
+        """Join this exact frame/context after application provenance is proved."""
+        if (
+            self.frame is not activation.activation.entry.frame
+            or self.context is not activation.callee.context
+        ):
+            raise ValueError("Argument transport requires its original application frame")
 
     def capture_kernel(
         self, observer: CapturedReferenceKernel
@@ -1812,6 +1843,16 @@ class DefinitionApplicationPrefix(AdmittedExecutionPrefixABC):
         if child.context.flow.owner is not self.declaration:
             raise ValueError("Function entry requires the callee declaration's fresh body interval")
         child.require_fresh_body_interval()
+
+    def require_definition_argument_frame(
+        self, activation: SourceDefinitionFunctionActivation,
+    ) -> None:
+        if (
+            self.application is not activation.application
+            or self.declaration is not activation.callee.declaration
+        ):
+            raise ValueError("Argument transport requires its original application frame")
+        self.endpoint.require_definition_activation_frame(activation)
 
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]:

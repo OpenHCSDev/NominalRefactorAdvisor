@@ -37,6 +37,7 @@ from nominal_refactor_advisor.captured_reference import (
     CapturedReferenceResolution,
     CapturedReferenceViolation,
     CapturedSlotQuery,
+    ClassArgumentTransportABC,
     ChildExecutionPrefix,
     ContextualMutation,
     CreatedNamespaceDictionary,
@@ -79,7 +80,6 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.native_compilation import (
     CPythonClassConstructionField,
-    NativeTypeDictionaryEntryKind,
     ExactNativeClassCapture,
     ExactNativeClassPrologue,
     ExactNativeFunctionExecution,
@@ -721,7 +721,7 @@ class _UnboundEntryParameter(ParameterDefaultQuestion[CapturedReferenceResolutio
         raise ValueError("Function entry has no bound parameter value")
 
 
-class SourceFunctionActivationABC(ABC):
+class SourceFunctionActivationABC(ClassArgumentTransportABC):
     """One exact source-function activation, independent of invocation syntax."""
 
     environment: NativeReferenceEnvironment
@@ -1134,6 +1134,20 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
         self.application.require_original_application()
         _ = self.callee
 
+    def require_class_argument_transport(
+        self,
+        creation: SourceClassEntry,
+        argument: SourceCreatedClassCapture,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        if (
+            self.application.creation is not creation
+            or self.application.argument is not argument
+        ):
+            raise ValueError("Type dictionary has no original class argument transport")
+        self.require_argument_transport(argument, kernel, prefix)
+
     def require_argument_transport(
         self,
         value: CapturedReferenceResolution,
@@ -1149,14 +1163,7 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
         self.require_argument_value(value)
         if kernel is not self.activation.kernel:
             raise ValueError("Argument transport requires its actual callee kernel")
-        if (
-            not isinstance(prefix, DefinitionApplicationPrefix)
-            or prefix.application is not self.application
-            or prefix.declaration is not self.callee.declaration
-            or prefix.endpoint.frame is not self.activation.entry.frame
-            or prefix.endpoint.context is not self.callee.context
-        ):
-            raise ValueError("Argument transport requires its original application frame")
+        prefix.require_definition_argument_frame(self)
         _ = self.caller_prefix
         prefix.require_admitted(kernel.initial)
 
@@ -4166,14 +4173,7 @@ class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
             # can transport this raw result into its actual decorator callee.
             # Sharing an island, source context or analyzer handle is not enough.
             local = prefix.endpoint.frame.locals
-            if (
-                not isinstance(local, SourceFunctionEntry)
-                or not isinstance(local.activation, SourceDefinitionFunctionActivation)
-                or local.activation.application.creation is not self.entry
-                or local.activation.application.argument is not created
-            ):
-                raise ValueError("Type dictionary has no original class argument transport")
-            local.activation.require_argument_transport(created, kernel, prefix)
+            local.require_class_argument_transport(self.entry, created, kernel, prefix)
         namespaces = {
             id(namespace): namespace
             for namespace in prefix.endpoint.frame.namespace_values
@@ -4231,22 +4231,29 @@ class SourceRootClassDictionaryContents(AdmittedNamespaceContentsABC):
         _ = self.entries
 
     @cached_property
-    def entries(self) -> Mapping[NativeDictionaryKey, NativeTypeDictionaryEntryKind]:
+    def entries(self) -> Mapping[NativeDictionaryKey, CapturedReferenceResolution]:
         self.namespace.require_admitted(self.kernel.initial)
+        copied = {}
         fields = {}
         for name in self.namespace.initial_names:
             value = self.namespace.birth_contents.require_member(name)
             value.require_closed()
+            copied[name] = value
             fields[name] = value.native_type
-        return MappingProxyType(
-            NativeCreationBackend.current().root_type_dictionary_entries(fields)
-        )
+        normalization = NativeCreationBackend.current().root_type_dictionary_normalization(fields)
+        # An evidence view of the same storage, not a newly invented dictionary.
+        result = {
+            name: value for name, value in copied.items()
+            if name not in normalization.removed_names
+        }
+        for name in normalization.none_names:
+            result[name] = CapturedNativeObject(None)
+        for name in normalization.unproved_names:
+            result[name] = OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
+        return MappingProxyType(result)
 
     def _names(self) -> frozenset[NativeDictionaryKey]:
-        return frozenset(
-            name for name, kind in self.entries.items()
-            if kind is not NativeTypeDictionaryEntryKind.ABSENT
-        )
+        return frozenset(self.entries)
 
     def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         # Preserve key rejection before admitting the construction observation.
@@ -4254,14 +4261,7 @@ class SourceRootClassDictionaryContents(AdmittedNamespaceContentsABC):
         return super().member(key)
 
     def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        kind = self.entries.get(key, NativeTypeDictionaryEntryKind.ABSENT)
-        if kind is NativeTypeDictionaryEntryKind.ABSENT:
-            return None
-        if kind is NativeTypeDictionaryEntryKind.NONE:
-            return CapturedNativeObject(None)
-        if kind is NativeTypeDictionaryEntryKind.PRESENT_UNPROVED:
-            return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
-        return self.namespace.birth_contents.require_member(key)
+        return self.entries.get(key)
 
 
 @dataclass(frozen=True, eq=False)
@@ -4932,6 +4932,15 @@ class SourceFunctionEntry(
     """Fresh local storage for one canonical original source invocation."""
 
     activation: SourceFunctionActivationABC
+
+    def require_class_argument_transport(
+        self,
+        creation: SourceClassEntry,
+        argument: SourceCreatedClassCapture,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+    ) -> None:
+        self.activation.require_class_argument_transport(creation, argument, kernel, prefix)
 
     # Body observations belong to the defining source, not the caller module.
     # The caller still owns argument capture and the native admission island.

@@ -3749,10 +3749,10 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         """Require a supported native wrapper over independently proved metadata."""
         raise ValueError("Native descriptor wrapping remains unproved")
 
-    def root_type_dictionary_entries(
+    def root_type_dictionary_normalization(
         self, fields: Mapping[NativeDictionaryKey, type],
-    ) -> dict[NativeDictionaryKey, NativeTypeDictionaryEntryKind]:
-        """Conditional native entry state for an ordinary root heap type.
+    ) -> NativeTypeDictionaryNormalization:
+        """Certified changes to the copied fields of an ordinary root heap type.
 
         The source owner separately proves object-only bases, original successful
         construction, no decoration and current retention/interference. Unknown
@@ -4760,13 +4760,18 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
     return out
 
 
-class NativeTypeDictionaryEntryKind(Enum):
-    """Native construction's effect on a dictionary entry, not object identity."""
+@dataclass(frozen=True)
+class NativeTypeDictionaryNormalization:
+    """Simultaneous native changes to an admitted copy, not tagged value states.
 
-    COPIED = auto()
-    ABSENT = auto()
-    NONE = auto()
-    PRESENT_UNPROVED = auto()
+    Unmentioned copied fields retain their original value identities. The three
+    name sets describe independent changes and may all be nonempty. They neither
+    identify a runtime dictionary nor manufacture a generated descriptor value.
+    """
+
+    removed_names: frozenset[NativeDictionaryKey]
+    none_names: frozenset[NativeDictionaryKey]
+    unproved_names: frozenset[NativeDictionaryKey]
 
 
 class CPythonClassConstructionField(StrEnum):
@@ -5333,9 +5338,9 @@ class CPython314CreationBackend(
     compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 14))
     application_prelude = ()
 
-    def root_type_dictionary_entries(
+    def root_type_dictionary_normalization(
         self, fields: Mapping[NativeDictionaryKey, type],
-    ) -> dict[NativeDictionaryKey, NativeTypeDictionaryEntryKind]:
+    ) -> NativeTypeDictionaryNormalization:
         """CPython3.14 type_new/Type_Ready over object, without layout/cell hooks.
 
         type_new_alloc starts Python-visible callable slots empty; readiness fills
@@ -5358,19 +5363,22 @@ class CPython314CreationBackend(
         ):
             if requirement.value in fields:
                 raise ValueError("Native type layout or cell update effects remain unproved")
-        result = {name: NativeTypeDictionaryEntryKind.COPIED for name in fields}
-        result[CPythonClassConstructionField.QUALIFIED_NAME.value] = NativeTypeDictionaryEntryKind.ABSENT
-        for name in sorted(self.implicit_instance_members):
-            if name not in fields:
-                result[name] = NativeTypeDictionaryEntryKind.PRESENT_UNPROVED
+        unproved_names: set[NativeDictionaryKey] = {
+            name for name in self.implicit_instance_members if name not in fields
+        }
+        none_names: set[NativeDictionaryKey] = set()
         if "__doc__" not in fields:
-            result["__doc__"] = NativeTypeDictionaryEntryKind.NONE
+            none_names.add("__doc__")
         if "__eq__" in fields and "__hash__" not in fields:
-            result["__hash__"] = NativeTypeDictionaryEntryKind.NONE
+            none_names.add("__hash__")
         for name in ("__new__", "__init_subclass__", "__class_getitem__"):
             if fields.get(name) is FunctionType:
-                result[name] = NativeTypeDictionaryEntryKind.PRESENT_UNPROVED
-        return result
+                unproved_names.add(name)
+        return NativeTypeDictionaryNormalization(
+            frozenset((CPythonClassConstructionField.QUALIFIED_NAME.value,)),
+            frozenset(none_names),
+            frozenset(unproved_names),
+        )
 
     call_operand_order = NativeCallOperandOrder.CALLEE_NULL
 

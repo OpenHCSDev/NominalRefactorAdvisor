@@ -34,6 +34,7 @@ for name,text in cases.items():
   assert value is not None
   if isinstance(value,OpenCapturedReference):
    assert key in ('__dict__','__weakref__','__new__','__init_subclass__','__class_getitem__'),(name,key)
+   assert not value.proves_same_object(value),('Analyzer cache identity is not generated-value proof',name,key)
   elif native[key] is None:
    assert value.require_native_scalar() is None,(name,key)
   elif key in ('marker','__dict__','__weakref__') and type(native[key]) is int:

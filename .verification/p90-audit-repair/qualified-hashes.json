@@ -1,15 +1,15 @@
 {
-  "nominal_refactor_advisor/native_compilation.py": "3a73f529480327274a9f3d86ef928faa7e4a23644e09ae94f5946df244150242",
-  "nominal_refactor_advisor/source_execution.py": "41778dd05786db2ffc92741f3926096f16aa663626458c24dfe8bd5ceb2eac06",
-  "nominal_refactor_advisor/captured_reference.py": "4e94ca34953e05109cc3687bff9ee1001036cd67979f5305879fc1ca70c32b8b",
+  "nominal_refactor_advisor/native_compilation.py": "5018ced674ff7812bc08ed840cac343d02be722217933681512bc540ce365e9a",
+  "nominal_refactor_advisor/source_execution.py": "73ec76690c45325550924ea057cef13ae4acbff80309e4225e01d229cbe97ae2",
+  "nominal_refactor_advisor/captured_reference.py": "f8e6ad20ecfbcade06d5dd39bb62359782f1a769ccedd5455aa3d076371af7aa",
   "nominal_refactor_advisor/codemod_import_graph.py": "64f6989bc6b0cbda008d6c41d5a703a37608e5cc612f1a04ea7325769f07778a",
   "nominal_refactor_advisor/source_entry.py": "c1381f109de3cdeac83c7b8b7073f2d180554c073771e6acae00a6d42bea9ecd",
   ".verification/p90-absorption-54700/native_controls.py": "7515ec7acc50a09463b9330b392a779d06cbb7138f3be44641624ea08a90858f",
   ".verification/p90-absorption-54700/birth_controls.py": "8a29935c304d1eb5fa691c6f2a77717db7ca498ac8e0cf89ae28964fd4233c1d",
   ".verification/p90-construction-source/qualified_name_controls.py": "3a5a6a68c2a2517fcaeb9969fa68ac058e3f617d06ab5f5514476fe4de920179",
   ".verification/p90-construction-source/qualified_name_probe.py": "69d0f627631b068879907a7b53db6974af8c0235f564a29f6c6999b030a284ef",
-  ".verification/p90-construction-source/root_contents_controls.py": "63f2cc112bb18eedfd12a92e08bd5723d5316bca90561b946335fd3317473b8c",
-  ".verification/p90-main-integration/decorator_cut_probe.py": "3eaaefb5cd6455b9924126e09089846fbdea5602cfe2696d5379b16e90caf78c",
+  ".verification/p90-construction-source/root_contents_controls.py": "93d3e9d89ca5776d883665f3a0e6823deb898cee35eff6d150cfc8868c64cd8e",
+  ".verification/p90-main-integration/decorator_cut_probe.py": "c18eabbe556ae716898554ef878fec19064f053c3f91e8a6004748d4f4529f27",
   ".verification/p90-root-normalization/mutation_cut.py": "a0f9941cecc1c6d1050a64094546f74b8e0f8f31fffcffa786cefe63aa260a98",
   ".verification/p90-slot-entry-54890/direct_slot_repro.py": "281cd3480d8e9c6080c13624571d9d65ad154a96d842f5e04c3ce3a291394dbe"
 }

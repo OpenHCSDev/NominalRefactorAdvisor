@@ -1,0 +1,89 @@
+START actual-import-cycle-boundary
+EXIT actual-import-cycle-boundary 0
+START assert-entry-boundary
+EXIT assert-entry-boundary 0
+START native-controls
+EXIT native-controls 0
+START birth-final
+EXIT birth-final 0
+START conditional-decorator-probe
+EXIT conditional-decorator-probe 0
+START qualified-name-retained
+EXIT qualified-name-retained 0
+START root-normalization
+EXIT root-normalization 0
+START mutation-cut
+EXIT mutation-cut 0
+START direct-slot-normalized
+EXIT direct-slot-normalized 0
+START mypy-baseline
+EXIT mypy-baseline 1
+START mypy-candidate
+EXIT mypy-candidate 1
+START ruff-baseline-0
+EXIT ruff-baseline-0 1
+START ruff-candidate-0
+EXIT ruff-candidate-0 1
+START ruff-baseline-1
+EXIT ruff-baseline-1 1
+START ruff-candidate-1
+EXIT ruff-candidate-1 1
+START ruff-baseline-2
+EXIT ruff-baseline-2 1
+START ruff-candidate-2
+EXIT ruff-candidate-2 1
+START ruff-baseline-3
+EXIT ruff-baseline-3 1
+START ruff-candidate-3
+EXIT ruff-candidate-3 1
+START ruff-baseline-4
+EXIT ruff-baseline-4 1
+START ruff-candidate-4
+EXIT ruff-candidate-4 1
+START ruff-baseline-5
+EXIT ruff-baseline-5 1
+START ruff-candidate-5
+EXIT ruff-candidate-5 1
+START ruff-baseline-6
+EXIT ruff-baseline-6 1
+START ruff-candidate-6
+EXIT ruff-candidate-6 1
+START ruff-baseline-7
+EXIT ruff-baseline-7 1
+START ruff-candidate-7
+EXIT ruff-candidate-7 1
+START ruff-baseline-8
+EXIT ruff-baseline-8 1
+START ruff-candidate-8
+EXIT ruff-candidate-8 1
+START ruff-baseline-9
+EXIT ruff-baseline-9 1
+START ruff-candidate-9
+EXIT ruff-candidate-9 1
+START ruff-baseline-10
+EXIT ruff-baseline-10 1
+START ruff-candidate-10
+EXIT ruff-candidate-10 1
+START ruff-baseline-11
+EXIT ruff-baseline-11 1
+START ruff-candidate-11
+EXIT ruff-candidate-11 1
+START ruff-baseline-12
+EXIT ruff-baseline-12 1
+START ruff-candidate-12
+EXIT ruff-candidate-12 1
+MYPY 188 159 NEW []
+RUFF nominal_refactor_advisor/native_compilation.py 28 28 NEW []
+RUFF nominal_refactor_advisor/source_execution.py 41 41 NEW []
+RUFF nominal_refactor_advisor/captured_reference.py 5 5 NEW []
+RUFF nominal_refactor_advisor/codemod_import_graph.py 1 1 NEW []
+RUFF nominal_refactor_advisor/source_entry.py 2 2 NEW []
+RUFF .verification/p90-absorption-54700/native_controls.py 1 1 NEW []
+RUFF .verification/p90-absorption-54700/birth_controls.py 2 2 NEW []
+RUFF .verification/p90-construction-source/qualified_name_controls.py 2 2 NEW []
+RUFF .verification/p90-construction-source/qualified_name_probe.py 2 2 NEW []
+RUFF .verification/p90-construction-source/root_contents_controls.py 2 2 NEW []
+RUFF .verification/p90-main-integration/decorator_cut_probe.py 2 2 NEW []
+RUFF .verification/p90-root-normalization/mutation_cut.py 2 2 NEW []
+RUFF .verification/p90-slot-entry-54890/direct_slot_repro.py 2 2 NEW []
+COMPLETE_ROOT_NORMALIZATION_BOUNDARIES_NOT_DECORATOR_ACTIVATION_OR_NATIVE_NEW0
