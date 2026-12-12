@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import ctypes
 import marshal
+import sys
+import sysconfig
 import tokenize
 from abc import ABC, abstractmethod
 from collections.abc import (
@@ -32,6 +35,7 @@ from functools import (
 )
 import inspect
 from operator import attrgetter
+from pathlib import Path
 from types import (
     CellType,
     CodeType,
@@ -3693,6 +3697,24 @@ class InstallCellNativeFunction(InstallNativeFunction):
     native_name = operation.name
 
 
+@dataclass(frozen=True, eq=False)
+class NativeTypeConstructorSlot:
+    """One observed live constructor slot, not its calling or effect contract.
+
+    Python descriptor identity cannot replace this observation. Availability at
+    an earlier source cut and preservation between cuts need separate evidence.
+    """
+
+    backend: NativeCreationBackend
+    declaration: NativeClassMroDeclaration
+    address: int
+
+    def require_current(self) -> None:
+        current = self.backend.type_constructor_slot(self.declaration)
+        if current.address != self.address:
+            raise ValueError("Native constructor slot changed after capture")
+
+
 class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     """Compiler-owned role evidence with a shared complete-emission inventory."""
 
@@ -3747,6 +3769,23 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     def require_descriptor_wrapping(self, declaration: NativeDeclaration) -> None:
         """Require a supported native wrapper over independently proved metadata."""
         raise ValueError("Native descriptor wrapping remains unproved")
+
+    def type_constructor_slot(
+        self, declaration: NativeClassMroDeclaration
+    ) -> NativeTypeConstructorSlot:
+        """Read the actual live slot independently of Python descriptor storage."""
+        raise ValueError("Actual native constructor slot remains unproved")
+
+    def type_dictionary_storage(
+        self, declaration: NativeClassMroDeclaration
+    ) -> dict[NativeDictionaryKey, object]:
+        """Read actual type-dictionary identity, not a copied mapping-proxy view.
+
+        This exposes no source-created class birth or attribute-lookup law. A
+        caller must capture the storage in its initial island before making
+        frames and separately prove current bindings at its original use cut.
+        """
+        raise ValueError("Actual native type dictionary storage remains unproved")
 
     def require_type_descriptor_storage(
         self, name: str, constructor: NativeDeclaration
@@ -4811,6 +4850,66 @@ class CPythonClassConstruction(NativeCreationBackend):
         if declaration not in self.descriptor_wrappers:
             raise ValueError("Descriptor wrapping has no supported native contract")
         self.require_static_type_mro(declaration.declaration)
+
+    @cached_property
+    def _type_dictionary_getter(self) -> Callable[[type], object]:
+        # PYFUNCTYPE retains the GIL. PyType_GetDict is the CPython read-only
+        # borrowed-reference API; py_object retains its returned Python value.
+        return ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.py_object)(
+            ("PyType_GetDict", ctypes.pythonapi)
+        )
+
+    def _type_storage_owner(self, declaration: NativeClassMroDeclaration) -> type:
+        """Both native readers require the same actual type and GIL boundary."""
+        if self.compiler_identity != CompilerIdentity.running():
+            raise ValueError("Native type storage requires its actual interpreter backend")
+        if sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or not sys._is_gil_enabled():
+            raise ValueError("Native type storage extraction requires a GIL-enabled build")
+        owner = declaration.declaration
+        if not isinstance(owner, type):
+            raise TypeError("Native type storage requires an actual type object")
+        return owner
+
+    @cached_property
+    def _type_constructor_slot_id(self) -> int:
+        """Read the slot identifier from this interpreter's installed C API."""
+        header = Path(sysconfig.get_path("include")) / "typeslots.h"
+        declarations = tuple(line.split() for line in header.read_text().splitlines())
+        values = tuple(
+            words[2]
+            for words in declarations
+            if len(words) == 3 and words[:2] == ["#define", "Py_tp_new"]
+        )
+        if len(values) != 1 or not values[0].isdecimal():
+            raise ValueError("Installed interpreter header has no exact Py_tp_new identifier")
+        return int(values[0])
+
+    @cached_property
+    def _type_constructor_slot_getter(self) -> Callable[[type, int], int | None]:
+        # This read keeps the GIL and invokes no target class or descriptor.
+        return ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.py_object, ctypes.c_int)(
+            ("PyType_GetSlot", ctypes.pythonapi)
+        )
+
+    def type_constructor_slot(
+        self, declaration: NativeClassMroDeclaration
+    ) -> NativeTypeConstructorSlot:
+        owner = self._type_storage_owner(declaration)
+        address = self._type_constructor_slot_getter(owner, self._type_constructor_slot_id)
+        if address is None:
+            raise ValueError("Native type has no constructor slot")
+        return NativeTypeConstructorSlot(self, declaration, address)
+
+    def type_dictionary_storage(
+        self, declaration: NativeClassMroDeclaration
+    ) -> dict[NativeDictionaryKey, object]:
+        owner = self._type_storage_owner(declaration)
+        storage = self._type_dictionary_getter(owner)
+        if type(storage) is not dict:
+            raise TypeError("Native type dictionary did not expose exact dictionary storage")
+        for key in storage:
+            self.require_dictionary_key(key)
+        return storage
 
     def require_type_descriptor_storage(
         self, name: str, constructor: NativeDeclaration

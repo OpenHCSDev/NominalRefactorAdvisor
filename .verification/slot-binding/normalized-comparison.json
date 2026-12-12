@@ -1,0 +1,15 @@
+{
+  "mypy": {
+    "baseline": 134,
+    "candidate": 134,
+    "introduced": [],
+    "removed": []
+  },
+  "ruff": {
+    "baseline": 57,
+    "candidate": 57,
+    "introduced": [],
+    "removed": []
+  },
+  "normalization": "Diagnostic source locations and embedded no-redef prior-declaration line numbers only; exact paths, codes and other message text retained."
+}
