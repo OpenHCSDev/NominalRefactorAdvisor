@@ -114,8 +114,21 @@ class RuntimeBuild(RuntimeBuildSettings):
         (wheel,) = wheels.glob("*.whl")
         with wheel.open("rb") as stream:
             wheel_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        # pip does not interpret tool.uv.sources. Resolve the declared sources
+        # once, retain their exact lock, and install the wheel with those pins.
         self.run([
-            ref.python, "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check", wheel,
+            ref.python, "-I", "-m", "pip", "--isolated", "install",
+            "--disable-pip-version-check", "uv",
+        ], cwd=root)
+        requirements = artifacts / "requirements.txt"
+        self.run([
+            ref.python, "-I", "-m", "uv", "export", "--project", source,
+            "--python", ref.python, "--upgrade", "--no-dev", "--no-emit-project",
+            "--no-hashes", "--output-file", requirements,
+        ], cwd=root)
+        self.run([
+            ref.python, "-I", "-m", "pip", "--isolated", "install",
+            "--disable-pip-version-check", "--requirement", requirements, wheel,
         ], cwd=root)
         self.run([
             ref.python, "-I", "-m", "pip", "--isolated", "inspect", "--local",
