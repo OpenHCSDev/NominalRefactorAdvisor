@@ -12,7 +12,7 @@ import tempfile
 import time
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -1300,8 +1300,7 @@ class RepositoryQueryIndex:
         """(function fqn, receiver class, whether `self` binds implicitly) a recorded call
         reaches, with an empty function when the callee is unknown."""
 
-        if params is None:
-            params = self.inferred_param_types
+        parameter_type = self._inferred_parameter_type if params is None else params.get
         if owner_key.startswith("@F:") and not member:
             target = owner_key[3:]
             cls_fqn = self._resolve_class_fqn(target) or ""
@@ -1316,7 +1315,7 @@ class RepositoryQueryIndex:
         if owner_key.startswith("@S:"):
             found = self.method_owner(owner_key[3:], member, skip_self=True)
             return (f"{found[0].fqn}.{member}" if found else "", "", True)
-        owner_type = self._resolve_chain(owner_key, params)
+        owner_type = self._resolve_chain(owner_key, parameter_type)
         cls_fqn = (self._resolve_class_fqn(owner_type) if owner_type else None) or ""
         return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, True)
 
@@ -1358,7 +1357,7 @@ class RepositoryQueryIndex:
                 for owner_key, member, slot, arg_key in mod.call_args:
                     param = self._called_param(owner_key, member, slot, params)
                     if param:
-                        votes[param].add(self._resolve_chain(arg_key, params))
+                        votes[param].add(self._resolve_chain(arg_key, params.get))
             settled = {
                 param: next(iter(types))
                 for param, types in votes.items()
@@ -1377,17 +1376,23 @@ class RepositoryQueryIndex:
         memo = self._receiver_chain_memo
         cached = memo.get(chain)
         if cached is None:
-            cached = self._resolve_chain(chain, self.inferred_param_types)
+            cached = self._resolve_chain(chain, self._inferred_parameter_type)
             memo[chain] = cached
         return cached
 
-    def _resolve_chain(self, chain: str, params: Mapping[str, str]) -> str:
+    def _inferred_parameter_type(self, parameter: str, default: str) -> str:
+        """Do not build parameter votes until the chain decoder requests a parameter."""
+        return self.inferred_param_types.get(parameter, default)
+
+    def _resolve_chain(
+        self, chain: str, parameter_type: Callable[[str, str], str],
+    ) -> str:
         parts = chain.split("|")
         head = parts[0]
         cur_val = ""
         cur_elem = ""
         if head.startswith("@P:"):
-            cur_val = params.get(head[3:], "")
+            cur_val = parameter_type(head[3:], "")
         elif head.startswith("@T:"):
             cur_val = head[3:]
         elif head.startswith("@E:"):
@@ -1457,11 +1462,7 @@ class RepositoryQueryIndex:
         """Member name -> its recorded accesses of `kinds`, receivers resolved."""
         memo = self._accesses_by_name_memo
         if kinds not in memo:
-            memo[kinds] = {
-                name: kept
-                for name, sites in self.field_accesses_by_name.items()
-                if (kept := tuple(site for site in sites if AccessMode.admits(site[3], kinds)))
-            }
+            memo[kinds] = _ModeMemberAccessMap(self, kinds)
         return memo[kinds]
 
     def accesses_by_path(
@@ -1490,40 +1491,22 @@ class RepositoryQueryIndex:
         return {}
 
     @cached_property
-    def field_accesses_by_name(
+    def _recorded_accesses_by_name(
         self,
-    ) -> dict[str, tuple[ResolvedFieldAccessTuple, ...]]:
-        grouped: dict[str, list[ResolvedFieldAccessTuple]] = defaultdict(list)
+    ) -> Mapping[str, tuple[_RecordedFieldAccess, ...]]:
+        grouped: dict[str, list[_RecordedFieldAccess]] = defaultdict(list)
         fields_by_path = self.field_accesses_by_path
         for mod in self.modules:
             src_path = mod.source_path
-            for (
-                fname,
-                lineno,
-                scope,
-                mode,
-                owner_hint,
-                loop_depth,
-                receiver_type,
-                receiver_chain,
-            ) in fields_by_path.get(src_path, ()):
-                resolved_receiver = receiver_type or (
-                    self.resolve_receiver_chain(receiver_chain)
-                    if receiver_chain
-                    else ""
-                )
-                grouped[fname].append(
-                    (
-                        src_path,
-                        lineno,
-                        scope,
-                        mode,
-                        owner_hint,
-                        loop_depth,
-                        resolved_receiver,
-                    )
-                )
-        return {k: tuple(v) for k, v in grouped.items()}
+            for site in fields_by_path.get(src_path, ()):
+                grouped[site[0]].append((src_path, site))
+        return {name: tuple(sites) for name, sites in grouped.items()}
+
+    @cached_property
+    def field_accesses_by_name(
+        self,
+    ) -> dict[str, tuple[ResolvedFieldAccessTuple, ...]]:
+        return dict(_MemberAccessMap(self))
 
     @cached_property
     def field_accesses_by_receiver(
@@ -2389,3 +2372,66 @@ class RepositoryQueryIndex:
                 if derived:
                     names[derived] = sub.fqn
         return names
+
+
+type _RecordedFieldAccess = tuple[str, FieldAccessTuple]
+
+
+class _MemberAccessMap(Mapping[str, tuple[ResolvedFieldAccessTuple, ...]]):
+    """Select raw sites by name and resolve only values the caller requests."""
+
+    def __init__(self, index: RepositoryQueryIndex) -> None:
+        self.index = index
+        self._selected: dict[str, tuple[_RecordedFieldAccess, ...]] = {}
+        self._resolved: dict[str, tuple[ResolvedFieldAccessTuple, ...]] = {}
+
+    def _select(
+        self, sites: tuple[_RecordedFieldAccess, ...],
+    ) -> tuple[_RecordedFieldAccess, ...]:
+        return sites
+
+    def _recorded(self, name: str) -> tuple[_RecordedFieldAccess, ...]:
+        if name not in self._selected:
+            self._selected[name] = self._select(self.index._recorded_accesses_by_name[name])
+        return self._selected[name]
+
+    @cached_property
+    def _names(self) -> tuple[str, ...]:
+        return tuple(name for name in self.index._recorded_accesses_by_name if self._recorded(name))
+
+    def __getitem__(self, name: str) -> tuple[ResolvedFieldAccessTuple, ...]:
+        if name not in self._resolved:
+            sites = self._recorded(name)
+            if not sites:
+                raise KeyError(name)
+            resolved: list[ResolvedFieldAccessTuple] = []
+            for src_path, site in sites:
+                (
+                    _fname, lineno, scope, mode, owner_hint, loop_depth,
+                    receiver_type, receiver_chain,
+                ) = site
+                resolved_receiver = receiver_type or (
+                    self.index.resolve_receiver_chain(receiver_chain) if receiver_chain else ""
+                )
+                resolved.append((
+                    src_path, lineno, scope, mode, owner_hint, loop_depth, resolved_receiver,
+                ))
+            self._resolved[name] = tuple(resolved)
+        return self._resolved[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+
+class _ModeMemberAccessMap(_MemberAccessMap):
+    def __init__(self, index: RepositoryQueryIndex, kinds: tuple[type[AccessMode], ...]) -> None:
+        super().__init__(index)
+        self.kinds = kinds
+
+    def _select(
+        self, sites: tuple[_RecordedFieldAccess, ...],
+    ) -> tuple[_RecordedFieldAccess, ...]:
+        return tuple(site for site in sites if AccessMode.admits(site[1][3], self.kinds))
