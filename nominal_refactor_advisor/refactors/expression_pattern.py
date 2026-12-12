@@ -34,8 +34,12 @@ from nominal_refactor_advisor.codemod_payload import (
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_runtime import (
+    CodemodPlanDocumentSimulation,
+    CodemodSourceSnapshot,
+)
 from nominal_refactor_advisor.codemod_selector_models import (
     SourcePathResolutionAuthority,
 )
@@ -612,6 +616,26 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
         BooleanPayloadValueCodec(), default=False
     )
     """Remove each `del name` the rewrite makes dead (`_DeadDeletes`) in the same edit."""
+
+    def reproved_simulation_reports(
+        self, simulation: CodemodPlanDocumentSimulation
+    ) -> tuple[CodemodOperationPreflightReport, ...]:
+        if self.add_import is not None:
+            snapshot = simulation.required_after_snapshot
+            selected_names = frozenset(
+                parsed.module_name for parsed in self._selected_modules(snapshot)
+            )
+            verdicts = snapshot.class_overlap_verdicts
+            family_index = snapshot.required_class_family_index
+            affected = {
+                descendant
+                for symbol, indexed in verdicts.bodies.classes_by_symbol.items()
+                if indexed.module_name in selected_names
+                for descendant in (symbol, *family_index.descendant_symbols(symbol))
+            }
+            for symbol in sorted(affected):
+                verdicts.linearized(symbol)
+        return super().reproved_simulation_reports(simulation)
 
     def _selected_modules(
         self,
