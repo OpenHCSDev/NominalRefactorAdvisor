@@ -46,8 +46,6 @@ class RunReceipt:
 
     def completed(self, record: ExecutionRecord) -> RunReceipt:
         self.require_terminal(record)
-        if ExecutionStatus(record.status) is ExecutionStatus.CANCELLED:
-            return CancelledRun(self.request, self.inputs, record)
         return TerminalRun(self.request, self.inputs, record)
 
     def reaped(self, record: ExecutionRecord) -> RunReceipt:
@@ -57,6 +55,9 @@ class RunReceipt:
     @property
     def execution_reaped(self) -> bool:
         return False
+
+    def reaping_description(self) -> str:
+        return 'reaping pending; keep the original inputs unchanged'
 
     def require_reaped(self) -> None:
         raise RuntimeError('The original server has not confirmed queued removal or worker reaping')
@@ -108,6 +109,9 @@ class ReapedExecution(NoRemoteWork):
     @property
     def execution_reaped(self) -> bool:
         return True
+
+    def reaping_description(self) -> str:
+        return 'reaped'
 
     def require_reaped(self) -> None:
         return None
@@ -202,10 +206,6 @@ class TerminalRun(AnsweredRun):
 
     def answer(self) -> HeavyAnswer:
         return HeavyAnswer.of(self.record)
-
-
-class CancelledRun(TerminalRun):
-    """Cancellation is terminal, but only the execution owner can confirm source release."""
 
 
 class ReapedRun(ReapedExecution, TerminalRun):
