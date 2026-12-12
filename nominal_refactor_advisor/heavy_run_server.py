@@ -31,7 +31,6 @@ import sys
 import tempfile
 import threading
 import time
-from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -78,7 +77,7 @@ from nominal_refactor_advisor.heavy_run_zygote import (
     start_zygote,
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RunReceipt
+from nominal_refactor_advisor.operation_receipts import HeavyOutcome, ReceiptJournal
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
@@ -480,96 +479,6 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
             return HeavyOutcome.from_wait(waited, request, journal)
         finally:
             client.disconnect()
-
-
-class HeavyOutcome(ABC):
-    """How a heavy run gets its result: from the host's server, or in this process."""
-
-    @staticmethod
-    def from_wait(
-        waited: ExecutionWaitResult, request: HeavyRequest, journal: ReceiptJournal,
-    ) -> HeavyOutcome:
-        """Decode one terminal reply without turning cancellation into a second run."""
-        if waited.status == ExecutionStatus.CANCELLED.value:
-            receipt = journal.read(request.operation)
-            record = waited.execution
-            if record is None:
-                original_execution_id = receipt.inspect_execution(
-                    lambda execution_id: execution_id,
-                    lambda retained: retained.execution_id,
-                )
-                if original_execution_id != waited.execution_id:
-                    raise RuntimeError("The interrupted wait belongs to another execution")
-                return receipt.inspect_execution(
-                    lambda _execution_id: WaitInterrupted(request),
-                    lambda retained: HeavyOutcome.from_record(receipt, retained),
-                )
-            if record.execution_id != waited.execution_id:
-                raise RuntimeError("The cancellation reply belongs to another execution")
-            if record.status != ExecutionStatus.CANCELLED.value:
-                raise RuntimeError("The cancellation reply has no cancelled execution record")
-            return HeavyOutcome.from_record(receipt, record)
-        record = waited.require_completed_execution(
-            "the host's heavy NRA server could not answer",
-            expected_execution_id=str(waited.execution_id),
-        )
-        return ServerAnswered(HeavyAnswer.of(record))
-
-    @staticmethod
-    def from_record(receipt: RunReceipt, record: ExecutionRecord) -> HeavyOutcome:
-        """Only an original terminal record establishes the execution's outcome."""
-        receipt.require_terminal(record)
-        if record.status == ExecutionStatus.CANCELLED.value:
-            return ServerCancelled(receipt.completed(record))
-        return ServerAnswered(HeavyAnswer.of(record))
-
-    @abstractmethod
-    def result(self, own: Callable[[], int]) -> int:
-        """The run's exit code; `own` runs it in this process."""
-
-
-class InterruptedOutcome(HeavyOutcome):
-    """A client interruption exit is not a captured worker exit."""
-
-    exit_code: ClassVar[int] = 130
-
-    @abstractmethod
-    def message(self) -> str: ...
-
-    def result(self, own: Callable[[], int]) -> int:
-        print(f"nra: {self.message()}", file=sys.stderr, flush=True)
-        return self.exit_code
-
-
-@dataclass(frozen=True)
-class ServerCancelled(InterruptedOutcome):
-    receipt: RunReceipt
-
-    def message(self) -> str:
-        return (
-            f"operation {self.receipt.request.operation.hex} cancelled; "
-            f"{self.receipt.reaping_description()}"
-        )
-
-
-@dataclass(frozen=True)
-class WaitInterrupted(InterruptedOutcome):
-    request: HeavyRequest
-
-    def message(self) -> str:
-        return (
-            f"wait interrupted; original operation {self.request.operation.hex} "
-            "has no retained terminal result; keep inputs unchanged and recover with "
-            f"nra operation {self.request.operation.hex}"
-        )
-
-
-@dataclass(frozen=True)
-class ServerAnswered(HeavyOutcome):
-    answer: HeavyAnswer
-
-    def result(self, own: Callable[[], int]) -> int:
-        return self.answer.replay()
 
 
 @dataclass(frozen=True)

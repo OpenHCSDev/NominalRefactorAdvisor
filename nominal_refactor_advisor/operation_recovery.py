@@ -9,7 +9,7 @@ import subprocess
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 
 from zmqruntime.execution.responses import WireResponse
@@ -20,7 +20,6 @@ from zmqruntime.messages import (
     ExecutionStatus,
     ExecutionStatusSnapshot,
     PongResponse,
-    ProcessIdentity,
     ResponseType,
 )
 from zmqruntime.timeouts import OperationDeadline
@@ -28,44 +27,13 @@ from zmqruntime.timeouts import OperationDeadline
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest
 from nominal_refactor_advisor.heavy_run_server import HeavyRunClient, HeavyRunConfig
-from nominal_refactor_advisor.heavy_run_reservations import HostMemoryReservations, MemoryReservation
-from nominal_refactor_advisor.heavy_run_zygote import HeavyJobMemoryCost, HostMemory, repository_of
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RunReceipt
+from nominal_refactor_advisor.operation_receipts import (
+    OriginalCapacity,
+    ReceiptJournal,
+    RunReceipt,
+)
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
-
-
-@dataclass(frozen=True)
-class OriginalCapacity:
-    """Point-in-time observations, not an admission grant or a terminal verdict.
-
-    The recorded minimum excludes the zygote's additional initial-fork floor.
-    Available host budget is measured before the listed remaining reservations.
-    """
-
-    repository: str
-    minimum_forecast_kib: int
-    host_budget_kib: int
-    reservations: tuple[MemoryReservation, ...]
-    endpoint_owner: ProcessIdentity | None
-    execution: ExecutionRecord
-
-    @classmethod
-    def observed(
-        cls, request: HeavyRequest, record: ExecutionRecord,
-        endpoint_owner: ProcessIdentity | None,
-    ) -> OriginalCapacity:
-        if record.subject_id != request.operation.hex:
-            raise ValueError('The capacity observer received another operation identity')
-        repository = repository_of(request.resource_directory)
-        return cls(
-            repository=repository,
-            minimum_forecast_kib=HeavyJobMemoryCost.at(repository).forecast_kib(0),
-            host_budget_kib=HostMemory.available_budget(),
-            reservations=HostMemoryReservations.here().snapshot(),
-            endpoint_owner=endpoint_owner,
-            execution=record,
-        )
 
 
 class OriginalOperationClient(HeavyRunClient):
@@ -224,13 +192,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             receipt = journal.read(args.operation)
             try:
                 if args.capacity:
-                    capacity = receipt.inspect_execution(
+                    capacity = receipt.read_capacity(
                         lambda execution_id: OriginalOperationClient.read_capacity(
                             receipt.request,
                             args.wait if args.wait is not None else HeavyRunClient.connect_seconds,
                             execution_id,
                         ),
-                        lambda record: OriginalCapacity.observed(receipt.request, record, None),
                     )
                 elif args.cancel:
                     receipt = receipt.cancel(lambda execution_id: OriginalOperationClient.cancel_original(
