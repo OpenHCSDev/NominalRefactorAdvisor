@@ -174,8 +174,22 @@ class SubmittedRun(RunReceipt):
     pass
 
 
+class AdmittedExecution(RunReceipt, ABC):
+    """An original execution identity survives interruption and terminal completion."""
+
+    @abstractmethod
+    def admitted(self, execution_id: str) -> RunReceipt: ...
+
+    def interrupted_wait(self, execution_id: str) -> HeavyOutcome:
+        self.admitted(execution_id)
+        return self.interrupted_outcome()
+
+    @abstractmethod
+    def interrupted_outcome(self) -> HeavyOutcome: ...
+
+
 @dataclass(frozen=True)
-class AdmittedRun(SubmittedRun):
+class AdmittedRun(SubmittedRun, AdmittedExecution):
     execution_id: str
     progress: HeavyRunProgress = HeavyRunProgress()
 
@@ -198,8 +212,7 @@ class AdmittedRun(SubmittedRun):
         self.require_terminal(record)
         return record
 
-    def interrupted_wait(self, execution_id: str) -> HeavyOutcome:
-        self.admitted(execution_id)
+    def interrupted_outcome(self) -> HeavyOutcome:
         return WaitInterrupted(self.request)
 
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
@@ -225,7 +238,7 @@ class AnsweredRun(RunReceipt):
 
 
 @dataclass(frozen=True)
-class TerminalRun(AnsweredRun):
+class TerminalRun(AnsweredRun, AdmittedExecution):
     record: ExecutionRecord
 
     def cancel(self, cancel: Callable[[str], RunReceipt]) -> RunReceipt:
@@ -247,8 +260,7 @@ class TerminalRun(AnsweredRun):
     def summary(self) -> dict[str, object]:
         return {**super().summary(), 'outcome': self.record.status, 'execution': self.record.to_dict()}
 
-    def interrupted_wait(self, execution_id: str) -> HeavyOutcome:
-        self.admitted(execution_id)
+    def interrupted_outcome(self) -> HeavyOutcome:
         return HeavyOutcome.from_record(self, self.record)
 
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
