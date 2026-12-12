@@ -2624,6 +2624,7 @@ class ParsedCliExecutionOptions(CliExecutionOptions):
             args.analysis_workers, selected,
             RepositoryChangeBudget.from_git_diff(root, compare_ref=args.compare_ref)
             if args.include_change_budget else None,
+            None if args.codemod_owner_picks is None else OwnerPicks.read(args.codemod_owner_picks),
         )
 
 
@@ -2641,6 +2642,7 @@ class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
     analysis_workers: int
     command: type[CliCommand] | None
     change_budget: RepositoryChangeBudget | None
+    owner_picks: OwnerPicks | None
 
     def resolve(self, invocation: CliArguments) -> SubmittedCliExecutionOptions:
         return self
@@ -4132,6 +4134,7 @@ class CodemodScanQueryCliCommand(
 
 
 class CodemodSynthesisExecutionCliCommand(
+    NativeSourceCliCommand,
     CodemodExecutionModeCliCommand,
     CodemodPlanProducingCliCommand,
     CodemodScanQueryCliCommand,
@@ -4158,9 +4161,7 @@ class CodemodSynthesisExecutionCliCommand(
         self, findings: tuple[RefactorFinding, ...]
     ) -> OwnerPicks | None:
         del findings
-        if self.args.codemod_owner_picks is None:
-            return None
-        return OwnerPicks.read(self.args.codemod_owner_picks)
+        return self.execution_options.owner_picks
 
     def picked_findings(
         self, findings: tuple[RefactorFinding, ...]
@@ -5551,8 +5552,6 @@ def _scan_main(
     if selected_command_type is not None:
         return cast(type[CodemodScanCliCommand], selected_command_type)(
             parser,
-            args,
-            invocation.argv,
             source_snapshot,
             findings,
             modules,
@@ -5562,6 +5561,8 @@ def _scan_main(
             parse_cache_dir,
             semantic_descent_analysis_source,
             codemod_execution_request,
+            args=args,
+            argv=invocation.argv,
             options=invocation.execution_options,
         ).run()
 

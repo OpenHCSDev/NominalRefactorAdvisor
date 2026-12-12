@@ -1,0 +1,16 @@
+{
+  "module": "/home/ts/wt/sol-nra-detectors-cache-51513--ac0bf933/nominal_refactor_advisor/cli.py",
+  "selected": "CodemodFixCliCommand",
+  "options": "SubmittedNativeCliExecutionOptions",
+  "method_owner": "NativeSourceCliCommand",
+  "captured_picks_unchanged_after_file_edit": true,
+  "changed_picks_change_workload": true,
+  "request_source_roundtrip": true,
+  "generic_fallback_unchanged": true,
+  "legacy_record": "/home/ts/.cache/nominal-refactor-advisor/heavy-job-peak/e26822e3b297bf7c",
+  "legacy_peak_now_kib": 4664298,
+  "parent_rss_control_kib": 100000,
+  "legacy_forecast_control_kib": 4664298,
+  "fresh_workload_forecast_control_kib": 120000,
+  "scope": "real request objects and read-only cost projection, not original execution replay or live admission proof"
+}
