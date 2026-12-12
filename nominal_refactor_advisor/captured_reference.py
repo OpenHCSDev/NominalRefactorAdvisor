@@ -905,6 +905,19 @@ class RecordedNamespace(NamespaceEvidenceABC, ABC):
         return frozenset(self.initial_entries)
 
 
+class CapturedRecordedNamespace(RecordedNamespace):
+    """Entry records already holding captured values, not raw native objects.
+
+    This capability interprets the supplied record only. Its creator still owns
+    admission, frame identity, initial contents and any subsequent availability.
+    """
+
+    initial_entries: Mapping[NativeDictionaryKey, CapturedReferenceResolution]
+
+    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        return self.initial_entries.get(key)
+
+
 class NamespaceCreationEvidenceABC(NamespaceEvidenceABC):
     """Required provenance for a source-generated fresh namespace.
 
@@ -2266,8 +2279,13 @@ class NamespaceContentsABC(ABC):
     def names(self) -> frozenset[NativeDictionaryKey]:
         raise NotImplementedError
 
-    @abstractmethod
     def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        """Admit the observation before interpreting its optional member."""
+        self.require_closed()
+        return self._member(key)
+
+    @abstractmethod
+    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         raise NotImplementedError
 
     @abstractmethod
@@ -2297,7 +2315,24 @@ class NamespaceContentsABC(ABC):
                 raise ValueError("Mapping value identity remains unproved")
 
 
-class InitialNamespaceContents(NamespaceContentsABC):
+class AdmittedNamespaceContentsABC(NamespaceContentsABC):
+    """Key derivation starts only after this view's actual observation is admitted.
+
+    A view may memoize the public observation; that policy must not be moved
+    into the shared derivation or imposed on other namespace/copy protocols.
+    """
+
+    @property
+    def names(self) -> frozenset[NativeDictionaryKey]:
+        self.require_closed()
+        return self._names()
+
+    @abstractmethod
+    def _names(self) -> frozenset[NativeDictionaryKey]:
+        raise NotImplementedError
+
+
+class InitialNamespaceContents(AdmittedNamespaceContentsABC):
     """A view of supplied entry evidence, preserving its namespace identity."""
 
     kernel: CapturedReferenceKernel
@@ -2306,13 +2341,10 @@ class InitialNamespaceContents(NamespaceContentsABC):
     def require_closed(self) -> None:
         self.namespace.require_admitted(self.kernel.initial)
 
-    @property
-    def names(self) -> frozenset[NativeDictionaryKey]:
-        self.require_closed()
+    def _names(self) -> frozenset[NativeDictionaryKey]:
         return self.namespace.initial_names
 
-    def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        self.require_closed()
+    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         return self.namespace.member(key)
 
 
@@ -2325,7 +2357,7 @@ class CapturedEntryContents(InitialNamespaceContents):
 @dataclass(frozen=True)
 class NamespaceMemberInventory(
     CompactMutationResolverABC[NamespaceMembershipContext, None],
-    NamespaceContentsABC,
+    AdmittedNamespaceContentsABC,
 ):
     """Derived complete namespace contents at one admitted execution cut."""
 
@@ -2333,8 +2365,7 @@ class NamespaceMemberInventory(
     namespace: NamespaceEvidenceABC
     prefix: AdmittedExecutionPrefixABC
 
-    def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        self.require_closed()
+    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         return self.kernel._namespace_resolution(
             self.namespace, key, self.prefix, frozenset()
         )
@@ -2345,7 +2376,10 @@ class NamespaceMemberInventory(
 
     @cached_property
     def names(self) -> frozenset[NativeDictionaryKey]:
-        self.require_closed()
+        # Keep the original names cache key and first-observation boundary.
+        return super().names
+
+    def _names(self) -> frozenset[NativeDictionaryKey]:
         names = set(self.prefix.entry_contents(self.kernel, self.namespace).names)
         for occurrence in self.prefix.mutation_occurrences():
             occurrence.mutation.resolve(self, (occurrence, names))

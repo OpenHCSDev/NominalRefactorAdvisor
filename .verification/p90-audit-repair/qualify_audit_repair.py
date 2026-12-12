@@ -3,13 +3,13 @@ from pathlib import Path
 from collections import Counter
 import hashlib,importlib,json,re,subprocess,sys
 root=Path.cwd();out=Path(__file__).resolve().parent
-files=['nominal_refactor_advisor/native_compilation.py','nominal_refactor_advisor/source_execution.py','nominal_refactor_advisor/captured_reference.py','nominal_refactor_advisor/codemod_import_graph.py','.verification/p90-absorption-54700/native_controls.py','.verification/p90-absorption-54700/birth_controls.py','.verification/p90-construction-source/qualified_name_controls.py','.verification/p90-construction-source/qualified_name_probe.py','.verification/p90-construction-source/root_contents_controls.py','.verification/p90-main-integration/decorator_cut_probe.py','.verification/p90-root-normalization/mutation_cut.py','.verification/p90-slot-entry-54890/direct_slot_repro.py']
+files=['nominal_refactor_advisor/native_compilation.py','nominal_refactor_advisor/source_execution.py','nominal_refactor_advisor/captured_reference.py','nominal_refactor_advisor/codemod_import_graph.py','nominal_refactor_advisor/source_entry.py','.verification/p90-absorption-54700/native_controls.py','.verification/p90-absorption-54700/birth_controls.py','.verification/p90-construction-source/qualified_name_controls.py','.verification/p90-construction-source/qualified_name_probe.py','.verification/p90-construction-source/root_contents_controls.py','.verification/p90-main-integration/decorator_cut_probe.py','.verification/p90-root-normalization/mutation_cut.py','.verification/p90-slot-entry-54890/direct_slot_repro.py']
 flags=['--follow-imports=silent','--no-incremental','--show-error-codes','--no-error-summary','--no-pretty']
 hashes={f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
 # Invoking a script by pathname otherwise puts its directory, not the checkout,
 # first on sys.path. Refuse a qualification against an installed product copy.
 imports={}
-for f in files[:4]:
+for f in (path for path in files if path.startswith('nominal_refactor_advisor/')):
  module=importlib.import_module(f.removesuffix('.py').replace('/','.'))
  filename=module.__file__
  assert filename is not None,f

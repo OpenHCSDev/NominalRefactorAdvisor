@@ -61,9 +61,10 @@ Earlier output files were preserved before reuse in
 The old `original-terminal-summary.json` describes **8aa8**, not 08e1; see
 `.verification/p90-audit-repair/RECEIPTS.md`. Neither raw receipt was rewritten.
 
-## Still open
+## Earlier follow-up checkpoint
 
-Seven original product findings still need repair or reasoned review: two
+See `p90-observation-record-owners.md` for subsequent owner repairs and review.
+At this checkpoint, seven original product findings still need repair or reasoned review: two
 namespace-content sibling steps, native enum interpretation, crossing entry
 capabilities, two transport/lifetime identity guards, and the covariantly typed
 cached `created_result` override. In particular, do not delete the latter on a

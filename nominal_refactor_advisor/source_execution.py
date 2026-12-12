@@ -29,6 +29,7 @@ from nominal_refactor_advisor.call_binding import (
 )
 from nominal_refactor_advisor.captured_reference import (
     AdmittedExecutionPrefixABC,
+    AdmittedNamespaceContentsABC,
     CapturedFlowPrefix,
     CapturedEntryContents,
     CapturedReferenceEffectsABC,
@@ -57,7 +58,7 @@ from nominal_refactor_advisor.captured_reference import (
     NativeTypePremise,
     OpaqueCapturedObjectOperations,
     OpenCapturedReference,
-    RecordedNamespace,
+    CapturedRecordedNamespace,
     SequentialExecutionPrefix,
     SingleFlowPrefix,
     SourceActivationAuthorityABC,
@@ -3417,7 +3418,7 @@ class SourceClassBodyEntryABC(
     NativeClassPrologueResolverABC[
         dict[NativeDictionaryKey, CapturedReferenceResolution]
     ],
-    RecordedNamespace,
+    CapturedRecordedNamespace,
     SourceNativeNamespaceABC,
 ):
     """Shared source-bound class-body and prepared-storage evidence.
@@ -3789,9 +3790,6 @@ class SourceClassBodyEntryABC(
         if self.execution.class_entry(self.node) is not self:
             self.require_original_operation()
             raise ValueError("Source class namespace requires its canonical entry")
-
-    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        return self.initial_entries.get(key)
 
     def prefix(
         self, position: CompactFlowPosition | None
@@ -4212,7 +4210,7 @@ class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
 
 
 @dataclass(frozen=True, eq=False)
-class SourceRootClassDictionaryContents(NamespaceContentsABC):
+class SourceRootClassDictionaryContents(AdmittedNamespaceContentsABC):
     """Native construction's contents view over the one canonical dictionary.
 
     Only an undecorated object-root class without layout/cell work is admitted.
@@ -4244,17 +4242,18 @@ class SourceRootClassDictionaryContents(NamespaceContentsABC):
             NativeCreationBackend.current().root_type_dictionary_entries(fields)
         )
 
-    @property
-    def names(self) -> frozenset[NativeDictionaryKey]:
-        self.require_closed()
+    def _names(self) -> frozenset[NativeDictionaryKey]:
         return frozenset(
             name for name, kind in self.entries.items()
             if kind is not NativeTypeDictionaryEntryKind.ABSENT
         )
 
     def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        # Preserve key rejection before admitting the construction observation.
         self.namespace.require_key(key)
-        self.require_closed()
+        return super().member(key)
+
+    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         kind = self.entries.get(key, NativeTypeDictionaryEntryKind.ABSENT)
         if kind is NativeTypeDictionaryEntryKind.ABSENT:
             return None
@@ -4927,7 +4926,7 @@ class SourceExecutionABC(
 @dataclass(frozen=True, eq=False)
 class SourceFunctionEntry(
     NamespaceCreationEvidenceABC,
-    RecordedNamespace,
+    CapturedRecordedNamespace,
     SourceExecutionEntryABC,
 ):
     """Fresh local storage for one canonical original source invocation."""
@@ -5060,9 +5059,6 @@ class SourceFunctionEntry(
         self.require_admitted(self.initial)
         if execution is not self.activation.callee.native_execution:
             raise ValueError("Native creator belongs to a different function body")
-
-    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        return self.initial_entries.get(key)
 
 
 @dataclass(eq=False)

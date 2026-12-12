@@ -34,7 +34,7 @@ from nominal_refactor_advisor.captured_reference import (
     NativeNamespace,
     NativeTypePremise,
     OpenCapturedReference,
-    RecordedNamespace,
+    CapturedRecordedNamespace,
     CapturedFlowPrefix,
     CapturedReferenceKernel,
     SourceActivationAuthorityABC,
@@ -299,7 +299,7 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
 
 @dataclass(frozen=True, eq=False)
 class SourceModuleEntryPremise(
-    CreatedNamespaceDictionary, RecordedNamespace, SourceExecutionEntryABC
+    CreatedNamespaceDictionary, CapturedRecordedNamespace, SourceExecutionEntryABC
 ):
     """One declared fresh module activation with exact native dictionary storage.
 
@@ -481,9 +481,6 @@ class SourceModuleEntryPremise(
     def require_admitted(self, initial: InitialNativeIsland) -> None:
         if initial is not self.initial:
             raise ValueError("Source namespace belongs to a different entry premise")
-
-    def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        return self.initial_entries.get(key)
 
 
 class NoninterferingSourceModuleEntryPremise(SourceModuleEntryPremise):

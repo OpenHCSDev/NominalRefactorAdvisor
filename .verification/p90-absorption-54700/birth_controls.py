@@ -38,7 +38,13 @@ namespace.require_retained(execution.kernel,prefix)
 print('ACTUAL_CURRENT_FRAME_CLASS_REFERENCE_RETAINS_COPY_NOT_ANALYZER_ALIAS',flush=True)
 namespace.require_available(execution.kernel,prefix)
 current=NamespaceMemberInventory(execution.kernel,namespace,prefix)
-assert current.names==frozenset(native_owner.__dict__)
+observed_names=current.names
+assert observed_names==frozenset(native_owner.__dict__)
+assert current.__dict__['names'] is observed_names
+assert current.names is observed_names
+assert namespace.constructed_contents.names==observed_names
+assert 'names' not in namespace.constructed_contents.__dict__
+print('ANALYZER_VIEW_INVENTORY_CACHE_PRESERVED_ROOT_OBSERVATION_UNCACHED',flush=True)
 assert current.member('__qualname__') is None
 assert current.member('__init__') is None
 assert execution.kernel._namespace_resolution(namespace,'__init__',prefix,frozenset()) is None
