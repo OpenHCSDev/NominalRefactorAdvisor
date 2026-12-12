@@ -8,7 +8,6 @@ import hashlib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from functools import partial
-from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
@@ -1298,20 +1297,16 @@ def _summarize_module(
 
 
 def parse_external_module_classes(
-    src_path: Path,
-    module_name: str,
-) -> tuple[str, dict[str, QueryClassRecord], dict[str, str]] | None:
-    """Parse an installed external module's top-level classes and import bindings via AST."""
+    identity: PythonModulePathIdentity,
+    text: str,
+) -> tuple[dict[str, QueryClassRecord], dict[str, str]] | None:
+    """Extract all external classes and bindings from one captured source snapshot."""
 
     try:
-        text = src_path.read_text(encoding="utf-8", errors="replace")
-        tree = ast.parse(text, filename=str(src_path))
-    except (OSError, SyntaxError):
+        tree = ast.parse(text, filename=str(identity.path))
+    except SyntaxError:
         return None
-    identity = PythonModulePathIdentity(
-        path=src_path,
-        import_name=module_name,
-    )
+    module_name = identity.import_name
     imports = _TopLevelImportStatementCollector(identity)
     imports.walk_top_level(tree.body)
     top_bindings = imports.top_bindings
@@ -1369,4 +1364,4 @@ def parse_external_module_classes(
             enum_member_values=_extract_enum_member_values(stmt, raw_bases),
             member_types=member_type_rows,
         )
-    return src_path.as_posix(), cls_map, top_bindings
+    return cls_map, top_bindings

@@ -25,10 +25,8 @@ from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.query_ast import (
-    _summarize_module,
-    parse_external_module_classes,
-)
+from nominal_refactor_advisor.query_ast import _summarize_module
+from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import (
     ModuleSummary,
     ModuleSummaryInput,
@@ -565,6 +563,9 @@ class _ModuleSummaries:
     def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
         return None
 
+    def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
+        return source.compile()
+
     def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
         """The nonpersistent authority keeps no disk state."""
 
@@ -632,18 +633,37 @@ class _CachedModuleSummaries(_ModuleSummaries):
         # Publish the input before any fact payload that may later require it.
         _write_pickle_atomic(self._syntax_path(inputs), syntax)
 
-    def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
-        path = self._module_path(inputs)
+    @staticmethod
+    def _read_record[Record](path: Path, record_type: type[Record]) -> Record | None:
         try:
             raw: object = pickle.loads(path.read_bytes())
         except FileNotFoundError:
             return None
-        if not isinstance(raw, ModuleSummary):
-            raise TypeError(f"Invalid module summary at {path}")
+        if not isinstance(raw, record_type):
+            raise TypeError(f"Invalid {record_type.__name__} at {path}")
+        return raw
+
+    def get(self, inputs: ModuleSummaryInput) -> ModuleSummary | None:
+        path = self._module_path(inputs)
+        raw = self._read_record(path, ModuleSummary)
+        if raw is None:
+            return None
         if raw.inputs != inputs:
             raise ValueError(f"Module summary input mismatch at {path}")
         self.hit_count += 1
         return raw
+
+    def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
+        path = self.directory / "external" / f"{source.inputs.cache_token}.pkl"
+        raw = self._read_record(path, ExternalModuleClasses)
+        if raw is not None:
+            if raw.inputs != source.inputs:
+                raise ValueError(f"External module input mismatch at {path}")
+            return raw
+        compiled = super().external_classes(source)
+        if compiled is not None:
+            _write_pickle_atomic(path, compiled)
+        return compiled
 
     def store(self, inputs: ModuleSummaryInput, summary: ModuleSummary) -> None:
         _write_pickle_atomic(self._module_path(inputs), summary)
@@ -1874,15 +1894,18 @@ class RepositoryQueryIndex:
     def _load_external_module_classes(
         self,
         module_name: str,
-        parsed_cache: dict[str, tuple[str, dict[str, QueryClassRecord], dict[str, str]]],
-    ) -> tuple[str, dict[str, QueryClassRecord], dict[str, str]] | None:
+        parsed_cache: dict[str, ExternalModuleClasses],
+    ) -> ExternalModuleClasses | None:
         cached = parsed_cache.get(module_name)
         if cached is not None:
             return cached
         src_path = InstalledModule.source_path(module_name, repo_root=self._external_repo_root)
         if src_path is None:
             return None
-        entry = parse_external_module_classes(src_path, module_name)
+        source = ExternalModuleSource.capture(src_path, module_name)
+        if source is None:
+            return None
+        entry = self._summary_authority.external_classes(source)
         if entry is None:
             return None
         parsed_cache[module_name] = entry
@@ -1904,7 +1927,7 @@ class RepositoryQueryIndex:
                     continue
                 seed_refs.add(base_ref)
 
-        parsed_cache: dict[str, tuple[str, dict[str, QueryClassRecord], dict[str, str]]] = {}
+        parsed_cache: dict[str, ExternalModuleClasses] = {}
         loaded: dict[str, tuple[QueryClassRecord, str]] = {}
         queue: deque[str] = deque(sorted(seed_refs))
         visited: set[str] = set()
@@ -1920,10 +1943,10 @@ class RepositoryQueryIndex:
             parsed = self._load_external_module_classes(mod_name, parsed_cache)
             if parsed is None:
                 continue
-            src_path, cls_map, top_bindings = parsed
-            ext_cls = cls_map.get(cls_name)
+            src_path = parsed.inputs.identity.path.as_posix()
+            ext_cls = parsed.classes.get(cls_name)
             if ext_cls is None:
-                reexported = top_bindings.get(cls_name, "")
+                reexported = parsed.top_bindings.get(cls_name, "")
                 if reexported and reexported not in visited:
                     if "." in reexported:
                         queue.append(reexported)
