@@ -80,6 +80,7 @@ from nominal_refactor_advisor.heavy_run_zygote import (
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.result_reuse import ResultReuse
+from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
 class HeavyRun:
@@ -454,6 +455,9 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         A failed or disconnected admitted execution never becomes a second local run.
         """
 
+        # Admission and worker keys need this same manifest; read it before
+        # creating a receipt or connecting to a server under another app's Python.
+        _ = RuntimeRef.running().manifest
         CoordinatorLifetime.running().refreshed().require_admission()
         journal = ReceiptJournal.default()
         journal.prepare(request)

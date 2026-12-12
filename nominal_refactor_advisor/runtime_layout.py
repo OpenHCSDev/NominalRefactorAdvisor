@@ -95,7 +95,16 @@ class RuntimeRef:
 
     @cached_property
     def manifest(self) -> RuntimeManifest:
-        return RuntimeManifest.read(self.manifest_path)
+        try:
+            return RuntimeManifest.read(self.manifest_path)
+        except FileNotFoundError as error:
+            error.add_note(
+                "NRA heavy execution needs this runtime manifest. "
+                "Use the published nra launcher. For checkout code, use "
+                "`nra --from CHECKOUT ...` instead of setting PYTHONPATH on "
+                "another application's Python."
+            )
+            raise
 
     @cached_property
     def distribution(self) -> Distribution:
