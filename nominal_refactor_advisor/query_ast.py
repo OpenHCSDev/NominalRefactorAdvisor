@@ -29,7 +29,11 @@ from nominal_refactor_advisor.import_cycle_cuts import (
     collect_module_lightweight_declarations,
 )
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.query_compilation import ModuleSummary, ModuleSummaryInput
+from nominal_refactor_advisor.query_compilation import (
+    ModuleSummary,
+    ModuleSummaryInput,
+    ModuleSummaryRequest,
+)
 from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.query_ast_probes import (
     _bare_name_id,
@@ -1142,6 +1146,13 @@ class _RuntimeClassBases(_ModuleSyntaxProbe):
 
 class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
     """Original use positions and dynamic class bases share one syntax walk."""
+
+
+def compile_summary_request(request: ModuleSummaryRequest) -> ModuleSummary:
+    """Compile one admitted worker payload; publication remains with its parent."""
+    return _summarize_module(
+        request.inputs, request.inputs.decode_tree(request.syntax), request.source_text
+    )
 
 
 def _summarize_module(

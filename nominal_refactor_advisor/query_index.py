@@ -25,11 +25,13 @@ from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.query_ast import _summarize_module
+from nominal_refactor_advisor.query_ast import _summarize_module, compile_summary_request
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import (
     ModuleSummary,
     ModuleSummaryInput,
+    ModuleSummaryPreparation,
+    ModuleSummaryRequest,
     query_runtime_identity,
 )
 from nominal_refactor_advisor.query_records import (
@@ -64,6 +66,7 @@ from nominal_refactor_advisor.source_identity import (
     PythonSourcePathPolicy,
     SourceRoot,
 )
+from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     """A receiver-chain step through a container whose recorded element type is `elem`."""
@@ -590,10 +593,7 @@ class _ModuleSummaries:
 
     def decode_tree(self, inputs: QuerySyntaxInput) -> ast.Module:
         """Recover compilation syntax without retaining every rebuilt module's AST."""
-        tree: object = pickle.loads(self.syntax_for(inputs))
-        if not isinstance(tree, ast.Module):
-            raise TypeError(f"Invalid captured syntax for {inputs.cache_key}")
-        return tree
+        return inputs.decode_tree(self.syntax_for(inputs))
 
     def tree_for(self, inputs: QuerySyntaxInput) -> ast.Module:
         """Retain only syntax explicitly requested for source rendering."""
@@ -610,27 +610,39 @@ class _ModuleSummaries:
             producer_revision=query_cache_revision(_summarize_module.__module__),
         )
 
-    def for_tree(
+    def prepare_tree(
         self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str],
         *, source_text: QuerySourceText,
-    ) -> tuple[ModuleSummaryInput, ModuleSummary]:
+    ) -> tuple[ModuleSummaryInput, ModuleSummaryPreparation]:
         syntax = ModuleSummaryInput.syntax_bytes(tree)
         inputs = self.inputs_for(
             identity, hashlib.sha256(syntax).hexdigest(), roots, source_digest=source_text.digest
         )
-        return inputs, self.for_input(inputs, tree, syntax, source_text=source_text)
-
-    def for_input(
-        self, inputs: ModuleSummaryInput, tree: ast.Module, syntax: bytes,
-        *, source_text: QuerySourceText,
-    ) -> ModuleSummary:
         summary = self.get(inputs)
-        if summary is None:
-            summary = _summarize_module(inputs, tree, source_text)
+        return inputs, summary if summary is not None else ModuleSummaryRequest(
+            inputs=inputs, syntax=syntax, source_text=source_text
+        )
+
+    def complete(
+        self, preparations: Sequence[ModuleSummaryPreparation],
+    ) -> tuple[ModuleSummary, ...]:
+        """Only misses enter the bounded worker plan; publish once in source order."""
+        requests = {
+            request.inputs: request
+            for preparation in preparations
+            for request in preparation.pending()
+        }
+        plan = DetectorAnalysisWorkerPlan(0, len(requests))
+        results = plan.map(compile_summary_request, requests.values())
+        compiled: dict[ModuleSummaryInput, ModuleSummary] = {}
+        for request, summary in zip(requests.values(), results, strict=True):
+            if summary.inputs != request.inputs:
+                raise ValueError("Compiled module did not retain its admitted inputs")
+            self.store_syntax(request.inputs, request.syntax)
+            self.store(request.inputs, summary)
             self.compiled_count += 1
-            self.store_syntax(inputs, syntax)
-            self.store(inputs, summary)
-        return summary
+            compiled[request.inputs] = summary
+        return tuple(preparation.finish(compiled) for preparation in preparations)
 
     def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
         return _RootSyntaxStamps({})
@@ -735,13 +747,11 @@ class _QuerySource(ABC):
         self.identity = identity
         self.source_path = source_path
 
-    def compile(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> _BoundQuerySummary:
-        """Every source binds its shared facts through the same final step."""
-        return self.bind(self.module_summary(summaries, roots))
-
     @abstractmethod
-    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
-        """Supply facts from this source's admitted input."""
+    def prepare_summary(
+        self, summaries: _ModuleSummaries, roots: frozenset[str],
+    ) -> ModuleSummaryPreparation:
+        """Authenticate this source before independent compilation starts."""
 
     @property
     def mtime_ns(self) -> int:
@@ -776,7 +786,9 @@ class _DiskQuerySource(_QuerySource):
     def byte_size(self) -> int:
         return self.source_stat.st_size
 
-    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
+    def prepare_summary(
+        self, summaries: _ModuleSummaries, roots: frozenset[str],
+    ) -> ModuleSummaryPreparation:
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
         if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
@@ -788,7 +800,7 @@ class _DiskQuerySource(_QuerySource):
                 return summary
         tree, source_text = _SourceSyntaxStamp.read_source(self.identity.path, self.source_path)
         summaries.parsed_count += 1
-        inputs, summary = summaries.for_tree(self.identity, tree, roots, source_text=source_text)
+        inputs, summary = summaries.prepare_tree(self.identity, tree, roots, source_text=source_text)
         self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
             stat.st_mtime_ns, stat.st_size, inputs.syntax_digest, inputs.source_digest
         )
@@ -810,8 +822,10 @@ class _CapturedQuerySource(_QuerySource):
     def byte_size(self) -> int:
         return len(self.module.source.encode("utf-8"))
 
-    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
-        _inputs, summary = summaries.for_tree(
+    def prepare_summary(
+        self, summaries: _ModuleSummaries, roots: frozenset[str],
+    ) -> ModuleSummaryPreparation:
+        _inputs, summary = summaries.prepare_tree(
             self.identity, self.module.module, roots, source_text=QuerySourceText(self.module.source)
         )
         return summary
@@ -840,7 +854,9 @@ class _RecordedQuerySource(_QuerySource):
             return _BoundQuerySummary(self.record, summary)
         return super().bind(summary)
 
-    def module_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummary:
+    def prepare_summary(
+        self, summaries: _ModuleSummaries, roots: frozenset[str],
+    ) -> ModuleSummaryPreparation:
         if self.summary.inputs.repo_roots == roots:
             summaries.hit_count += 1
             return self.summary
@@ -851,11 +867,10 @@ class _RecordedQuerySource(_QuerySource):
         summary = summaries.get(inputs)
         if summary is None:
             syntax = summaries.syntax_for(self.summary.inputs)
-            tree = summaries.decode_tree(self.summary.inputs)
             # Retain the certified original bytes. Re-pickling an equal AST can
             # change incidental object sharing and manufacture a new identity.
-            summary = summaries.for_input(
-                inputs, tree, syntax, source_text=self.summary.source_text
+            return ModuleSummaryRequest(
+                inputs=inputs, syntax=syntax, source_text=self.summary.source_text
             )
         return summary
 
@@ -1059,7 +1074,13 @@ class RepositoryQueryIndex:
     ) -> RepositoryQueryIndex:
         hits_before = summaries.hit_count
         parsed_before = summaries.parsed_count
-        bound = tuple(source.compile(summaries, roots) for source in sources)
+        admitted_sources = tuple(sources)
+        preparations = tuple(source.prepare_summary(summaries, roots) for source in admitted_sources)
+        compiled = summaries.complete(preparations)
+        del preparations
+        bound = tuple(
+            source.bind(summary) for source, summary in zip(admitted_sources, compiled, strict=True)
+        )
         return cls(
             root=root,
             modules=tuple(item.record for item in bound),
