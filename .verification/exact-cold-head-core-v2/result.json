@@ -1,0 +1,10 @@
+{
+  "operation_read_only": "0daaed7a7410438b922809191c781271",
+  "baseline_child_reaped": true,
+  "baseline_retained_process_kib": 0,
+  "key_controls": 5,
+  "cached_and_uncached_complete_messages_match": true,
+  "source_state_second_build_is_fresh": true,
+  "exact_state_memo_identity": true,
+  "diagnostic_options_key": "401812e4a2c37987438ab2cf6185c8a2"
+}

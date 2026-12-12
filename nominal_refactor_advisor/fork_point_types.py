@@ -1,76 +1,42 @@
-"""Memory-admitted keyed mypy baselines owned by the heavy-run zygote.
+"""Memory-admitted keyed baseline diagnostics owned by the heavy-run zygote.
 
-A worker borrows its exact baseline before comparing the head. Matching requests share a
-single seed; each head update forks from that baseline copy-on-write. Leases prevent eviction
-during a comparison. Idle baselines can be released for another repository's admission.
+Matching requests share immutable baseline errors, not a mutable compiler graph.
+Every distinct head gets a fresh native build. A seed child exits and is reaped
+before its errors are published; no baseline AST server stays resident.
 """
 
 from __future__ import annotations
 
+import hashlib
+import logging
+import os
+import signal
+import sys
+import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-import gc
-import hashlib
-import logging
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection
-import os
-from pathlib import Path
-import pickle
-import shutil
-import signal
-import socket
-import struct
-import sys
-import tempfile
 from time import monotonic, perf_counter
-import traceback
 from typing import ClassVar
 
-from zmqruntime.messages import ProcessIdentity
-
+from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import (
-    FineGrainedTypeErrors,
     SourceState,
     TextState,
     TypeErrors,
 )
-
-from nominal_refactor_advisor.worker_plan import OwnedProcessGroup, ProcessTreeMemory
+from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
 
 logger = logging.getLogger(__name__)
 
-_HEADER = struct.Struct("!Q")
 _WARM_IDLE_SECONDS = 120.0
-_CONNECT_TIMEOUT_SECONDS = 5.0
-
-
-def _send_framed(sock: socket.socket, payload: object) -> None:
-    data = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
-    sock.sendall(_HEADER.pack(len(data)))
-    sock.sendall(data)
-
-
-def _recv_exact(sock: socket.socket, size: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < size:
-        chunk = sock.recv(min(1 << 20, size - len(buf)))
-        if not chunk:
-            raise EOFError("warm type server closed connection")
-        buf.extend(chunk)
-    return bytes(buf)
-
-
-def _recv_framed(sock: socket.socket) -> object:
-    (size,) = _HEADER.unpack(_recv_exact(sock, _HEADER.size))
-    return pickle.loads(_recv_exact(sock, size))
 
 
 @dataclass(frozen=True)
 class ForkPointIdentity:
-    """The checkout, fork-point commit, and NRA code that identify a diff-base lineage (shared by
-    both warm-build keying and diff-base report reuse)."""
+    """The checkout, fork-point commit and NRA code identifying a diff lineage."""
 
     repo_root: str
     fork_point: str
@@ -79,9 +45,7 @@ class ForkPointIdentity:
 
 @dataclass(frozen=True)
 class ForkPointKey(ForkPointIdentity):
-    """Everything that decides a fork point's build: the checkout, the fork-point commit, the
-    NRA code, the content of every base module as built (paths, module names and source
-    signatures, the digest the gate's report key reads), and the mypy options building it."""
+    """The lineage, complete baseline source signature and native compiler options."""
 
     base_sources: str
     mypy_options: str
@@ -89,7 +53,7 @@ class ForkPointKey(ForkPointIdentity):
     @classmethod
     def of(cls, *, repo_root: str, fork_point: str, base_sources: str, code: str) -> ForkPointKey:
         TypeErrors.require_available()
-        options = FineGrainedTypeErrors.options().snapshot()
+        options = TypeErrors.options().snapshot()
         digest = hashlib.blake2s(repr(sorted(options.items())).encode(), digest_size=16)
         return cls(
             repo_root=repo_root,
@@ -102,137 +66,52 @@ class ForkPointKey(ForkPointIdentity):
 
 @dataclass(frozen=True)
 class ForkPointSeed:
-    """A fork point a worker asked the zygote to warm between jobs: its key and plain-text base
-    sources (`TextState`, without parsed ASTs)."""
+    """An admitted baseline's key and plain-text sources, without parsed ASTs."""
 
     key: ForkPointKey
     base: TextState
 
 
-@dataclass(frozen=True)
-class _WarmQuery:
-    """One head-update request sent by a worker to the warm-build child over its Unix socket."""
-
-    key: ForkPointKey
-    head: TextState
-    child_group: OwnedProcessGroup
-
-
-class _WarmReply(ABC):
-    """What the warm-build child answers for one `_WarmQuery`."""
-
-    @abstractmethod
-    def resolve(
-        self,
-        key: ForkPointKey,
-        head: SourceState,
-        base_errors: TypeErrors,
-        module_count: int,
-        elapsed: float,
-    ) -> tuple[TypeErrors, TypeErrors]:
-        """Turn this reply into `(head_errors, base_errors)` for the caller."""
-
-
-@dataclass(frozen=True)
-class _WarmHit(_WarmReply):
-    """The warm-build child's COW forked update produced `head_errors`."""
-
-    delta: int
-    head_errors: TypeErrors
-
-    def resolve(
-        self,
-        key: ForkPointKey,
-        head: SourceState,
-        base_errors: TypeErrors,
-        module_count: int,
-        elapsed: float,
-    ) -> tuple[TypeErrors, TypeErrors]:
-        _say(
-            f"forked update of {self.delta} changed modules against the warm build of fork point "
-            f"{key.fork_point[:8]} ({module_count} modules) in {elapsed:.2f} s"
-        )
-        return self.head_errors, base_errors
-
-
-@dataclass(frozen=True)
-class _WarmMiss(_WarmReply):
-    """The warm-build child could not answer via fine-grained update; fall back to building only
-    `head` cold and reuse the already-built `base_errors`."""
-
-    delta: int
-    reason: str
-
-    def resolve(
-        self,
-        key: ForkPointKey,
-        head: SourceState,
-        base_errors: TypeErrors,
-        module_count: int,
-        elapsed: float,
-    ) -> tuple[TypeErrors, TypeErrors]:
-        _say(
-            f"no forked update of {self.delta} modules against the warm build of fork point "
-            f"{key.fork_point[:8]} ({self.reason}); building head cold and reusing cached base errors"
-        )
-        return _cold_head(head), base_errors
-
-
 class _SeedOutcome(ABC):
-    """What the background warm-build child sends on its readiness pipe once seeding finishes."""
+    """The seed child's one reply on its readiness pipe."""
 
     @abstractmethod
     def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild:
-        """Transition `seeding` to the next `ForkPointBuild` state."""
+        """Reap the child and publish its result."""
 
 
 @dataclass(frozen=True)
 class _SeedReady(_SeedOutcome):
-    """The background child finished seeding and is listening on its Unix socket."""
-
     base_errors: TypeErrors
-    module_count: int
     built_seconds: float
-    reclaimed_objects: int
 
     def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild:
+        seeding.finish_child()
         logger.info(
-            "type errors: warm build of fork point %s ready (%d modules, %.1f s; "
-            "collected %d cyclic objects, total %.1f s)",
+            "type errors: cached baseline %s ready (%.1f s; child reaped, total %.1f s)",
             seeding.key.fork_point[:8],
-            self.module_count,
             self.built_seconds,
-            self.reclaimed_objects,
             perf_counter() - seeding.started,
         )
-        return ReadyWarmBuild(
-            seeding.key,
-            seeding.pid,
-            seeding.socket_dir,
-            seeding.socket_path,
-            self.base_errors,
-            self.module_count,
-        )
+        return ReadyWarmBuild(seeding.key, self.base_errors)
 
 
 @dataclass(frozen=True)
 class _SeedFailed(_SeedOutcome):
-    """The background child could not seed the fork point."""
-
     detail: str
 
     def apply(self, seeding: SeedingWarmBuild) -> ForkPointBuild:
         logger.warning(
-            "type errors: background warm build of fork point %s failed:\n%s",
+            "type errors: baseline %s failed:\n%s",
             seeding.key.fork_point[:8],
             self.detail,
         )
-        seeding.terminate_child("background seed failed")
+        seeding.terminate_child("baseline seed failed")
         return FailedWarmBuild(self.detail)
 
 
 def _say(message: str) -> None:
-    """Tell the requester (the server replays a request's stderr) and the server's log."""
+    """Tell the requester and the server's log."""
 
     print(f"nra: type errors: {message}", file=sys.stderr, flush=True)
     logger.info("type errors: %s", message)
@@ -248,61 +127,23 @@ def _cold_head(head: SourceState) -> TypeErrors:
     return head_errors
 
 
-def _serve_warm_child(
-    seed: ForkPointSeed,
-    socket_path: Path,
-    ready_writer: Connection,
-) -> None:
-    """Run in a dedicated child process: seed `seed.base`, freeze it out of GC, publish
-    readiness to the zygote, then answer forked head-update queries over `socket_path`."""
+def _serve_warm_child(seed: ForkPointSeed, ready_writer: Connection) -> None:
+    """Build baseline errors once; the caller exits immediately after this reply."""
 
     signal.signal(signal.SIGTERM, lambda _sig, _frame: os._exit(0))
     try:
         started = perf_counter()
-        engine, base_errors = FineGrainedTypeErrors.seeded(seed.base)
-        built = perf_counter() - started
-        reclaimed = gc.collect()
-        gc.freeze()
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.bind(str(socket_path))
-        sock.listen(8)
-        ready_writer.send(_SeedReady(base_errors, engine.module_count, built, reclaimed))
-        ready_writer.close()
+        with ScanCache.isolated_scope():
+            base_errors = TypeErrors.of(seed.base)
+        ready_writer.send(_SeedReady(base_errors, perf_counter() - started))
     except BaseException:  # noqa: BLE001
-        try:
-            ready_writer.send(_SeedFailed(traceback.format_exc()))
-        except OSError:
-            pass
-        os._exit(1)
-
-    while True:
-        try:
-            conn, _ = sock.accept()
-        except OSError:
-            os._exit(0)
-        with conn:
-            try:
-                query = _recv_framed(conn)
-                if not isinstance(query, _WarmQuery):
-                    raise TypeError(f'expected _WarmQuery, got {type(query).__name__}')
-                if query.key != seed.key:
-                    _send_framed(conn, _WarmMiss(0, "fork point key changed"))
-                    continue
-                delta, head_errors = engine.forked_errors_for(query.head, query.child_group)
-                if head_errors is None:
-                    _send_framed(conn, _WarmMiss(delta, "past the update limit, or mypy failed"))
-                else:
-                    _send_framed(conn, _WarmHit(delta, head_errors))
-            except BaseException:  # noqa: BLE001
-                logger.warning("warm type child request failed:\n%s", traceback.format_exc())
-                try:
-                    _send_framed(conn, _WarmMiss(0, "warm type child error"))
-                except OSError:
-                    pass
+        ready_writer.send(_SeedFailed(traceback.format_exc()))
+    finally:
+        ready_writer.close()
 
 
 class ForkPointBuild(ABC):
-    """What this process holds of a fork point's build."""
+    """What this process holds of a baseline's diagnostics."""
 
     needs_seed: ClassVar[bool] = False
 
@@ -317,31 +158,25 @@ class ForkPointBuild(ABC):
     def compared(
         self, key: ForkPointKey, head: SourceState, base: SourceState
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
-        """The head's and base's errors under the exact build key."""
+        """Fresh head errors and baseline errors under the exact build key."""
 
     def seeded_for(
         self, seed: ForkPointSeed, close_in_child: Sequence[Connection] = ()
     ) -> ForkPointBuild:
-        """What this process holds after starting to warm `seed` between jobs."""
-
         return self
 
     def append_waitable(self, waitables: list[Connection]) -> None:
-        """Append any readiness pipe the zygote should poll while serving."""
+        """Append the seed's readiness pipe while serving."""
 
     def advance_ready(self) -> ForkPointBuild:
-        """Transition once a background warm-build child finishes seeding."""
-
         return self
 
     def dropped(self, why: str) -> ForkPointBuild:
-        """Release any warm build held for `why`."""
-
         return self
 
 
 class NeverWarm(ForkPointBuild):
-    """Outside the heavy-run zygote: run cold builds and keep nothing."""
+    """Outside the zygote: build both source states fresh and retain nothing."""
 
     def compared(
         self, key: ForkPointKey, head: SourceState, base: SourceState
@@ -366,7 +201,7 @@ class FailedWarmBuild(ForkPointBuild):
 
 
 class NoWarmBuild(ForkPointBuild):
-    """A requested baseline waiting for the zygote to start its admitted users' dependency."""
+    """A baseline waiting for its admitted users' seed dependency."""
 
     needs_seed = True
 
@@ -381,62 +216,14 @@ class NoWarmBuild(ForkPointBuild):
         return SeedingWarmBuild.start(seed, close_in_child)
 
 
-class _ChildWarmBuild(ForkPointBuild):
-    """Shared lifecycle of a dedicated warm-build child process and its private socket dir."""
+class SeedingWarmBuild(ForkPointBuild):
+    """An owned seed child, retained only until its result is received and reaped."""
 
     def __init__(
-        self, key: ForkPointKey, pid: int, socket_dir: Path, socket_path: Path
+        self, key: ForkPointKey, pid: int, ready_pipe: Connection, started: float
     ) -> None:
         self.key = key
         self.pid = pid
-        self.socket_dir = socket_dir
-        self.socket_path = socket_path
-
-    def memory_kib(self) -> int:
-        return ProcessTreeMemory.read(self.pid).proportional_kib
-
-    def _release_before_terminate(self) -> None:
-        return None
-
-    def dropped(self, why: str) -> ForkPointBuild:
-        self._release_before_terminate()
-        self.terminate_child(why)
-        return NoWarmBuild()
-
-    def terminate_child(self, why: str) -> None:
-        started = perf_counter()
-        try:
-            os.kill(self.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        try:
-            os.waitpid(self.pid, 0)
-        except ChildProcessError:
-            pass
-        shutil.rmtree(self.socket_dir, ignore_errors=True)
-        logger.info(
-            "type errors: dropped the warm build of fork point %s: %s (freed in %.2f s)",
-            self.key.fork_point[:8],
-            why,
-            perf_counter() - started,
-        )
-
-class SeedingWarmBuild(_ChildWarmBuild):
-    """A warm-build child is seeding `self.key` without blocking the zygote's serve loop.
-
-    Borrowers wait for its readiness event within their existing whole-job reservations.
-    """
-
-    def __init__(
-        self,
-        key: ForkPointKey,
-        pid: int,
-        socket_dir: Path,
-        socket_path: Path,
-        ready_pipe: Connection,
-        started: float,
-    ) -> None:
-        super().__init__(key, pid, socket_dir, socket_path)
         self.ready_pipe = ready_pipe
         self.started = started
 
@@ -444,27 +231,23 @@ class SeedingWarmBuild(_ChildWarmBuild):
     def start(
         cls, seed: ForkPointSeed, close_in_child: Sequence[Connection] = ()
     ) -> SeedingWarmBuild:
-        socket_dir = Path(tempfile.mkdtemp(prefix="nra-wt-"))
-        socket_path = socket_dir / "s"
         ready_reader, ready_writer = Pipe(duplex=False)
         started = perf_counter()
         pid = os.fork()
         if pid == 0:
             ready_reader.close()
             for conn in close_in_child:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-            _serve_warm_child(seed, socket_path, ready_writer)
+                conn.close()
+            _serve_warm_child(seed, ready_writer)
             os._exit(0)
         ready_writer.close()
         logger.info(
-            "type errors: started background warm build of fork point %s (pid %d)",
-            seed.key.fork_point[:8],
-            pid,
+            "type errors: started baseline %s (pid %d)", seed.key.fork_point[:8], pid,
         )
-        return cls(seed.key, pid, socket_dir, socket_path, ready_reader, started)
+        return cls(seed.key, pid, ready_reader, started)
+
+    def memory_kib(self) -> int:
+        return ProcessTreeMemory.read(self.pid).proportional_kib
 
     def compared(
         self, key: ForkPointKey, head: SourceState, base: SourceState
@@ -479,32 +262,36 @@ class SeedingWarmBuild(_ChildWarmBuild):
             outcome: _SeedOutcome = self.ready_pipe.recv()
         except EOFError:
             self.ready_pipe.close()
-            self.terminate_child("background seed child exited before signalling ready")
-            return FailedWarmBuild("background seed child exited before signalling ready")
+            self.terminate_child("baseline seed exited before signalling ready")
+            return FailedWarmBuild("baseline seed exited before signalling ready")
         self.ready_pipe.close()
         return outcome.apply(self)
 
-    def _release_before_terminate(self) -> None:
+    def finish_child(self) -> None:
+        _, status = os.waitpid(self.pid, 0)
+        if os.waitstatus_to_exitcode(status) != 0:
+            raise RuntimeError(f"Baseline seed {self.pid} returned errors but exited with {status}")
+
+    def terminate_child(self, why: str) -> None:
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.waitpid(self.pid, 0)
+        logger.info("type errors: reaped baseline %s: %s", self.key.fork_point[:8], why)
+
+    def dropped(self, why: str) -> ForkPointBuild:
         self.ready_pipe.close()
+        self.terminate_child(why)
+        return NoWarmBuild()
 
 
-class ReadyWarmBuild(_ChildWarmBuild):
-    """A seeded fork-point build listening on `socket_path` in a dedicated child process. Each
-    matching gate queries it for a COW forked update (~3 s), and on any failure falls back to a
-    single cold build of `head` while reusing `self.base_errors`."""
+class ReadyWarmBuild(ForkPointBuild):
+    """Immutable baseline diagnostics; the compiler child has already been reaped."""
 
-    def __init__(
-        self,
-        key: ForkPointKey,
-        pid: int,
-        socket_dir: Path,
-        socket_path: Path,
-        base_errors: TypeErrors,
-        module_count: int,
-    ) -> None:
-        super().__init__(key, pid, socket_dir, socket_path)
+    def __init__(self, key: ForkPointKey, base_errors: TypeErrors) -> None:
+        self.key = key
         self.base_errors = base_errors
-        self.module_count = module_count
 
     def reply_to(self, channel: Connection) -> bool:
         channel.send(self)
@@ -514,33 +301,19 @@ class ReadyWarmBuild(_ChildWarmBuild):
         self, key: ForkPointKey, head: SourceState, base: SourceState
     ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
         if key != self.key:
-            raise ValueError(f"Warm build key mismatch: requested {key}, held {self.key}")
+            raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
         started = perf_counter()
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(_CONNECT_TIMEOUT_SECONDS)
-                sock.connect(str(self.socket_path))
-                sock.settimeout(None)
-                _send_framed(sock, _WarmQuery(key, TextState(head.state), OwnedProcessGroup(ProcessIdentity.current())))
-                reply = _recv_framed(sock)
-                if not isinstance(reply, _WarmReply):
-                    raise TypeError(f'expected _WarmReply, got {type(reply).__name__}')
-        except (OSError, EOFError) as exc:
-            _say(
-                f"warm build of fork point {key.fork_point[:8]} unreachable ({exc}); "
-                "building head cold and reusing cached base errors"
-            )
-            return _cold_head(head), self.base_errors, None
-        head_errors, base_errors = reply.resolve(
-            key, head, self.base_errors, self.module_count, perf_counter() - started
+        head_errors = _cold_head(head)
+        _say(
+            f"fresh head against cached baseline errors of fork point "
+            f"{key.fork_point[:8]} in {perf_counter() - started:.2f} s"
         )
-        return head_errors, base_errors, None
-
+        return head_errors, self.base_errors, None
 
 
 @dataclass
 class WarmBuildSlot:
-    """One keyed baseline and the workers borrowing it; no eviction while borrowed."""
+    """One keyed baseline and its active borrowers; no eviction while borrowed."""
 
     seed: ForkPointSeed
     build: ForkPointBuild = field(default_factory=NoWarmBuild)
@@ -580,7 +353,7 @@ class WarmBuildSlot:
 
 @dataclass
 class WarmBuildPool:
-    """The zygote's keyed baselines, whose active users own whole-job memory reservations."""
+    """The zygote's keyed diagnostics under its users' whole-job reservations."""
 
     slots: dict[ForkPointKey, WarmBuildSlot] = field(default_factory=dict)
 
@@ -609,8 +382,6 @@ class WarmBuildPool:
             return False
         if expired_only and monotonic() - slot.last_used < _WARM_IDLE_SECONDS:
             return False
-        # Revoke the host's credits before freeing pages: doing it afterwards
-        # would briefly count both the freed memory and its old credit as spare.
         before_drop(slot)
         slot.build = slot.build.dropped("idle baseline released for memory admission")
         del self.slots[slot.seed.key]
