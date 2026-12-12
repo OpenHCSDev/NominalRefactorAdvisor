@@ -28,6 +28,8 @@ from nominal_refactor_advisor.python_module_identity import PythonModulePathIden
 from nominal_refactor_advisor.query_ast import _summarize_module, compile_summary_request
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import (
+    ModuleCompilationContext,
+    SourceModuleSummaryRequest,
     ModuleSummary,
     ModuleSummaryInput,
     ModuleSummaryPreparation,
@@ -628,20 +630,23 @@ class _ModuleSummaries:
     ) -> tuple[ModuleSummary, ...]:
         """Only misses enter the bounded worker plan; publish once in source order."""
         requests = {
-            request.inputs: request
+            request.request_key: request
             for preparation in preparations
             for request in preparation.pending()
         }
         plan = DetectorAnalysisWorkerPlan(0, len(requests))
         results = plan.map(compile_summary_request, requests.values())
-        compiled: dict[ModuleSummaryInput, ModuleSummary] = {}
-        for request, summary in zip(requests.values(), results, strict=True):
-            if summary.inputs != request.inputs:
+        compiled: dict[ModuleCompilationContext, ModuleSummary] = {}
+        for request, result in zip(requests.values(), results, strict=True):
+            summary = result.summary
+            digest = hashlib.sha256(result.syntax).hexdigest()
+            if summary.inputs != request.inputs_for_digest(digest) or summary.inputs.syntax_digest != digest:
                 raise ValueError("Compiled module did not retain its admitted inputs")
-            self.store_syntax(request.inputs, request.syntax)
-            self.store(request.inputs, summary)
+            self.store_syntax(summary.inputs, result.syntax)
+            self.store(summary.inputs, summary)
             self.compiled_count += 1
-            compiled[request.inputs] = summary
+            self.parsed_count += request.parsed_source_count
+            compiled[request.request_key] = summary
         return tuple(preparation.finish(compiled) for preparation in preparations)
 
     def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
@@ -798,13 +803,27 @@ class _DiskQuerySource(_QuerySource):
             summary = summaries.get(inputs)
             if summary is not None:
                 return summary
-        tree, source_text = _SourceSyntaxStamp.read_source(self.identity.path, self.source_path)
-        summaries.parsed_count += 1
-        inputs, summary = summaries.prepare_tree(self.identity, tree, roots, source_text=source_text)
-        self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
-            stat.st_mtime_ns, stat.st_size, inputs.syntax_digest, inputs.source_digest
+        source_text = QuerySourceText.read(self.identity.path)
+        if stamp is not None and source_text.digest == stamp.source_digest:
+            inputs = summaries.inputs_for(
+                self.identity, stamp.syntax_digest, roots, source_digest=stamp.source_digest,
+            )
+            summary = summaries.get(inputs)
+            if summary is not None:
+                return summary
+        context = ModuleCompilationContext.bind_source(
+            self.identity, roots, source_digest=source_text.digest,
+            producer_revision=query_cache_revision(_summarize_module.__module__),
+        )()
+        return SourceModuleSummaryRequest(
+            context=context, source_text=source_text, source_path=self.source_path,
         )
-        return summary
+
+    def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
+        self.stamps.sources[self.source_path] = _SourceSyntaxStamp(
+            self.mtime_ns, self.byte_size, summary.inputs.syntax_digest, summary.inputs.source_digest,
+        )
+        return super().bind(summary)
 
 
 class _CapturedQuerySource(_QuerySource):
