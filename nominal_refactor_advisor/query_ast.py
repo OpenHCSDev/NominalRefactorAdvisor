@@ -536,22 +536,24 @@ def _resolve_expr_to_symbol(
 
 
 class _FreeNameCollector(AstNodeVisitor):
-    """Pure-visitor lexical free-name collector for one top-level declaration."""
+    """Collect original declaration names and retain requested child answers."""
 
     def __init__(
         self,
         root: ast.AST,
         declarations: dict[ast.AST, tuple[str, ...]],
+        requested_functions: frozenset[ast.FunctionDef | ast.AsyncFunctionDef] = frozenset(),
     ) -> None:
         self._root = root
         self._declarations = declarations
+        self._requested_functions = requested_functions
         self.bound: set[str] = set()
         self.loaded: set[str] = set()
 
     def free_names(self) -> tuple[str, ...]:
         return tuple(sorted(self.loaded - self.bound - _BUILTIN_NAMES))
 
-    def _include_class(self, child: _FreeNameCollector) -> None:
+    def _include_declaration(self, child: _FreeNameCollector) -> None:
         # Transfer the larger sets instead of copying a growing subtree summary
         # at every enclosing class. Retained answers are immutable tuples.
         if len(self.bound) < len(child.bound):
@@ -570,17 +572,25 @@ class _FreeNameCollector(AstNodeVisitor):
         ):
             self.bound.add(arg.arg)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+    def _collect_nested(
+        self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> None:
+        self.bound.add(node.name)
+        child = _FreeNameCollector(node, self._declarations, self._requested_functions)
+        child.visit(node)
+        self._declarations[node] = child.free_names()
+        self._include_declaration(child)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node is not self._root:
+            if node in self._requested_functions:
+                self._collect_nested(node)
+                return
             self.bound.add(node.name)
         self._collect_args(node.args)
         self.generic_visit(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if node is not self._root:
-            self.bound.add(node.name)
-        self._collect_args(node.args)
-        self.generic_visit(node)
+    visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._collect_args(node.args)
@@ -590,11 +600,7 @@ class _FreeNameCollector(AstNodeVisitor):
         if node is self._root:
             self.generic_visit(node)
             return
-        self.bound.add(node.name)
-        child = _FreeNameCollector(node, self._declarations)
-        child.visit(node)
-        self._declarations[node] = child.free_names()
-        self._include_class(child)
+        self._collect_nested(node)
 
     def visit_arg(self, node: ast.arg) -> None:
         self.bound.add(node.arg)
@@ -631,10 +637,14 @@ class _DeclarationFreeNames:
 
     def __init__(self) -> None:
         self._declarations: dict[ast.AST, tuple[str, ...]] = {}
+        self._requested_functions: frozenset[ast.FunctionDef | ast.AsyncFunctionDef] = frozenset()
+
+    def request_functions(self, nodes: Sequence[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
+        self._requested_functions |= frozenset(nodes)
 
     def for_node(self, node: ast.AST) -> tuple[str, ...]:
         if node not in self._declarations:
-            collector = _FreeNameCollector(node, self._declarations)
+            collector = _FreeNameCollector(node, self._declarations, self._requested_functions)
             collector.visit(node)
             self._declarations[node] = collector.free_names()
         return self._declarations[node]
@@ -1195,6 +1205,9 @@ def _summarize_module(
     )
     collector.precollect_module(tree)
     collector.visit(tree)
+    free_name_facts.request_functions(
+        tuple(declaration.node for declaration in collector.nested_functions)
+    )
     callees = module_callees(tree.body)
 
     classes: list[QueryClassRecord] = []
