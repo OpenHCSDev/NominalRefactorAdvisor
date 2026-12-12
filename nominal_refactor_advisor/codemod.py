@@ -78,6 +78,9 @@ from nominal_refactor_advisor.cancelable_composition import (
 from nominal_refactor_advisor.cancelable_composition import (
     detect_cancelable_composition_signals as detect_cancelable_composition_signals,
 )
+from nominal_refactor_advisor.refactors.member_sink import (
+    SinkAbstractMethodsToDescendantOperation as SinkAbstractMethodsToDescendantOperation,
+)
 from nominal_refactor_advisor.refactors.class_member_authority import (
     ClassBaseAdditionReplacementPlan as ClassBaseAdditionReplacementPlan,
     ClassDeclarationPromotionStatement as ClassDeclarationPromotionStatement,
