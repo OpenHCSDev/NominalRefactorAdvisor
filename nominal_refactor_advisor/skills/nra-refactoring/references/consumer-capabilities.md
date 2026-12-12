@@ -1,6 +1,6 @@
 # Use the current query, capture and extraction capabilities
 
-Read the running build's `nra query --help` and `nra codemod --help` for its registered verbs. This guide covers consumer workflows added in source PRs1104–1111; that range is not evidence that your installed build contains them.
+Read the running build's `nra query --help` and `nra codemod --help` for its registered verbs. This guide describes source capabilities and their evidence limits; check the installed build separately before attributing them to a live runtime.
 
 ## Query only what the question needs
 
@@ -12,7 +12,7 @@ Native query integrations reuse `RepositoryQueryIndex.module_parsed_source(modul
 
 ### Identify a cold load before calling it a cache miss
 
-Elapsed CLI notices go to stderr; keep stdout intact when consuming JSON. Their scope and limits are described in the [query introduction](../SKILL.md#nra-understand-change-and-check-python-without-reading-it-line-by-line). Use `--timing` for actual load/cache observations.
+Elapsed CLI notices go to stderr; keep stdout intact when consuming JSON. Their scope and limits are described in the [query introduction](../SKILL.md#nra-understand-change-and-check-python-without-reading-it-line-by-line). Use `--timing` for actual load/cache observations. Cache-read notices count record lookups and their elapsed read time, separately from the number of summaries needing compilation. A lookup is not a miss or a compilation; zero compilations does not mean zero cache-read work.
 
 Module cache identity includes source digest, import/package identity, reader roots, producer revision and interpreter identity. Interpreter identity uses resolved executable, resolved prefix and Python version; producer identity includes the builder's transitive source closure. Identical target bytes alone do not imply the same cache address after a runtime or producer change.
 
@@ -38,7 +38,17 @@ Use the [read-path controls](../SKILL.md#select-read-paths-keep-proof-coverage-s
 
 Checkout-relative cache addresses retain reader slots, and cache identity retains nested-root geometry. This makes overlapping reader addresses reversible without treating a parent directory as the nested repository's file inventory.
 
-These are capture/cache guarantees, not proof of a destination's Python import name. After a cross-root `move`/`extract`, inspect the rewritten consumer imports against the destination's declared package roots. A preview containing a filesystem prefix such as `external.kernel.src.kernel...` where the package is `kernel...` is not an accepted namespace migration. Retain that preview without applying it and report the exact root/layout/command to the namespace owner. Adding the primary root a second time is not a general workaround.
+`snapshot_from_paths` also retains declared child readers beneath the selected analysis roots when a parent Git roster omits them. It does not use an enclosing admission reader to widen a selected file into its whole repository. Selected source files, broader native admission capture and Python package identity remain separate questions.
+
+These are source-selection/capture/cache guarantees, not proof of a destination's Python import name. After a cross-root `move`/`extract`, inspect the rewritten consumer imports against the destination's declared package roots. A preview containing a filesystem prefix such as `external.kernel.src.kernel...` where the package is `kernel...` is not an accepted namespace migration. Retain that preview without applying it and report the exact root/layout/command to the namespace owner. Adding the primary root a second time is not a general workaround.
+
+## Interpret method-promotion evidence
+
+Method promotion reports the original qualified method, file and line alongside each missing requirement. Read those requirements separately rather than treating every failure as a `super()` problem.
+
+`direct_namespace_sensitive_method` is selected by the method's dunder spelling, independently of its body. Moving `__init__` changes the directly declared class namespace and can change generated constructors even when the moved body is a constant assignment. That namespace/generated-member obligation needs its own proof; a short body or a same-module destination does not discharge it.
+
+`super_reference` and `class_cell_reference` instead concern the binding, current class cell and receiver/MRO lookup. Source-level composed ancestry is not a certificate for current runtime cell contents or MRO. Preserve unsupported cases as OPEN; do not whitelist `__init__`, invent a class-cell premise, or infer extraction acceptance from the improved diagnostic. The namespace and runtime obligations remain independent.
 
 ## Copy returned tuple elements into declared owners
 
