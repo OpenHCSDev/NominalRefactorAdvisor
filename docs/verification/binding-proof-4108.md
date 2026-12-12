@@ -35,7 +35,9 @@ No pytest/unit suites run. Native probes and bounded checker comparisons are sep
 
 Review54397 identified a K-receiver by C-call rescan despite cached projections. The follow-up caches raw occurrences once per requested file/span, preserving owners, order and duplicates, then resolves only selected candidates. An actual1200-call source/profile control records one raw-owner scan with zero resolutions, then1200 selected resolutions with zero further scanner-owned projection visits; complete eager/scoped results agree. Resolver-transitive projection work is separate and is not claimed eliminated. Existing12-module/15-site ambiguity/missing controls pass; focused parameter-file mypy0/0 and Ruff1/1 introduced0. Two overbroad instrumentation assertions are retained/corrected, not product guard changes. This is no end-to-end timing claim.
 
-**4108 predates this review follow-up.** The table remains its exact older inputs; its NEW0 is not silently promoted to the changed parameter file. The current CURRENT13473 operation retains its separate immutable captured producer matching the table; neither that producer nor its inputs were edited or replayed.
+Review54547 additionally identified the K-file by M-module metadata traversal. One file-to-ordered-modules metadata index now precedes lazy span buckets. An actual120-file/120-module source/line-profile control records120 metadata visits, not14400;120 requested raw projections, zero resolutions. No module is projected while building the metadata index; owner order and multiplicity are retained. The1200-site parity control and focused mypy0/0, Ruff1/1 introduced0 remain passing. Committed controls/logs: `.verification/module-site-index-54547/`.
+
+**4108 predates these review follow-ups.** The table remains its exact older inputs; its NEW0 is not silently promoted to the changed parameter file. The current CURRENT13473 operation retains its separate immutable captured producer matching the table; neither that producer nor its inputs were edited or replayed.
 
 ## Remaining consumer work
 

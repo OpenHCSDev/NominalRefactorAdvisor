@@ -20,6 +20,7 @@ from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
     ShallowAstNodeProbe,
 )
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
@@ -72,6 +73,14 @@ class ParameterMethodCalls(AnsweredMethod):
         receivers.append(receiver)
 
     @cached_property
+    def _modules_by_file(self) -> dict[str, tuple[ParsedModule, ...]]:
+        """Index owner metadata once without projecting or resolving any module."""
+        modules: dict[str, list[ParsedModule]] = {}
+        for module in self.snapshot.product_flow_repository.modules:
+            modules.setdefault(module.file_path, []).append(module)
+        return {file_path: tuple(owners) for file_path, owners in modules.items()}
+
+    @cached_property
     def _call_sites_by_file(
         self,
     ) -> dict[str, dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]]:
@@ -88,9 +97,7 @@ class ParameterMethodCalls(AnsweredMethod):
         if file_path not in self._call_sites_by_file:
             repository = self.snapshot.product_flow_repository
             sites: dict[SourceByteSpan, list[tuple[CompactFlowContext, CompactFunctionCall]]] = {}
-            for module in repository.modules:
-                if module.file_path != file_path:
-                    continue
+            for module in self._modules_by_file.get(file_path, ()):
                 for context in repository.source_projection(module).compact.flow_contexts:
                     if context.file_path != file_path:
                         continue
