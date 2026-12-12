@@ -25,7 +25,6 @@ from nominal_refactor_advisor.submission_inputs import (
     _GIT_TOPLEVEL_ARGS,
     DiffInvocation,
     DiffInputSelection,
-    SubmittedDiffSelectionFields,
     _GitPythonDiffChanges,
     _run_git,
 )
@@ -2241,7 +2240,7 @@ def _declaration_files_digest(modules: ParsedModuleSet) -> str:
 
 @dataclass(frozen=True)
 class DiffReportKey(
-    ForkPointIdentity, DiffReportContext, SubmittedDiffSelectionFields,
+    ForkPointIdentity, DiffReportContext,
     ReuseKey[DiffBaseReport],
 ):
     """What a `--diff-base` report reads, so an identical gate in the heavy-run server is
@@ -2254,12 +2253,9 @@ class DiffReportKey(
 
     base_ref: str
     git_changes: tuple[tuple[str, ...], ...]
-    head_files: tuple[str, ...]
-    base_files: tuple[str, ...]
     module_sources: str
     query_readers: QueryIndexIdentity
     declarations: str
-    config: DetectorConfig
 
     def reused(self, value: DiffBaseReport) -> DiffBaseReport:
         print(
@@ -2356,6 +2352,9 @@ def run_diff_base_analysis(
                 invocation=invocation, environment=environment, analysis_roots=(),
                 head=None, base=None, project_declarations_identity=None,
                 submitted_git_ref=submitted.submitted_ref,
+                source_policy=submitted.source_policy, untracked_paths=untracked_paths,
+                head_files=diff_scope.head_files, base_files=diff_scope.base_files,
+                config=config,
             ),
         )
 
@@ -2629,6 +2628,9 @@ def run_diff_base_analysis(
                         analysis_roots=report_key.analysis_roots, head=head_input,
                         base=base_input, project_declarations_identity=report_key.declarations,
                         submitted_git_ref=submitted.submitted_ref,
+                        source_policy=submitted.source_policy, untracked_paths=untracked_paths,
+                        head_files=diff_scope.head_files, base_files=diff_scope.base_files,
+                        config=config,
                     ),
                 )
 

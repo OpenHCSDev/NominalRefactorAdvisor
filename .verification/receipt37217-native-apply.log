@@ -1,0 +1,76 @@
+ENGINE /home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/codemod_cli.py
+--- a/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/diff_base.py
++++ b/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/diff_base.py
+@@ -2241,7 +2241,7 @@
+ 
+ @dataclass(frozen=True)
+ class DiffReportKey(
+-    ForkPointIdentity, DiffReportContext, SubmittedDiffSelectionFields,
++    ForkPointIdentity, DiffReportContext,
+     ReuseKey[DiffBaseReport],
+ ):
+     """What a `--diff-base` report reads, so an identical gate in the heavy-run server is
+@@ -2254,12 +2254,9 @@
+ 
+     base_ref: str
+     git_changes: tuple[tuple[str, ...], ...]
+-    head_files: tuple[str, ...]
+-    base_files: tuple[str, ...]
+     module_sources: str
+     query_readers: QueryIndexIdentity
+     declarations: str
+-    config: DetectorConfig
+ 
+     def reused(self, value: DiffBaseReport) -> DiffBaseReport:
+         print(
+@@ -2356,6 +2353,9 @@
+                 invocation=invocation, environment=environment, analysis_roots=(),
+                 head=None, base=None, project_declarations_identity=None,
+                 submitted_git_ref=submitted.submitted_ref,
++                source_policy=submitted.source_policy, untracked_paths=untracked_paths,
++                head_files=diff_scope.head_files, base_files=diff_scope.base_files,
++                config=config,
+             ),
+         )
+ 
+@@ -2629,6 +2629,9 @@
+                         analysis_roots=report_key.analysis_roots, head=head_input,
+                         base=base_input, project_declarations_identity=report_key.declarations,
+                         submitted_git_ref=submitted.submitted_ref,
++                        source_policy=submitted.source_policy, untracked_paths=untracked_paths,
++                        head_files=diff_scope.head_files, base_files=diff_scope.base_files,
++                        config=config,
+                     ),
+                 )
+ 
+--- a/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/diff_report_inputs.py
++++ b/home/ts/wt/sol-nra-diff-receipt--20128675fcbd4f86aa6860a4615312a4--nominalrefactoradvisor/nominal_refactor_advisor/diff_report_inputs.py
+@@ -111,12 +111,25 @@
+ 
+ 
+ @dataclass(frozen=True, kw_only=True)
+-class DiffReportContext(DiffInvocationFields):
++class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope):
+     """Execution context exposed by a receipt and included in its reuse identity."""
+ 
+     environment: ReportEnvironment
+     analysis_roots: tuple[str, ...]
+     submitted_git_ref: SubmittedGitRef
++    config: DetectorConfig
++
++    @json_report_property()
++    def selected_untracked_paths(self) -> tuple[str, ...]:
++        """Captured Git-untracked paths selected for the head report, not reader inputs."""
++        selected = frozenset(self.head_files)
++        return tuple(path for path in self.untracked_paths if path in selected)
++
++    @json_report_property()
++    def excluded_untracked_paths(self) -> tuple[str, ...]:
++        """Captured Git-untracked paths outside the submitted head report boundary."""
++        selected = frozenset(self.selected_untracked_paths)
++        return tuple(path for path in self.untracked_paths if path not in selected)
+ 
+ 
+ @dataclass(frozen=True)
+
+EXIT_CODE=0
