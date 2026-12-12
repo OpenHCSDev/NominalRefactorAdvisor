@@ -390,26 +390,39 @@ class NativePythonFunctionSource:
     def require_builtin_at_call(
         self, authority: CallAuthority, name: str, expected: NativeDeclaration
     ) -> None:
-        """Join one creator-global lookup to entry facts and revalidate its dependencies."""
+        """Join a creator lookup to the original invocation's activation cut."""
+        self.require_builtin_at_prefix(
+            authority.environment.kernel, authority.activation_prefix, name, expected
+        )
+
+    def require_builtin_at_prefix(
+        self,
+        kernel: CapturedReferenceKernel,
+        prefix: AdmittedExecutionPrefixABC,
+        name: str,
+        expected: NativeDeclaration,
+    ) -> None:
+        """Prove the current global/builtin at this cut, not later body execution."""
+        _ = self.definition
         code = self.function.__code__
         if name in (*code.co_varnames, *code.co_cellvars, *code.co_freevars):
             raise ValueError("Native body dependency is not a global/builtin lookup")
-        initial = authority.environment.kernel.initial
+        initial = kernel.initial
         globals_namespace = initial.namespace_for_storage(self.function.__globals__)
-        prefix = authority.activation_prefix
-        globals_namespace.require_available(authority.environment.kernel, prefix)
+        globals_namespace.require_available(kernel, prefix)
         # Revalidate the relevant mutable binding (including original absence),
         # never a cached validation receipt. Iteration admits keys before lookup.
         globals_namespace.require_current_binding(name)
-        captured = authority.environment.kernel._namespace_resolution(
+        captured = kernel._namespace_resolution(
             globals_namespace, name, prefix, frozenset()
         )
         if captured is None:
             builtins_namespace = initial.namespace_for_storage(
                 self.function.__builtins__
             )
+            builtins_namespace.require_available(kernel, prefix)
             builtins_namespace.require_current_binding(name)
-            captured = authority.environment.kernel._namespace_resolution(
+            captured = kernel._namespace_resolution(
                 builtins_namespace, name, prefix, frozenset()
             )
         if captured is None:
@@ -904,14 +917,12 @@ class NativeDataclassDefinitionApplicationABC(
             raise ValueError("Native dataclass processor call binding is not exact")
 
     def require_processor_at_application(self) -> None:
-        environment = self.application.environment
-        namespace = environment.initial.namespace_for_storage(vars(dataclasses))
-        value = NamespaceMemberInventory(
-            environment.kernel,
-            namespace,
+        self.factory_source.source.require_builtin_at_prefix(
+            self.application.environment.kernel,
             self.application.application_prefix,
-        ).require_member(self.processor_declaration.declaration.__name__)
-        value.require_native_identity(self.processor_declaration)
+            self.processor_declaration.declaration.__name__,
+            self.processor_declaration,
+        )
 
     def require_factory_activation(self) -> None:
         """Require any earlier factory call before using its captured options."""
