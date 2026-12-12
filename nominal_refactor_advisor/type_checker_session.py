@@ -2144,6 +2144,7 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             self._text_by_module,
         )
         built_names = frozenset(name for name, _path in built_changed)
+        self._compiler_sources.materialize(built_names, self._mtime)
         native_changed = {
             name: self._compiler_sources.paths.by_module[name].address
             for name in built_names
